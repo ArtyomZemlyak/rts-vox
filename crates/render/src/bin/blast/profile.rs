@@ -431,7 +431,8 @@ pub fn begin(
                 24.0,
             );
             params.control.z = 1.0;
-            gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
         }
     }
     p.phases.clear();

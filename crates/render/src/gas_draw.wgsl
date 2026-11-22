@@ -6,6 +6,19 @@
 @group(0) @binding(2) var depth:texture_depth_2d;
 @group(0) @binding(6) var normals:texture_2d<f32>;
 @group(0) @binding(13) var<storage,read> metric_cells:array<u32>;
+struct GasRegionDraw {
+    origin:vec4<f32>,
+    source:vec4<f32>,
+    weapon:vec4<f32>,
+    charge:vec4<f32>,
+    control:vec4<f32>,
+    offsets:vec4<u32>,
+};
+struct GasRegions {
+    count:vec4<u32>,
+    regions:array<GasRegionDraw,8>,
+};
+@group(0) @binding(14) var<uniform> gas_regions:GasRegions;
 fn thermal_metric(cell:vec3<i32>, mode:u32, code:u32)->vec3<f32> {
     if any(cell<vec3(0)) {return vec3(0.35,0.35,0.38);}
     let slots=arrayLength(&metric_cells)/4u-16u;
@@ -70,18 +83,18 @@ fn impact_light_weight(contribution:vec3<f32>)->f32 {
 // Repeated fire deposits reset region age. They must not repeatedly light the
 // whole battlefield like a fresh shell impact. Scale only their surface light
 // by emitter area relative to the 32-unit shell; flame emission stays intact.
-fn surface_light_gain()->f32 {
-    if p.charge.w<0.5 {return 1.0;}
-    let radius=min(p.source.w/32.0,1.0);
+fn surface_light_gain_for(charge_w:f32,source_w:f32)->f32 {
+    if charge_w<0.5 {return 1.0;}
+    let radius=min(source_w/32.0,1.0);
     return radius*radius;
 }
-fn hot(t:f32)->vec3<f32> {
-    if p.weapon.x>1.5 {
+fn hot_for(weapon_x:f32,t:f32)->vec3<f32> {
+    if weapon_x>1.5 {
         // The annihilation bolt (ADR-289): its dust never glows white.
         return mix(mix(vec3(0.05,0.03,0.09),vec3(0.55,0.25,1.1),smoothstep(0.9,1.7,t)),
             vec3(2.4,1.3,4.2),smoothstep(1.8,2.9,t));
     }
-    if p.weapon.x>0.5 {
+    if weapon_x>0.5 {
         // A narrow silver-blue core sits inside a much larger, darker cloud.
         // Broad white radiance erased the separate cubes in the impact.
         return mix(mix(vec3(0.045,0.09,0.17),vec3(0.20,0.55,1.8),smoothstep(0.9,1.8,t)),
@@ -154,15 +167,15 @@ fn surface_colour(code:u32,pos:vec3<f32>,normal:vec3<f32>,footprint:f32)->vec3<f
     c*=0.70+grain*0.38+variation*0.14;
     return c*select(0.73,1.0,normal.y>0.5);
 }
-fn gas_shadow(pos:vec3<f32>,sun:vec3<f32>)->f32 {
-    if p.control.z<0.001 {return 1.0;}
-    let first=(pos+sun*9.0-p.origin.xyz)/p.origin.w;
-    let last=(pos+sun*63.0-p.origin.xyz)/p.origin.w;
+fn gas_shadow_at(reg:GasRegionDraw,pos:vec3<f32>,sun:vec3<f32>)->f32 {
+    if reg.control.z<0.001 {return 1.0;}
+    let first=(pos+sun*9.0-reg.origin.xyz)/reg.origin.w;
+    let last=(pos+sun*63.0-reg.origin.xyz)/reg.origin.w;
     // All seven taps lie on this segment. An axis separating the complete
     // segment from the field proves the shadow is exactly empty.
     if any(max(first,last)<=vec3(-0.5)) || any(min(first,last)>=vec3(f32(N)+0.5)) {return 1.0;}
     var density=0.0;
-    for(var j=1;j<=7;j++) {density+=field((pos+sun*f32(j)*9.0-p.origin.xyz)/p.origin.w).w;}
+    for(var j=1;j<=7;j++) {density+=field_at(reg.offsets.x,(pos+sun*f32(j)*9.0-reg.origin.xyz)/reg.origin.w).w;}
     return exp(-density*0.46);
 }
 // Opaque colour is written before the mesh/sky passes. This entry point must
@@ -221,7 +234,7 @@ fn gas_shadow(pos:vec3<f32>,sun:vec3<f32>)->f32 {
 }
 @fragment fn fragment(input:In)->@location(0) vec4<f32> {
     var bg=textureSampleLevel(scene,scene_sampler,input.uv,0.0);
-    if (p.weapon.x>1.5 || p.energy_count.x>0.0) && p.control.w<0.5 {
+    if p.weapon.x>1.5 || p.energy_count.x>0.0 {
         // The annihilation bolt refracts what is behind it, each channel a
         // little differently (ADR-285).
         let warp=anni_warp(input.uv);
@@ -240,87 +253,28 @@ fn gas_shadow(pos:vec3<f32>,sun:vec3<f32>)->f32 {
     let ro=near.xyz/near.w;let rd=normalize(far.xyz/far.w-ro);
     let d=textureLoad(depth,vec2<i32>(input.position.xy),0);
     let opaque=p.world_from_clip*vec4(ndc,max(d,0.00001),1.0);
-    var maxdist=length(opaque.xyz/opaque.w-ro);
-    // Reuse the voxel prepass instead of tracing the camera ray twice.
+    let maxdist=length(opaque.xyz/opaque.w-ro);
+    // Reuse the voxel prepass once for base effects and every atmosphere region.
     let world_pos=opaque.xyz/opaque.w;
     let world_normal=textureLoad(normals,vec2<i32>(input.position.xy),0).xyz*2.0-vec3(1.0);
     let m=raw_material(vec3<i32>(floor(world_pos-world_normal*0.08)));
     let ground=TerrainHit(maxdist,world_normal,m);
     let sun=normalize(p.sun.xyz);
-    if p.control.w>0.5 && d>0.0 {
-        // Every surviving region contributes a soft cloud shadow. Retiring
-        // regions fade their shadow together with their visible density.
-        bg=vec4(bg.rgb*mix(1.0,0.4+0.6*gas_shadow(world_pos,sun),p.control.z),bg.a);
-    }
-    if p.control.w>0.5 && p.control.z>0.001 && d>0.0 && m>0u && m!=15u {
-        let pos=world_pos;
-        let surface_offset=0.45;
-        var lit=vec3(0.0);
-            let age=p.control.y/60.0;
-            let delta=p.source.xyz-pos;let r=length(delta.xz);
-            // Outside the stain radius its smoothstep multiplier is exactly
-            // zero. Do not evaluate eight procedural hash taps per pixel of
-            // every atmosphere region when no soot can reach the surface.
-            var soot=0.0;
-            if r<37.0 && age>0.0 && ground.material!=4u {
-                soot=(1.0-smoothstep(16.0,37.0,r))*(0.62+0.30*noise(pos*0.31))*smoothstep(0.0,0.5,age);
-            }
-            var flash=select(vec3(5.0,0.75,0.065),vec3(1.2,1.65,2.7),p.weapon.x>0.5);
-            let decay=select(1.15,4.0,p.weapon.x>0.5);
-            var reach=950.0;
-            if p.weapon.x>1.5 {
-                // The annihilation strike (ADR-289) gives off a faint violet
-                // glimmer and swallows the light around the point it struck
-                // while its dark sphere lasts.
-                flash=vec3(1.1,0.55,2.1);reach=400.0;
-                let grow=sin(min(age/0.55,1.0)*3.14159)*step(age,0.55);
-                let sphere=3.0+11.0*grow;
-                let swallow=(1.0-smoothstep(0.6*sphere,sphere,length(delta)))*grow;
-                bg=vec4(bg.rgb*(1.0-0.97*swallow),bg.a);
-            }
-            let direct=flash*surface_light_gain()*exp(-age*decay)*reach/(110.0+dot(delta,delta))
-                *max(0.05,dot(ground.normal,normalize(delta)));
-            let needs_soot=ground.material!=4u && soot>0.0;
-            let light_weight=impact_light_weight(direct*p.control.z*exp(-ground.t*p.sky.w));
-            let needs_light=light_weight>0.0;
-            if needs_soot || needs_light {
-                let visible=trace_terrain(pos+ground.normal*surface_offset,normalize(delta),max(0.0,length(delta)-5.0),true).material==0u;
-                // Hot shell residue stains the surface without turning the
-                // entire crater black; a fuel-free energy bolt leaves dust
-                // rather than the same carbon ring.
-                let soot_strength=select(0.55,0.14,p.weapon.x>0.5);
-                if needs_soot && visible {bg=vec4(bg.rgb*(1.0-soot*soot_strength*p.control.z),bg.a);}
-                lit+=direct*light_weight*select(0.06,1.0,visible);
-            }
-            if ground.material==1u && age>0.25 && r<24.0 {
-                let fissure=smoothstep(0.73,0.82,noise(pos*0.6));
-                let residual=select(vec3(1.5,0.10,0.002),vec3(0.22,0.32,0.5),p.weapon.x>0.5);
-                lit+=residual*fissure*exp(-age*0.38)*(1.0-r/24.0)*p.look.x;
-            }
-        bg=vec4(bg.rgb+lit*p.control.z*exp(-ground.t*p.sky.w),bg.a);
-    }
     // The PBR shadow maps do not include the raymarched wall. Add the range's
-    // transient direct light here, using the same wall visibility as terrain.
+    // live muzzle/bolt direct light here, using the same wall visibility as terrain.
     if p.weapon.z>0.5 && d>0.0 && (m==0u || m==15u) {
-        let deposited=p.control.w>0.5;
-        let centre=select(select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0),p.source.xyz,deposited);
+        let centre=select(p.beam.xyz,p.energy.xyz,p.energy.w>0.0);
         let delta=centre-world_pos;let dist=length(delta);
-        let charging=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
-        var pulse=select(charging,5.0*exp(-p.control.y/60.0*select(1.15,4.0,p.weapon.x>0.5))*p.control.z,deposited);
-        if deposited {pulse*=surface_light_gain();}
+        let pulse=select(p.beam.w*p.beam.w,1.0,p.energy.w>0.0);
         var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),p.weapon.x>0.5);
-        if p.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);pulse*=select(1.0,0.7,deposited);}
+        if p.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);}
         let direct=bg.rgb*tint*pulse*500.0/(60.0+dist*dist)*max(0.0,dot(world_normal,normalize(delta)));
-        // Live muzzle/bolt light keeps its former threshold. Deposited impact
-        // regions use the same bounded smooth fade as terrain before tracing
-        // the wall; bright reflected light still needs exact visibility.
-        let weight=select(1.0,impact_light_weight(direct),deposited);
-        if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
+        if any(direct>vec3(LIGHT_EPSILON)) {
             let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-3.0),false).material==0u;
-            if visible {bg=vec4(bg.rgb+direct*weight,1.0);}
+            if visible {bg=vec4(bg.rgb+direct,1.0);}
         }
     }
-    if p.control.w<0.5 && p.energy_count.x>0.0 && d>0.0 && (m==0u || m==15u) {
+    if p.energy_count.x>0.0 && d>0.0 && (m==0u || m==15u) {
         bg=vec4(bg.rgb+battle_energy_light(world_pos,world_normal,bg.rgb,500.0,0.15),bg.a);
     }
     // Restrict ray-based effects and smoke to the retained half-space, just
@@ -341,93 +295,168 @@ fn gas_shadow(pos:vec3<f32>,sun:vec3<f32>)->f32 {
     let effect_length=max(0.0,effect_end-max(0.0,effect_start));
     // The annihilation bolt swallows what is behind its core before any
     // light is added (ADR-289).
-    if effect_length>0.0 && p.control.w<0.5 && (p.weapon.x>1.5 || p.energy_count.x>0.0) {bg=vec4(bg.rgb*(1.0-anni_absorb(effect_ro,rd,effect_length)),bg.a);}
-    if effect_length>0.0 && p.control.w<0.5 {bg=vec4(bg.rgb+energy_effect(effect_ro,rd,effect_length),1.0);}
-    if p.control.w<0.0 || p.control.z<0.001 {return bg;}
+    if effect_length>0.0 && (p.weapon.x>1.5 || p.energy_count.x>0.0) {bg=vec4(bg.rgb*(1.0-anni_absorb(effect_ro,rd,effect_length)),bg.a);}
+    if effect_length>0.0 {bg=vec4(bg.rgb+energy_effect(effect_ro,rd,effect_length),1.0);}
+    let region_count=min(gas_regions.count.x,8u);
+    if region_count==0u {return bg;}
     let inv=1.0/select(vec3(1e-30),rd,rd!=vec3(0.0));
-    let lo=(p.origin.xyz-ro)*inv;let hi=(p.origin.xyz+vec3(f32(N)*p.origin.w)-ro)*inv;
-    let a=min(lo,hi);let b=max(lo,hi);
-    var t=max(effect_start,max(0.0,max(a.x,max(a.y,a.z))));let end=min(effect_end,min(b.x,min(b.y,b.z)));
-    if end<=t {return bg;}
-    // Only reject rays missing every potentially visible display cube. Keep
-    // the original DDA start/step budget on all surviving rays. Expand for
-    // trilinear support and the optional two-cell display cluster sample.
-    if p.control.w>0.5 {
-        if gas_bounds[3]==0u {return bg;}
-        let low=vec3<f32>(vec3(48u-gas_bounds[0],48u-gas_bounds[1],48u-gas_bounds[2]));
-        let high=vec3<f32>(vec3(gas_bounds[3],gas_bounds[4],gas_bounds[5]));
-        let padding=vec3(0.5*p.origin.w+2.0*p.charge.z);
-        let blo=(p.origin.xyz+low*p.origin.w-padding-ro)*inv;
-        let bhi=(p.origin.xyz+high*p.origin.w+padding-ro)*inv;
-        let ba=min(blo,bhi);let bb=max(blo,bhi);
-        if min(end,min(bb.x,min(bb.y,bb.z)))<max(t,max(ba.x,max(ba.y,ba.z))) {return bg;}
-    }
-    var light=vec3(0.0);var transmit=1.0;
-    let edge=p.charge.z;
-    var normal=vec3(0.0,1.0,0.0);
-    let age=p.control.y/60.0;
-    for(var step_i=0;step_i<360;step_i++) {
-        if t>=end || transmit<0.012 {break;}
-        let pos=ro+rd*(t+0.002);
-        let vi=vec3<i32>(floor((pos-p.origin.xyz)/edge));
-        let centre=(vec3<f32>(vi)+vec3(0.5))*edge;
-        let gas_pos=centre/p.origin.w;
-        let side=display_side();
-        var sample:DisplayCell;
-        if side<=64u && all(vi>=vec3(0)) && all(vi<vec3(i32(side))) {
-            let cell=vec3<u32>(vi);sample=display[cell.x+side*(cell.y+side*cell.z)];
-        } else {sample=display_cell(vi);}
-        let m=sample.matter;
-        let face=select(vec3<f32>(vi),vec3<f32>(vi)+vec3(1.0),rd>vec3(0.0))*edge+p.origin.xyz;
-        let distance=select((face-pos)*inv,vec3(1e30),rd==vec3(0.0));
-        let dt=max(0.005,min(distance.x,min(distance.y,distance.z)));
-        // Even the largest possible noise multiplier cannot make this cell
-        // visible. Skip procedural detail only; the ray takes the same step.
-        if gas_may_show(m) {
-            // Subcell detail rides upward with the plume. The coarse field owns
-            // transport, silhouette, heat and constituent mass.
-            let detail=sample.detail.x;
-            let grain=sample.detail.y;
-            let occupancy=sample.detail.w;
-            if occupancy>0.12+grain*0.15 {
-                let shade=0.37+0.63*max(0.0,dot(normal,sun));
-                let self_shadow=sample.detail.z;
-                let dust=1.0-smoothstep(26.0,49.0,p.origin.y+centre.y);
-                let base=mix(vec3(0.105,0.12,0.135),vec3(0.21,0.16,0.095),dust);
-                let interior_glow=field(gas_pos+rd*2.5).x;
-                var inner_colour=select(vec3(0.26,0.048,0.004),vec3(0.04,0.07,0.12),p.weapon.x>0.5);
-                if p.weapon.x>1.5 {inner_colour=vec3(0.07,0.03,0.13);}
-                // The flame breaks into uneven hot pockets. Local phase offsets
-                // let dark soot appear between them before the whole cloud cools.
-                var fire_phase=1.0;
-                if p.weapon.x<=0.5 {
-                    // Correlated advected folds own the hot shape. Fine grain
-                    // varies it without turning each cell into a yellow bead.
-                    let flame_pattern=smoothstep(0.42,0.78,detail*0.80+grain*0.20);
-                    let fire_end=mix(0.65,1.20,clamp((p.source.w-24.0)/56.0,0.0,1.0));
-                    fire_phase=(1.0-smoothstep(0.06,fire_end,age+(grain-0.5)*0.38))*flame_pattern;
-                }
-                let smoke=base*(0.23+shade*self_shadow*1.55)+
-                    inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
-                let temperature=m.x*1.6+0.3+(detail-0.45)*0.8;
-                let energy_mottle=smoothstep(0.36,0.79,detail*0.55+grain*0.45);
-                let glow=select(smoothstep(0.7,1.18,temperature)*fire_phase,
-                    smoothstep(1.15,2.55,temperature)*mix(0.08,1.0,energy_mottle),p.weapon.x>0.5);
-                let radiance=hot(select(min(temperature,2.35),temperature,p.weapon.x>0.5));
-                let flame_light=select(0.30+shade*0.40,0.48+shade*0.52,p.weapon.x>0.5);
-                let colour=mix(smoke,radiance*flame_light,glow);
-                // Beer-Lambert extinction: a thin smoky edge stays transparent.
-                // A fixed 97% per display cell made smoke look like solid bricks.
-                // The look scales the extinction (ADR-283): p.weapon.w.
-                let density=max(0.0,occupancy-(0.12+grain*0.15));
-                let opacity=1.0-exp(-density*dt*p.control.z*select(0.55,0.75,p.weapon.x>0.5)*p.weapon.w);
-                light+=transmit*colour*opacity;transmit*=1.0-opacity;
+    let fog_atten=exp(-ground.t*p.sky.w);
+    for(var ri=0u;ri<region_count;ri++) {
+        let reg=gas_regions.regions[ri];
+        if d>0.0 {
+            // Every surviving region contributes a soft cloud shadow. Retiring
+            // regions fade their shadow together with their visible density.
+            bg=vec4(bg.rgb*mix(1.0,0.4+0.6*gas_shadow_at(reg,world_pos,sun),reg.control.z),bg.a);
+        }
+        let age=reg.control.y/60.0;
+        let light_gain=surface_light_gain_for(reg.charge.w,reg.source.w);
+        if reg.control.z>0.001 && d>0.0 && m>0u && m!=15u {
+            let pos=world_pos;
+            let surface_offset=0.45;
+            var lit=vec3(0.0);
+            let delta=reg.source.xyz-pos;let r=length(delta.xz);
+            // Outside the stain radius its smoothstep multiplier is exactly
+            // zero. Do not evaluate eight procedural hash taps per pixel of
+            // every atmosphere region when no soot can reach the surface.
+            var soot=0.0;
+            if r<37.0 && age>0.0 && ground.material!=4u {
+                soot=(1.0-smoothstep(16.0,37.0,r))*(0.62+0.30*noise(pos*0.31))*smoothstep(0.0,0.5,age);
+            }
+            var flash=select(vec3(5.0,0.75,0.065),vec3(1.2,1.65,2.7),reg.weapon.x>0.5);
+            let decay=select(1.15,4.0,reg.weapon.x>0.5);
+            var reach=950.0;
+            if reg.weapon.x>1.5 {
+                // The annihilation strike (ADR-289) gives off a faint violet
+                // glimmer and swallows the light around the point it struck
+                // while its dark sphere lasts.
+                flash=vec3(1.1,0.55,2.1);reach=400.0;
+                let grow=sin(min(age/0.55,1.0)*3.14159)*step(age,0.55);
+                let sphere=3.0+11.0*grow;
+                let swallow=(1.0-smoothstep(0.6*sphere,sphere,length(delta)))*grow;
+                bg=vec4(bg.rgb*(1.0-0.97*swallow),bg.a);
+            }
+            let direct=flash*light_gain*exp(-age*decay)*reach/(110.0+dot(delta,delta))
+                *max(0.05,dot(ground.normal,normalize(delta)));
+            let needs_soot=ground.material!=4u && soot>0.0;
+            let light_weight=impact_light_weight(direct*reg.control.z*fog_atten);
+            let needs_light=light_weight>0.0;
+            if needs_soot || needs_light {
+                let visible=trace_terrain(pos+ground.normal*surface_offset,normalize(delta),max(0.0,length(delta)-5.0),true).material==0u;
+                // Hot shell residue stains the surface without turning the
+                // entire crater black; a fuel-free energy bolt leaves dust
+                // rather than the same carbon ring.
+                let soot_strength=select(0.55,0.14,reg.weapon.x>0.5);
+                if needs_soot && visible {bg=vec4(bg.rgb*(1.0-soot*soot_strength*reg.control.z),bg.a);}
+                lit+=direct*light_weight*select(0.06,1.0,visible);
+            }
+            if ground.material==1u && age>0.25 && r<24.0 {
+                let fissure=smoothstep(0.73,0.82,noise(pos*0.6));
+                let residual=select(vec3(1.5,0.10,0.002),vec3(0.22,0.32,0.5),reg.weapon.x>0.5);
+                lit+=residual*fissure*exp(-age*0.38)*(1.0-r/24.0)*p.look.x;
+            }
+            bg=vec4(bg.rgb+lit*reg.control.z*fog_atten,bg.a);
+        }
+        // Deposited impact lighting on PBR meshes, using the same wall visibility.
+        if reg.weapon.z>0.5 && d>0.0 && (m==0u || m==15u) {
+            let delta=reg.source.xyz-world_pos;let dist=length(delta);
+            var pulse=5.0*exp(-age*select(1.15,4.0,reg.weapon.x>0.5))*reg.control.z*light_gain;
+            var tint=select(vec3(1.9,0.8,0.25),vec3(0.65,1.0,1.9),reg.weapon.x>0.5);
+            if reg.weapon.x>1.5 {tint=vec3(1.1,0.45,2.0);pulse*=0.7;}
+            let direct=bg.rgb*tint*pulse*500.0/(60.0+dist*dist)*max(0.0,dot(world_normal,normalize(delta)));
+            let weight=impact_light_weight(direct);
+            if weight>0.0 && any(direct>vec3(LIGHT_EPSILON)) {
+                let visible=trace_terrain(world_pos+world_normal*0.15,normalize(delta),max(0.0,dist-3.0),false).material==0u;
+                if visible {bg=vec4(bg.rgb+direct*weight,1.0);}
             }
         }
-        normal=vec3(0.0);
-        if distance.x<=distance.y && distance.x<=distance.z {normal.x=-sign(rd.x);}
-        else if distance.y<=distance.z {normal.y=-sign(rd.y);} else {normal.z=-sign(rd.z);}
-        t+=dt+0.004;
+        if reg.control.z<0.001 {continue;}
+        let lo=(reg.origin.xyz-ro)*inv;let hi=(reg.origin.xyz+vec3(f32(N)*reg.origin.w)-ro)*inv;
+        let a=min(lo,hi);let b=max(lo,hi);
+        var t=max(effect_start,max(0.0,max(a.x,max(a.y,a.z))));let end=min(effect_end,min(b.x,min(b.y,b.z)));
+        if end<=t {continue;}
+        // Only reject rays missing every potentially visible display cube. Keep
+        // the original DDA start/step budget on all surviving rays. Expand for
+        // trilinear support and the optional two-cell display cluster sample.
+        let bbase=reg.offsets.z;
+        if gas_bounds[bbase+3u]==0u {continue;}
+        let low=vec3<f32>(vec3(48u-gas_bounds[bbase],48u-gas_bounds[bbase+1u],48u-gas_bounds[bbase+2u]));
+        let high=vec3<f32>(vec3(gas_bounds[bbase+3u],gas_bounds[bbase+4u],gas_bounds[bbase+5u]));
+        let padding=vec3(0.5*reg.origin.w+2.0*reg.charge.z);
+        let blo=(reg.origin.xyz+low*reg.origin.w-padding-ro)*inv;
+        let bhi=(reg.origin.xyz+high*reg.origin.w+padding-ro)*inv;
+        let ba=min(blo,bhi);let bb=max(blo,bhi);
+        if min(end,min(bb.x,min(bb.y,bb.z)))<max(t,max(ba.x,max(ba.y,ba.z))) {continue;}
+        var light=vec3(0.0);var transmit=1.0;
+        let edge=reg.charge.z;
+        var normal=vec3(0.0,1.0,0.0);
+        let side=reg.offsets.w;
+        let gas_base=reg.offsets.x;
+        let display_base=reg.offsets.y;
+        for(var step_i=0;step_i<360;step_i++) {
+            if t>=end || transmit<0.012 {break;}
+            let pos=ro+rd*(t+0.002);
+            let vi=vec3<i32>(floor((pos-reg.origin.xyz)/edge));
+            let centre=(vec3<f32>(vi)+vec3(0.5))*edge;
+            let gas_pos=centre/reg.origin.w;
+            var sample:DisplayCell;
+            if side>0u && side<=64u && all(vi>=vec3(0)) && all(vi<vec3(i32(side))) {
+                let cell=vec3<u32>(vi);sample=display[display_base+cell.x+side*(cell.y+side*cell.z)];
+            } else {
+                sample=display_cell_at(gas_base,vi,reg.origin.w,reg.charge.z,reg.control.y,reg.weapon.x,reg.source.w);
+            }
+            let gm=sample.matter;
+            let face=select(vec3<f32>(vi),vec3<f32>(vi)+vec3(1.0),rd>vec3(0.0))*edge+reg.origin.xyz;
+            let distance=select((face-pos)*inv,vec3(1e30),rd==vec3(0.0));
+            let dt=max(0.005,min(distance.x,min(distance.y,distance.z)));
+            // Even the largest possible noise multiplier cannot make this cell
+            // visible. Skip procedural detail only; the ray takes the same step.
+            if gas_may_show(gm) {
+                // Subcell detail rides upward with the plume. The coarse field owns
+                // transport, silhouette, heat and constituent mass.
+                let detail=sample.detail.x;
+                let grain=sample.detail.y;
+                let occupancy=sample.detail.w;
+                if occupancy>0.12+grain*0.15 {
+                    let shade=0.37+0.63*max(0.0,dot(normal,sun));
+                    let self_shadow=sample.detail.z;
+                    let dust=1.0-smoothstep(26.0,49.0,reg.origin.y+centre.y);
+                    let base=mix(vec3(0.105,0.12,0.135),vec3(0.21,0.16,0.095),dust);
+                    let interior_glow=field_at(gas_base,gas_pos+rd*2.5).x;
+                    var inner_colour=select(vec3(0.26,0.048,0.004),vec3(0.04,0.07,0.12),reg.weapon.x>0.5);
+                    if reg.weapon.x>1.5 {inner_colour=vec3(0.07,0.03,0.13);}
+                    // The flame breaks into uneven hot pockets. Local phase offsets
+                    // let dark soot appear between them before the whole cloud cools.
+                    var fire_phase=1.0;
+                    if reg.weapon.x<=0.5 {
+                        // Correlated advected folds own the hot shape. Fine grain
+                        // varies it without turning each cell into a yellow bead.
+                        let flame_pattern=smoothstep(0.42,0.78,detail*0.80+grain*0.20);
+                        let fire_end=mix(0.65,1.20,clamp((reg.source.w-24.0)/56.0,0.0,1.0));
+                        fire_phase=(1.0-smoothstep(0.06,fire_end,age+(grain-0.5)*0.38))*flame_pattern;
+                    }
+                    let smoke=base*(0.23+shade*self_shadow*1.55)+
+                        inner_colour*interior_glow*exp(-age*0.45)*fire_phase;
+                    let temperature=gm.x*1.6+0.3+(detail-0.45)*0.8;
+                    let energy_mottle=smoothstep(0.36,0.79,detail*0.55+grain*0.45);
+                    let glow=select(smoothstep(0.7,1.18,temperature)*fire_phase,
+                        smoothstep(1.15,2.55,temperature)*mix(0.08,1.0,energy_mottle),reg.weapon.x>0.5);
+                    let radiance=hot_for(reg.weapon.x,select(min(temperature,2.35),temperature,reg.weapon.x>0.5));
+                    let flame_light=select(0.30+shade*0.40,0.48+shade*0.52,reg.weapon.x>0.5);
+                    let colour=mix(smoke,radiance*flame_light,glow);
+                    // Beer-Lambert extinction: a thin smoky edge stays transparent.
+                    // A fixed 97% per display cell made smoke look like solid bricks.
+                    // The look scales the extinction (ADR-283): p.weapon.w.
+                    let density=max(0.0,occupancy-(0.12+grain*0.15));
+                    let opacity=1.0-exp(-density*dt*reg.control.z*select(0.55,0.75,reg.weapon.x>0.5)*p.weapon.w);
+                    light+=transmit*colour*opacity;transmit*=1.0-opacity;
+                }
+            }
+            normal=vec3(0.0);
+            if distance.x<=distance.y && distance.x<=distance.z {normal.x=-sign(rd.x);}
+            else if distance.y<=distance.z {normal.y=-sign(rd.y);} else {normal.z=-sign(rd.z);}
+            t+=dt+0.004;
+        }
+        bg=vec4(light+bg.rgb*transmit,1.0);
     }
-    return vec4(light+bg.rgb*transmit,1.0);
+    return bg;
 }

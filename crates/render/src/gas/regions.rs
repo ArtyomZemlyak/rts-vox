@@ -157,6 +157,11 @@ impl Atmosphere {
         dirty: &[Range<usize>],
         gpu: bool,
     ) {
+        debug_assert!(
+            clock >= self.clock,
+            "gas clock regressed from {} to {clock}",
+            self.clock
+        );
         self.clock = clock;
         for slot in &mut self.regions {
             if let Some(r) = slot {
@@ -906,5 +911,34 @@ mod surface_tests {
         assert_eq!(surface_source(&words, window, point, Vec3::X, 5), point);
         let words = vec![u32::MAX; window.words()];
         assert_eq!(surface_source(&words, window, point, Vec3::ZERO, 5), point);
+    }
+    #[test]
+    fn gas_clock_scales_20hz_ticks_monotonically_without_popping_plumes() {
+        use crate::gas::gas_clock;
+        assert_eq!(gas_clock(0), 0);
+        assert_eq!(gas_clock(1), 3);
+        assert_eq!(gas_clock(20), 60);
+        assert_eq!(gas_clock(1500), 4500);
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        let mut p = GasParams::default();
+        p.source = Vec4::new(150.0, 20.0, 150.0, 20.0);
+        p.origin.w = 5.0;
+        p.charge = Vec4::new(1.0, 1.0, 6.4, 0.0);
+        p.control.z = 1.0;
+        // Simulate past 72 seconds (1440 ticks at 20 Hz), where tick*2 used to
+        // lag tick*3 by more than LIFETIME (1440 steps) and pop fresh plumes.
+        let t0 = 1500u32;
+        a.advance(gas_clock(t0), &[], window, &[]);
+        a.emit_at(p, gas_clock(t0));
+        a.advance(gas_clock(t0), &[], window, &[]);
+        assert_eq!(a.max_wait_steps, 0);
+        assert_eq!(a.regions.iter().flatten().count(), 1);
+        // Camera streaming advance at the same tick must keep clock monotonic
+        // and preserve full plume opacity.
+        a.advance(gas_clock(t0), &[], window, &[]);
+        a.advance(gas_clock(t0 + 1), &[], window, &[]);
+        let r = a.regions.iter().flatten().next().expect("plume survives");
+        assert!(r.opacity(gas_clock(t0 + 1)) > 0.99);
     }
 }

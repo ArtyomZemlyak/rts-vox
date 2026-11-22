@@ -52,7 +52,6 @@ impl SampleKey {
     }
 }
 pub(super) struct Display {
-    pub buffer: Buffer,
     side: u32,
     groups: [BindGroup; 2],
     key: Option<SampleKey>,
@@ -61,28 +60,32 @@ fn side(p: &GasParams) -> u32 {
     (GAS_N as f32 * p.origin.w / p.charge.z).ceil() as u32
 }
 impl Display {
+    pub fn side(&self) -> u32 {
+        self.side
+    }
     pub fn prepare(
         slot: &mut Option<Self>,
+        region_slot: usize,
         p: &GasParams,
         uniform: &UniformBuffer<GasParams>,
-        buffers: &[Buffer; 2],
+        gas_pool: &Buffer,
+        display_pool: &Buffer,
         pipeline: &DisplayPipeline,
         device: &RenderDevice,
         cache: &PipelineCache,
     ) {
         let n = side(p);
-        if n == 0 || n > 64 {
+        if n == 0 || n > DISPLAY_MAX_SIDE {
             *slot = None;
             return;
         }
         if slot.as_ref().is_some_and(|s| s.side == n) {
             return;
         }
-        let buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("cached gas display cells"),
-            size: u64::from(n).pow(3) * 32,
-            usage: BufferUsages::STORAGE,
-            mapped_at_creation: false,
+        let display_binding = BindingResource::Buffer(BufferBinding {
+            buffer: display_pool,
+            offset: display_slice_byte_offset(region_slot),
+            size: std::num::NonZeroU64::new(u64::from(n).pow(3) * 32),
         });
         let layout = cache.get_bind_group_layout(&pipeline.layout);
         let groups = std::array::from_fn(|i| {
@@ -91,13 +94,12 @@ impl Display {
                 &layout,
                 &BindGroupEntries::with_indices((
                     (3, uniform.binding().unwrap()),
-                    (4, buffers[i].as_entire_binding()),
-                    (8, buffer.as_entire_binding()),
+                    (4, gas_slice_binding(gas_pool, region_slot, i)),
+                    (8, display_binding.clone()),
                 )),
             )
         });
         *slot = Some(Self {
-            buffer,
             side: n,
             groups,
             key: None,

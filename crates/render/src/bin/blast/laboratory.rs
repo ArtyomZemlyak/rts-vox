@@ -2142,8 +2142,8 @@ pub fn actions(
                     params.source = gas
                         .surface_source(point, Vec3::Y)
                         .extend(scene.sim.config.gas_source_radius as f32);
-                    let born = scene.sim.impact_tick.saturating_mul(2);
-                    let now = scene.sim.tick.saturating_mul(2);
+                    let born = render::gas::gas_clock(scene.sim.impact_tick);
+                    let now = render::gas::gas_clock(scene.sim.tick);
                     let g = &mut *gas;
                     g.atmosphere.restore_replay_impact(
                         params,

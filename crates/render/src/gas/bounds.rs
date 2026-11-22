@@ -29,22 +29,25 @@ impl BoundsPipeline {
 }
 
 pub(super) struct Bounds {
-    pub buffer: Buffer,
+    pool: Buffer,
+    offset: u64,
     groups: [BindGroup; 2],
     key: Option<(u32, u64)>,
 }
 impl Bounds {
     pub fn new(
-        buffers: &[Buffer; 2],
+        slot: usize,
+        gas_pool: &Buffer,
+        bounds_pool: &Buffer,
         pipeline: &BoundsPipeline,
         device: &RenderDevice,
         cache: &PipelineCache,
     ) -> Self {
-        let buffer = device.create_buffer(&BufferDescriptor {
-            label: Some("gas visible bounds"),
-            size: 24,
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let offset = bounds_slice_byte_offset(slot);
+        let bounds_binding = BindingResource::Buffer(BufferBinding {
+            buffer: bounds_pool,
+            offset,
+            size: std::num::NonZeroU64::new(24),
         });
         let layout = cache.get_bind_group_layout(&pipeline.layout);
         let groups = std::array::from_fn(|i| {
@@ -52,13 +55,14 @@ impl Bounds {
                 "gas visible bounds",
                 &layout,
                 &BindGroupEntries::with_indices((
-                    (4, buffers[i].as_entire_binding()),
-                    (12, buffer.as_entire_binding()),
+                    (4, gas_slice_binding(gas_pool, slot, i)),
+                    (12, bounds_binding.clone()),
                 )),
             )
         });
         Self {
-            buffer,
+            pool: bounds_pool.clone(),
+            offset,
             groups,
             key: None,
         }
@@ -75,7 +79,7 @@ impl Bounds {
         if self.key == Some(key) {
             return;
         }
-        encoder.clear_buffer(&self.buffer, 0, None);
+        encoder.clear_buffer(&self.pool, self.offset, Some(24));
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
             label: Some("gas visible bounds"),
             timestamp_writes: None,

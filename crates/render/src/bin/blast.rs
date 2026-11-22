@@ -2280,7 +2280,8 @@ fn advance(
                     c.gas_cell_units,
                 )
                 .extend(c.gas_source_radius as f32);
-            gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
         }
         fire_fx.capture(&scene.sim);
         let us = started.elapsed().as_micros();
@@ -2339,7 +2340,8 @@ fn advance(
                         .surface_source(point, outward)
                         .extend(scene.sim.config.gas_source_radius as f32);
                     let params = gas.params;
-                    gas.atmosphere.emit_at(params, scene.sim.impact_tick * 2);
+                    gas.atmosphere
+                        .emit_at(params, render::gas::gas_clock(scene.sim.impact_tick));
                 }
                 runtime_log.0.emit(status_log::Status::Impact {
                     tick: scene.sim.impact_tick,
@@ -2348,7 +2350,8 @@ fn advance(
             }
         }
         if scene.sim.impact.is_some() {
-            gas.params.control.y = (scene.sim.tick - scene.sim.impact_tick) as f32 * 2.0;
+            gas.params.control.y =
+                render::gas::gas_clock(scene.sim.tick - scene.sim.impact_tick) as f32;
         }
         // Fire is decided by the authoritative heat (ADR-277); the image
         // follows it. One small plume a tick where a voxel lights, and one
@@ -2367,7 +2370,8 @@ fn advance(
             params.source = gas
                 .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
                 .extend(3.0);
-            gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
         }
         let alight = scene.sim.heat.burning();
         if alight > 0 {
@@ -2387,11 +2391,12 @@ fn advance(
                 params.source = gas
                     .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
                     .extend(FLAME_RADIUS);
-                gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+                gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
             }
         }
         let gas_started = std::time::Instant::now();
-        gas.advance((u64::from(scene.sim.tick) * 60 / sim_core::TICKS_PER_SECOND as u64) as u32);
+        gas.advance(render::gas::gas_clock(scene.sim.tick));
         profile.measure(2, gas_started.elapsed());
         let age = if scene.sim.impact.is_some() {
             (scene.sim.tick - scene.sim.impact_tick) as f32 / sim_core::TICKS_PER_SECOND as f32
