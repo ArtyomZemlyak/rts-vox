@@ -1,4 +1,7 @@
 use serde::Deserialize;
+fn default_max_slab_layers() -> u32 {
+    3
+}
 #[derive(Clone, Copy, Debug, Deserialize)]
 pub struct Tuning {
     pub minimum_burial: i32,
@@ -6,6 +9,8 @@ pub struct Tuning {
     pub radius: i32,
     pub side: i32,
     pub layers: u32,
+    #[serde(default = "default_max_slab_layers")]
+    pub max_slab_layers: u32,
     pub checks: usize,
     pub pieces: usize,
     pub jobs: usize,
@@ -26,6 +31,7 @@ impl Tuning {
             || !(2..=16).contains(&t.side)
             || t.side % 2 != 0
             || !(1..=16).contains(&t.layers)
+            || t.max_slab_layers > 16
             || !(256..=65536).contains(&t.checks)
             || t.checks < (t.side * t.side) as usize * t.layers as usize
             || !(1..=64).contains(&t.pieces)

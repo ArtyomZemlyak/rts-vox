@@ -41,9 +41,15 @@ impl Index {
             entries: Vec::new(),
             wide: Vec::new(),
         };
+        const MAX_CELL_COORD: i64 = (u32::MAX - 1) as i64;
         for (i, b) in out.boxes.iter().enumerate() {
             // `contains` only queries non-negative `[u32; 3]` coordinates.
             if (0..3).any(|a| b.max[a] <= 0 || b.min[a] >= b.max[a]) {
+                continue;
+            }
+            if (0..3).any(|a| b.min[a] / 8 > MAX_CELL_COORD || (b.max[a] - 1) / 8 > MAX_CELL_COORD)
+            {
+                out.wide.push(i as u32);
                 continue;
             }
             let lo = b.min.map(|v| (v.max(0) / 8) as u32);

@@ -35,15 +35,10 @@ fn tile_side(radius: i32, t: Tuning) -> i32 {
         t.side
     }
 }
-/// Maximum thickness (in voxels) of a concrete pavement/foundation slab above
-/// natural soil that underground upheaval may lift; taller concrete buildings
-/// are never lifted as slabs.
-const MAX_CONCRETE_SLAB_LAYERS: u32 = 3;
-
 // Use the live column when its surface is terrain or a low-lying concrete
-// foundation/pavement slab; an unrelated tall building above the ground should
-// not become a stack of soil to lift.
-fn ground_surface(w: &voxel::World, x: u32, z: u32) -> Option<u32> {
+// foundation/pavement slab (`Tuning::max_slab_layers` from `data/range-upheaval.ron`);
+// an unrelated tall building above the ground should not become a stack of soil to lift.
+fn ground_surface(w: &voxel::World, x: u32, z: u32, max_slab_layers: u32) -> Option<u32> {
     let ceiling = w.column_ceiling(x, z);
     if ceiling == 0 {
         return None;
@@ -53,9 +48,9 @@ fn ground_surface(w: &voxel::World, x: u32, z: u32) -> Option<u32> {
         Some(ceiling)
     } else if top_mat == 2 {
         match w.soil_height(x, z) {
-            Some(soil) if ceiling <= soil.saturating_add(MAX_CONCRETE_SLAB_LAYERS) => Some(ceiling),
+            Some(soil) if ceiling <= soil.saturating_add(max_slab_layers) => Some(ceiling),
             Some(soil) => Some(soil.min(ceiling)),
-            None if ceiling <= MAX_CONCRETE_SLAB_LAYERS => Some(ceiling),
+            None if ceiling <= max_slab_layers => Some(ceiling),
             None => None,
         }
     } else {
@@ -107,7 +102,7 @@ impl Upheaval {
         {
             return 0;
         }
-        let Some(surface) = ground_surface(w, at[0] as u32, at[2] as u32) else {
+        let Some(surface) = ground_surface(w, at[0] as u32, at[2] as u32, self.t.max_slab_layers) else {
             return 0;
         };
         let depth = surface as i32 - at[1];
@@ -236,7 +231,8 @@ impl BlastRange {
                             continue;
                         }
                         checks -= 1;
-                        let top = ground_surface(&self.world, x as u32, z as u32).unwrap_or(0);
+                        let top = ground_surface(&self.world, x as u32, z as u32, t.max_slab_layers)
+                            .unwrap_or(0);
                         let bottom = top.saturating_sub(t.layers).max((j.at[1] + 1) as u32);
                         for y in bottom..top {
                             checks -= 1;
@@ -292,7 +288,9 @@ impl BlastRange {
                         if ux < p[0] || ux >= p[0] + side || uz < p[1] || uz >= p[1] + side {
                             continue;
                         }
-                        let Some(top) = ground_surface(&self.world, ux as u32, uz as u32) else {
+                        let Some(top) =
+                            ground_surface(&self.world, ux as u32, uz as u32, t.max_slab_layers)
+                        else {
                             continue;
                         };
                         if (uy - top as i32).abs() > 3
@@ -379,12 +377,12 @@ mod tests {
         }
         sim.world.flush_transfers();
         assert_eq!(
-            ground_surface(&sim.world, 200, 200),
+            ground_surface(&sim.world, 200, 200, sim.upheaval.t.max_slab_layers),
             Some(soil + 2),
             "low concrete slab must be treated as upheavable ground surface"
         );
         assert_eq!(
-            ground_surface(&sim.world, 250, 250),
+            ground_surface(&sim.world, 250, 250, sim.upheaval.t.max_slab_layers),
             Some(b_soil),
             "tall concrete building must NOT be lifted as ground surface"
         );

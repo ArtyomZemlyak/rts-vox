@@ -274,8 +274,9 @@ pub fn draw(
     let reset = cache.generation != scene.generation;
     let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
     let tick = scene.sim.tick / 5;
-    let metric_changed =
-        cache.metric != mode || (matches!(mode, 6 | 9) && cache.metric_tick != tick);
+    let metric_mode_changed = cache.metric != mode;
+    let metric_tick_changed = matches!(mode, 6 | 9) && cache.metric_tick != tick;
+    let metric_changed = metric_mode_changed || metric_tick_changed;
     let rev = scene.sim.water.revision();
     // Fast idle path: zero allocations or ECS churn when water is dormant.
     if !reset
@@ -311,7 +312,11 @@ pub fn draw(
         }
         cache.metric = mode;
         cache.metric_tick = tick;
-        cache.switching = true;
+        // Only hide during an actual mode switch; periodic metric-tick refreshes
+        // in modes 6/9 update vertex colours in place without blinking the lake.
+        if metric_mode_changed {
+            cache.switching = true;
+        }
     }
     if cache.switching {
         // Hide stale region geometry while rebuilding for a new section or
@@ -335,10 +340,10 @@ pub fn draw(
     if versions.is_empty() {
         cache.has_pending = false;
         cache.switching = false;
-        for batch in cache.regions.values_mut() {
-            batch.empty = true;
-            commands.entity(batch.entity).insert(Visibility::Hidden);
+        for batch in cache.regions.values() {
+            commands.entity(batch.entity).despawn();
         }
+        cache.regions.clear();
         for e in &old {
             commands.entity(e).insert(Visibility::Hidden);
         }
@@ -416,8 +421,16 @@ pub fn draw(
                 .map(|(_, (_, b))| b),
         );
         if merged.pos.is_empty() {
-            if let Some(batch) = cache.regions.get_mut(&region) {
+            let has_chunks = cache.chunks.keys().any(|&c| region_of(c) == region);
+            if !has_chunks {
+                if let Some(batch) = cache.regions.remove(&region) {
+                    commands.entity(batch.entity).despawn();
+                }
+            } else if let Some(batch) = cache.regions.get_mut(&region) {
                 batch.empty = true;
+                meshes
+                    .insert(batch.mesh.id(), mesh(&MeshBuf::default()))
+                    .expect("existing water region mesh");
                 commands.entity(batch.entity).insert(Visibility::Hidden);
             }
             continue;

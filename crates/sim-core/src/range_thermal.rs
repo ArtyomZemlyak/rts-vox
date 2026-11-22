@@ -1333,6 +1333,17 @@ mod tests {
             top_up
         );
         assert!(r.matter.economy.balanced());
+        // Plant a stale burning HeatCell at `target` (as if wood burned and was
+        // dug right before this merge) to verify `heat.forget(p)` clears it so
+        // non-flammable molten steel is never burned into the FIRE sink.
+        r.world.queue_transfer(voxel::Edit::put(target[0], target[1], target[2], 4));
+        r.world.flush_transfers();
+        r.heat.add(&r.world, target, 1000);
+        r.heat
+            .step(&mut r.world, &r.matter.economy.mats, &r.heat_tuning, |_| false);
+        assert!(r.heat.cell(target).burn > 0);
+        r.world.queue_transfer(voxel::Edit::put(target[0], target[1], target[2], 0));
+        r.world.flush_transfers();
         let ground_before = r.matter.economy.ledger.held(r.matter.economy.ground);
         r.step();
         assert!(
@@ -1344,6 +1355,11 @@ mod tests {
             liquid_mat,
             "merged droplet must become cellular terrain melt material"
         );
+        assert_eq!(
+            r.heat.cell(target).burn,
+            0,
+            "stale burning state must be cleared when merging molten metal"
+        );
         assert!(
             r.heat.has_molten() && r.heat.cell(target).heat > 0,
             "merged droplet must transfer heat into world melt field"
@@ -1353,8 +1369,18 @@ mod tests {
             ground_before + full_vol
         );
         assert!(r.matter.economy.balanced());
-        // Verify snapshot roundtrip after merge.
-        let restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        // Verify snapshot roundtrip AND multi-tick live-vs-restored hash parity
+        // (catches any missing `world_changed` / `collapse_backlog` / observer notification).
+        let mut restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
         assert_eq!(r.state_hash(), restored.state_hash());
+        for tick in 0..5 {
+            r.step();
+            restored.step();
+            assert_eq!(
+                r.state_hash(),
+                restored.state_hash(),
+                "live vs restored diverged at post-merge tick {tick}"
+            );
+        }
     }
 }

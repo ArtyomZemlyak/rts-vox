@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 pub(super) const BRICK_SIDE: u32 = MESH_SIDE;
 pub(super) const BRICK_CELLS: usize = (BRICK_SIDE * BRICK_SIDE * BRICK_SIDE) as usize;
-/// Hard ceiling on live `8x8x8` bricks (covers every brick in a 512x128x512 world).
-pub(super) const MAX_BRICKS: usize = 65_536;
+/// Hard ceiling on live `8x8x8` bricks (matches stock `max_cells = 262_144`
+/// so any valid legacy sparse water field remains representable and loadable).
+pub(super) const MAX_BRICKS: usize = 262_144;
 
 type BrickLookup = Lookup<[u32; 3], u32>;
 
@@ -146,6 +147,17 @@ impl WaterGrid {
     #[inline]
     pub(super) fn can_insert(&self, p: Pos, max_bricks: usize) -> bool {
         self.lookup.contains_key(&brick_key(p)) || self.order.len() < max_bricks
+    }
+    /// Whether moving a single live cell `from -> to` stays within `max_bricks`
+    /// (true if `to`'s brick exists, headroom remains, or vacating `from` frees
+    /// its brick because `non_empty == 1`).
+    #[inline]
+    pub(super) fn can_move_cell(&self, from: Pos, to: Pos, max_bricks: usize) -> bool {
+        if self.can_insert(to, max_bricks) {
+            return true;
+        }
+        self.get_brick(brick_key(from))
+            .is_some_and(|b| b.non_empty == 1)
     }
     #[inline]
     pub(super) fn get(&self, p: Pos) -> u32 {

@@ -342,7 +342,7 @@ impl Water {
         let release = if from_vacated {
             Some(from)
         } else {
-            let max_y = (from[1].saturating_add(64)).min(size[1].saturating_sub(1));
+            let max_y = size[1].saturating_sub(1);
             (from[1] + 1..max_y)
                 .map(|y| [from[0], y, from[2]])
                 .find(|&q| !w.solid(q[0], q[1], q[2]) && !w.on_frame(q[0], q[1], q[2]))
@@ -769,6 +769,29 @@ mod thermal_tests {
             restored.load(&mut Scan::new(&blob.v), [32; 3]).is_some(),
             "water snapshot after capped transfer_wet must remain loadable"
         );
+        assert_eq!(
+            restored.tuning.max_cells, 2,
+            "Water::load_legacy must preserve caller tuning instead of resetting to stock"
+        );
+
+        // 3) `fall_column` across a brick boundary at `brick_cap()` must stay
+        //    within `brick_cap()` so the resulting snapshot remains loadable.
+        let mut fall_cap = Water::new();
+        fall_cap.tuning.max_cells = 2;
+        // Two cells in brick (1,1,2) [y=16,17] + one cell in brick (3,1,1) -> 2 bricks == cap.
+        // Falling y=16 into y=15 (brick (1,1,1)) while y=17 remains in (1,1,2) would exceed 2 bricks.
+        assert!(fall_cap.edit_volume([8, 16, 8], true));
+        assert!(fall_cap.edit_volume([24, 8, 8], true));
+        assert_eq!(fall_cap.brick_count(), 2);
+        for _ in 0..4 {
+            fall_cap.step(&w, &[]);
+        }
+        assert!(fall_cap.brick_count() <= fall_cap.brick_cap());
+        let mut fblob = Blob::new();
+        fall_cap.save(&mut fblob);
+        let mut frestored = Water::new();
+        frestored.tuning.max_cells = 2;
+        assert!(frestored.load(&mut Scan::new(&fblob.v), [32; 3]).is_some());
     }
 }
 

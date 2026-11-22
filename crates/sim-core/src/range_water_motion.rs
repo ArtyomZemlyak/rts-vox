@@ -194,6 +194,31 @@ impl Water {
             self.wake(p);
             return true;
         }
+        let brick_cap = self.brick_cap();
+        let fits_bricks = |step: u32| -> bool {
+            if self.cells.brick_count() + column.len() <= brick_cap {
+                return true;
+            }
+            let mut removed: BTreeMap<[u32; 3], u16> = BTreeMap::new();
+            for &(q, _) in &column {
+                *removed.entry(bricks::brick_key(q)).or_default() += 1;
+            }
+            let freed = removed
+                .iter()
+                .filter(|&(&bk, &n)| self.cells.get_brick(bk).is_some_and(|b| b.non_empty <= n))
+                .count();
+            let mut added = BTreeSet::new();
+            for &(q, _) in &column {
+                let dst_bk = bricks::brick_key([q[0], q[1] - step, q[2]]);
+                let survives = self.cells.get_brick(dst_bk).is_some_and(|b| {
+                    b.non_empty > removed.get(&dst_bk).copied().unwrap_or(0)
+                });
+                if !survives {
+                    added.insert(dst_bk);
+                }
+            }
+            self.cells.brick_count() - freed + added.len() <= brick_cap
+        };
         let mut moved = 0;
         let mut landed = false;
         for depth in 1..=requested {
@@ -205,6 +230,9 @@ impl Water {
             let q = [bottom[0], y, bottom[2]];
             if !inside(q, size) || Self::blocked(w, q, obstacles) || self.amount(q) > 0 {
                 landed = true;
+                break;
+            }
+            if !fits_bricks(depth) {
                 break;
             }
             moved = depth;

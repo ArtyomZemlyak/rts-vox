@@ -195,10 +195,21 @@ impl Flow {
             self.wake(p, size);
             self.wake(result.to, size);
             visited.insert(result.to);
+            // If an external edit cleared `result.to` while an older queue entry
+            // for `result.to` is still unpopped in `self.active`, mark `active`
+            // dirty so compaction drops the stale owner (and avoids duplicates).
+            if self.active_motion.remove(&result.to).is_some() {
+                self.active_dirty = true;
+            }
         }
         if let Some(grain) = result.grain {
-            self.active_motion
-                .insert(result.to, (grain.speed, grain.fraction));
+            if self
+                .active_motion
+                .insert(result.to, (grain.speed, grain.fraction))
+                .is_some()
+            {
+                self.active_dirty = true;
+            }
             self.active.push_back((result.to, grain));
         }
     }
@@ -541,5 +552,44 @@ mod tests {
             None,
             "grain must never clip diagonally through a sealed corner"
         );
+    }
+
+    #[test]
+    fn sweeping_into_cleared_stale_active_cell_compacts_duplicates_and_roundtrips() {
+        let mut w = World::new(32, 32, 32, 1024, Box::new(Empty));
+        // Grain A at [16, 12, 16] falling toward [16, 11, 16], where an older
+        // unpopped stale active entry for [16, 11, 16] remains after an external dig.
+        w.queue_transfer(Edit::put(16, 12, 16, 10));
+        w.flush_transfers();
+        let mut flow = Flow::new();
+        let falling = Grain {
+            material: 10,
+            speed: Fx::from_int(1),
+            fraction: Fx::ZERO,
+        };
+        let stale = Grain {
+            material: 10,
+            speed: Fx::from_int(2),
+            fraction: Fx::ZERO,
+        };
+        // Order A before stale B and cap `active_per_tick = 1` so A sweeps into
+        // B's position before B is popped.
+        flow.tuning.motion.active_per_tick = 1;
+        flow.active.push_back(([16, 12, 16], falling));
+        flow.active_motion
+            .insert([16, 12, 16], (falling.speed, falling.fraction));
+        flow.active.push_back(([16, 11, 16], stale));
+        flow.active_motion
+            .insert([16, 11, 16], (stale.speed, stale.fraction));
+        flow.step(&mut w, |_| false);
+        // Must have compacted duplicate `[16, 11, 16]` so save/load succeeds.
+        let mut blob = Blob::new();
+        flow.save(&mut blob);
+        let mut restored = Flow::new();
+        assert!(
+            restored.load(&mut Scan::new(&blob.v), [32, 32, 32]).is_some(),
+            "duplicate active position must be compacted so motion snapshot loads cleanly"
+        );
+        assert_eq!(restored.active.len(), 1);
     }
 }

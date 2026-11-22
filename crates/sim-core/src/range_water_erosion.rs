@@ -15,8 +15,11 @@ impl Water {
             .unwrap_or(0)
     }
     pub(in crate::blast) fn can_exchange_grain(&self, source: Pos, target: Pos) -> bool {
-        // Source is still solid. Do not merge an older occluded fluid job.
-        self.amount(source) == 0 && !self.wet.contains_key(&target)
+        // Source is still solid. Do not merge an older occluded fluid job, and
+        // never exceed `brick_cap()` when moving `target`'s water into `source`.
+        self.amount(source) == 0
+            && !self.wet.contains_key(&target)
+            && self.cells.can_move_cell(target, source, self.brick_cap())
     }
     pub(in crate::blast) fn exchange_grain(
         &mut self,

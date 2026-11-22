@@ -616,7 +616,7 @@ impl Water {
             self.contact_tick = self.contact_tick.wrapping_add(1);
             if !self.cells.is_empty() {
                 self.calm_ticks = self.calm_ticks.saturating_add(1);
-                if self.calm_ticks == CALM_SETTLE_TICKS && !self.basins.is_calm(self.revision) {
+                if self.calm_ticks >= CALM_SETTLE_TICKS && !self.basins.is_calm(self.revision) {
                     self.basins.sync_calm(&self.cells, self.revision);
                 }
             }
@@ -923,7 +923,9 @@ impl Water {
         }
     }
     pub fn load_legacy(&mut self, s: &mut Scan, size: Pos) -> Option<()> {
+        let tuning = self.tuning.clone();
         *self = Self::new();
+        self.tuning = tuning;
         self.initial = s.u64();
         self.transferred = s.u64();
         self.contact_tick = s.u64();

@@ -295,6 +295,9 @@ impl Bursts {
         }
     }
 
+    pub(crate) fn has_molten(&self) -> bool {
+        !self.molten.cells.is_empty()
+    }
     /// Merge settled full-voxel molten droplets back into cellular world melt
     /// (`heat_melt_flow.rs`), returning `(world_pos, liquid_material, energy)`
     /// while transferring their exact matter container back into `e.ground`.
@@ -349,6 +352,17 @@ impl Bursts {
             else {
                 continue;
             };
+            // Match `range_ground_melt.rs`: only merge into world terrain when
+            // solid and liquid share exact density so mining liquid conserves
+            // `e.ground` identically.
+            if !e
+                .mats
+                .get(flow.solid)
+                .zip(e.mats.get(flow.liquid))
+                .is_some_and(|(a, b)| a.density == b.density)
+            {
+                continue;
+            }
             if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
                 continue;
             }
@@ -384,22 +398,29 @@ impl Bursts {
             }
             retire_slots.push((i, id, p, f.material, energy));
         }
-        // Preserve canonical ascending-`id` merge order in `merged`, while
-        // removing slots from `self.fragments` in descending index order so
-        // earlier indices remain valid in O(1) without extra rescans.
-        for &(_, id, p, mat, energy) in &retire_slots {
-            merged.push((p, mat, energy));
-            self.molten.cells.remove(&id);
+        if retire_slots.is_empty() {
+            return merged;
         }
-        retire_slots.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        for (i, _, _, _, _) in retire_slots {
+        // Retire `Ledger` containers in canonical ascending-`id` order so
+        // `Ledger::free_head` never depends on `self.fragments` physical order,
+        // then compact `self.fragments` in a single O(N) pass.
+        let mut retired = vec![false; self.fragments.len()];
+        for (i, id, p, mat, energy) in retire_slots {
             let held = self.fragments[i].held;
             let amount = e.ledger.held(held);
             assert_eq!(e.ledger.transfer(held, e.ground, amount), amount);
             assert!(e.ledger.retire_empty_debris(held));
             e.wrecks.retain(|w| w.held != held);
-            self.fragments.remove(i);
+            retired[i] = true;
+            self.molten.cells.remove(&id);
+            merged.push((p, mat, energy));
         }
+        let mut idx = 0usize;
+        self.fragments.retain(|_| {
+            let keep = !retired[idx];
+            idx += 1;
+            keep
+        });
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
         }

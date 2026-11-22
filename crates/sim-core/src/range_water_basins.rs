@@ -6,9 +6,55 @@
 //! `O(1)` tick work and answer surface-level / equilibrium queries without
 //! scanning individual voxels. Any terrain edit, obstacle intrusion, or volume
 //! edit invalidates the calm state and wakes only the affected boundary cells.
-use super::bricks::WaterGrid;
+use super::bricks::{WaterBrick, WaterGrid};
 use super::Pos;
 use std::collections::{BTreeSet, VecDeque};
+
+/// True iff two 6-adjacent `8x8x8` water bricks share at least one pair of
+/// face-adjacent occupied water cells (never merging pools separated by a wall).
+/// `d` is in `[bx, bz, by]` brick-key coordinates.
+fn bricks_share_water_face(a: &WaterBrick, b: &WaterBrick, d: [i32; 3]) -> bool {
+    match d {
+        [-1, 0, 0] | [1, 0, 0] => {
+            let (ax, bx) = if d[0] < 0 { (0usize, 7usize) } else { (7, 0) };
+            for lz in 0..8usize {
+                for ly in 0..8usize {
+                    let tail = (lz << 3) | ly;
+                    if a.cells[(ax << 6) | tail] > 0 && b.cells[(bx << 6) | tail] > 0 {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        [0, -1, 0] | [0, 1, 0] => {
+            let (az, bz) = if d[1] < 0 { (0usize, 7usize) } else { (7, 0) };
+            for lx in 0..8usize {
+                for ly in 0..8usize {
+                    if a.cells[(lx << 6) | (az << 3) | ly] > 0
+                        && b.cells[(lx << 6) | (bz << 3) | ly] > 0
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        [0, 0, -1] | [0, 0, 1] => {
+            let (ay, by) = if d[2] < 0 { (0usize, 7usize) } else { (7, 0) };
+            for lx in 0..8usize {
+                for lz in 0..8usize {
+                    let col = (lx << 6) | (lz << 3);
+                    if a.cells[col | ay] > 0 && b.cells[col | by] > 0 {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Basin {
@@ -98,7 +144,12 @@ impl CalmBasins {
                         continue;
                     }
                     let nb = nb.map(|v| v as u32);
-                    if unvisited.remove(&nb) {
+                    if unvisited.contains(&nb)
+                        && grid
+                            .get_brick(nb)
+                            .is_some_and(|nbr| bricks_share_water_face(brick, nbr, d))
+                    {
+                        unvisited.remove(&nb);
                         queue.push_back(nb);
                     }
                 }
@@ -235,6 +286,40 @@ mod tests {
         assert!(
             f.calm_basins().is_empty(),
             "active obstacle waking water must keep CalmBasins lazy instead of rebuilding each tick"
+        );
+        // Two sealed pools occupying 6-adjacent 8^3 bricks (bx=2 vs bx=3) separated
+        // by a stone wall at x=23..=24 must stay TWO distinct basins, not merge!
+        let mut w2 = World::new(64, 64, 64, 4096, Box::new(BasinFloor));
+        for z in 10..=15 {
+            for y in 4..8 {
+                for x in [18u32, 23, 24, 29] {
+                    w2.queue_transfer(Edit::put(x, y, z, 6));
+                }
+            }
+        }
+        for x in 18..=29 {
+            for y in 4..8 {
+                w2.queue_transfer(Edit::put(x, y, 10, 6));
+                w2.queue_transfer(Edit::put(x, y, 15, 6));
+            }
+        }
+        w2.flush_transfers();
+        let mut f2 = Water::new();
+        for z in 11..15 {
+            for x in 19..23 {
+                assert!(f2.edit_volume([x, 4, z], true));
+            }
+            for x in 25..29 {
+                assert!(f2.edit_volume([x, 4, z], true));
+            }
+        }
+        for _ in 0..80 {
+            f2.step(&w2, &[]);
+        }
+        assert_eq!(
+            f2.calm_basins().len(),
+            2,
+            "adjacent 8^3 bricks separated by a wall must not merge into one Basin"
         );
     }
 

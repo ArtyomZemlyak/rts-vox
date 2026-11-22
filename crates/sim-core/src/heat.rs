@@ -380,51 +380,57 @@ impl Heat {
         }
         // The world is frozen throughout this phase: burning only queues
         // edits. Read each material and a burning/hot cell's solid neighbours
+        // Read the frozen world and thermal gradient per source cell
         // independently; gains and bounded heat admission remain ordered.
         let read = |&(p, c): &([u32; 3], HeatCell), material| {
-            let (share, conduct) = if c.burn > 0 {
-                (
-                    mats.get(material)
-                        .map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1))),
-                    false,
-                )
+            let def = mats.get(material).copied();
+            let mut faces = [0u32; 6];
+            let mut conducted_out = 0u32;
+            if c.burn > 0 {
+                let share = def.map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1)));
+                if share > 0 {
+                    for (bit, q) in neighbours(w, p) {
+                        if w.solid(q[0], q[1], q[2]) {
+                            faces[bit] = share;
+                        }
+                    }
+                }
             } else if material != AIR
                 && t.conduction_milli > 0
                 && c.heat >= t.conduction_threshold
             {
-                let per_face =
-                    (u64::from(c.heat) * u64::from(t.conduction_milli) / 6000) as u32;
-                (per_face, per_face > 0)
-            } else {
-                (0, false)
-            };
-            let mut solid = 0u8;
-            if share > 0 {
-                for (bit, q) in neighbours(w, p) {
-                    if !w.solid(q[0], q[1], q[2]) {
-                        continue;
-                    }
-                    if conduct {
-                        // Conduction only transfers downhill into cooler,
-                        // uncapped neighbours so energy is never silently
-                        // destroyed by pumping heat into a `HEAT_CAP` cell.
-                        let q_heat = self.cells.get(&q).map_or(0, |hc| hc.heat);
-                        if q_heat >= c.heat || q_heat >= HEAT_CAP {
+                // Do not drain heat out of a cell that already reached its
+                // ignition or melting point this tick (matches `range_thermal`).
+                let pending_phase = def.is_some_and(|d| {
+                    (d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling)
+                        || (d.melt > 0 && c.heat >= d.melt)
+                });
+                if !pending_phase {
+                    for (bit, q) in neighbours(w, p) {
+                        if !w.solid(q[0], q[1], q[2]) {
                             continue;
                         }
+                        let q_heat = self.cells.get(&q).map_or(0, |hc| hc.heat);
+                        if q_heat >= c.heat {
+                            continue;
+                        }
+                        // Exact discrete Fourier gradient conduction: since
+                        // `conduction_milli <= 250`, 6-neighbour sum is at most
+                        // `(HEAT_CAP - q_heat) / 4`, guaranteeing stability
+                        // without oscillation or cap clipping.
+                        let share = ((u64::from(c.heat - q_heat) * u64::from(t.conduction_milli))
+                            / 6000) as u32;
+                        if share > 0 {
+                            faces[bit] = share;
+                            conducted_out = conducted_out.saturating_add(share);
+                        }
                     }
-                    solid |= 1 << bit;
                 }
             }
-            let conducted_out = if conduct {
-                share.saturating_mul(solid.count_ones())
-            } else {
-                0
-            };
-            (material, share, solid, conducted_out)
+            (material, faces, conducted_out)
         };
         let reads: Vec<_> = if parallel && batch.len() >= 1024 {
-            let mut reads = vec![(AIR, 0, 0, 0); batch.len()];
+            let mut reads = vec![(AIR, [0u32; 6], 0u32); batch.len()];
             // Each disjoint source/output block owns its chunk cursor.
             // Reuse never crosses a phase or observes edits queued below.
             batch
@@ -466,12 +472,12 @@ impl Heat {
             "physics_ground_heat_commit_end",
         );
         let mut gain = Gains::new(parallel);
-        for (&(p, _), &(_, share, solid, conducted_out)) in batch.iter().zip(&reads) {
-            if solid == 0 || (conducted_out > 0 && claimed(p)) {
+        for (&(p, _), &(_, faces, conducted_out)) in batch.iter().zip(&reads) {
+            if conducted_out > 0 && claimed(p) {
                 continue;
             }
-            for bit in 0..6 {
-                if solid & (1 << bit) == 0 {
+            for (bit, &share) in faces.iter().enumerate() {
+                if share == 0 {
                     continue;
                 }
                 let mut q = p;
@@ -487,7 +493,7 @@ impl Heat {
         #[cfg(test)]
         if !parallel {
             let mut last = None;
-            for ((p, mut c), (m, _, _, conducted_out)) in batch.into_iter().zip(reads) {
+            for ((p, mut c), (m, _, conducted_out)) in batch.into_iter().zip(reads) {
                 last = Some(p);
                 if m == AIR {
                     // Taken by something else: its heat went with it.
@@ -497,6 +503,7 @@ impl Heat {
                 if claimed(p) {
                     continue;
                 }
+                c.heat = c.heat.saturating_sub(conducted_out);
                 let g = gain.remove(&p).unwrap_or(0);
                 let sum = u64::from(c.heat) + u64::from(g);
                 if sum > u64::from(HEAT_CAP) {
@@ -529,7 +536,6 @@ impl Heat {
                         self.melting.push(p);
                     }
                 }
-                c.heat = c.heat.saturating_sub(conducted_out);
                 if c.heat > 0 {
                     let lost =
                         (u64::from(c.heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32;
@@ -582,7 +588,7 @@ impl Heat {
         let mut removed = Vec::new();
         let mut last = None;
         let mut commit = |p: &[u32; 3], entry: &mut HeatCell| {
-            let (m, _, _, conducted_out) = inputs.next().expect("one read per batch entry");
+            let (m, _, conducted_out) = inputs.next().expect("one read per batch entry");
             let p = *p;
             last = Some(p);
             if m == AIR {
@@ -593,6 +599,7 @@ impl Heat {
                 return;
             }
             let mut c = *entry;
+            c.heat = c.heat.saturating_sub(conducted_out);
             let g = gain.remove(&p).unwrap_or(0);
             let sum = u64::from(c.heat) + u64::from(g);
             if sum > u64::from(HEAT_CAP) {
@@ -621,7 +628,6 @@ impl Heat {
                     melting.push(p);
                 }
             }
-            c.heat = c.heat.saturating_sub(conducted_out);
             if c.heat > 0 {
                 let lost = (u64::from(c.heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32;
                 c.heat = c.heat.saturating_sub(lost);

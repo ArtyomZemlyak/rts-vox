@@ -121,7 +121,7 @@ fn propose_cell(
 
 /// Execute one deterministic two-phase Pull-CA step over `tiles` (`4x4x4` tile
 /// coordinates) up to `move_budget`. Returns accepted `(from, to, mat)` pairs
-/// in canonical destination order after committing edits to `w`.
+/// in rotated canonical destination order after committing edits to `w`.
 #[allow(clippy::too_many_arguments)]
 pub fn step_tiles_pull_ca(
     w: &mut World,
@@ -208,7 +208,7 @@ pub fn step_tiles_pull_ca(
     let mut edits: BTreeMap<Pos, u16> = BTreeMap::new();
     if count > 0 {
         let ordered: Vec<_> = winners.into_iter().collect();
-        let start = (tick as usize).wrapping_mul(997) % total_winners;
+        let start = ((u64::from(tick) * count as u64) % total_winners as u64) as usize;
         for i in 0..count {
             let (to, (_, from, mat)) = ordered[(start + i) % total_winners];
             edits.insert(from, 0);

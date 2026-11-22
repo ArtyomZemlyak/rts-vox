@@ -10309,22 +10309,63 @@ impl BlastRange {
             },
         );
         // Merge settled full-voxel molten droplets into cellular world melt
-        // while conserving exact matter in `Ledger`.
-        let merged_melt = self.matter.debris.drain_settled_world_melt(
-            &self.world,
-            &mut self.matter.economy,
-            &self.heat_tuning,
-            |p| self.water.amount(p) > 0,
-        );
-        if !merged_melt.is_empty() {
-            for &(p, mat, _) in &merged_melt {
-                self.world
-                    .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
-            }
-            self.world.flush_transfers();
-            for (p, _, energy) in merged_melt {
-                self.heat.add(&self.world, p, energy);
-                self.heat.mark_molten(p);
+        // while conserving exact matter in `Ledger`, rejecting live unit/body
+        // volumes, and notifying all terrain/water/granular observers.
+        if self.matter.debris.has_molten() {
+            let mut melt_boxes: Vec<water::Obstacle> = self
+                .bodies
+                .list
+                .iter()
+                .filter(|b| !b.voxels.is_empty())
+                .map(|b| water::Obstacle {
+                    min: [b.ox, b.oy, b.oz],
+                    max: [
+                        b.ox + i64::from(b.sx),
+                        b.oy + i64::from(b.height()),
+                        b.oz + i64::from(b.sz),
+                    ],
+                })
+                .collect();
+            melt_boxes.extend(
+                self.units
+                    .iter()
+                    .chain(physical_gun.then_some(&self.gun))
+                    .filter(|u| u.status.alive)
+                    .map(|u| {
+                        let (lo, hi) = u.bounds();
+                        water::Obstacle {
+                            min: lo.map(i64::from),
+                            max: hi.map(|v| i64::from(v) + 1),
+                        }
+                    }),
+            );
+            let melt_obstacles = obstacles::Index::new(melt_boxes);
+            let merged_melt = self.matter.debris.drain_settled_world_melt(
+                &self.world,
+                &mut self.matter.economy,
+                &self.heat_tuning,
+                |p| self.water.amount(p) > 0 || melt_obstacles.contains(p),
+            );
+            if !merged_melt.is_empty() {
+                let melt_begin = self.world.edits().len();
+                for &(p, mat, _) in &merged_melt {
+                    self.world
+                        .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
+                }
+                self.world.flush_transfers();
+                let melt_edits = &self.world.edits()[melt_begin..];
+                self.world_changed
+                    .columns(melt_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+                self.collapse_backlog.extend(melt_edits);
+                self.water.observe(melt_edits, self.size);
+                self.granular.observe(melt_edits, self.size);
+                for (p, _, energy) in merged_melt {
+                    // Clear any stale `HeatCell` (e.g. unvisited `burn > 0`
+                    // from a previously dug burning voxel) before placing melt.
+                    self.heat.forget(p);
+                    self.heat.add(&self.world, p, energy);
+                    self.heat.mark_molten(p);
+                }
             }
         }
         completed("debris");

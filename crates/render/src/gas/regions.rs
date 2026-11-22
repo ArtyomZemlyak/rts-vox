@@ -42,7 +42,7 @@ impl Region {
         if simulated < self.replay_warmup_until {
             1
         } else {
-            16
+            24
         }
     }
     pub(super) fn opacity(&self, now: u32) -> f32 {
@@ -159,9 +159,9 @@ impl Atmosphere {
     ) {
         if clock < self.clock {
             // Snapshot restore or timeline rewind: drop stale live gas regions
-            // cleanly instead of panicking or advancing backwards.
+            // cleanly while keeping emissions already queued for `at <= clock`.
             self.regions = std::array::from_fn(|_| None);
-            self.pending.clear();
+            self.pending.retain(|&(at, _)| at <= clock);
             self.clock = clock;
         }
         self.clock = clock;
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(a.clock, 100);
         assert_eq!(region.substep_budget(0), 1);
         assert_eq!(region.substep_budget(79), 1);
-        assert_eq!(region.substep_budget(80), 16);
+        assert_eq!(region.substep_budget(80), 24);
         a.restore_replay_impact(
             shot(170.0, false),
             0,
