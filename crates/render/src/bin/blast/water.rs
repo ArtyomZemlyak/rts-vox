@@ -1,15 +1,22 @@
 //! Read-only chunk surfaces of authoritative finite-volume water.
+use bevy::camera::visibility::NoFrustumCulling;
 use super::*;
 use sim_core::blast::water::{Water, MESH_SIDE};
 use std::collections::BTreeMap;
 type Chunk = [u32; 3];
+const FRAME_CHUNK_BUDGET: usize = 64;
+const FRAME_QUAD_BUDGET: usize = 4096;
 #[derive(Component)]
-pub struct Surface(Chunk);
+pub struct Surface;
 #[derive(Default)]
 pub struct Cache {
     generation: u64,
+    water_revision: u64,
+    has_pending: bool,
     cursor: Option<Chunk>,
-    versions: BTreeMap<Chunk, u64>,
+    chunks: BTreeMap<Chunk, (u64, MeshBuf)>,
+    entity: Option<Entity>,
+    mesh: Option<Handle<Mesh>>,
     material: Option<Handle<StandardMaterial>>,
     metric_material: Option<Handle<StandardMaterial>>,
     metric: u8,
@@ -222,6 +229,20 @@ fn surface_for(
 fn surface(water: &Water, chunk: Chunk) -> MeshBuf {
     surface_for(water, chunk, 0, None, None)
 }
+fn merge_chunks<'a>(chunks: impl Iterator<Item = &'a MeshBuf>) -> MeshBuf {
+    let mut out = MeshBuf::default();
+    for b in chunks {
+        if b.pos.is_empty() {
+            continue;
+        }
+        let base = out.pos.len() as u32;
+        out.pos.extend_from_slice(&b.pos);
+        out.nrm.extend_from_slice(&b.nrm);
+        out.col.extend_from_slice(&b.col);
+        out.idx.extend(b.idx.iter().map(|&i| base + i));
+    }
+    out
+}
 pub fn draw(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -229,41 +250,58 @@ pub fn draw(
     mut cache: Local<Cache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    old: Query<(Entity, &Surface, &Mesh3d)>,
+    old: Query<Entity, With<Surface>>,
 ) {
-    let versions: BTreeMap<_, _> = scene.sim.water.chunks().collect();
     let section = lab.as_ref().and_then(|l| l.section_cut());
     let section_changed = cache.section != section;
     let reset = cache.generation != scene.generation;
-    let mut entities = BTreeMap::new();
-    for (e, s, m) in &old {
-        if reset || !versions.contains_key(&s.0) {
-            commands.entity(e).despawn();
-            meshes.remove(m.0.id());
+    let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
+    let tick = scene.sim.tick / 5;
+    let metric_changed =
+        cache.metric != mode || (matches!(mode, 6 | 9) && cache.metric_tick != tick);
+    let rev = scene.sim.water.revision();
+    // Fast idle path: zero allocations or ECS churn when water is dormant.
+    if !reset && !section_changed && !metric_changed && !cache.has_pending && cache.water_revision == rev {
+        return;
+    }
+    let mut dirty_batch = false;
+    if reset {
+        cache.chunks.clear();
+        cache.cursor = None;
+        cache.generation = scene.generation;
+        dirty_batch = true;
+    }
+    if section_changed {
+        for (version, _) in cache.chunks.values_mut() {
+            *version = u64::MAX;
+        }
+        cache.section = section;
+        dirty_batch = true;
+    }
+    if metric_changed {
+        for (version, _) in cache.chunks.values_mut() {
+            *version = u64::MAX;
+        }
+        cache.metric = mode;
+        cache.metric_tick = tick;
+        dirty_batch = true;
+    }
+    let versions: BTreeMap<_, _> = scene.sim.water.chunks().collect();
+    let before_len = cache.chunks.len();
+    cache.chunks.retain(|p, _| versions.contains_key(p));
+    if cache.chunks.len() != before_len {
+        dirty_batch = true;
+    }
+    cache.water_revision = rev;
+    if versions.is_empty() {
+        cache.has_pending = false;
+        if let Some(e) = cache.entity {
+            commands.entity(e).insert(Visibility::Hidden);
         } else {
-            entities.insert(s.0, (e, m.0.clone()));
-            if section_changed {
+            for e in &old {
                 commands.entity(e).insert(Visibility::Hidden);
             }
         }
-    }
-    if reset {
-        cache.versions.clear();
-        cache.generation = scene.generation;
-    }
-    let mode = lab.as_ref().map_or(0, |l| l.metric_mode());
-    let tick = scene.sim.tick / 5;
-    if section_changed {
-        cache.versions.clear();
-        cache.section = section;
-    }
-    if cache.metric != mode || (matches!(mode, 6 | 9) && cache.metric_tick != tick) {
-        cache.versions.clear();
-        cache.metric = mode;
-        cache.metric_tick = tick;
-    }
-    cache.versions.retain(|p, _| versions.contains_key(p));
-    if versions.is_empty() {
         return;
     }
     let ordinary = cache
@@ -294,15 +332,20 @@ pub fn draw(
             })
             .clone()
     };
-    // Frame budget, independent of the number of wet voxels. One entity per
-    // surface chunk; dormant water does not remesh while the camera moves.
+    // Update up to FRAME_CHUNK_BUDGET / FRAME_QUAD_BUDGET dirty chunks per
+    // frame into the per-chunk cache, then publish one merged draw call.
     let pending: Vec<_> = versions
         .iter()
-        .filter(|(p, v)| cache.versions.get(*p) != Some(*v))
+        .filter(|(p, v)| cache.chunks.get(*p).map(|(cv, _)| *cv) != Some(**v))
         .map(|(&p, &v)| (p, v))
         .collect();
     let start = pending.partition_point(|(p, _)| cache.cursor.is_some_and(|c| *p <= c));
-    for i in 0..pending.len().min(4) {
+    let mut built_quads = 0usize;
+    let mut processed = 0usize;
+    for i in 0..pending.len().min(FRAME_CHUNK_BUDGET) {
+        if processed > 0 && built_quads >= FRAME_QUAD_BUDGET {
+            break;
+        }
         let (chunk, version) = pending[(start + i) % pending.len()];
         cache.cursor = Some(chunk);
         let b = surface_for(
@@ -312,26 +355,44 @@ pub fn draw(
             Some(&scene.sim.matter.economy.mats),
             section,
         );
-        if let Some((entity, handle)) = entities.get(&chunk) {
-            if b.pos.is_empty() {
-                commands.entity(*entity).insert(Visibility::Hidden);
-            } else {
-                meshes
-                    .insert(handle.id(), mesh(&b))
-                    .expect("existing water mesh");
-                commands
-                    .entity(*entity)
-                    .insert((MeshMaterial3d(material.clone()), Visibility::Visible));
-            }
-        } else if !b.pos.is_empty() {
-            commands.spawn((
-                Surface(chunk),
-                Mesh3d(meshes.add(mesh(&b))),
-                MeshMaterial3d(material.clone()),
-                Transform::default(),
-            ));
+        built_quads += b.pos.len() / 4;
+        cache.chunks.insert(chunk, (version, b));
+        processed += 1;
+        dirty_batch = true;
+    }
+    cache.has_pending = processed < pending.len();
+    if !dirty_batch {
+        return;
+    }
+    let merged = merge_chunks(cache.chunks.values().map(|(_, b)| b));
+    let handle = cache
+        .mesh
+        .get_or_insert_with(|| meshes.add(mesh(&MeshBuf::default())))
+        .clone();
+    if merged.pos.is_empty() {
+        if let Some(e) = cache.entity {
+            commands.entity(e).insert(Visibility::Hidden);
         }
-        cache.versions.insert(chunk, version);
+        return;
+    }
+    meshes
+        .insert(handle.id(), mesh(&merged))
+        .expect("existing water mesh");
+    if let Some(e) = cache.entity {
+        commands
+            .entity(e)
+            .insert((MeshMaterial3d(material), Visibility::Visible));
+    } else {
+        let e = commands
+            .spawn((
+                Surface,
+                Mesh3d(handle),
+                MeshMaterial3d(material),
+                Transform::default(),
+                NoFrustumCulling,
+            ))
+            .id();
+        cache.entity = Some(e);
     }
 }
 
