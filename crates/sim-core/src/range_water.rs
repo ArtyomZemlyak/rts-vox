@@ -10,12 +10,18 @@ use modding::{
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use voxel::{bodies::Body, Edit, World};
+#[path = "range_water_basins.rs"]
+pub mod basins;
+#[path = "range_water_bricks.rs"]
+mod bricks;
 #[path = "range_water_erosion.rs"]
 mod erosion;
 #[path = "range_water_moisture.rs"]
 mod moisture;
 #[path = "range_water_motion.rs"]
 mod motion;
+use basins::{Basin, CalmBasins};
+use bricks::WaterGrid;
 use motion::Fall;
 pub type Pos = [u32; 3];
 pub const MESH_SIDE: u32 = 8;
@@ -50,8 +56,9 @@ pub(super) struct Flux {
 }
 pub struct Water {
     pub tuning: Tuning,
-    // x,z,y makes a column an ordered range without another occupancy map.
-    cells: BTreeMap<Pos, u32>,
+    // Sparse 8x8x8 bricks: O(1) cell lookup, integrated chunk revisions, and
+    // deterministic [x, z, y] export order. `wet`/`falling`/`thermal_remainder` stay sparse.
+    cells: WaterGrid,
     queue: VecDeque<Pos>,
     queued: Positions,
     contact_tick: u64,
@@ -74,9 +81,9 @@ pub struct Water {
     transferred: u64,
     pub checks: usize,
     pub transfers: usize,
-    // Derived render metadata, omitted from saves and authoritative hashes.
-    chunks: BTreeMap<Pos, (usize, u64)>,
+    // Derived render/basin metadata, omitted from saves and authoritative hashes.
     revision: u64,
+    basins: CalmBasins,
     falling: BTreeMap<Pos, Fall>,
     fall_cursor: Option<Pos>,
     gravity: Fx,
@@ -85,7 +92,7 @@ impl Water {
     pub fn new() -> Self {
         Self {
             tuning: Tuning::stock(),
-            cells: BTreeMap::new(),
+            cells: WaterGrid::new(),
             queue: VecDeque::new(),
             queued: Positions::default(),
             contact_tick: 0,
@@ -106,8 +113,8 @@ impl Water {
             transferred: 0,
             checks: 0,
             transfers: 0,
-            chunks: BTreeMap::new(),
             revision: 0,
+            basins: CalmBasins::default(),
             falling: BTreeMap::new(),
             fall_cursor: None,
             gravity: crate::gravity_per_tick(
@@ -117,7 +124,7 @@ impl Water {
         }
     }
     pub fn amount(&self, p: Pos) -> u32 {
-        self.cells.get(&key(p)).copied().unwrap_or(0)
+        self.cells.get(p)
     }
     pub fn is_empty(&self) -> bool {
         self.cells.is_empty() && self.wet.is_empty()
@@ -131,10 +138,13 @@ impl Water {
         }
         let a = lo.max(0) as u32;
         let b = hi.max(0) as u32;
-        self.cells
-            .range([a, 0, 0]..=[b, u32::MAX, u32::MAX])
-            .next()
-            .is_some()
+        self.cells.has_in_x_span(a, b)
+    }
+    pub fn calm_basins(&self) -> &[Basin] {
+        self.basins.basins()
+    }
+    pub fn brick_count(&self) -> usize {
+        self.cells.brick_count()
     }
     pub fn stats(&self) -> Stats {
         Stats {
@@ -149,11 +159,11 @@ impl Water {
             transfers: self.transfers,
         }
     }
-    pub fn cells(&self) -> impl Iterator<Item = (Pos, u32)> + '_ {
-        self.cells.iter().map(|(&p, &v)| (key(p), v))
+    pub fn cells(&self) -> impl Iterator<Item = (Pos, u32)> {
+        self.cells.collect_xzy().into_iter()
     }
     pub fn chunks(&self) -> impl Iterator<Item = (Pos, u64)> + '_ {
-        self.chunks.iter().map(|(&p, &(_, version))| (p, version))
+        self.cells.chunks()
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -201,49 +211,17 @@ impl Water {
         s.ok().then_some(())
     }
     fn set(&mut self, p: Pos, amount: u32) {
-        let old = self.amount(p);
+        let old = self
+            .cells
+            .set(p, amount, self.tuning.units_per_voxel, &mut self.revision);
         if old == amount {
             return;
         }
+        self.basins.invalidate();
         self.total = self.total - u64::from(old) + u64::from(amount);
         if amount == 0 {
-            self.cells.remove(&key(p));
             self.falling.remove(&p);
             self.thermal_remainder.remove(&p);
-        } else {
-            self.cells.insert(key(p), amount);
-        }
-        // Compression below the visible surface changes no mesh. Preserve
-        // exact mass without rebuilding full internal water chunks on screen.
-        if old >= self.tuning.units_per_voxel && amount >= self.tuning.units_per_voxel {
-            return;
-        }
-        self.revision = self.revision.wrapping_add(1);
-        let chunk = p.map(|v| v / MESH_SIDE);
-        if old == 0 {
-            self.chunks.entry(chunk).or_default().0 += 1;
-        }
-        if amount == 0 {
-            let entry = self.chunks.get_mut(&chunk).expect("water chunk");
-            entry.0 -= 1;
-            if entry.0 == 0 {
-                self.chunks.remove(&chunk);
-            }
-        }
-        // Adjacent surface faces can change even when their cell did not.
-        for d in [
-            [0, 0, 0],
-            [-1, 0, 0],
-            [1, 0, 0],
-            [0, -1, 0],
-            [0, 1, 0],
-            [0, 0, -1],
-            [0, 0, 1],
-        ] {
-            let q = std::array::from_fn(|a| (p[a] as i32 + d[a]).max(0) as u32 / MESH_SIDE);
-            if let Some(entry) = self.chunks.get_mut(&q) {
-                entry.1 = self.revision;
-            }
         }
     }
     fn wake(&mut self, p: Pos) {
@@ -252,6 +230,7 @@ impl Water {
             self.queue.push_back(p);
             self.pressure_active = true;
             self.pressure_lap_start = None;
+            self.basins.invalidate();
         }
     }
     fn wake_near(&mut self, p: Pos, size: Pos) {
@@ -267,7 +246,7 @@ impl Water {
         let value = if add { self.tuning.units_per_voxel } else { 0 };
         if (add && old >= value)
             || old == value
-            || (old == 0 && self.cells.len() >= self.tuning.max_cells)
+            || (old == 0 && (self.cells.len() >= self.tuning.max_cells || !self.cells.can_insert(p)))
         {
             return false;
         }
@@ -306,7 +285,7 @@ impl Water {
                             continue;
                         }
                         assert!(
-                            self.cells.len() < self.tuning.max_cells,
+                            self.cells.len() < self.tuning.max_cells && self.cells.can_insert(p),
                             "authored water exceeds cell budget"
                         );
                         self.set(p, self.tuning.units_per_voxel);
@@ -356,7 +335,7 @@ impl Water {
             return 0;
         }
         let dst = self.amount(to);
-        if dst == 0 && self.cells.len() >= self.tuning.max_cells {
+        if dst == 0 && (self.cells.len() >= self.tuning.max_cells || !self.cells.can_insert(to)) {
             return 0;
         }
         let amount = request
@@ -424,14 +403,11 @@ impl Water {
             self.pressure_lap_start = None;
             return;
         }
-        let cursor_key = self.pressure_cursor.map(key).unwrap_or([0, 0, 0]);
         let start = self
             .cells
-            .range(cursor_key..)
-            .chain(self.cells.range(..cursor_key))
-            .take(self.tuning.pressure_checks)
-            .map(|(&k, _)| key(k))
-            .find(|p| !airborne.contains(p) && !Self::blocked(w, *p, obstacles));
+            .find_from_cursor(self.pressure_cursor, self.tuning.pressure_checks, |p| {
+                !airborne.contains(&p) && !Self::blocked(w, p, obstacles)
+            });
         let Some(start) = start else {
             if self.queue.is_empty() && airborne.len() == 0 {
                 self.pressure_active = false;
@@ -439,7 +415,7 @@ impl Water {
             }
             return;
         };
-        let start_key = key(start);
+        let start_key = WaterGrid::order_key(start);
         let mut seen = Positions::default();
         seen.insert(start);
         let mut todo = VecDeque::from([start]);
@@ -514,22 +490,16 @@ impl Water {
                 target,
             ));
         }
-        // Advance cursor to the first cell after `start_key` not visited by
+        // Advance cursor to the first cell after `start` not visited by
         // this BFS. By pigeonhole principle this terminates in <= |seen| + 1
         // steps and never skips interleaved disconnected pools.
-        use std::ops::Bound::{Excluded, Unbounded};
-        let next_key = self
-            .cells
-            .range((Excluded(start_key), Unbounded))
-            .chain(self.cells.range(..=start_key))
-            .map(|(&k, _)| k)
-            .find(|&k| !seen.contains(&key(k)));
+        let next_pos = self.cells.find_next_after(start, |p| !seen.contains(&p));
         if projected {
             self.pressure_lap_start = None;
-            self.pressure_cursor = Some(key(next_key.unwrap_or(start_key)));
+            self.pressure_cursor = Some(next_pos.unwrap_or(start));
             return;
         }
-        let Some(next_key) = next_key else {
+        let Some(next_pos) = next_pos else {
             self.pressure_cursor = Some(start);
             if self.queue.is_empty() && airborne.len() == 0 {
                 self.pressure_active = false;
@@ -537,9 +507,10 @@ impl Water {
             }
             return;
         };
-        self.pressure_cursor = Some(key(next_key));
+        let next_key = WaterGrid::order_key(next_pos);
+        self.pressure_cursor = Some(next_pos);
         if self.queue.is_empty() && airborne.len() == 0 {
-            if let Some(lap_key) = self.pressure_lap_start.map(key) {
+            if let Some(lap_key) = self.pressure_lap_start.map(WaterGrid::order_key) {
                 let completed_lap = if start_key < next_key {
                     lap_key > start_key && lap_key <= next_key
                 } else {
@@ -608,6 +579,16 @@ impl Water {
         self.dry(w);
         let size = [w.nx, w.ny, w.nz];
         self.wake_obstacles(size, obstacles);
+        // Two-tier calm macro-basin fast path: when every reservoir is settled
+        // and no obstacle or edit woke the boundary, skip cellular work in O(1).
+        if self.basins.is_calm(self.revision)
+            && self.queue.is_empty()
+            && self.falling.is_empty()
+            && !self.pressure_active
+        {
+            self.contact_tick = self.contact_tick.wrapping_add(1);
+            return;
+        }
         let obstacles = index;
         let project = self.pressure_active
             && self.contact_tick % u64::from(self.tuning.pressure_interval) == 0;
@@ -796,6 +777,13 @@ impl Water {
         if self.falling.is_empty() {
             self.fall_cursor = None;
         }
+        if self.queue.is_empty()
+            && self.falling.is_empty()
+            && !self.pressure_active
+            && !self.cells.is_empty()
+        {
+            self.basins.sync_calm(&self.cells, self.revision);
+        }
     }
     /// Ambient displaced volume at four sides of a cohesive body. A light
     /// body remains dynamic on water; draining the water releases it again.
@@ -892,8 +880,9 @@ impl Water {
         b.u64(self.contact_tick);
         b.bool(self.pressure_active);
         self.save_moisture(b);
-        b.u32(self.cells.len() as u32);
-        for (&p, &v) in &self.cells {
+        let exported = self.cells.iter_xzy_keys();
+        b.u32(exported.len() as u32);
+        for (p, v) in exported {
             for x in p {
                 b.u32(x);
             }

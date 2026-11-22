@@ -14,6 +14,8 @@ use voxel::{bodies::Bodies, Edit, World};
 mod erosion;
 #[path = "range_granular_motion.rs"]
 mod motion;
+#[path = "range_granular_pull.rs"]
+pub mod pull_ca;
 #[path = "range_granular_slope.rs"]
 mod slope;
 use motion::Grain;
@@ -203,7 +205,7 @@ pub(super) struct Flow {
     pub pushed: u64,
     pub scanned: u32,
     active: VecDeque<(Pos, Grain)>,
-    active_positions: Positions,
+    active_motion: fx::lookup::Lookup<Pos, (Fx, Fx)>,
     active_dirty: bool,
     gravity: Fx,
     pub path_checks: u32,
@@ -221,7 +223,7 @@ impl Flow {
             pushed: 0,
             scanned: 0,
             active: VecDeque::new(),
-            active_positions: Positions::default(),
+            active_motion: fx::lookup::Lookup::default(),
             active_dirty: false,
             gravity: crate::gravity_per_tick(&physics),
             path_checks: 0,
@@ -486,7 +488,7 @@ impl Flow {
     }
     pub fn load_legacy(&mut self, s: &mut Scan, size: Pos) -> Option<()> {
         self.active.clear();
-        self.active_positions.clear();
+        self.active_motion.clear();
         self.active_dirty = false;
         self.moved = s.u64();
         self.pushed = s.u64();

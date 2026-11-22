@@ -95,13 +95,13 @@ impl Flow {
         };
         for &(q, _) in &cells {
             visited.insert(q);
-            if self.active_positions.remove(&q) {
+            if self.active_motion.remove(&q).is_some() {
                 self.active_dirty = true;
             }
             if commit {
                 let target = [q[0], q[1] - distance, q[2]];
                 visited.insert(target);
-                if self.active_positions.remove(&target) {
+                if self.active_motion.remove(&target).is_some() {
                     self.active_dirty = true;
                 }
             }
@@ -125,9 +125,9 @@ impl Flow {
             next.fraction = next.fraction.min(Fx::ONE);
         }
         if !commit || !landed {
-            self.active_positions.insert(to);
-            self.active
-                .push_back((to, if commit { next } else { grain }));
+            let entry = if commit { next } else { grain };
+            self.active_motion.insert(to, (entry.speed, entry.fraction));
+            self.active.push_back((to, entry));
         }
         true
     }

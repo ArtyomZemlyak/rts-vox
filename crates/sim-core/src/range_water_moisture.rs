@@ -86,12 +86,13 @@ impl Water {
                 } else if qx * qx + qz * qz >= r2 {
                     continue;
                 }
-                for (&k, _) in self.cells.range([x, z, y_lo]..=[x, z, y_hi]) {
+                let mut stop = false;
+                self.cells.for_each_in_column(x, z, y_lo, y_hi, |p, _| {
                     if scanned >= max_scan {
-                        break 'scan;
+                        stop = true;
+                        return false;
                     }
                     scanned += 1;
-                    let p = key(k);
                     let q = [qx, i64::from(p[1]) * 16 + 8 - a[1], qz];
                     let dot = (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]).clamp(0, length2);
                     let dist2 = (0..3)
@@ -100,6 +101,10 @@ impl Water {
                     if dist2 < r2 {
                         candidates.push((dist2, linear(p, size), p));
                     }
+                    true
+                });
+                if stop {
+                    break 'scan;
                 }
             }
         }
@@ -228,18 +233,19 @@ impl Water {
             if y0 > y1 {
                 return true;
             }
-            for (&k, _) in self.cells.range([x as u32, z as u32, y0]..=[x as u32, z as u32, y1]) {
-                if scanned >= max_scan {
-                    return false;
-                }
-                scanned += 1;
-                let p = key(k);
-                let dy = i64::from(p[1]) - i64::from(at[1]);
-                let d2 = xz2 + dy * dy;
-                if d2 < r2 {
-                    candidates.push((p, [dx, dy, dz], d2));
-                }
-            }
+            self.cells
+                .for_each_in_column(x as u32, z as u32, y0, y1, |p, _| {
+                    if scanned >= max_scan {
+                        return false;
+                    }
+                    scanned += 1;
+                    let dy = i64::from(p[1]) - i64::from(at[1]);
+                    let d2 = xz2 + dy * dy;
+                    if d2 < r2 {
+                        candidates.push((p, [dx, dy, dz], d2));
+                    }
+                    true
+                });
             scanned < max_scan
         };
         if visit_col(0, 0) {
@@ -476,7 +482,9 @@ impl Water {
             if w.material(p[0], p[1], p[2]) != mat {
                 // Detached grains release pore water at their source. It is
                 // not silently carried by a different material or destroyed.
-                if self.amount(p) == 0 && self.cells.len() >= self.tuning.max_cells {
+                if self.amount(p) == 0
+                    && (self.cells.len() >= self.tuning.max_cells || !self.cells.can_insert(p))
+                {
                     continue;
                 }
                 let n = amount.min(self.tuning.max_cell_units - self.amount(p));

@@ -46,7 +46,7 @@ impl Flow {
             if visited.contains(&p) {
                 continue;
             }
-            self.active_positions.remove(&p);
+            self.active_motion.remove(&p);
             visited.insert(p);
             if read(w, &changes, p) != grain.material {
                 continue; // An external edit replaced or removed this cell.
@@ -82,7 +82,7 @@ impl Flow {
                 ];
                 work.cursor += 1;
                 self.scanned += 1;
-                if !inside(p, size) || visited.contains(&p) || self.active_positions.contains(&p) {
+                if !inside(p, size) || visited.contains(&p) || self.active_motion.contains_key(&p) {
                     continue;
                 }
                 let mat = read(w, &changes, p);
@@ -129,7 +129,7 @@ impl Flow {
             let mut seen = Positions::default();
             let mut live = VecDeque::new();
             while let Some(entry) = self.active.pop_back() {
-                if self.active_positions.contains(&entry.0) && seen.insert(entry.0) {
+                if self.active_motion.contains_key(&entry.0) && seen.insert(entry.0) {
                     live.push_front(entry);
                 }
             }
@@ -197,7 +197,8 @@ impl Flow {
             visited.insert(result.to);
         }
         if let Some(grain) = result.grain {
-            self.active_positions.insert(result.to);
+            self.active_motion
+                .insert(result.to, (grain.speed, grain.fraction));
             self.active.push_back((result.to, grain));
         }
     }
@@ -267,11 +268,13 @@ impl Flow {
     /// Exact active columns for read-only presentation, streamed without a world scan.
     pub fn diagnostic_motion<'a>(&'a self, w: &'a World) -> impl Iterator<Item = (Pos, Fx)> + 'a {
         self.active.iter().flat_map(move |&(at, grain)| {
-            (at[1]..w.ny).map(move |y| [at[0], y, at[2]])
+            (at[1]..w.ny)
+                .map(move |y| [at[0], y, at[2]])
                 .take_while(move |p| {
                     self.tuning.material(w.material(p[0], p[1], p[2])).is_some()
-                        && (p[1] == at[1] || !self.active_positions.contains(p))
-                }).map(move |p| (p, grain.speed))
+                        && (p[1] == at[1] || !self.active_motion.contains_key(p))
+                })
+                .map(move |p| (p, grain.speed))
         })
     }
     pub fn motion_at(&self, w: &World, mut p: Pos) -> Option<(Fx, Fx)> {
@@ -280,12 +283,8 @@ impl Flow {
         }
         loop {
             self.tuning.material(w.material(p[0], p[1], p[2]))?;
-            if self.active_positions.contains(&p) {
-                return self
-                    .active
-                    .iter()
-                    .find(|(at, _)| *at == p)
-                    .map(|(_, grain)| (grain.speed, grain.fraction));
+            if let Some(&motion) = self.active_motion.get(&p) {
+                return Some(motion);
             }
             if p[1] == 0 {
                 return None;
@@ -306,7 +305,7 @@ impl Flow {
     }
     pub fn load_motion(&mut self, s: &mut Scan, size: Pos) -> Option<()> {
         self.active.clear();
-        self.active_positions.clear();
+        self.active_motion.clear();
         let count = s.u32() as usize;
         if count > self.tuning.motion.active_cells || count > s.left() / 30 {
             return None;
@@ -325,7 +324,10 @@ impl Flow {
                 || grain.speed > limit
                 || grain.fraction < Fx::ZERO
                 || grain.fraction > limit.add(limit)
-                || !self.active_positions.insert(p)
+                || self
+                    .active_motion
+                    .insert(p, (grain.speed, grain.fraction))
+                    .is_some()
             {
                 return None;
             }

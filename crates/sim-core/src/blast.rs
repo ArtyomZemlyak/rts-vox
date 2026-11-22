@@ -20,6 +20,7 @@ mod economic_ai;
 mod formation;
 #[path = "range_granular.rs"]
 mod granular;
+pub use granular::pull_ca;
 #[cfg(test)]
 #[path = "range_granular_tests.rs"]
 mod granular_tests;
@@ -10305,6 +10306,25 @@ impl BlastRange {
                 heat.add(world, p, share);
             },
         );
+        // Merge settled full-voxel molten droplets into cellular world melt
+        // while conserving exact matter in `Ledger`.
+        let merged_melt = self.matter.debris.drain_settled_world_melt(
+            &self.world,
+            &mut self.matter.economy,
+            &self.heat_tuning,
+            |p| self.water.amount(p) > 0,
+        );
+        if !merged_melt.is_empty() {
+            for &(p, mat, _) in &merged_melt {
+                self.world
+                    .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
+            }
+            self.world.flush_transfers();
+            for (p, _, energy) in merged_melt {
+                self.heat.add(&self.world, p, energy);
+                self.heat.mark_molten(p);
+            }
+        }
         completed("debris");
         if !self.surface_work.is_empty() {
             for e in self.world.edits() {

@@ -1,0 +1,588 @@
+//! Sparse `8x8x8` brick storage for `Water` (`MESH_SIDE = 8`).
+//! Keeps `wet`, `falling`, and `thermal_remainder` sparse outside the brick
+//! array while turning cell queries and render-chunk revisioning into `O(1)`.
+use super::{key, Pos, MESH_SIDE};
+use fx::lookup::Lookup;
+use std::collections::BTreeMap;
+
+pub(super) const BRICK_SIDE: u32 = MESH_SIDE;
+pub(super) const BRICK_CELLS: usize = (BRICK_SIDE * BRICK_SIDE * BRICK_SIDE) as usize;
+/// Hard ceiling on live `8x8x8` bricks (~32 MiB max even under sparse splashes).
+pub(super) const MAX_BRICKS: usize = 16_384;
+
+type BrickLookup = Lookup<[u32; 3], u32>;
+
+#[inline]
+pub(super) fn brick_key(p: Pos) -> [u32; 3] {
+    [p[0] >> 3, p[2] >> 3, p[1] >> 3]
+}
+#[inline]
+fn local_index(p: Pos) -> usize {
+    (((p[0] & 7) << 6) | ((p[2] & 7) << 3) | (p[1] & 7)) as usize
+}
+#[inline]
+fn brick_order_key(p: Pos) -> ([u32; 3], u16) {
+    (brick_key(p), local_index(p) as u16)
+}
+#[inline]
+fn world_from_brick_local(bk: [u32; 3], idx: usize) -> Pos {
+    let lx = (idx >> 6) as u32;
+    let lz = ((idx >> 3) & 7) as u32;
+    let ly = (idx & 7) as u32;
+    [(bk[0] << 3) | lx, (bk[2] << 3) | ly, (bk[1] << 3) | lz]
+}
+
+pub(super) struct WaterBrick {
+    /// Indexed by `(lx << 6) | (lz << 3) | ly` (matches `[x, z, y]` column layout).
+    pub(super) cells: [u32; BRICK_CELLS],
+    pub(super) non_empty: u16,
+    pub(super) revision: u64,
+    /// Per-brick occupied bounds `[x, y, z]` (`0..=7`) for fast empty-plane skipping.
+    min: [u8; 3],
+    max: [u8; 3],
+    bounds_dirty: bool,
+}
+impl WaterBrick {
+    fn new(revision: u64) -> Self {
+        Self {
+            cells: [0; BRICK_CELLS],
+            non_empty: 0,
+            revision,
+            min: [7, 7, 7],
+            max: [0, 0, 0],
+            bounds_dirty: false,
+        }
+    }
+    #[inline]
+    pub(super) fn bounds(&self) -> ([u8; 3], [u8; 3]) {
+        if !self.bounds_dirty {
+            return (self.min, self.max);
+        }
+        let mut lo = [7u8; 3];
+        let mut hi = [0u8; 3];
+        for lx in 0..8u8 {
+            let x_off = usize::from(lx) << 6;
+            for lz in 0..8u8 {
+                let col = x_off | (usize::from(lz) << 3);
+                for ly in 0..8u8 {
+                    if self.cells[col | usize::from(ly)] != 0 {
+                        lo[0] = lo[0].min(lx);
+                        hi[0] = hi[0].max(lx);
+                        lo[1] = lo[1].min(ly);
+                        hi[1] = hi[1].max(ly);
+                        lo[2] = lo[2].min(lz);
+                        hi[2] = hi[2].max(lz);
+                    }
+                }
+            }
+        }
+        (lo, hi)
+    }
+    #[inline]
+    pub(super) fn total_units(&self) -> u64 {
+        let (lo, hi) = self.bounds();
+        let mut sum = 0u64;
+        for lx in lo[0]..=hi[0] {
+            let x_off = usize::from(lx) << 6;
+            for lz in lo[2]..=hi[2] {
+                let col = x_off | (usize::from(lz) << 3);
+                for ly in lo[1]..=hi[1] {
+                    sum += u64::from(self.cells[col | usize::from(ly)]);
+                }
+            }
+        }
+        sum
+    }
+}
+
+/// Sparse `8x8x8` water volume grid with `O(1)` cell lookup, deterministic
+/// `[x, z, y]` export order, and integrated per-chunk render revisions.
+pub(super) struct WaterGrid {
+    bricks: Vec<Option<Box<WaterBrick>>>,
+    free: Vec<u32>,
+    lookup: BrickLookup,
+    /// Deterministic brick ordering keyed by `[bx, bz, by]`.
+    order: BTreeMap<[u32; 3], u32>,
+    total_cells: usize,
+}
+impl WaterGrid {
+    pub(super) fn new() -> Self {
+        Self {
+            bricks: Vec::new(),
+            free: Vec::new(),
+            lookup: BrickLookup::default(),
+            order: BTreeMap::new(),
+            total_cells: 0,
+        }
+    }
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.total_cells == 0
+    }
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.total_cells
+    }
+    #[inline]
+    pub(super) fn brick_count(&self) -> usize {
+        self.order.len()
+    }
+    #[inline]
+    pub(super) fn can_insert(&self, p: Pos) -> bool {
+        self.lookup.contains_key(&brick_key(p)) || self.order.len() < MAX_BRICKS
+    }
+    #[inline]
+    pub(super) fn get(&self, p: Pos) -> u32 {
+        let Some(&slot) = self.lookup.get(&brick_key(p)) else {
+            return 0;
+        };
+        let brick = self.bricks[slot as usize]
+            .as_deref()
+            .expect("live water brick");
+        brick.cells[local_index(p)]
+    }
+    /// Set cell `p` to `amount`, updating brick occupancy, occupied bounds, and
+    /// render chunk revisions in `O(1)`. Returns `(old_amount, visible_changed)`.
+    pub(super) fn set(
+        &mut self,
+        p: Pos,
+        amount: u32,
+        units_per_voxel: u32,
+        revision: &mut u64,
+    ) -> u32 {
+        let bk = brick_key(p);
+        let idx = local_index(p);
+        let lx = (p[0] & 7) as u8;
+        let ly = (p[1] & 7) as u8;
+        let lz = (p[2] & 7) as u8;
+        let old = if let Some(&slot) = self.lookup.get(&bk) {
+            let brick = self.bricks[slot as usize]
+                .as_deref_mut()
+                .expect("live water brick");
+            let prev = brick.cells[idx];
+            if prev == amount {
+                return prev;
+            }
+            brick.cells[idx] = amount;
+            if prev == 0 && amount > 0 {
+                brick.non_empty += 1;
+                self.total_cells += 1;
+                brick.min[0] = brick.min[0].min(lx);
+                brick.max[0] = brick.max[0].max(lx);
+                brick.min[1] = brick.min[1].min(ly);
+                brick.max[1] = brick.max[1].max(ly);
+                brick.min[2] = brick.min[2].min(lz);
+                brick.max[2] = brick.max[2].max(lz);
+            } else if prev > 0 && amount == 0 {
+                brick.non_empty -= 1;
+                self.total_cells -= 1;
+                if brick.non_empty == 0 {
+                    self.lookup.remove(&bk);
+                    self.order.remove(&bk);
+                    self.bricks[slot as usize] = None;
+                    self.free.push(slot);
+                } else if lx == brick.min[0]
+                    || lx == brick.max[0]
+                    || ly == brick.min[1]
+                    || ly == brick.max[1]
+                    || lz == brick.min[2]
+                    || lz == brick.max[2]
+                {
+                    brick.bounds_dirty = true;
+                }
+            }
+            prev
+        } else {
+            if amount == 0 {
+                return 0;
+            }
+            let mut brick = Box::new(WaterBrick::new(*revision));
+            brick.cells[idx] = amount;
+            brick.non_empty = 1;
+            brick.min = [lx, ly, lz];
+            brick.max = [lx, ly, lz];
+            let slot = if let Some(s) = self.free.pop() {
+                self.bricks[s as usize] = Some(brick);
+                s
+            } else {
+                let s = self.bricks.len() as u32;
+                self.bricks.push(Some(brick));
+                s
+            };
+            self.lookup.insert(bk, slot);
+            self.order.insert(bk, slot);
+            self.total_cells += 1;
+            0
+        };
+        // Compression below the visible surface changes no mesh.
+        if old >= units_per_voxel && amount >= units_per_voxel {
+            return old;
+        }
+        *revision = revision.wrapping_add(1);
+        let rev = *revision;
+        if let Some(&slot) = self.lookup.get(&bk) {
+            if let Some(brick) = self.bricks[slot as usize].as_deref_mut() {
+                brick.revision = rev;
+            }
+        }
+        // Only cells on a brick boundary can affect a neighbouring chunk's faces.
+        if lx == 0 && bk[0] > 0 {
+            self.touch_brick([bk[0] - 1, bk[1], bk[2]], rev);
+        } else if lx == 7 {
+            self.touch_brick([bk[0] + 1, bk[1], bk[2]], rev);
+        }
+        if ly == 0 && bk[2] > 0 {
+            self.touch_brick([bk[0], bk[1], bk[2] - 1], rev);
+        } else if ly == 7 {
+            self.touch_brick([bk[0], bk[1], bk[2] + 1], rev);
+        }
+        if lz == 0 && bk[1] > 0 {
+            self.touch_brick([bk[0], bk[1] - 1, bk[2]], rev);
+        } else if lz == 7 {
+            self.touch_brick([bk[0], bk[1] + 1, bk[2]], rev);
+        }
+        old
+    }
+    #[inline]
+    fn touch_brick(&mut self, bk: [u32; 3], rev: u64) {
+        if let Some(&slot) = self.lookup.get(&bk) {
+            if let Some(brick) = self.bricks[slot as usize].as_deref_mut() {
+                brick.revision = rev;
+            }
+        }
+    }
+    pub(super) fn has_in_x_span(&self, lo_x: u32, hi_x: u32) -> bool {
+        if self.total_cells == 0 || lo_x > hi_x {
+            return false;
+        }
+        let b_lo = lo_x >> 3;
+        let b_hi = hi_x >> 3;
+        for (&bk, &slot) in self
+            .order
+            .range([b_lo, 0, 0]..=[b_hi, u32::MAX, u32::MAX])
+        {
+            if bk[0] > b_lo && bk[0] < b_hi {
+                return true;
+            }
+            let brick = self.bricks[slot as usize]
+                .as_deref()
+                .expect("live water brick");
+            let (min, max) = brick.bounds();
+            let wx0 = (bk[0] << 3) | u32::from(min[0]);
+            let wx1 = (bk[0] << 3) | u32::from(max[0]);
+            if wx1 >= lo_x && wx0 <= hi_x {
+                return true;
+            }
+        }
+        false
+    }
+    /// Render chunks `(chunk_pos [cx, cy, cz], revision)` directly from live `8x8x8` bricks.
+    pub(super) fn chunks(&self) -> impl Iterator<Item = (Pos, u64)> + '_ {
+        self.order.iter().map(|(&bk, &slot)| {
+            let brick = self.bricks[slot as usize]
+                .as_deref()
+                .expect("live water brick");
+            ([bk[0], bk[2], bk[1]], brick.revision)
+        })
+    }
+    /// Iterate all occupied bricks in canonical `[bx, bz, by]` order.
+    pub(super) fn iter_bricks(&self) -> impl Iterator<Item = ([u32; 3], &WaterBrick)> + '_ {
+        self.order.iter().map(|(&bk, &slot)| {
+            (
+                bk,
+                self.bricks[slot as usize]
+                    .as_deref()
+                    .expect("live water brick"),
+            )
+        })
+    }
+    #[inline]
+    pub(super) fn get_brick(&self, bk: [u32; 3]) -> Option<&WaterBrick> {
+        let &slot = self.lookup.get(&bk)?;
+        self.bricks[slot as usize].as_deref()
+    }
+    /// Fast column range query for thermal/beam evaporation without tree scans.
+    /// Callback returns `true` to continue or `false` to stop early.
+    pub(super) fn for_each_in_column(
+        &self,
+        x: u32,
+        z: u32,
+        y0: u32,
+        y1: u32,
+        mut f: impl FnMut(Pos, u32) -> bool,
+    ) -> bool {
+        if self.total_cells == 0 || y0 > y1 {
+            return true;
+        }
+        let bx = x >> 3;
+        let bz = z >> 3;
+        let lx = (x & 7) as u8;
+        let lz = (z & 7) as u8;
+        let col_base = (usize::from(lx) << 6) | (usize::from(lz) << 3);
+        let by0 = y0 >> 3;
+        let by1 = y1 >> 3;
+        for by in by0..=by1 {
+            let Some(&slot) = self.lookup.get(&[bx, bz, by]) else {
+                continue;
+            };
+            let brick = self.bricks[slot as usize]
+                .as_deref()
+                .expect("live water brick");
+            let (lo, hi) = brick.bounds();
+            if lx < lo[0] || lx > hi[0] || lz < lo[2] || lz > hi[2] {
+                continue;
+            }
+            let ly0 = if by == by0 { (y0 & 7) as u8 } else { 0 }.max(lo[1]);
+            let ly1 = if by == by1 { (y1 & 7) as u8 } else { 7 }.min(hi[1]);
+            if ly0 > ly1 {
+                continue;
+            }
+            let y_base = by << 3;
+            for ly in ly0..=ly1 {
+                let v = brick.cells[col_base | usize::from(ly)];
+                if v > 0 && !f([x, y_base | u32::from(ly), z], v) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    /// Visit all non-empty cells in strict ascending `[x, z, y]` key order
+    /// (matching the legacy `BTreeMap<[x, z, y], u32>` wire format exactly).
+    pub(super) fn collect_xzy(&self) -> Vec<(Pos, u32)> {
+        let mut out = Vec::with_capacity(self.total_cells);
+        if self.total_cells == 0 {
+            return out;
+        }
+        let mut iter = self.order.iter().peekable();
+        let mut slab: Vec<([u32; 3], u32)> = Vec::new();
+        while let Some(&(&first_bk, _)) = iter.peek() {
+            let bx = first_bk[0];
+            slab.clear();
+            while let Some(&(&bk, &slot)) = iter.peek() {
+                if bk[0] != bx {
+                    break;
+                }
+                slab.push((bk, slot));
+                iter.next();
+            }
+            for lx in 0..8u8 {
+                let x = (bx << 3) | u32::from(lx);
+                let x_off = usize::from(lx) << 6;
+                let mut i = 0;
+                while i < slab.len() {
+                    let bz = slab[i].0[1];
+                    let mut j = i + 1;
+                    while j < slab.len() && slab[j].0[1] == bz {
+                        j += 1;
+                    }
+                    for lz in 0..8u8 {
+                        let z = (bz << 3) | u32::from(lz);
+                        let col = x_off | (usize::from(lz) << 3);
+                        for &(bk, slot) in &slab[i..j] {
+                            let brick = self.bricks[slot as usize]
+                                .as_deref()
+                                .expect("live water brick");
+                            let (lo, hi) = brick.bounds();
+                            if lx < lo[0] || lx > hi[0] || lz < lo[2] || lz > hi[2] {
+                                continue;
+                            }
+                            let y_base = bk[2] << 3;
+                            for ly in lo[1]..=hi[1] {
+                                let v = brick.cells[col | usize::from(ly)];
+                                if v > 0 {
+                                    out.push(([x, y_base | u32::from(ly), z], v));
+                                }
+                            }
+                        }
+                    }
+                    i = j;
+                }
+            }
+        }
+        debug_assert_eq!(out.len(), self.total_cells);
+        out
+    }
+    /// Find the first live cell at or after `cursor` (wrapping around in
+    /// canonical brick-local order) matching `pred`, scanning at most `limit`
+    /// live cells.
+    pub(super) fn find_from_cursor(
+        &self,
+        cursor: Option<Pos>,
+        limit: usize,
+        mut pred: impl FnMut(Pos) -> bool,
+    ) -> Option<Pos> {
+        if self.total_cells == 0 || limit == 0 {
+            return None;
+        }
+        let (start_bk, start_local) = cursor.map_or(([0, 0, 0], 0u16), brick_order_key);
+        let mut checked = 0usize;
+        let scan_brick = |bk: [u32; 3],
+                          slot: u32,
+                          min_idx: usize,
+                          max_idx_excl: usize,
+                          checked: &mut usize,
+                          pred: &mut dyn FnMut(Pos) -> bool|
+         -> Option<Pos> {
+            let brick = self.bricks[slot as usize]
+                .as_deref()
+                .expect("live water brick");
+            for idx in min_idx..max_idx_excl {
+                if brick.cells[idx] == 0 {
+                    continue;
+                }
+                if *checked >= limit {
+                    return None;
+                }
+                *checked += 1;
+                let p = world_from_brick_local(bk, idx);
+                if pred(p) {
+                    return Some(p);
+                }
+            }
+            None
+        };
+        for (&bk, &slot) in self.order.range(start_bk..) {
+            let min_idx = if bk == start_bk {
+                usize::from(start_local)
+            } else {
+                0
+            };
+            if let Some(p) = scan_brick(bk, slot, min_idx, BRICK_CELLS, &mut checked, &mut pred) {
+                return Some(p);
+            }
+            if checked >= limit {
+                return None;
+            }
+        }
+        for (&bk, &slot) in self.order.range(..=start_bk) {
+            let max_excl = if bk == start_bk {
+                usize::from(start_local)
+            } else {
+                BRICK_CELLS
+            };
+            if let Some(p) = scan_brick(bk, slot, 0, max_excl, &mut checked, &mut pred) {
+                return Some(p);
+            }
+            if checked >= limit {
+                return None;
+            }
+        }
+        None
+    }
+    /// Find the first live cell strictly after `start` (wrapping around in
+    /// canonical brick-local order) matching `pred`.
+    pub(super) fn find_next_after(
+        &self,
+        start: Pos,
+        mut pred: impl FnMut(Pos) -> bool,
+    ) -> Option<Pos> {
+        if self.total_cells == 0 {
+            return None;
+        }
+        let (start_bk, start_local) = brick_order_key(start);
+        for (&bk, &slot) in self.order.range(start_bk..) {
+            let brick = self.bricks[slot as usize]
+                .as_deref()
+                .expect("live water brick");
+            let min_idx = if bk == start_bk {
+                usize::from(start_local) + 1
+            } else {
+                0
+            };
+            for idx in min_idx..BRICK_CELLS {
+                if brick.cells[idx] == 0 {
+                    continue;
+                }
+                let p = world_from_brick_local(bk, idx);
+                if pred(p) {
+                    return Some(p);
+                }
+            }
+        }
+        for (&bk, &slot) in self.order.range(..=start_bk) {
+            let brick = self.bricks[slot as usize]
+                .as_deref()
+                .expect("live water brick");
+            let max_excl = if bk == start_bk {
+                usize::from(start_local) + 1
+            } else {
+                BRICK_CELLS
+            };
+            for idx in 0..max_excl {
+                if brick.cells[idx] == 0 {
+                    continue;
+                }
+                let p = world_from_brick_local(bk, idx);
+                if pred(p) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+    #[inline]
+    pub(super) fn order_key(p: Pos) -> ([u32; 3], u16) {
+        brick_order_key(p)
+    }
+    /// Export cells in exact legacy `[x, z, y]` key order for `save_legacy`.
+    pub(super) fn iter_xzy_keys(&self) -> Vec<(Pos, u32)> {
+        self.collect_xzy()
+            .into_iter()
+            .map(|(p, v)| (key(p), v))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn water_brick_preserves_exact_xzy_order_bounds_and_reclaims_empty_bricks() {
+        let mut g = WaterGrid::new();
+        let mut rev = 0u64;
+        // Insert cells across multiple (bx, bz, by) bricks in reverse order.
+        let pts = [
+            ([17, 19, 18], 1000u32),
+            ([17, 3, 18], 2000),
+            ([17, 11, 18], 3000),
+            ([2, 14, 1], 4000),
+            ([2, 5, 1], 4096),
+            ([2, 2, 6], 500),
+            ([9, 1, 0], 700),
+        ];
+        for (p, v) in pts {
+            assert_eq!(g.set(p, v, 4096, &mut rev), 0);
+        }
+        assert_eq!(g.len(), pts.len());
+        assert_eq!(g.brick_count(), 6);
+        // `iter_xzy_keys` must be strictly increasing in legacy `[x, z, y]` order.
+        let exported = g.iter_xzy_keys();
+        assert_eq!(exported.len(), pts.len());
+        for pair in exported.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "legacy [x, z, y] order violated: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        // Check column scan across vertical bricks.
+        let mut col = Vec::new();
+        g.for_each_in_column(17, 18, 0, 30, |p, v| {
+            col.push((p[1], v));
+            true
+        });
+        assert_eq!(col, vec![(3, 2000), (11, 3000), (19, 1000)]);
+        // Check bounds update after removing a boundary cell and empty brick reclamation.
+        let bk = brick_key([2, 5, 1]);
+        assert_eq!(g.get_brick(bk).unwrap().bounds(), ([2, 2, 1], [2, 5, 6]));
+        g.set([2, 2, 6], 0, 4096, &mut rev);
+        assert_eq!(g.get_brick(bk).unwrap().bounds(), ([2, 5, 1], [2, 5, 1]));
+        g.set([2, 5, 1], 0, 4096, &mut rev);
+        assert!(g.get_brick(bk).is_none(), "empty brick must be reclaimed");
+        assert_eq!(g.brick_count(), 5);
+        assert_eq!(g.len(), pts.len() - 2);
+    }
+}

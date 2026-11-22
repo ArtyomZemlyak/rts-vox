@@ -1288,4 +1288,73 @@ mod tests {
             "landed molten droplet must transfer contact heat into supporting foliage"
         );
     }
+
+    #[test]
+    fn full_voxel_settled_molten_droplet_merges_into_world_melt_with_exact_ledger() {
+        let mut r = range();
+        r.thermal_tuning.conduction_milli = 0;
+        let p = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p, 2500, &r.thermal_tuning);
+        r.step_unit_heat();
+        let floor = [32u32, 16, 32];
+        for x in 30..=34 {
+            for z in 30..=34 {
+                r.world.queue_transfer(voxel::Edit::put(x, floor[1], z, 6));
+                r.world
+                    .queue_transfer(voxel::Edit::put(x, floor[1] + 1, z, 0));
+                r.world
+                    .queue_transfer(voxel::Edit::put(x, floor[1] + 2, z, 0));
+            }
+        }
+        r.world.flush_transfers();
+        // Promote the ballistic molten droplet to a full-voxel (WORLD_MM) mass so
+        // settling merges it seamlessly into the cellular world melt layer.
+        let target = [floor[0], floor[1] + 1, floor[2]];
+        let (frag_id, held, liquid_mat) = {
+            let f = r.matter.debris.fragments.last_mut().unwrap();
+            f.mm = WORLD_MM;
+            f.count = 1;
+            f.position = phys::V3::new(
+                Fx::from_int(target[0] as i32).add(Fx::from_ratio(1, 2)),
+                Fx::from_int(target[1] as i32).add(Fx::from_ratio(1, 2)),
+                Fx::from_int(target[2] as i32).add(Fx::from_ratio(1, 2)),
+            );
+            f.velocity = phys::V3::ZERO;
+            (f.id, f.held, f.material)
+        };
+        let full_vol = r.matter.economy.per_voxel(3);
+        let cur_held = r.matter.economy.ledger.held(held);
+        let top_up = full_vol - cur_held;
+        assert_eq!(
+            r.matter
+                .economy
+                .ledger
+                .transfer(r.matter.economy.ground, held, top_up),
+            top_up
+        );
+        assert!(r.matter.economy.balanced());
+        let ground_before = r.matter.economy.ledger.held(r.matter.economy.ground);
+        r.step();
+        assert!(
+            r.matter.debris.molten_heat(frag_id).is_none(),
+            "merged full-voxel molten droplet must retire from ballistic debris"
+        );
+        assert_eq!(
+            r.world.material(target[0], target[1], target[2]),
+            liquid_mat,
+            "merged droplet must become cellular terrain melt material"
+        );
+        assert!(
+            r.heat.has_molten() && r.heat.cell(target).heat > 0,
+            "merged droplet must transfer heat into world melt field"
+        );
+        assert_eq!(
+            r.matter.economy.ledger.held(r.matter.economy.ground),
+            ground_before + full_vol
+        );
+        assert!(r.matter.economy.balanced());
+        // Verify snapshot roundtrip after merge.
+        let restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        assert_eq!(r.state_hash(), restored.state_hash());
+    }
 }
