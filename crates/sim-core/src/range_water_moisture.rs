@@ -301,9 +301,18 @@ impl Water {
     }
     /// Carry pore moisture when a wet grain moves `from -> to`.
     /// Removes stale moisture at `from` immediately (preventing ghost-moisture
-    /// erosion locks) while conserving exact `cells + wet + vapor == initial`.
-    pub(in crate::blast) fn transfer_wet(&mut self, from: Pos, to: Pos, mat: u16, size: Pos) {
-        let Some((_, amount)) = self.wet.remove(&from) else {
+    /// erosion locks) while respecting `max_cells` / `max_cell_units` / brick
+    /// caps and never spilling free liquid into a solid cell.
+    pub(in crate::blast) fn transfer_wet(
+        &mut self,
+        w: &World,
+        from: Pos,
+        to: Pos,
+        mat: u16,
+        from_vacated: bool,
+        size: Pos,
+    ) {
+        let Some((prev_mat, amount)) = self.wet.remove(&from) else {
             return;
         };
         self.wet_changed.push(from);
@@ -312,7 +321,8 @@ impl Water {
         }
         let mut kept = 0u32;
         if let Some(porous) = self.tuning.porous.iter().find(|v| v.material == mat) {
-            if self.wet.get(&to).is_none_or(|&(m, _)| m == mat) {
+            let can_add_to = self.wet.contains_key(&to) || self.wet.len() < self.tuning.max_cells;
+            if can_add_to && self.wet.get(&to).is_none_or(|&(m, _)| m == mat) {
                 let existing = self.wet.get(&to).map_or(0, |&(_, n)| n);
                 let room = porous.capacity.saturating_sub(existing);
                 kept = amount.min(room);
@@ -322,12 +332,49 @@ impl Water {
                 }
             }
         }
-        let excess = amount - kept;
+        let mut excess = amount - kept;
+        if excess == 0 {
+            return;
+        }
+        // In column free-fall shifts, a mid-column `from` now holds the grain
+        // shifted from above; spill excess pore water at the topmost vacated
+        // air cell above it instead of inside solid rock.
+        let release = if from_vacated {
+            Some(from)
+        } else {
+            let max_y = (from[1].saturating_add(64)).min(size[1].saturating_sub(1));
+            (from[1] + 1..max_y)
+                .map(|y| [from[0], y, from[2]])
+                .find(|&q| !w.solid(q[0], q[1], q[2]) && !w.on_frame(q[0], q[1], q[2]))
+        };
+        if let Some(at) = release {
+            let cur = self.amount(at);
+            let brick_cap = self.brick_cap();
+            let can_open = cur > 0
+                || (self.cells.len() < self.tuning.max_cells
+                    && self.cells.can_insert(at, brick_cap));
+            if can_open {
+                let n = excess.min(self.tuning.max_cell_units.saturating_sub(cur));
+                if n > 0 {
+                    self.absorbed -= u64::from(n);
+                    self.set(at, cur + n);
+                    self.wake_near(at, size);
+                    excess -= n;
+                }
+            }
+        }
         if excess > 0 {
-            self.absorbed -= u64::from(excess);
-            let cur = self.amount(from);
-            self.set(from, cur.saturating_add(excess));
-            self.wake_near(from, size);
+            if self.wet.len() < self.tuning.max_cells {
+                // Keep unreleasable excess in `wet[from]` so `dry()` releases it
+                // once a free-water slot opens, matching `dry()`'s cap handling.
+                self.wet.insert(from, (prev_mat, excess));
+                self.wet_changed.push(from);
+            } else {
+                // Both `cells` and `wet` are at hard capacity: conserve exact
+                // total volume in the vapour ledger so saves remain loadable.
+                self.absorbed -= u64::from(excess);
+                self.vapor += u64::from(excess);
+            }
         }
     }
     /// Read-only wet cells for bounded diagnostic presentation.
@@ -483,7 +530,8 @@ impl Water {
                 // Detached grains release pore water at their source. It is
                 // not silently carried by a different material or destroyed.
                 if self.amount(p) == 0
-                    && (self.cells.len() >= self.tuning.max_cells || !self.cells.can_insert(p))
+                    && (self.cells.len() >= self.tuning.max_cells
+                        || !self.cells.can_insert(p, self.brick_cap()))
                 {
                     continue;
                 }
@@ -679,6 +727,48 @@ mod thermal_tests {
         assert!(v > 0);
         assert!(v <= f.tuning.moisture_checks as u64 * (80 / u64::from(f.tuning.evaporation_heat)));
         assert_eq!(f.stats().units, total);
+    }
+    #[test]
+    fn transfer_wet_respects_max_cells_cap_and_avoids_solid_column_spills() {
+        let mut w = World::new(32, 32, 32, 4096, Box::new(Empty));
+        // Build a 2-cell sand column at [10, 10, 10] and [10, 11, 10] (air at y=12).
+        w.queue_transfer(Edit::put(10, 10, 10, 10));
+        w.queue_transfer(Edit::put(10, 11, 10, 10));
+        w.flush_transfers();
+        // 1) Excess pore water from a mid-column shift (`from_vacated = false`)
+        //    must spill into the vacated air cell above (y=12), not solid y=10.
+        let mut f = Water::new();
+        f.wet.insert([10, 10, 10], (10, 768));
+        f.wet.insert([10, 9, 10], (10, 768));
+        f.absorbed = 1536;
+        f.initial = 1536;
+        f.transfer_wet(&w, [10, 10, 10], [10, 9, 10], 10, false, [32; 3]);
+        assert_eq!(f.amount([10, 10, 10]), 0, "must not spill free water into solid cell");
+        assert_eq!(f.amount([10, 12, 10]), 768, "excess must spill to topmost vacated air cell");
+        assert_eq!(f.stats().units, 1536);
+
+        // 2) At hard `max_cells` capacity, `transfer_wet` must never exceed
+        //    `max_cells` and the snapshot must stay loadable.
+        let mut capped = Water::new();
+        capped.tuning.max_cells = 2;
+        assert!(capped.edit_volume([4, 10, 4], true));
+        assert!(capped.edit_volume([5, 10, 4], true));
+        capped.wet.insert([10, 10, 10], (10, 768));
+        capped.wet.insert([10, 9, 10], (10, 768));
+        capped.absorbed = 1536;
+        capped.initial += 1536;
+        let expected_total = capped.stats().units;
+        capped.transfer_wet(&w, [10, 10, 10], [10, 9, 10], 10, true, [32; 3]);
+        assert!(capped.stats().cells <= capped.tuning.max_cells);
+        assert_eq!(capped.stats().units, expected_total);
+        let mut blob = Blob::new();
+        capped.save(&mut blob);
+        let mut restored = Water::new();
+        restored.tuning.max_cells = 2;
+        assert!(
+            restored.load(&mut Scan::new(&blob.v), [32; 3]).is_some(),
+            "water snapshot after capped transfer_wet must remain loadable"
+        );
     }
 }
 

@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 pub(super) const BRICK_SIDE: u32 = MESH_SIDE;
 pub(super) const BRICK_CELLS: usize = (BRICK_SIDE * BRICK_SIDE * BRICK_SIDE) as usize;
-/// Hard ceiling on live `8x8x8` bricks (~32 MiB max even under sparse splashes).
-pub(super) const MAX_BRICKS: usize = 16_384;
+/// Hard ceiling on live `8x8x8` bricks (covers every brick in a 512x128x512 world).
+pub(super) const MAX_BRICKS: usize = 65_536;
 
 type BrickLookup = Lookup<[u32; 3], u32>;
 
@@ -37,10 +37,12 @@ pub(super) struct WaterBrick {
     pub(super) cells: [u32; BRICK_CELLS],
     pub(super) non_empty: u16,
     pub(super) revision: u64,
-    /// Per-brick occupied bounds `[x, y, z]` (`0..=7`) for fast empty-plane skipping.
+    /// Exact per-brick occupied bounds `[x, y, z]` (`0..=7`), maintained in O(1).
     min: [u8; 3],
     max: [u8; 3],
-    bounds_dirty: bool,
+    x_counts: [u8; 8],
+    y_counts: [u8; 8],
+    z_counts: [u8; 8],
 }
 impl WaterBrick {
     fn new(revision: u64) -> Self {
@@ -50,33 +52,47 @@ impl WaterBrick {
             revision,
             min: [7, 7, 7],
             max: [0, 0, 0],
-            bounds_dirty: false,
+            x_counts: [0; 8],
+            y_counts: [0; 8],
+            z_counts: [0; 8],
         }
     }
     #[inline]
     pub(super) fn bounds(&self) -> ([u8; 3], [u8; 3]) {
-        if !self.bounds_dirty {
-            return (self.min, self.max);
-        }
-        let mut lo = [7u8; 3];
-        let mut hi = [0u8; 3];
-        for lx in 0..8u8 {
-            let x_off = usize::from(lx) << 6;
-            for lz in 0..8u8 {
-                let col = x_off | (usize::from(lz) << 3);
-                for ly in 0..8u8 {
-                    if self.cells[col | usize::from(ly)] != 0 {
-                        lo[0] = lo[0].min(lx);
-                        hi[0] = hi[0].max(lx);
-                        lo[1] = lo[1].min(ly);
-                        hi[1] = hi[1].max(ly);
-                        lo[2] = lo[2].min(lz);
-                        hi[2] = hi[2].max(lz);
+        (self.min, self.max)
+    }
+    #[inline]
+    fn record_add(&mut self, lx: u8, ly: u8, lz: u8) {
+        self.x_counts[usize::from(lx)] += 1;
+        self.y_counts[usize::from(ly)] += 1;
+        self.z_counts[usize::from(lz)] += 1;
+        self.min[0] = self.min[0].min(lx);
+        self.max[0] = self.max[0].max(lx);
+        self.min[1] = self.min[1].min(ly);
+        self.max[1] = self.max[1].max(ly);
+        self.min[2] = self.min[2].min(lz);
+        self.max[2] = self.max[2].max(lz);
+    }
+    #[inline]
+    fn record_remove(&mut self, lx: u8, ly: u8, lz: u8) {
+        let tighten = |counts: &mut [u8; 8], coord: u8, lo: &mut u8, hi: &mut u8| {
+            counts[usize::from(coord)] -= 1;
+            if counts[usize::from(coord)] == 0 {
+                if coord == *lo {
+                    while *lo < 7 && counts[usize::from(*lo)] == 0 {
+                        *lo += 1;
+                    }
+                }
+                if coord == *hi {
+                    while *hi > 0 && counts[usize::from(*hi)] == 0 {
+                        *hi -= 1;
                     }
                 }
             }
-        }
-        (lo, hi)
+        };
+        tighten(&mut self.x_counts, lx, &mut self.min[0], &mut self.max[0]);
+        tighten(&mut self.y_counts, ly, &mut self.min[1], &mut self.max[1]);
+        tighten(&mut self.z_counts, lz, &mut self.min[2], &mut self.max[2]);
     }
     #[inline]
     pub(super) fn total_units(&self) -> u64 {
@@ -128,8 +144,8 @@ impl WaterGrid {
         self.order.len()
     }
     #[inline]
-    pub(super) fn can_insert(&self, p: Pos) -> bool {
-        self.lookup.contains_key(&brick_key(p)) || self.order.len() < MAX_BRICKS
+    pub(super) fn can_insert(&self, p: Pos, max_bricks: usize) -> bool {
+        self.lookup.contains_key(&brick_key(p)) || self.order.len() < max_bricks
     }
     #[inline]
     pub(super) fn get(&self, p: Pos) -> u32 {
@@ -167,12 +183,7 @@ impl WaterGrid {
             if prev == 0 && amount > 0 {
                 brick.non_empty += 1;
                 self.total_cells += 1;
-                brick.min[0] = brick.min[0].min(lx);
-                brick.max[0] = brick.max[0].max(lx);
-                brick.min[1] = brick.min[1].min(ly);
-                brick.max[1] = brick.max[1].max(ly);
-                brick.min[2] = brick.min[2].min(lz);
-                brick.max[2] = brick.max[2].max(lz);
+                brick.record_add(lx, ly, lz);
             } else if prev > 0 && amount == 0 {
                 brick.non_empty -= 1;
                 self.total_cells -= 1;
@@ -181,14 +192,8 @@ impl WaterGrid {
                     self.order.remove(&bk);
                     self.bricks[slot as usize] = None;
                     self.free.push(slot);
-                } else if lx == brick.min[0]
-                    || lx == brick.max[0]
-                    || ly == brick.min[1]
-                    || ly == brick.max[1]
-                    || lz == brick.min[2]
-                    || lz == brick.max[2]
-                {
-                    brick.bounds_dirty = true;
+                } else {
+                    brick.record_remove(lx, ly, lz);
                 }
             }
             prev
@@ -199,8 +204,7 @@ impl WaterGrid {
             let mut brick = Box::new(WaterBrick::new(*revision));
             brick.cells[idx] = amount;
             brick.non_empty = 1;
-            brick.min = [lx, ly, lz];
-            brick.max = [lx, ly, lz];
+            brick.record_add(lx, ly, lz);
             let slot = if let Some(s) = self.free.pop() {
                 self.bricks[s as usize] = Some(brick);
                 s

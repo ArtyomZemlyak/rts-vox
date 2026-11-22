@@ -251,6 +251,11 @@ impl Bursts {
                     if transfer > 0 {
                         heat_terrain(below, transfer);
                         energy = energy.saturating_sub(transfer);
+                        if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
+                            f.material = flow.solid;
+                            self.molten.cells.remove(&id);
+                            continue;
+                        }
                         self.molten.cells.insert(id, energy);
                     }
                 }
@@ -303,18 +308,37 @@ impl Bursts {
         if self.molten.cells.is_empty() || heat.melt_moves_per_tick == 0 {
             return Vec::new();
         }
+        // Resolve live fragment slots for all molten ids in one O(M + N) linear
+        // scan instead of O(M * N) repeated `fragments.iter().position(...)`.
+        let mut indices = FxLookup::with_capacity(self.molten.cells.len());
+        for &id in self.molten.cells.keys() {
+            indices.insert(id, usize::MAX);
+        }
+        let target_count = indices.len();
+        let mut found = 0usize;
+        for (i, f) in self.fragments.iter().enumerate() {
+            if let Some(slot) = indices.get_mut(&f.id) {
+                if *slot == usize::MAX {
+                    *slot = i;
+                    found += 1;
+                    if found == target_count {
+                        break;
+                    }
+                }
+            }
+        }
         let mut merged = Vec::new();
         let mut claimed_targets = std::collections::BTreeSet::new();
-        let mut retire_ids = Vec::new();
+        let mut retire_slots: Vec<(usize, u64, [u32; 3], u16, u32)> = Vec::new();
         for (&id, &energy) in &self.molten.cells {
-            if merged.len() >= heat.melt_moves_per_tick {
+            if retire_slots.len() >= heat.melt_moves_per_tick {
                 break;
             }
-            let Some(i) = self.fragments.iter().position(|f| f.id == id) else {
+            let Some(&i) = indices.get(&id).filter(|&&slot| slot != usize::MAX) else {
                 continue;
             };
             let f = &self.fragments[i];
-            if f.mm != voxel::unit::WORLD_MM || f.count != 1 || f.velocity.y != Fx::ZERO {
+            if f.mm != voxel::unit::WORLD_MM || f.count != 1 || f.velocity != phys::V3::ZERO {
                 continue;
             }
             let Some(flow) = heat
@@ -358,20 +382,23 @@ impl Bursts {
             if e.ledger.held(f.held) != expected {
                 continue;
             }
-            retire_ids.push((id, p, f.material, energy));
+            retire_slots.push((i, id, p, f.material, energy));
         }
-        for (id, p, mat, energy) in retire_ids {
-            let Some(i) = self.fragments.iter().position(|f| f.id == id) else {
-                continue;
-            };
+        // Preserve canonical ascending-`id` merge order in `merged`, while
+        // removing slots from `self.fragments` in descending index order so
+        // earlier indices remain valid in O(1) without extra rescans.
+        for &(_, id, p, mat, energy) in &retire_slots {
+            merged.push((p, mat, energy));
+            self.molten.cells.remove(&id);
+        }
+        retire_slots.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        for (i, _, _, _, _) in retire_slots {
             let held = self.fragments[i].held;
             let amount = e.ledger.held(held);
             assert_eq!(e.ledger.transfer(held, e.ground, amount), amount);
             assert!(e.ledger.retire_empty_debris(held));
             e.wrecks.retain(|w| w.held != held);
             self.fragments.remove(i);
-            self.molten.cells.remove(&id);
-            merged.push((p, mat, energy));
         }
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;

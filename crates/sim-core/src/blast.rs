@@ -9795,7 +9795,9 @@ impl BlastRange {
         );
         if carry_wet {
             for (from, to, mat) in moved_grains {
-                self.water.transfer_wet(from, to, mat, self.size);
+                let from_vacated = !self.world.solid(from[0], from[1], from[2]);
+                self.water
+                    .transfer_wet(&self.world, from, to, mat, from_vacated, self.size);
             }
         }
         let flow_edits = &self.world.edits()[flow_begin..];

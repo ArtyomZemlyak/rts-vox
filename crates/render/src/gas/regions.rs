@@ -157,11 +157,13 @@ impl Atmosphere {
         dirty: &[Range<usize>],
         gpu: bool,
     ) {
-        debug_assert!(
-            clock >= self.clock,
-            "gas clock regressed from {} to {clock}",
-            self.clock
-        );
+        if clock < self.clock {
+            // Snapshot restore or timeline rewind: drop stale live gas regions
+            // cleanly instead of panicking or advancing backwards.
+            self.regions = std::array::from_fn(|_| None);
+            self.pending.clear();
+            self.clock = clock;
+        }
         self.clock = clock;
         for slot in &mut self.regions {
             if let Some(r) = slot {
@@ -940,5 +942,10 @@ mod surface_tests {
         a.advance(gas_clock(t0 + 1), &[], window, &[]);
         let r = a.regions.iter().flatten().next().expect("plume survives");
         assert!(r.opacity(gas_clock(t0 + 1)) > 0.99);
+        // Rewinding the clock (e.g. snapshot restore) clears stale regions
+        // cleanly without panicking in debug or running backwards.
+        a.advance(gas_clock(10), &[], window, &[]);
+        assert_eq!(a.clock, gas_clock(10));
+        assert_eq!(a.regions.iter().flatten().count(), 0);
     }
 }

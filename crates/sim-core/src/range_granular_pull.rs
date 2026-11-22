@@ -1,11 +1,15 @@
-//! Conflict-free two-phase deterministic Pull-CA kernel for bulk granular flow.
+//! Opt-in conflict-free two-phase deterministic Pull-CA kernel for bulk
+//! granular avalanches (standalone primitive; does not replace the incremental
+//! per-grain swept `Flow::advance_grains` path).
 //!
 //! Phase 1 (Parallel Read, `rayon::par_chunks`): reads only the frozen
 //! beginning-of-phase `World` snapshot and computes each loose grain's
 //! deterministic 8-way isotropic target without shared writes or atomics.
 //! Phase 2 (Deterministic Pull Handshake & Commit): every empty destination
-//! pulls strictly one donor (`min(linear(from))`), guaranteeing absolute mass
-//! conservation and bit-identical results across `workers = 1, 2, 4, 8`.
+//! pulls strictly one donor (`min(linear(from))`) and selects up to
+//! `move_budget` transfers with deterministic per-tick rotation so high-index
+//! destinations are never starved, guaranteeing absolute mass conservation and
+//! bit-identical results across `workers = 1, 2, 4, 8`.
 use super::{inside, linear, Pos, DIAGS, DIRS, SIDE};
 use modding::granular::Tuning;
 use rayon::prelude::*;
@@ -195,13 +199,22 @@ pub fn step_tiles_pull_ca(
                 .or_insert((key_from, prop.from, prop.mat));
         }
     }
-    // Commit up to `move_budget` accepted transfers in canonical `to` order.
-    let mut accepted = Vec::with_capacity(winners.len().min(move_budget));
+    // Commit up to `move_budget` accepted transfers with deterministic per-tick
+    // rotation over canonical `to` order so high-index destinations are never
+    // starved when the active front exceeds `move_budget`.
+    let total_winners = winners.len();
+    let count = total_winners.min(move_budget);
+    let mut accepted = Vec::with_capacity(count);
     let mut edits: BTreeMap<Pos, u16> = BTreeMap::new();
-    for (to, (_, from, mat)) in winners.into_iter().take(move_budget) {
-        edits.insert(from, 0);
-        edits.insert(to, mat);
-        accepted.push((from, to, mat));
+    if count > 0 {
+        let ordered: Vec<_> = winners.into_iter().collect();
+        let start = (tick as usize).wrapping_mul(997) % total_winners;
+        for i in 0..count {
+            let (to, (_, from, mat)) = ordered[(start + i) % total_winners];
+            edits.insert(from, 0);
+            edits.insert(to, mat);
+            accepted.push((from, to, mat));
+        }
     }
     for (p, mat) in edits {
         w.queue_transfer(Edit::put(p[0], p[1], p[2], mat));

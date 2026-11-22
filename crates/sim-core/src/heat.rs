@@ -47,6 +47,9 @@ pub struct Heat {
     /// debris (ADR-290). Transient; a cell the pool cannot take stays hot.
     pub melting: Vec<[u32; 3]>,
     pub melted_total: u64,
+    /// Derived diagnostic counter of conducted/fire heat clamped at `HEAT_CAP`.
+    /// Omitted from saves and authoritative hashes.
+    pub capped_heat: u64,
 }
 
 pub(crate) const HEAT_CAP: u32 = 640_000_000;
@@ -398,9 +401,19 @@ impl Heat {
             let mut solid = 0u8;
             if share > 0 {
                 for (bit, q) in neighbours(w, p) {
-                    if w.solid(q[0], q[1], q[2]) {
-                        solid |= 1 << bit;
+                    if !w.solid(q[0], q[1], q[2]) {
+                        continue;
                     }
+                    if conduct {
+                        // Conduction only transfers downhill into cooler,
+                        // uncapped neighbours so energy is never silently
+                        // destroyed by pumping heat into a `HEAT_CAP` cell.
+                        let q_heat = self.cells.get(&q).map_or(0, |hc| hc.heat);
+                        if q_heat >= c.heat || q_heat >= HEAT_CAP {
+                            continue;
+                        }
+                    }
+                    solid |= 1 << bit;
                 }
             }
             let conducted_out = if conduct {
@@ -484,10 +497,14 @@ impl Heat {
                 if claimed(p) {
                     continue;
                 }
-                c.heat = c
-                    .heat
-                    .saturating_add(gain.remove(&p).unwrap_or(0))
-                    .min(HEAT_CAP);
+                let g = gain.remove(&p).unwrap_or(0);
+                let sum = u64::from(c.heat) + u64::from(g);
+                if sum > u64::from(HEAT_CAP) {
+                    self.capped_heat = self.capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                    c.heat = HEAT_CAP;
+                } else {
+                    c.heat = sum as u32;
+                }
                 let def = mats.get(m).copied();
                 if c.burn > 0 {
                     c.burn -= 1;
@@ -529,7 +546,13 @@ impl Heat {
             }
             for (q, g) in gain.remaining() {
                 let c = self.cells.entry(q).or_default();
-                c.heat = c.heat.saturating_add(g).min(HEAT_CAP);
+                let sum = u64::from(c.heat) + u64::from(g);
+                if sum > u64::from(HEAT_CAP) {
+                    self.capped_heat = self.capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                    c.heat = HEAT_CAP;
+                } else {
+                    c.heat = sum as u32;
+                }
             }
             self.cursor = last.and_then(|l| {
                 self.cells
@@ -552,6 +575,7 @@ impl Heat {
             burned_total,
             burned_by_material,
             melting,
+            capped_heat,
             ..
         } = self;
         let mut inputs = reads.into_iter();
@@ -569,10 +593,14 @@ impl Heat {
                 return;
             }
             let mut c = *entry;
-            c.heat = c
-                .heat
-                .saturating_add(gain.remove(&p).unwrap_or(0))
-                .min(HEAT_CAP);
+            let g = gain.remove(&p).unwrap_or(0);
+            let sum = u64::from(c.heat) + u64::from(g);
+            if sum > u64::from(HEAT_CAP) {
+                *capped_heat = capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                c.heat = HEAT_CAP;
+            } else {
+                c.heat = sum as u32;
+            }
             let def = mats.get(m).copied();
             if c.burn > 0 {
                 c.burn -= 1;
@@ -619,7 +647,13 @@ impl Heat {
         }
         for (q, g) in gain.remaining() {
             let c = cells.entry(q).or_default();
-            c.heat = c.heat.saturating_add(g).min(HEAT_CAP);
+            let sum = u64::from(c.heat) + u64::from(g);
+            if sum > u64::from(HEAT_CAP) {
+                *capped_heat = capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                c.heat = HEAT_CAP;
+            } else {
+                c.heat = sum as u32;
+            }
         }
         *cursor = last.and_then(|l| {
             cells

@@ -48,12 +48,18 @@ pub struct Stats {
     pub checks: usize,
     pub transfers: usize,
 }
+/// Local current / plunge-pool erosion impulse for the current tick.
+/// Drives `Flow::erode` only; never summed as a transported volume ledger.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Flux {
     pub from: Pos,
     pub to: Pos,
     pub units: u32,
 }
+/// Consecutive completely idle ticks required before lazily materialising
+/// derived macro-basin summaries (`CalmBasins`). Prevents repeated rebuilds
+/// around floating bodies or slow evaporation trickles.
+const CALM_SETTLE_TICKS: u32 = 4;
 pub struct Water {
     pub tuning: Tuning,
     // Sparse 8x8x8 bricks: O(1) cell lookup, integrated chunk revisions, and
@@ -84,6 +90,7 @@ pub struct Water {
     // Derived render/basin metadata, omitted from saves and authoritative hashes.
     revision: u64,
     basins: CalmBasins,
+    calm_ticks: u32,
     falling: BTreeMap<Pos, Fall>,
     fall_cursor: Option<Pos>,
     gravity: Fx,
@@ -115,6 +122,7 @@ impl Water {
             transfers: 0,
             revision: 0,
             basins: CalmBasins::default(),
+            calm_ticks: 0,
             falling: BTreeMap::new(),
             fall_cursor: None,
             gravity: crate::gravity_per_tick(
@@ -143,8 +151,15 @@ impl Water {
     pub fn calm_basins(&self) -> &[Basin] {
         self.basins.basins()
     }
+    pub fn equilibrium_level_for_void(&self, area_by_y: &[u64]) -> Option<(usize, u64)> {
+        basins::solve_equilibrium_level(area_by_y, self.total, self.tuning.units_per_voxel)
+    }
     pub fn brick_count(&self) -> usize {
         self.cells.brick_count()
+    }
+    #[inline]
+    pub fn brick_cap(&self) -> usize {
+        self.tuning.max_cells.min(bricks::MAX_BRICKS).max(1)
     }
     pub fn stats(&self) -> Stats {
         Stats {
@@ -217,6 +232,7 @@ impl Water {
         if old == amount {
             return;
         }
+        self.calm_ticks = 0;
         self.basins.invalidate();
         self.total = self.total - u64::from(old) + u64::from(amount);
         if amount == 0 {
@@ -230,6 +246,7 @@ impl Water {
             self.queue.push_back(p);
             self.pressure_active = true;
             self.pressure_lap_start = None;
+            self.calm_ticks = 0;
             self.basins.invalidate();
         }
     }
@@ -244,9 +261,12 @@ impl Water {
     pub fn edit_volume(&mut self, p: Pos, add: bool) -> bool {
         let old = self.amount(p);
         let value = if add { self.tuning.units_per_voxel } else { 0 };
+        let brick_cap = self.brick_cap();
         if (add && old >= value)
             || old == value
-            || (old == 0 && (self.cells.len() >= self.tuning.max_cells || !self.cells.can_insert(p)))
+            || (old == 0
+                && (self.cells.len() >= self.tuning.max_cells
+                    || !self.cells.can_insert(p, brick_cap)))
         {
             return false;
         }
@@ -285,7 +305,8 @@ impl Water {
                             continue;
                         }
                         assert!(
-                            self.cells.len() < self.tuning.max_cells && self.cells.can_insert(p),
+                            self.cells.len() < self.tuning.max_cells
+                                && self.cells.can_insert(p, self.brick_cap()),
                             "authored water exceeds cell budget"
                         );
                         self.set(p, self.tuning.units_per_voxel);
@@ -335,7 +356,10 @@ impl Water {
             return 0;
         }
         let dst = self.amount(to);
-        if dst == 0 && (self.cells.len() >= self.tuning.max_cells || !self.cells.can_insert(to)) {
+        if dst == 0
+            && (self.cells.len() >= self.tuning.max_cells
+                || !self.cells.can_insert(to, self.brick_cap()))
+        {
             return 0;
         }
         let amount = request
@@ -403,6 +427,7 @@ impl Water {
             self.pressure_lap_start = None;
             return;
         }
+        let prev_cursor_key = self.pressure_cursor.map(WaterGrid::order_key);
         let start = self
             .cells
             .find_from_cursor(self.pressure_cursor, self.tuning.pressure_checks, |p| {
@@ -511,10 +536,13 @@ impl Water {
         self.pressure_cursor = Some(next_pos);
         if self.queue.is_empty() && airborne.len() == 0 {
             if let Some(lap_key) = self.pressure_lap_start.map(WaterGrid::order_key) {
-                let completed_lap = if start_key < next_key {
-                    lap_key > start_key && lap_key <= next_key
+                let from_key = prev_cursor_key.unwrap_or(start_key);
+                let completed_lap = if from_key < next_key {
+                    lap_key > from_key && lap_key <= next_key
+                } else if from_key > next_key {
+                    lap_key > from_key || lap_key <= next_key
                 } else {
-                    lap_key > start_key || lap_key <= next_key
+                    true
                 };
                 if completed_lap {
                     self.pressure_active = false;
@@ -579,16 +607,22 @@ impl Water {
         self.dry(w);
         let size = [w.nx, w.ny, w.nz];
         self.wake_obstacles(size, obstacles);
-        // Two-tier calm macro-basin fast path: when every reservoir is settled
-        // and no obstacle or edit woke the boundary, skip cellular work in O(1).
-        if self.basins.is_calm(self.revision)
-            && self.queue.is_empty()
-            && self.falling.is_empty()
-            && !self.pressure_active
-        {
+        // Two-tier calm fast path: when every reservoir is settled and no
+        // obstacle or edit woke the boundary, skip cellular work in O(1).
+        // Derived `CalmBasins` summaries are built lazily once after
+        // `CALM_SETTLE_TICKS` idle ticks so floating bodies or slow trickles
+        // never trigger per-tick basin rebuilds.
+        if self.queue.is_empty() && self.falling.is_empty() && !self.pressure_active {
             self.contact_tick = self.contact_tick.wrapping_add(1);
+            if !self.cells.is_empty() {
+                self.calm_ticks = self.calm_ticks.saturating_add(1);
+                if self.calm_ticks == CALM_SETTLE_TICKS && !self.basins.is_calm(self.revision) {
+                    self.basins.sync_calm(&self.cells, self.revision);
+                }
+            }
             return;
         }
+        self.calm_ticks = 0;
         let obstacles = index;
         let project = self.pressure_active
             && self.contact_tick % u64::from(self.tuning.pressure_interval) == 0;
@@ -777,13 +811,6 @@ impl Water {
         if self.falling.is_empty() {
             self.fall_cursor = None;
         }
-        if self.queue.is_empty()
-            && self.falling.is_empty()
-            && !self.pressure_active
-            && !self.cells.is_empty()
-        {
-            self.basins.sync_calm(&self.cells, self.revision);
-        }
     }
     /// Ambient displaced volume at four sides of a cohesive body. A light
     /// body remains dynamic on water; draining the water releases it again.
@@ -915,6 +942,7 @@ impl Water {
             if !inside(p, size)
                 || v == 0
                 || v > self.tuning.max_cell_units
+                || !self.cells.can_insert(p, self.brick_cap())
                 || last.is_some_and(|old| old >= k)
             {
                 return None;

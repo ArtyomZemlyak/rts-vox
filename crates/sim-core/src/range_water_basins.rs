@@ -19,6 +19,13 @@ pub struct Basin {
     pub total_units: u64,
     pub brick_count: usize,
 }
+impl Basin {
+    /// Solve the exact `ADR-049` equilibrium water surface for this basin's
+    /// conserved volume inside a void-component vertical area table.
+    pub fn equilibrium_level(&self, area_by_y: &[u64], units_per_voxel: u32) -> Option<(usize, u64)> {
+        solve_equilibrium_level(area_by_y, self.total_units, units_per_voxel)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct CalmBasins {
@@ -212,6 +219,23 @@ mod tests {
         w.flush_transfers();
         f.observe(&[Edit::put(13, 4, 14, 0)], [64; 3]);
         assert!(f.calm_basins().is_empty(), "breaching a wall must wake cellular water");
+        // Verify hysteresis: repeated single-tick obstacle wakes do not rebuild
+        // `CalmBasins` every tick.
+        w.queue_transfer(Edit::put(13, 4, 14, 6));
+        w.flush_transfers();
+        for _ in 0..40 {
+            f.step(&w, &[]);
+        }
+        assert!(!f.calm_basins().is_empty());
+        let bobbing = crate::blast::water::Obstacle {
+            min: [7, 4, 10],
+            max: [9, 5, 12],
+        };
+        f.step(&w, &[bobbing]);
+        assert!(
+            f.calm_basins().is_empty(),
+            "active obstacle waking water must keep CalmBasins lazy instead of rebuilding each tick"
+        );
     }
 
     #[test]

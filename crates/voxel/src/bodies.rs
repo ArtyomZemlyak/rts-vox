@@ -104,6 +104,11 @@ fn count_materials(voxels: &[BodyVoxel]) -> Vec<(Mat, u32)> {
 impl Body {
     /// Derived per-material voxel counts, exact and O(1) to query per tick.
     pub fn material_counts(&self) -> &[(Mat, u32)] {
+        debug_assert_eq!(
+            self.material_counts,
+            count_materials(&self.voxels),
+            "Body::material_counts out of sync with Body::voxels"
+        );
         &self.material_counts
     }
     /// Собрать тело из мировых вокселей. Сами воксели из мира

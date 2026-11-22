@@ -20,6 +20,7 @@ impl Water {
     }
     pub(in crate::blast) fn exchange_grain(
         &mut self,
+        w: &World,
         source: Pos,
         target: Pos,
         mat: u16,
@@ -34,7 +35,7 @@ impl Water {
         }
         // Carry pore moisture with the eroded grain so it stays erodible
         // downstream and vacates `source` immediately without waiting for `dry()`.
-        self.transfer_wet(source, target, mat, size);
+        self.transfer_wet(w, source, target, mat, true, size);
         self.wake_near(source, size);
         self.wake_near(target, size);
     }

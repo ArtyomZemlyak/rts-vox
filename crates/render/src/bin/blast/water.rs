@@ -2,21 +2,38 @@
 use bevy::camera::visibility::NoFrustumCulling;
 use super::*;
 use sim_core::blast::water::{Water, MESH_SIDE};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 type Chunk = [u32; 3];
+type Region = [u32; 3];
+/// Group `4x4x4` water chunks (`32^3` world voxels) per draw call so splashes
+/// only re-merge and upload their local region instead of the entire lake.
+const REGION_CHUNKS_SHIFT: u32 = 2;
 const FRAME_CHUNK_BUDGET: usize = 64;
 const FRAME_QUAD_BUDGET: usize = 4096;
+#[inline]
+fn region_of(chunk: Chunk) -> Region {
+    [
+        chunk[0] >> REGION_CHUNKS_SHIFT,
+        chunk[1] >> REGION_CHUNKS_SHIFT,
+        chunk[2] >> REGION_CHUNKS_SHIFT,
+    ]
+}
 #[derive(Component)]
 pub struct Surface;
+struct RegionBatch {
+    entity: Entity,
+    mesh: Handle<Mesh>,
+    empty: bool,
+}
 #[derive(Default)]
 pub struct Cache {
     generation: u64,
     water_revision: u64,
     has_pending: bool,
+    switching: bool,
     cursor: Option<Chunk>,
     chunks: BTreeMap<Chunk, (u64, MeshBuf)>,
-    entity: Option<Entity>,
-    mesh: Option<Handle<Mesh>>,
+    regions: BTreeMap<Region, RegionBatch>,
     material: Option<Handle<StandardMaterial>>,
     metric_material: Option<Handle<StandardMaterial>>,
     metric: u8,
@@ -261,22 +278,32 @@ pub fn draw(
         cache.metric != mode || (matches!(mode, 6 | 9) && cache.metric_tick != tick);
     let rev = scene.sim.water.revision();
     // Fast idle path: zero allocations or ECS churn when water is dormant.
-    if !reset && !section_changed && !metric_changed && !cache.has_pending && cache.water_revision == rev {
+    if !reset
+        && !section_changed
+        && !metric_changed
+        && !cache.has_pending
+        && !cache.switching
+        && cache.water_revision == rev
+    {
         return;
     }
-    let mut dirty_batch = false;
+    let mut dirty_regions: BTreeSet<Region> = BTreeSet::new();
     if reset {
+        for batch in cache.regions.values() {
+            commands.entity(batch.entity).despawn();
+        }
+        cache.regions.clear();
         cache.chunks.clear();
         cache.cursor = None;
+        cache.switching = false;
         cache.generation = scene.generation;
-        dirty_batch = true;
     }
     if section_changed {
         for (version, _) in cache.chunks.values_mut() {
             *version = u64::MAX;
         }
         cache.section = section;
-        dirty_batch = true;
+        cache.switching = true;
     }
     if metric_changed {
         for (version, _) in cache.chunks.values_mut() {
@@ -284,23 +311,36 @@ pub fn draw(
         }
         cache.metric = mode;
         cache.metric_tick = tick;
-        dirty_batch = true;
+        cache.switching = true;
+    }
+    if cache.switching {
+        // Hide stale region geometry while rebuilding for a new section or
+        // metric mode so old and new slices never mix on screen.
+        for batch in cache.regions.values() {
+            commands.entity(batch.entity).insert(Visibility::Hidden);
+        }
     }
     let versions: BTreeMap<_, _> = scene.sim.water.chunks().collect();
-    let before_len = cache.chunks.len();
-    cache.chunks.retain(|p, _| versions.contains_key(p));
-    if cache.chunks.len() != before_len {
-        dirty_batch = true;
+    let removed: Vec<Chunk> = cache
+        .chunks
+        .keys()
+        .copied()
+        .filter(|p| !versions.contains_key(p))
+        .collect();
+    for p in removed {
+        cache.chunks.remove(&p);
+        dirty_regions.insert(region_of(p));
     }
     cache.water_revision = rev;
     if versions.is_empty() {
         cache.has_pending = false;
-        if let Some(e) = cache.entity {
+        cache.switching = false;
+        for batch in cache.regions.values_mut() {
+            batch.empty = true;
+            commands.entity(batch.entity).insert(Visibility::Hidden);
+        }
+        for e in &old {
             commands.entity(e).insert(Visibility::Hidden);
-        } else {
-            for e in &old {
-                commands.entity(e).insert(Visibility::Hidden);
-            }
         }
         return;
     }
@@ -333,7 +373,8 @@ pub fn draw(
             .clone()
     };
     // Update up to FRAME_CHUNK_BUDGET / FRAME_QUAD_BUDGET dirty chunks per
-    // frame into the per-chunk cache, then publish one merged draw call.
+    // frame into the per-chunk cache, then re-merge only the touched 32^3
+    // macro-regions.
     let pending: Vec<_> = versions
         .iter()
         .filter(|(p, v)| cache.chunks.get(*p).map(|(cv, _)| *cv) != Some(**v))
@@ -357,42 +398,73 @@ pub fn draw(
         );
         built_quads += b.pos.len() / 4;
         cache.chunks.insert(chunk, (version, b));
+        dirty_regions.insert(region_of(chunk));
         processed += 1;
-        dirty_batch = true;
     }
     cache.has_pending = processed < pending.len();
-    if !dirty_batch {
-        return;
+    let finished_switch = cache.switching && !cache.has_pending;
+    if finished_switch {
+        cache.switching = false;
     }
-    let merged = merge_chunks(cache.chunks.values().map(|(_, b)| b));
-    let handle = cache
-        .mesh
-        .get_or_insert_with(|| meshes.add(mesh(&MeshBuf::default())))
-        .clone();
-    if merged.pos.is_empty() {
-        if let Some(e) = cache.entity {
-            commands.entity(e).insert(Visibility::Hidden);
+    let visible = !cache.switching;
+    for region in dirty_regions {
+        let merged = merge_chunks(
+            cache
+                .chunks
+                .iter()
+                .filter(|(&c, _)| region_of(c) == region)
+                .map(|(_, (_, b))| b),
+        );
+        if merged.pos.is_empty() {
+            if let Some(batch) = cache.regions.get_mut(&region) {
+                batch.empty = true;
+                commands.entity(batch.entity).insert(Visibility::Hidden);
+            }
+            continue;
         }
-        return;
+        let vis = if visible {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+        if let Some(batch) = cache.regions.get_mut(&region) {
+            batch.empty = false;
+            meshes
+                .insert(batch.mesh.id(), mesh(&merged))
+                .expect("existing water region mesh");
+            commands
+                .entity(batch.entity)
+                .insert((MeshMaterial3d(material.clone()), vis));
+        } else {
+            let handle = meshes.add(mesh(&merged));
+            let entity = commands
+                .spawn((
+                    Surface,
+                    Mesh3d(handle.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::default(),
+                    vis,
+                    NoFrustumCulling,
+                ))
+                .id();
+            cache.regions.insert(
+                region,
+                RegionBatch {
+                    entity,
+                    mesh: handle,
+                    empty: false,
+                },
+            );
+        }
     }
-    meshes
-        .insert(handle.id(), mesh(&merged))
-        .expect("existing water mesh");
-    if let Some(e) = cache.entity {
-        commands
-            .entity(e)
-            .insert((MeshMaterial3d(material), Visibility::Visible));
-    } else {
-        let e = commands
-            .spawn((
-                Surface,
-                Mesh3d(handle),
-                MeshMaterial3d(material),
-                Transform::default(),
-                NoFrustumCulling,
-            ))
-            .id();
-        cache.entity = Some(e);
+    if finished_switch {
+        for batch in cache.regions.values() {
+            if !batch.empty {
+                commands
+                    .entity(batch.entity)
+                    .insert((MeshMaterial3d(material.clone()), Visibility::Visible));
+            }
+        }
     }
 }
 
