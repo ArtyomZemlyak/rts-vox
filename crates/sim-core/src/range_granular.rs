@@ -20,6 +20,7 @@ use motion::Grain;
 const SIDE: u32 = 4;
 const CELLS: u32 = SIDE * SIDE * SIDE;
 const DIRS: [[i32; 3]; 4] = [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
+const DIAGS: [[i32; 3]; 4] = [[-1, 0, -1], [1, 0, -1], [-1, 0, 1], [1, 0, 1]];
 type Pos = [u32; 3];
 #[derive(Clone, Copy, Debug)]
 struct Work {
@@ -310,13 +311,24 @@ impl Flow {
     pub fn step(&mut self, w: &mut World, blocked: impl Fn(Pos) -> bool) {
         self.step_moist(w, blocked, |_| 0);
     }
+    #[cfg(test)]
     pub fn step_moist(
         &mut self,
         w: &mut World,
         blocked: impl Fn(Pos) -> bool,
         repose_bonus: impl Fn(Pos) -> i32,
     ) {
-        self.advance_grains(w, &blocked, &repose_bonus);
+        self.advance_grains(w, &blocked, &repose_bonus, 0, false);
+    }
+    pub fn step_moist_carrying(
+        &mut self,
+        w: &mut World,
+        blocked: impl Fn(Pos) -> bool,
+        repose_bonus: impl Fn(Pos) -> i32,
+        tick: u32,
+        record_moves: bool,
+    ) -> Vec<(Pos, Pos, u16)> {
+        self.advance_grains(w, &blocked, &repose_bonus, tick, record_moves)
     }
     /// A falling cohesive body's pressure displaces neighbouring loose cells.
     /// A bounded push chain preserves all material instead of deleting a crater.
@@ -344,14 +356,14 @@ impl Flow {
             if self.glancing_landing(b, w, reach.min(self.tuning.push_reach), &mut contacts) {
                 continue;
             }
-            let density = b
-                .voxels
-                .first()
-                .and_then(|v| mats.get(v.mat))
-                .map_or(0, |m| m.density);
-            let pressure = u64::from(density)
-                * u64::from(b.fallen)
-                * b.voxels.len().div_ceil(area.max(1)) as u64;
+            let total_mass_density: u64 = b
+                .material_counts()
+                .iter()
+                .map(|&(mat, n)| u64::from(mats.get(mat).map_or(0, |m| m.density)) * u64::from(n))
+                .sum();
+            let pressure = total_mass_density
+                .div_ceil(area.max(1) as u64)
+                .saturating_mul(u64::from(b.fallen));
             for offset in 0..area {
                 if contacts == 0 || remaining == 0 {
                     break;

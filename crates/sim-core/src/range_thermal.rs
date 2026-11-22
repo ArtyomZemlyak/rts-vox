@@ -1201,4 +1201,91 @@ mod tests {
         assert_eq!(restored.thermals.hot(), 0);
         assert_eq!(r.state_hash(), restored.state_hash());
     }
+
+    #[test]
+    fn molten_droplet_quenches_in_water_and_heats_landed_foliage() {
+        // 1) Droplet entering water quenches to solid steel (3) and boils water.
+        let mut r = range();
+        r.thermal_tuning.conduction_milli = 0;
+        let p = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p, 500, &r.thermal_tuning);
+        r.step_unit_heat();
+        let f = r.matter.debris.fragments.last_mut().unwrap();
+        let id = f.id;
+        let drop_pos = [32u32, 30, 32];
+        f.position = phys::V3::new(
+            Fx::from_int(drop_pos[0] as i32),
+            Fx::from_int(drop_pos[1] as i32),
+            Fx::from_int(drop_pos[2] as i32),
+        );
+        r.world.queue_transfer(voxel::Edit::put(drop_pos[0], drop_pos[1], drop_pos[2], 0));
+        r.world.flush_transfers();
+        assert!(r.water.edit_volume(drop_pos, true));
+        let initial_water = r.water.stats().initial_units;
+        let size = r.size;
+        let water = &mut r.water;
+        r.matter.debris.step_molten_interacting(
+            &r.world,
+            &mut r.matter.economy,
+            &r.matter.tuning,
+            &r.heat_tuning,
+            Fx::from_ratio(1, 2),
+            0,
+            &[],
+            |q, energy| {
+                if water.amount(q) > 0 {
+                    water.absorb_heat(q, energy, size)
+                } else {
+                    0
+                }
+            },
+            |_, _| {},
+        );
+        assert!(r.matter.debris.molten_heat(id).is_none(), "droplet in water must solidify");
+        assert_eq!(r.matter.debris.fragments.last().unwrap().material, 3);
+        assert!(r.water.stats().vapor_units > 0, "quenched droplet must boil water");
+        assert_eq!(r.water.stats().units, initial_water);
+
+        // 2) Molten droplet landing on foliage (4) deposits heat into terrain below.
+        let mut r2 = range();
+        r2.thermal_tuning.conduction_milli = 0;
+        let p2 = cell(&r2, Part::Armour);
+        r2.thermals.deposit_direct(p2, 2000, &r2.thermal_tuning);
+        r2.step_unit_heat();
+        let ground = [32u32, 16, 32];
+        for x in 30..=34 {
+            for z in 30..=34 {
+                r2.world.queue_transfer(voxel::Edit::put(x, ground[1], z, 4));
+                r2.world.queue_transfer(voxel::Edit::put(x, ground[1] + 1, z, 0));
+                r2.world.queue_transfer(voxel::Edit::put(x, ground[1] + 2, z, 0));
+            }
+        }
+        r2.world.flush_transfers();
+        let f2 = r2.matter.debris.fragments.last_mut().unwrap();
+        f2.position = phys::V3::new(
+            Fx::from_int(ground[0] as i32),
+            Fx::from_int((ground[1] + 1) as i32),
+            Fx::from_int(ground[2] as i32),
+        );
+        f2.velocity = phys::V3::new(Fx::ZERO, Fx::from_int(-1), Fx::ZERO);
+        for tick in 0..8 {
+            let heat = &mut r2.heat;
+            let world = &r2.world;
+            r2.matter.debris.step_molten_interacting(
+                world,
+                &mut r2.matter.economy,
+                &r2.matter.tuning,
+                &r2.heat_tuning,
+                Fx::from_ratio(1, 2),
+                tick,
+                &[],
+                |_, _| 0,
+                |q, share| heat.add(world, q, share),
+            );
+        }
+        assert!(
+            r2.heat.cell(ground).heat > 0,
+            "landed molten droplet must transfer contact heat into supporting foliage"
+        );
+    }
 }

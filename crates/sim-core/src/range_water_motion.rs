@@ -91,7 +91,22 @@ impl Water {
             .is_none_or(|q| Self::blocked(w, q, obstacles) || supported.contains(&q))
         {
             supported.insert(p);
-            self.falling.remove(&p);
+            if let Some(prev) = self.falling.remove(&p) {
+                let speed_steps = prev.speed.to_int_trunc();
+                if speed_steps >= 1 && p[1] + 1 < size[1] {
+                    let amount = self.amount(p);
+                    if amount > 0 {
+                        let impact_units = amount
+                            .saturating_mul((speed_steps as u32).min(4))
+                            .min(self.tuning.max_cell_units);
+                        self.flux.push(Flux {
+                            from: [p[0], p[1] + 1, p[2]],
+                            to: p,
+                            units: impact_units,
+                        });
+                    }
+                }
+            }
             return false;
         }
         let mut bottom = p;
@@ -208,7 +223,7 @@ impl Water {
             for &(q, _) in &column {
                 self.set(q, 0);
             }
-            for (&(q, amount), thermal) in column.iter().zip(heat) {
+            for (idx, (&(q, amount), thermal)) in column.iter().zip(heat).enumerate() {
                 let to = [q[0], q[1] - moved, q[2]];
                 self.set(to, amount);
                 if thermal > 0 {
@@ -221,6 +236,17 @@ impl Water {
                         from: q,
                         to,
                         units: amount,
+                    });
+                } else if landed && idx == 0 && to[1] + 1 < size[1] {
+                    // Plunge-pool impact: a fast falling column striking a floor
+                    // transfers a bounded vertical erosion impulse at its landing cell.
+                    let impact_units = amount
+                        .saturating_mul(moved.min(4))
+                        .min(self.tuning.max_cell_units);
+                    self.flux.push(Flux {
+                        from: [to[0], to[1] + 1, to[2]],
+                        to,
+                        units: impact_units,
                     });
                 }
                 self.wake_near(q, size);

@@ -754,3 +754,97 @@ fn disconnected_and_oversized_pools_relax_round_robin_and_sleep() {
     assert!(f.edit_volume([45, 5, 15], true));
     assert!(f.pressure_active());
 }
+
+#[test]
+fn cached_body_buoyancy_floats_masted_wood_raft_and_sinks_wood_tipped_steel() {
+    let mats =
+        modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+            .unwrap();
+    let mut w = world();
+    // Deep water basin x=10..30, z=10..30, y=4..14.
+    let f = liquid(&w, [10, 4, 10], [30, 14, 30]);
+    // 1) Wooden raft 4x4x1 (y=12) with a tall 1x1x6 wooden mast (y=13..19):
+    //    only 22 wood voxels inside a 4x7x4=112 box -> must float!
+    let mut raft_cells = Vec::new();
+    for x in 14..18 {
+        for z in 14..18 {
+            put(&mut w, [x, 12, z], [x + 1, 13, z + 1], 5);
+            raft_cells.push((x, 12, z));
+        }
+    }
+    for y in 13..19 {
+        put(&mut w, [15, y, 15], [16, y + 1, 16], 5);
+        raft_cells.push((15, y, 15));
+    }
+    // 2) Solid steel block 3x2x3 (17 steel voxels) with ONE wood voxel first in cells:
+    //    must SINK despite voxels[0] being wood!
+    let mut steel_cells = Vec::new();
+    put(&mut w, [22, 11, 22], [23, 12, 23], 5); // wood voxel at index 0
+    steel_cells.push((22, 11, 22));
+    for x in 22..25 {
+        for y in 11..13 {
+            for z in 22..25 {
+                if (x, y, z) == (22, 11, 22) {
+                    continue;
+                }
+                put(&mut w, [x, y, z], [x + 1, y + 1, z + 1], 3);
+                steel_cells.push((x, y, z));
+            }
+        }
+    }
+    let mut bodies = voxel::bodies::Bodies::new(16, Fx::from_ratio(1, 2));
+    assert!(bodies.detach(&mut w, &raft_cells));
+    assert!(bodies.detach(&mut w, &steel_cells));
+    assert_eq!(bodies.list[1].voxels[0].mat, 5);
+    assert!(
+        f.support_body(&mut bodies.list[0], &w, &mats),
+        "masted wooden raft must float using true voxel mass"
+    );
+    assert!(
+        !f.support_body(&mut bodies.list[1], &w, &mats),
+        "steel block with one wood voxel at index 0 must sink"
+    );
+    // Snapshot roundtrip preserves derived material_counts identically.
+    let mut b = fx::blob::Blob::new();
+    bodies.save(&mut b);
+    let mut loaded = voxel::bodies::Bodies::new(16, Fx::from_ratio(1, 2));
+    assert!(loaded.load(&mut fx::blob::Scan::new(&b.v)));
+    assert!(f.support_body(&mut loaded.list[0], &w, &mats));
+    assert!(!f.support_body(&mut loaded.list[1], &w, &mats));
+}
+
+#[test]
+fn molten_steel_and_droplets_quench_against_water_and_heat_terrain() {
+    let config =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
+            .unwrap();
+    let mut sim = BlastRange::new(config);
+    sim.control();
+    // Place molten steel (13) at [28, 17, 28] adjacent to water at [29, 17, 28]
+    // on a stone floor at y=16.
+    for x in 25..=32 {
+        for z in 25..=32 {
+            sim.world.queue_transfer(Edit::put(x, 16, z, 6));
+            sim.world.queue_transfer(Edit::put(x, 17, z, 0));
+            sim.world.queue_transfer(Edit::put(x, 18, z, 0));
+        }
+    }
+    sim.world.queue_transfer(Edit::put(28, 17, 28, 13));
+    sim.world.flush_transfers();
+    sim.heat.add(&sim.world, [28, 17, 28], 1000);
+    sim.heat.mark_molten([28, 17, 28]);
+    assert!(sim.water.edit_volume([29, 17, 28], true));
+    let initial_water = sim.water.stats().initial_units;
+    sim.step();
+    assert_eq!(
+        sim.world.material(28, 17, 28),
+        3,
+        "molten steel adjacent to water must quench immediately into solid steel crust"
+    );
+    assert!(
+        sim.water.stats().vapor_units > 0,
+        "quenching molten steel must boil water into conserved steam"
+    );
+    assert_eq!(sim.water.stats().units, initial_water);
+    assert!(sim.matter.economy.ledger.balanced());
+}

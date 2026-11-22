@@ -35,16 +35,24 @@ fn tile_side(radius: i32, t: Tuning) -> i32 {
         t.side
     }
 }
-// Use the live column when its surface is terrain, including laboratory
-// additions and craters; an unrelated building above the ground should not
-// become a stack of soil to lift.
-fn ground_surface(w: &voxel::World, x: u32, z: u32) -> Option<u32> {
+// Use the live column when its surface is terrain or a low-lying concrete
+// foundation/pavement slab; an unrelated tall building above the ground should
+// not become a stack of soil to lift.
+fn ground_surface(w: &voxel::World, x: u32, z: u32, max_slab_layers: u32) -> Option<u32> {
     let ceiling = w.column_ceiling(x, z);
     if ceiling == 0 {
         return None;
     }
-    if matches!(w.material(x, ceiling - 1, z), 1 | 6 | 7 | 8 | 10) {
+    let top_mat = w.material(x, ceiling - 1, z);
+    if matches!(top_mat, 1 | 6 | 7 | 8 | 10) {
         Some(ceiling)
+    } else if top_mat == 2 {
+        let soil = w.soil_height(x, z).unwrap_or(0);
+        if ceiling <= soil.saturating_add(max_slab_layers) {
+            Some(ceiling)
+        } else {
+            Some(soil.min(ceiling))
+        }
     } else {
         w.soil_height(x, z).map(|h| h.min(ceiling))
     }
@@ -94,7 +102,7 @@ impl Upheaval {
         {
             return 0;
         }
-        let Some(surface) = ground_surface(w, at[0] as u32, at[2] as u32) else {
+        let Some(surface) = ground_surface(w, at[0] as u32, at[2] as u32, self.t.layers) else {
             return 0;
         };
         let depth = surface as i32 - at[1];
@@ -205,6 +213,7 @@ impl BlastRange {
                         / (j.radius * j.radius);
                 let mut cells = Vec::new();
                 let mut cost = 0u64;
+                let r2 = i64::from(j.radius) * i64::from(j.radius);
                 for z in p[1]..p[1] + side {
                     for x in p[0]..p[0] + side {
                         if x < 1
@@ -214,8 +223,16 @@ impl BlastRange {
                         {
                             continue;
                         }
+                        // Clip outer corners of perimeter slabs to the dome radius
+                        // so heaved domes stay circular instead of square stamps.
+                        let cdx = i64::from(x - j.at[0]);
+                        let cdz = i64::from(z - j.at[2]);
+                        if cdx * cdx + cdz * cdz > r2 {
+                            continue;
+                        }
                         checks -= 1;
-                        let top = ground_surface(&self.world, x as u32, z as u32).unwrap_or(0);
+                        let top = ground_surface(&self.world, x as u32, z as u32, t.layers)
+                            .unwrap_or(0);
                         let bottom = top.saturating_sub(t.layers).max((j.at[1] + 1) as u32);
                         for y in bottom..top {
                             checks -= 1;
@@ -227,7 +244,7 @@ impl BlastRange {
                                 continue;
                             }
                             let mat = self.world.material(pos[0], pos[1], pos[2]);
-                            if !matches!(mat, 1 | 6 | 7 | 8 | 10) {
+                            if !matches!(mat, 1 | 2 | 6 | 7 | 8 | 10) {
                                 continue;
                             }
                             let Some(m) = self.matter.economy.mats.get(mat) else {
@@ -271,7 +288,7 @@ impl BlastRange {
                         if ux < p[0] || ux >= p[0] + side || uz < p[1] || uz >= p[1] + side {
                             continue;
                         }
-                        let Some(top) = ground_surface(&self.world, ux as u32, uz as u32) else {
+                        let Some(top) = ground_surface(&self.world, ux as u32, uz as u32, t.layers) else {
                             continue;
                         };
                         if (uy - top as i32).abs() > 3
@@ -313,6 +330,90 @@ impl BlastRange {
                 self.matter.remaining_mj = self.matter.remaining_mj.saturating_add(j.energy);
             } else {
                 self.upheaval.jobs.push_back(j);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel::Edit;
+
+    #[test]
+    fn upheaval_heaves_low_concrete_slab_with_circular_rim_and_skips_tall_building() {
+        let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../data/explosion.ron"
+        ))
+        .unwrap();
+        let mut sim = BlastRange::new(config);
+        sim.control();
+        let at = [200i32, 10, 200];
+        let soil = sim.world.soil_height(200, 200).unwrap();
+        // Clear any authored structures above soil and lay a 2-voxel concrete
+        // pavement slab (mat=2) on top of soil around (200, 200).
+        for z in 184..=216 {
+            for x in 184..=216 {
+                let s = sim.world.soil_height(x, z).unwrap();
+                let top = sim.world.column_ceiling(x, z);
+                for y in s..top {
+                    sim.world.queue_transfer(Edit::put(x, y, z, 0));
+                }
+                for dy in 0..2 {
+                    sim.world.queue_transfer(Edit::put(x, s + dy, z, 2));
+                }
+            }
+        }
+        // Also verify ground_surface rejects a 12-voxel tall concrete building column.
+        let b_soil = sim.world.soil_height(250, 250).unwrap();
+        let b_top = sim.world.column_ceiling(250, 250);
+        for y in b_soil..b_top {
+            sim.world.queue_transfer(Edit::put(250, y, 250, 0));
+        }
+        for dy in 0..12 {
+            sim.world.queue_transfer(Edit::put(250, b_soil + dy, 250, 2));
+        }
+        sim.world.flush_transfers();
+        assert_eq!(
+            ground_surface(&sim.world, 200, 200, sim.upheaval.t.layers),
+            Some(soil + 2),
+            "low concrete slab must be treated as upheavable ground surface"
+        );
+        assert_eq!(
+            ground_surface(&sim.world, 250, 250, sim.upheaval.t.layers),
+            Some(b_soil),
+            "tall concrete building must NOT be lifted as ground surface"
+        );
+        // Reserve a strong buried blast under the concrete slab and step upheaval.
+        let reserved = sim
+            .upheaval
+            .reserve(&sim.world, [at[0], soil as i32 - 8, at[2]], &config, 50_000_000_000);
+        assert!(reserved > 0);
+        let radius = sim.upheaval.jobs[0].radius;
+        for _ in 0..4 {
+            sim.step_upheaval();
+        }
+        assert!(sim.upheaval.raised > 0, "concrete slab must heave under buried blast");
+        let raised_concrete = sim
+            .bodies
+            .list
+            .iter()
+            .flat_map(|b| b.voxels.iter())
+            .filter(|v| v.mat == 2)
+            .count();
+        assert!(raised_concrete > 0, "heaved bodies must contain fractured concrete voxels");
+        // Every raised voxel must lie within the circular dome radius (no square corners).
+        let r2 = i64::from(radius) * i64::from(radius);
+        for b in &sim.bodies.list {
+            for v in &b.voxels {
+                let dx = b.ox + i64::from(v.x) - i64::from(at[0]);
+                let dz = b.oz + i64::from(v.z) - i64::from(at[2]);
+                assert!(
+                    dx * dx + dz * dz <= r2,
+                    "heaved voxel ({}, {}) exceeded circular dome radius {radius}",
+                    b.ox + i64::from(v.x),
+                    b.oz + i64::from(v.z)
+                );
             }
         }
     }

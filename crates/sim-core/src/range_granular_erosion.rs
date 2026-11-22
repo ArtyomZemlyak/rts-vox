@@ -87,7 +87,7 @@ impl Flow {
             };
             move_cell(&mut changes, p, target, mat);
             moved_to.insert(target);
-            water.exchange_grain(p, target, size);
+            water.exchange_grain(p, target, mat, size);
             self.wake(p, size);
             self.wake(target, size);
             self.moved += 1;

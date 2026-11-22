@@ -18,7 +18,13 @@ impl Water {
         // Source is still solid. Do not merge an older occluded fluid job.
         self.amount(source) == 0 && !self.wet.contains_key(&target)
     }
-    pub(in crate::blast) fn exchange_grain(&mut self, source: Pos, target: Pos, size: Pos) {
+    pub(in crate::blast) fn exchange_grain(
+        &mut self,
+        source: Pos,
+        target: Pos,
+        mat: u16,
+        size: Pos,
+    ) {
         let amount = self.amount(target);
         let thermal = self.take_moving_heat(target, amount);
         self.set(target, 0);
@@ -26,10 +32,11 @@ impl Water {
         if thermal > 0 {
             self.absorb_heat(source, thermal, size);
         }
+        // Carry pore moisture with the eroded grain so it stays erodible
+        // downstream and vacates `source` immediately without waiting for `dry()`.
+        self.transfer_wet(source, target, mat, size);
         self.wake_near(source, size);
         self.wake_near(target, size);
-        // Initial/free totals stay exact; displacement is not a new flux event.
-        // Pore water follows the existing source-release path on the next step.
     }
 }
 #[cfg(test)]

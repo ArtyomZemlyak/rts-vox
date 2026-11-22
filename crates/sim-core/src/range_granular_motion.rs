@@ -18,12 +18,15 @@ impl Flow {
         w: &mut World,
         blocked: &impl Fn(Pos) -> bool,
         repose_bonus: &impl Fn(Pos) -> i32,
-    ) {
+        tick: u32,
+        record_moves: bool,
+    ) -> Vec<(Pos, Pos, u16)> {
         self.scanned = 0;
         self.path_checks = 0;
         let size = [w.nx, w.ny, w.nz];
         let mut changes = BTreeMap::new();
         let mut visited = Positions::default();
+        let mut moved_pairs = record_moves.then(Vec::new);
         let mut remaining = self.tuning.moves_per_tick;
         let mut checks = self.tuning.motion.path_checks_per_tick;
         // Moving cells get an early turn, while reserving discovery capacity
@@ -53,11 +56,13 @@ impl Flow {
                 &mut changes,
                 p,
                 grain,
+                tick,
                 blocked,
                 repose_bonus,
                 &mut checks,
                 &mut remaining,
                 &mut visited,
+                &mut moved_pairs,
             );
         }
         let turns = self.queue.len();
@@ -99,11 +104,13 @@ impl Flow {
                     &mut changes,
                     p,
                     grain,
+                    tick,
                     blocked,
                     repose_bonus,
                     &mut checks,
                     &mut remaining,
                     &mut visited,
+                    &mut moved_pairs,
                 );
             }
             if work.cursor < CELLS {
@@ -130,6 +137,7 @@ impl Flow {
             self.active_dirty = false;
         }
         apply(w, changes);
+        moved_pairs.unwrap_or_default()
     }
     #[allow(clippy::too_many_arguments)]
     fn advance_one(
@@ -138,16 +146,28 @@ impl Flow {
         changes: &mut BTreeMap<Pos, u16>,
         p: Pos,
         grain: Grain,
+        tick: u32,
         blocked: &impl Fn(Pos) -> bool,
         bonus: &impl Fn(Pos) -> i32,
         checks: &mut u32,
         remaining: &mut u32,
         visited: &mut Positions,
+        moved_pairs: &mut Option<Vec<(Pos, Pos, u16)>>,
     ) {
         let size = [w.nx, w.ny, w.nz];
         if !blocked(p)
             && !w.has_pending_dig(p[0], p[1], p[2])
-            && self.advance_column(w, changes, p, grain, blocked, checks, remaining, visited)
+            && self.advance_column(
+                w,
+                changes,
+                p,
+                grain,
+                blocked,
+                checks,
+                remaining,
+                visited,
+                moved_pairs,
+            )
         {
             return;
         }
@@ -161,12 +181,15 @@ impl Flow {
                 }),
             }
         } else {
-            self.sweep(w, changes, p, grain, blocked, bonus, checks)
+            self.sweep(w, changes, p, grain, tick, blocked, bonus, checks)
         };
         if result.to != p {
             // One conservative transfer for the whole swept path; intermediate
             // empty cells need collision reads, not edits/remeshing events.
             move_cell(changes, p, result.to, grain.material);
+            if let Some(pairs) = moved_pairs.as_mut() {
+                pairs.push((p, result.to, grain.material));
+            }
             *remaining -= 1;
             self.moved += 1;
             self.wake(p, size);
@@ -178,12 +201,14 @@ impl Flow {
             self.active.push_back((result.to, grain));
         }
     }
+    #[allow(clippy::too_many_arguments)]
     fn sweep(
         &self,
         w: &World,
         changes: &BTreeMap<Pos, u16>,
         p: Pos,
         mut grain: Grain,
+        tick: u32,
         blocked: &impl Fn(Pos) -> bool,
         bonus: &impl Fn(Pos) -> i32,
         checks: &mut u32,
@@ -214,7 +239,7 @@ impl Flow {
         let mut to = p;
         for i in 0..steps.max(1) {
             let repose = (drop + bonus(to)).max(1) as u32;
-            match destination(w, changes, to, repose, blocked, checks) {
+            match destination(w, changes, to, repose, tick, blocked, checks) {
                 Ok(Some(next)) if i < steps => {
                     to = next;
                     grain.fraction = grain.fraction.sub(Fx::ONE);
@@ -352,6 +377,7 @@ fn destination(
     changes: &BTreeMap<Pos, u16>,
     p: Pos,
     drop: u32,
+    tick: u32,
     blocked: &impl Fn(Pos) -> bool,
     checks: &mut u32,
 ) -> Result<Option<Pos>, ()> {
@@ -363,35 +389,71 @@ fn destination(
         return Ok(Some(below));
     }
     let size = [w.nx, w.ny, w.nz];
-    let mut best = None;
-    for d in DIRS {
-        let side = [p[0] as i32 + d[0], p[1] as i32, p[2] as i32 + d[2]];
-        if side.iter().any(|&v| v < 1) {
-            continue;
-        }
-        let side = side.map(|v| v as u32);
-        if !inside(side, size) || p[1] < drop + 1 {
-            continue;
-        }
-        if !free(w, changes, side, blocked, checks)? {
-            continue;
-        }
-        let mut open = true;
-        for n in 1..=drop {
-            if !free(w, changes, [side[0], side[1] - n, side[2]], blocked, checks)? {
-                open = false;
-                break;
+    // Deterministic per-cell/tick rotation eliminates systematic -Z/-X cone skew.
+    let h = u64::from(p[0]).wrapping_mul(73856093)
+        ^ u64::from(p[1]).wrapping_mul(19349663)
+        ^ u64::from(p[2]).wrapping_mul(83492791)
+        ^ u64::from(tick).wrapping_mul(2654435761);
+    let ortho_rot = (h as usize) & 3;
+    if p[1] >= drop + 1 {
+        for i in 0..4 {
+            let d = DIRS[(ortho_rot + i) & 3];
+            let side = [p[0] as i32 + d[0], p[1] as i32, p[2] as i32 + d[2]];
+            if side.iter().any(|&v| v < 1) {
+                continue;
+            }
+            let side = side.map(|v| v as u32);
+            if !inside(side, size) || !free(w, changes, side, blocked, checks)? {
+                continue;
+            }
+            let mut open = true;
+            for n in 1..=drop {
+                if !free(w, changes, [side[0], side[1] - n, side[2]], blocked, checks)? {
+                    open = false;
+                    break;
+                }
+            }
+            if open {
+                return Ok(Some([side[0], side[1] - 1, side[2]]));
             }
         }
-        if !open {
-            continue;
-        }
-        let q = [side[0], side[1] - 1, side[2]];
-        if best.is_none_or(|old| linear(q, size) < linear(old, size)) {
-            best = Some(q);
+    }
+    // 8-way isotropic repose: diagonal slides require ceil(drop * sqrt(2))
+    // vertical clearance and at least one open orthogonal corner flank so grains
+    // never clip diagonally through sealed walls.
+    let diag_drop = (drop.saturating_mul(1414) + 999) / 1000;
+    if p[1] >= diag_drop + 1 {
+        let diag_rot = ((h >> 2) as usize) & 3;
+        for i in 0..4 {
+            let d = DIAGS[(diag_rot + i) & 3];
+            let side = [p[0] as i32 + d[0], p[1] as i32, p[2] as i32 + d[2]];
+            if side.iter().any(|&v| v < 1) {
+                continue;
+            }
+            let side = side.map(|v| v as u32);
+            if !inside(side, size) {
+                continue;
+            }
+            let flank_x = [(p[0] as i32 + d[0]) as u32, p[1], p[2]];
+            let flank_z = [p[0], p[1], (p[2] as i32 + d[2]) as u32];
+            let corner_open = free(w, changes, flank_x, blocked, checks)?
+                || free(w, changes, flank_z, blocked, checks)?;
+            if !corner_open || !free(w, changes, side, blocked, checks)? {
+                continue;
+            }
+            let mut open = true;
+            for n in 1..=diag_drop {
+                if !free(w, changes, [side[0], side[1] - n, side[2]], blocked, checks)? {
+                    open = false;
+                    break;
+                }
+            }
+            if open {
+                return Ok(Some([side[0], side[1] - 1, side[2]]));
+            }
         }
     }
-    Ok(best)
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -418,11 +480,64 @@ mod tests {
             &BTreeMap::new(),
             [30, 30, 30],
             grain,
+            0,
             &|p| p == [30, 29, 30],
             &|_| 0,
             &mut checks,
         );
         let next = result.grain.expect("moving sand");
         assert!(next.fraction <= Fx::from_int(flow.tuning.motion.max_steps as i32 * 2));
+    }
+
+    #[test]
+    fn granular_destination_is_isotropic_and_respects_diagonal_corner_walls() {
+        let mut w = World::new(32, 32, 32, 1024, Box::new(Empty));
+        // Solid floor at y=4, pedestal at [16, 5, 16], grain at [16, 6, 16].
+        for x in 10..=22 {
+            for z in 10..=22 {
+                w.queue_transfer(Edit::put(x, 4, z, 6));
+            }
+        }
+        w.queue_transfer(Edit::put(16, 5, 16, 6));
+        w.flush_transfers();
+        // With all 4 orthogonal directions open, tick rotation visits all 4 directions
+        // instead of always picking -Z.
+        let mut seen_dirs = std::collections::BTreeSet::new();
+        for tick in 0..32 {
+            let mut checks = 1000;
+            let dst = destination(&w, &BTreeMap::new(), [16, 6, 16], 1, tick, &|_| false, &mut checks)
+                .unwrap()
+                .expect("open slide");
+            seen_dirs.insert([dst[0] as i32 - 16, dst[2] as i32 - 16]);
+        }
+        assert_eq!(seen_dirs.len(), 4, "all 4 orthogonal directions must be visited across ticks");
+        // Now block all 4 orthogonal side-floor cells (y=5) so orthogonal drop=1 fails,
+        // leaving diagonal drop=2 open with open flanks -> diagonal slide succeeds!
+        for d in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
+            w.queue_transfer(Edit::put((16 + d[0]) as u32, 5, (16 + d[1]) as u32, 6));
+        }
+        // Raise grain to y=7 (pedestal y=6, ortho shoulders y=6) so diag_drop=2 clears down to y=5.
+        w.queue_transfer(Edit::put(16, 6, 16, 6));
+        for d in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
+            w.queue_transfer(Edit::put((16 + d[0]) as u32, 6, (16 + d[1]) as u32, 6));
+        }
+        w.flush_transfers();
+        let mut checks = 1000;
+        let diag_dst = destination(&w, &BTreeMap::new(), [16, 7, 16], 1, 0, &|_| false, &mut checks)
+            .unwrap()
+            .expect("diagonal slide must trigger when orthogonal shoulders hold");
+        assert_eq!(diag_dst[0].abs_diff(16), 1);
+        assert_eq!(diag_dst[2].abs_diff(16), 1);
+        // Sealing both orthogonal flanks at y=7 blocks diagonal wall-clipping!
+        for d in [[-1, 0], [1, 0], [0, -1], [0, 1]] {
+            w.queue_transfer(Edit::put((16 + d[0]) as u32, 7, (16 + d[1]) as u32, 6));
+        }
+        w.flush_transfers();
+        let mut checks = 1000;
+        assert_eq!(
+            destination(&w, &BTreeMap::new(), [16, 7, 16], 1, 0, &|_| false, &mut checks).unwrap(),
+            None,
+            "grain must never clip diagonally through a sealed corner"
+        );
     }
 }

@@ -14,6 +14,7 @@ impl Flow {
         checks: &mut u32,
         remaining: &mut u32,
         visited: &mut Positions,
+        moved_pairs: &mut Option<Vec<(Pos, Pos, u16)>>,
     ) -> bool {
         if p[1] <= 1 || w.on_frame(p[0], p[1], p[2]) {
             return false;
@@ -109,6 +110,13 @@ impl Flow {
             *remaining -= cost;
             self.moved += u64::from(cost);
             let size = [w.nx, w.ny, w.nz];
+            if let Some(pairs) = moved_pairs.as_mut() {
+                // Bottom-to-top order ensures each shifted cell vacates its
+                // target before the cell above moves into it.
+                for &(q, mat) in &cells {
+                    pairs.push((q, [q[0], q[1] - distance, q[2]], mat));
+                }
+            }
             for (q, mat) in plan {
                 changes.insert(q, mat);
                 self.wake(q, size);

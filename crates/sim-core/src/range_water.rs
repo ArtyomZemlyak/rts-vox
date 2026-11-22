@@ -803,16 +803,23 @@ impl Water {
         if self.is_empty() || b.voxels.is_empty() {
             return false;
         }
-        let density = b
-            .voxels
-            .first()
-            .and_then(|v| mats.get(v.mat))
-            .map_or(u32::MAX, |m| m.density);
+        let mut total_mass_density = 0u64;
+        for &(mat, n) in b.material_counts() {
+            let Some(m) = mats.get(mat) else {
+                return false;
+            };
+            total_mass_density =
+                total_mass_density.saturating_add(u64::from(m.density) * u64::from(n));
+        }
         let water_density = mats.get(MATERIAL).map_or(0, |m| m.density);
-        let h = u32::from(b.height()).min(self.tuning.body_depth);
-        if h == 0 {
+        let full_h = u32::from(b.height());
+        let h = full_h.min(self.tuning.body_depth);
+        let footprint = u64::from(b.sx) * u64::from(b.sz);
+        let box_cells = footprint * u64::from(full_h);
+        if h == 0 || box_cells == 0 {
             return false;
         }
+        let effective_density = total_mass_density.div_ceil(box_cells);
         let count = 4.min(self.tuning.body_samples);
         let rings = (self.tuning.body_samples / count).max(1);
         let mut columns = [0u64; 4];
@@ -847,12 +854,16 @@ impl Water {
         }
         b.vy =
             b.vy.mul(Fx::from_ratio((1000 - self.tuning.drag_milli) as i32, 1000));
-        let weight = u64::from(density)
-            * u64::from(h)
-            * count as u64
-            * u64::from(self.tuning.units_per_voxel);
+        // Exact per-footprint-column weight from cached voxel material counts:
+        // matches `density * h * count * units_per_voxel` for uniform solid
+        // blocks while handling hollow hulls, masts, and mixed materials.
+        let weight = (u128::from(total_mass_density)
+            * count as u128
+            * u128::from(self.tuning.units_per_voxel)
+            / u128::from(footprint))
+            .min(u128::from(u64::MAX)) as u64;
         let buoyancy = u64::from(water_density) * volume;
-        if density < water_density
+        if effective_density < u64::from(water_density)
             && b.voxels.len() <= self.tuning.buoyancy_cells
             && buoyancy >= weight
         {

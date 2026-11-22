@@ -376,14 +376,24 @@ impl Heat {
             );
         }
         // The world is frozen throughout this phase: burning only queues
-        // edits. Read each material and a burning cell's solid neighbours
+        // edits. Read each material and a burning/hot cell's solid neighbours
         // independently; gains and bounded heat admission remain ordered.
         let read = |&(p, c): &([u32; 3], HeatCell), material| {
-            let share = if c.burn == 0 {
-                0
+            let (share, conduct) = if c.burn > 0 {
+                (
+                    mats.get(material)
+                        .map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1))),
+                    false,
+                )
+            } else if material != AIR
+                && t.conduction_milli > 0
+                && c.heat >= t.conduction_threshold
+            {
+                let per_face =
+                    (u64::from(c.heat) * u64::from(t.conduction_milli) / 6000) as u32;
+                (per_face, per_face > 0)
             } else {
-                mats.get(material)
-                    .map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1)))
+                (0, false)
             };
             let mut solid = 0u8;
             if share > 0 {
@@ -393,10 +403,15 @@ impl Heat {
                     }
                 }
             }
-            (material, share, solid)
+            let conducted_out = if conduct {
+                share.saturating_mul(solid.count_ones())
+            } else {
+                0
+            };
+            (material, share, solid, conducted_out)
         };
         let reads: Vec<_> = if parallel && batch.len() >= 1024 {
-            let mut reads = vec![(AIR, 0, 0); batch.len()];
+            let mut reads = vec![(AIR, 0, 0, 0); batch.len()];
             // Each disjoint source/output block owns its chunk cursor.
             // Reuse never crosses a phase or observes edits queued below.
             batch
@@ -430,7 +445,7 @@ impl Heat {
                 })
                 .collect()
         };
-        // Burning cells feed their solid neighbours; gains are gathered
+        // Burning and hot cells feed their solid neighbours; gains are gathered
         // first so the order of the batch cannot favour a direction.
         let _commit = crate::burst::PhysicsTask::new(
             task,
@@ -438,8 +453,8 @@ impl Heat {
             "physics_ground_heat_commit_end",
         );
         let mut gain = Gains::new(parallel);
-        for (&(p, _), &(_, share, solid)) in batch.iter().zip(&reads) {
-            if solid == 0 {
+        for (&(p, _), &(_, share, solid, conducted_out)) in batch.iter().zip(&reads) {
+            if solid == 0 || (conducted_out > 0 && claimed(p)) {
                 continue;
             }
             for bit in 0..6 {
@@ -459,7 +474,7 @@ impl Heat {
         #[cfg(test)]
         if !parallel {
             let mut last = None;
-            for ((p, mut c), (m, _, _)) in batch.into_iter().zip(reads) {
+            for ((p, mut c), (m, _, _, conducted_out)) in batch.into_iter().zip(reads) {
                 last = Some(p);
                 if m == AIR {
                     // Taken by something else: its heat went with it.
@@ -497,6 +512,7 @@ impl Heat {
                         self.melting.push(p);
                     }
                 }
+                c.heat = c.heat.saturating_sub(conducted_out);
                 if c.heat > 0 {
                     let lost =
                         (u64::from(c.heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32;
@@ -542,7 +558,7 @@ impl Heat {
         let mut removed = Vec::new();
         let mut last = None;
         let mut commit = |p: &[u32; 3], entry: &mut HeatCell| {
-            let (m, _, _) = inputs.next().expect("one read per batch entry");
+            let (m, _, _, conducted_out) = inputs.next().expect("one read per batch entry");
             let p = *p;
             last = Some(p);
             if m == AIR {
@@ -577,6 +593,7 @@ impl Heat {
                     melting.push(p);
                 }
             }
+            c.heat = c.heat.saturating_sub(conducted_out);
             if c.heat > 0 {
                 let lost = (u64::from(c.heat) * u64::from(t.cooling_milli) / 1000).max(1) as u32;
                 c.heat = c.heat.saturating_sub(lost);
@@ -1016,5 +1033,38 @@ mod tests {
         assert_eq!((h.burning(), h.hot()), (0, 0));
         assert_eq!(w.material(31, 17, 31), AIR);
         assert_eq!(w.material(31, 15, 31), 1, "soil burned");
+    }
+
+    #[test]
+    fn hot_terrain_conduction_ignites_adjacent_wood_and_conserves_energy() {
+        let mut w = World::new(32, 32, 32, 1024, Box::new(Flat));
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        let t = HeatTuning::from_ron(include_str!("../../../data/heat.ron")).unwrap();
+        assert!(t.conduction_milli > 0);
+        // Place molten steel (13) directly next to dry foliage (4, kindling=30).
+        w.queue_transfer(voxel::Edit::put(16, 16, 16, 13));
+        w.queue_transfer(voxel::Edit::put(17, 16, 16, 4));
+        w.flush_transfers();
+        let mut h_par = Heat::default();
+        let mut h_ser = Heat::default();
+        h_par.add(&w, [16, 16, 16], 2000);
+        h_ser.add(&w, [16, 16, 16], 2000);
+        let mut w_ser = World::new(32, 32, 32, 1024, Box::new(Flat));
+        w_ser.queue_transfer(voxel::Edit::put(16, 16, 16, 13));
+        w_ser.queue_transfer(voxel::Edit::put(17, 16, 16, 4));
+        w_ser.flush_transfers();
+        let mut ignited = false;
+        for _ in 0..20 {
+            h_par.step_in(&mut w, &mats, &t, |_| false, true);
+            h_ser.step_in(&mut w_ser, &mats, &t, |_| false, false);
+            assert_eq!(h_par.cells, h_ser.cells, "parallel/serial conduction mismatch");
+            if h_par.ignited.contains(&[17, 16, 16]) {
+                ignited = true;
+                break;
+            }
+        }
+        assert!(ignited, "molten steel must conduct enough heat to ignite adjacent foliage");
     }
 }

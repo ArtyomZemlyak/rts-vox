@@ -1727,8 +1727,35 @@ impl Matter {
         tick: u64,
         hulls: &[crate::burst::Hull],
         yielding: &[voxel::store::Mat],
+        completed: impl FnMut(&'static str),
+        task: &(impl Fn(usize, &'static str) + Sync),
+    ) {
+        self.flush_observed_interacting(
+            w,
+            material,
+            gravity,
+            tick,
+            hulls,
+            yielding,
+            completed,
+            task,
+            |_, _| 0,
+            |_, _| {},
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn flush_observed_interacting(
+        &mut self,
+        w: &World,
+        material: bool,
+        gravity: i32,
+        tick: u64,
+        hulls: &[crate::burst::Hull],
+        yielding: &[voxel::store::Mat],
         mut completed: impl FnMut(&'static str),
         task: &(impl Fn(usize, &'static str) + Sync),
+        quench_water: impl FnMut([u32; 3], u32) -> u32,
+        heat_terrain: impl FnMut([u32; 3], u32),
     ) {
         // Unclaimed compare-and-remove edits are ablation, even alongside a
         // conventional wave. Claimed edits belong to debris, not this sink.
@@ -1786,8 +1813,17 @@ impl Matter {
             task,
         );
         let melt_tuning = modding::heat::HeatTuning { melt_flow: self.melt_flow, ..self.melt_tuning };
-        self.debris.step_molten(w, &mut self.economy, &self.tuning, &melt_tuning,
-            Fx::from_ratio(gravity, crate::TICKS_PER_SECOND.pow(2)), tick, hulls);
+        self.debris.step_molten_interacting(
+            w,
+            &mut self.economy,
+            &self.tuning,
+            &melt_tuning,
+            Fx::from_ratio(gravity, crate::TICKS_PER_SECOND.pow(2)),
+            tick,
+            hulls,
+            quench_water,
+            heat_terrain,
+        );
         self.thermal_reserve = 0;
         self.body_heat_reserve = 0;
         self.damage_waiting = false;

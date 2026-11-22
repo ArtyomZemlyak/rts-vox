@@ -80,7 +80,32 @@ impl Bursts {
     /// Sparse droplet state only. Geometry and settled contacts are the frozen
     /// beginning-of-phase snapshot already prepared by the ordinary debris pass.
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn step_molten(
+        &mut self,
+        world: &voxel::World,
+        e: &mut Economy,
+        t: &Blast,
+        heat: &HeatTuning,
+        gravity: Fx,
+        tick: u64,
+        hulls: &[Hull],
+    ) {
+        self.step_molten_interacting(
+            world,
+            e,
+            t,
+            heat,
+            gravity,
+            tick,
+            hulls,
+            |_, _| 0,
+            |_, _| {},
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_molten_interacting(
         &mut self,
         world: &voxel::World,
         _e: &mut Economy,
@@ -89,6 +114,8 @@ impl Bursts {
         gravity: Fx,
         tick: u64,
         hulls: &[Hull],
+        mut quench_water: impl FnMut([u32; 3], u32) -> u32,
+        mut heat_terrain: impl FnMut([u32; 3], u32),
     ) {
         if self.molten.cells.is_empty() {
             return;
@@ -154,7 +181,25 @@ impl Bursts {
                 continue;
             };
             let lost = (u64::from(energy) * u64::from(heat.cooling_milli) / 1000).max(1) as u32;
-            let energy = energy.saturating_sub(lost);
+            let mut energy = energy.saturating_sub(lost);
+            // Quench immediately when a molten droplet enters water, transferring
+            // its remaining thermal energy into conserved steam.
+            let cell = [
+                f.position.x.to_int_trunc(),
+                f.position.y.to_int_trunc(),
+                f.position.z.to_int_trunc(),
+            ];
+            let in_bounds = cell[0] >= 0
+                && cell[1] >= 0
+                && cell[2] >= 0
+                && (cell[0] as u32) < world.nx
+                && (cell[1] as u32) < world.ny
+                && (cell[2] as u32) < world.nz;
+            if in_bounds && energy > 0 {
+                let p = [cell[0] as u32, cell[1] as u32, cell[2] as u32];
+                let quenched = quench_water(p, energy).min(energy);
+                energy = energy.saturating_sub(quenched);
+            }
             if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
                 f.material = flow.solid;
                 self.molten.cells.remove(&id);
@@ -185,6 +230,30 @@ impl Bursts {
             f.resting = false;
             if !landed {
                 continue;
+            }
+            // A landed molten droplet transfers contact heat into the supporting
+            // terrain cell below it (igniting dry grass/wood under burning units).
+            let post = [
+                f.position.x.to_int_trunc(),
+                f.position.y.to_int_trunc(),
+                f.position.z.to_int_trunc(),
+            ];
+            if post[0] >= 0
+                && post[1] > 0
+                && post[2] >= 0
+                && (post[0] as u32) < world.nx
+                && (post[1] as u32) < world.ny
+                && (post[2] as u32) < world.nz
+            {
+                let below = [post[0] as u32, (post[1] - 1) as u32, post[2] as u32];
+                if world.solid(below[0], below[1], below[2]) {
+                    let transfer = (lost.saturating_mul(2)).min(energy);
+                    if transfer > 0 {
+                        heat_terrain(below, transfer);
+                        energy = energy.saturating_sub(transfer);
+                        self.molten.cells.insert(id, energy);
+                    }
+                }
             }
             let (low, high) = f.bounds();
             let from = arr(f.position);

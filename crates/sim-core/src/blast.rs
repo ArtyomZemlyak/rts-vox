@@ -9733,6 +9733,47 @@ impl BlastRange {
         }
         let flow_obstacles = obstacles::Index::new_tagged(flow_boxes, flow_tags);
         if has_molten {
+            if !self.water.is_empty() {
+                let size = self.size;
+                let Self {
+                    heat,
+                    world,
+                    heat_tuning,
+                    water,
+                    ..
+                } = self;
+                heat.quench_molten(world, heat_tuning, |p, avail| {
+                    let mut remaining = avail;
+                    let mut total = 0u32;
+                    for d in [
+                        [0i32, -1, 0],
+                        [-1, 0, 0],
+                        [1, 0, 0],
+                        [0, 0, -1],
+                        [0, 0, 1],
+                        [0, 1, 0],
+                    ] {
+                        if remaining == 0 {
+                            break;
+                        }
+                        let q = [
+                            p[0] as i64 + i64::from(d[0]),
+                            p[1] as i64 + i64::from(d[1]),
+                            p[2] as i64 + i64::from(d[2]),
+                        ];
+                        if (0..3).any(|a| q[a] < 0 || q[a] >= i64::from(size[a])) {
+                            continue;
+                        }
+                        let q = q.map(|v| v as u32);
+                        if water.amount(q) > 0 {
+                            let absorbed = water.absorb_heat(q, remaining, size);
+                            total = total.saturating_add(absorbed);
+                            remaining = remaining.saturating_sub(absorbed);
+                        }
+                    }
+                    total
+                });
+            }
             self.heat
                 .step_molten(&mut self.world, &self.heat_tuning, self.tick, |p| {
                     self.matter.debris.claimed(p)
@@ -9740,14 +9781,22 @@ impl BlastRange {
                         || self.water.amount(p) > 0
                 });
         }
-        self.granular.step_moist(
+        let carry_wet = self.water.has_wet();
+        let moved_grains = self.granular.step_moist_carrying(
             &mut self.world,
             |p| {
                 self.matter.debris.claimed(p)
                     || flow_obstacles.contains_mask(p, obstacles::TAG_BODY)
             },
             |p| self.water.repose_bonus(p),
+            self.tick,
+            carry_wet,
         );
+        if carry_wet {
+            for (from, to, mat) in moved_grains {
+                self.water.transfer_wet(from, to, mat, self.size);
+            }
+        }
         let flow_edits = &self.world.edits()[flow_begin..];
         self.world_changed
             .columns(flow_edits.iter().map(|e| [e.x as i32, e.z as i32]));
@@ -10225,15 +10274,36 @@ impl BlastRange {
         let hulls: Vec<crate::burst::Hull> =
             live.iter().map(|(v, was)| v.hull(Some(was))).collect();
         detail("debris_hulls");
-        self.matter.flush_observed(
-            &self.world,
-            battle_mode || self.config.material_energy_j > 0,
-            self.config.gravity,
-            u64::from(self.tick),
+        let size = self.size;
+        let Self {
+            matter,
+            world,
+            config,
+            tick,
+            navigation,
+            water,
+            heat,
+            ..
+        } = self;
+        matter.flush_observed_interacting(
+            world,
+            battle_mode || config.material_energy_j > 0,
+            config.gravity,
+            u64::from(*tick),
             &hulls,
-            &self.navigation.fell.materials,
+            &navigation.fell.materials,
             detail,
             &|_, event| physics_detail(1, event),
+            |p, energy| {
+                if !water.is_empty() && water.amount(p) > 0 {
+                    water.absorb_heat(p, energy, size)
+                } else {
+                    0
+                }
+            },
+            |p, share| {
+                heat.add(world, p, share);
+            },
         );
         completed("debris");
         if !self.surface_work.is_empty() {

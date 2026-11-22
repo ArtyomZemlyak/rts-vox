@@ -287,8 +287,42 @@ impl Water {
             }
         }
     }
+    pub fn has_wet(&self) -> bool {
+        !self.wet.is_empty()
+    }
     pub fn moisture(&self, p: Pos) -> u32 {
         self.wet.get(&p).map_or(0, |v| v.1)
+    }
+    /// Carry pore moisture when a wet grain moves `from -> to`.
+    /// Removes stale moisture at `from` immediately (preventing ghost-moisture
+    /// erosion locks) while conserving exact `cells + wet + vapor == initial`.
+    pub(in crate::blast) fn transfer_wet(&mut self, from: Pos, to: Pos, mat: u16, size: Pos) {
+        let Some((_, amount)) = self.wet.remove(&from) else {
+            return;
+        };
+        self.wet_changed.push(from);
+        if amount == 0 {
+            return;
+        }
+        let mut kept = 0u32;
+        if let Some(porous) = self.tuning.porous.iter().find(|v| v.material == mat) {
+            if self.wet.get(&to).is_none_or(|&(m, _)| m == mat) {
+                let existing = self.wet.get(&to).map_or(0, |&(_, n)| n);
+                let room = porous.capacity.saturating_sub(existing);
+                kept = amount.min(room);
+                if kept > 0 {
+                    self.wet.insert(to, (mat, existing + kept));
+                    self.wet_changed.push(to);
+                }
+            }
+        }
+        let excess = amount - kept;
+        if excess > 0 {
+            self.absorbed -= u64::from(excess);
+            let cur = self.amount(from);
+            self.set(from, cur.saturating_add(excess));
+            self.wake_near(from, size);
+        }
     }
     /// Read-only wet cells for bounded diagnostic presentation.
     pub fn diagnostic_wet_cells(&self) -> impl Iterator<Item = (Pos, u16, u32)> + '_ {
