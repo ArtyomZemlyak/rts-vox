@@ -269,12 +269,21 @@ impl Flow {
         if edits.is_empty() {
             return;
         }
+        self.observe_iter(edits.iter().map(|e| [e.x, e.y, e.z]), size);
+    }
+    pub fn observe_positions(&mut self, positions: &[Pos], size: Pos) {
+        if positions.is_empty() {
+            return;
+        }
+        self.observe_iter(positions.iter().copied(), size);
+    }
+    fn observe_iter(&mut self, positions: impl Iterator<Item = Pos>, size: Pos) {
         self.tiles.ensure_size(size);
         // Deduplicate in canonical lexicographical Pos order before adding
         // neighbour patches; nuclear edits are dense.
         let mut patches = std::mem::take(&mut self.patch_scratch);
         patches.clear();
-        patches.extend(edits.iter().map(|e| [e.x / SIDE, e.y / SIDE, e.z / SIDE]));
+        patches.extend(positions.map(|p| [p[0] / SIDE, p[1] / SIDE, p[2] / SIDE]));
         patches.sort_unstable();
         patches.dedup();
         // Discover changed cells before their (mostly empty) halo. Otherwise

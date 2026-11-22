@@ -349,8 +349,8 @@ impl BlastRange {
             }
         }
         // Water is a sparse, separate volume. Visit a bounded selection from
-        // the halo's box rather than expanding the solid-terrain scan into air.
-        for p in self.water.thermal_region(region_lo, region_hi, 64) {
+        // the beam's tube without X-slab starvation or low-X bias.
+        for p in self.water.thermal_beam(a, d, length2, radius, self.size, 64) {
             if contact == Some(p.map(|v| v as i32)) {
                 continue;
             }

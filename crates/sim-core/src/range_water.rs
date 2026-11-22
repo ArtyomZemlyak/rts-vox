@@ -57,6 +57,8 @@ pub struct Water {
     contact_tick: u64,
     pub(super) flux: Vec<Flux>,
     pressure_active: bool,
+    pressure_cursor: Option<Pos>,
+    pressure_lap_start: Option<Pos>,
     wet: BTreeMap<Pos, (u16, u32)>,
     wet_cursor: Option<Pos>,
     thermal_cursor: Option<Pos>,
@@ -89,6 +91,8 @@ impl Water {
             contact_tick: 0,
             flux: Vec::new(),
             pressure_active: true,
+            pressure_cursor: None,
+            pressure_lap_start: None,
             wet: BTreeMap::new(),
             wet_cursor: None,
             thermal_cursor: None,
@@ -151,6 +155,51 @@ impl Water {
     pub fn chunks(&self) -> impl Iterator<Item = (Pos, u64)> + '_ {
         self.chunks.iter().map(|(&p, &(_, version))| (p, version))
     }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    #[cfg(test)]
+    pub fn pressure_active(&self) -> bool {
+        self.pressure_active
+    }
+    pub fn has_pressure_state(&self) -> bool {
+        self.pressure_cursor.is_some() || self.pressure_lap_start.is_some()
+    }
+    pub fn save_pressure(&self, b: &mut Blob) {
+        b.bool(self.pressure_cursor.is_some());
+        if let Some(p) = self.pressure_cursor {
+            for x in p {
+                b.u32(x);
+            }
+        }
+        b.bool(self.pressure_lap_start.is_some());
+        if let Some(p) = self.pressure_lap_start {
+            for x in p {
+                b.u32(x);
+            }
+        }
+    }
+    pub fn load_pressure(&mut self, s: &mut Scan, size: Pos) -> Option<()> {
+        self.pressure_cursor = if s.bool() {
+            let p = std::array::from_fn(|_| s.u32());
+            if !inside(p, size) {
+                return None;
+            }
+            Some(p)
+        } else {
+            None
+        };
+        self.pressure_lap_start = if s.bool() {
+            let p = std::array::from_fn(|_| s.u32());
+            if !inside(p, size) {
+                return None;
+            }
+            Some(p)
+        } else {
+            None
+        };
+        s.ok().then_some(())
+    }
     fn set(&mut self, p: Pos, amount: u32) {
         let old = self.amount(p);
         if old == amount {
@@ -202,6 +251,7 @@ impl Water {
             self.queued.insert(p);
             self.queue.push_back(p);
             self.pressure_active = true;
+            self.pressure_lap_start = None;
         }
     }
     fn wake_near(&mut self, p: Pos, size: Pos) {
@@ -358,30 +408,38 @@ impl Water {
     }
     /// Conservative plug-flow projection within a bounded connected wet region.
     /// Intermediate cells exchange the same volume; walls and air gaps never
-    /// connect endpoints. Large pools relax in overlapping regions from FIFO.
+    /// connect endpoints. Large or disconnected pools relax round-robin from
+    /// `pressure_cursor` and sleep after one clean lap with an empty queue.
     fn project_pressure(
         &mut self,
         w: &World,
         obstacles: &ObstacleIndex,
         size: Pos,
         airborne: &Positions,
+        transfer_cap: usize,
     ) {
-        let Some(start) = self
-            .queue
-            .iter()
+        if self.cells.is_empty() {
+            self.pressure_active = false;
+            self.pressure_cursor = None;
+            self.pressure_lap_start = None;
+            return;
+        }
+        let cursor_key = self.pressure_cursor.map(key).unwrap_or([0, 0, 0]);
+        let start = self
+            .cells
+            .range(cursor_key..)
+            .chain(self.cells.range(..cursor_key))
             .take(self.tuning.pressure_checks)
-            .copied()
-            .find(|p| !airborne.contains(p) && self.amount(*p) > 0)
-            .or_else(|| {
-                self.cells
-                    .iter()
-                    .take(self.tuning.pressure_checks)
-                    .map(|(&p, _)| key(p))
-                    .find(|p| !airborne.contains(p))
-            })
-        else {
+            .map(|(&k, _)| key(k))
+            .find(|p| !airborne.contains(p) && !Self::blocked(w, *p, obstacles));
+        let Some(start) = start else {
+            if self.queue.is_empty() && airborne.len() == 0 {
+                self.pressure_active = false;
+                self.pressure_lap_start = None;
+            }
             return;
         };
+        let start_key = key(start);
         let mut seen = Positions::default();
         seen.insert(start);
         let mut todo = VecDeque::from([start]);
@@ -420,7 +478,8 @@ impl Water {
             }
         }
         let mut projected = false;
-        for _ in 0..self.tuning.pressure_packets {
+        let max_packets = self.tuning.pressure_packets.min(transfer_cap);
+        for _ in 0..max_packets {
             if self.transfers >= self.tuning.transfers_per_tick || surfaces.len() < 2 {
                 break;
             }
@@ -455,8 +514,44 @@ impl Water {
                 target,
             ));
         }
-        if !projected && seen.len() == self.cells.len() {
-            self.pressure_active = false;
+        // Advance cursor to the first cell after `start_key` not visited by
+        // this BFS. By pigeonhole principle this terminates in <= |seen| + 1
+        // steps and never skips interleaved disconnected pools.
+        use std::ops::Bound::{Excluded, Unbounded};
+        let next_key = self
+            .cells
+            .range((Excluded(start_key), Unbounded))
+            .chain(self.cells.range(..=start_key))
+            .map(|(&k, _)| k)
+            .find(|&k| !seen.contains(&key(k)));
+        if projected {
+            self.pressure_lap_start = None;
+            self.pressure_cursor = Some(key(next_key.unwrap_or(start_key)));
+            return;
+        }
+        let Some(next_key) = next_key else {
+            self.pressure_cursor = Some(start);
+            if self.queue.is_empty() && airborne.len() == 0 {
+                self.pressure_active = false;
+                self.pressure_lap_start = None;
+            }
+            return;
+        };
+        self.pressure_cursor = Some(key(next_key));
+        if self.queue.is_empty() && airborne.len() == 0 {
+            if let Some(lap_key) = self.pressure_lap_start.map(key) {
+                let completed_lap = if start_key < next_key {
+                    lap_key > start_key && lap_key <= next_key
+                } else {
+                    lap_key > start_key || lap_key <= next_key
+                };
+                if completed_lap {
+                    self.pressure_active = false;
+                    self.pressure_lap_start = None;
+                }
+            } else {
+                self.pressure_lap_start = Some(start);
+            }
         }
     }
     fn wake_obstacles(&mut self, size: Pos, obstacles: &[Obstacle]) {
@@ -479,6 +574,11 @@ impl Water {
             let volume = extent.iter().map(|&v| u64::from(v)).product::<u64>();
             let share = (left / (count - i)).max(1).min(volume as usize);
             left -= share;
+            // Preserve identical share accounting while skipping per-cell probes
+            // when no water exists anywhere in this obstacle's X span.
+            if !self.has_water_in_x_span(lo[0] as i32, (hi[0] - 1) as i32) {
+                continue;
+            }
             let start = self.contact_tick.wrapping_mul(share as u64) % volume;
             for j in 0..share {
                 let index = (start + j as u64) % volume;
@@ -509,17 +609,12 @@ impl Water {
         let size = [w.nx, w.ny, w.nz];
         self.wake_obstacles(size, obstacles);
         let obstacles = index;
-        let turns = self.queue.len().min(self.tuning.checks_per_tick);
         let project = self.pressure_active
             && self.contact_tick % u64::from(self.tuning.pressure_interval) == 0;
-        let pressure_reserve = if project {
-            self.tuning
-                .pressure_packets
-                .min(self.tuning.transfers_per_tick / 4)
-        } else {
-            0
-        };
-        let transport_limit = self.tuning.transfers_per_tick - pressure_reserve;
+        let pressure_cap = self
+            .tuning
+            .pressure_packets
+            .min(self.tuning.transfers_per_tick / 4);
         self.contact_tick = self.contact_tick.wrapping_add(1);
         let mut airborne = Positions::default();
         let mut supported = Positions::default();
@@ -531,8 +626,14 @@ impl Water {
             &mut airborne,
             &mut supported,
         );
+        // Run pressure projection before transport with its own cap so an idle
+        // projection never steals 25% of transport transfers.
+        if project {
+            self.project_pressure(w, obstacles, size, &airborne, pressure_cap);
+        }
+        let turns = self.queue.len().min(self.tuning.checks_per_tick);
         for _ in 0..turns {
-            if self.transfers >= transport_limit {
+            if self.transfers >= self.tuning.transfers_per_tick {
                 break;
             }
             let p = self.queue.pop_front().expect("water work");
@@ -676,8 +777,7 @@ impl Water {
                 } else {
                     0
                 };
-                let pressure = 0;
-                let n = self.rate(amount.max(pressure));
+                let n = self.rate(amount);
                 if n >= self.tuning.surface_tension {
                     self.transfer(p, q, n, size);
                 }
@@ -687,15 +787,11 @@ impl Water {
             {
                 let total = self.amount(p) + self.amount(q);
                 let compression = self.amount(p).saturating_sub(self.stable_bottom(total));
-                let pressure = 0;
-                let n = self.rate(compression.max(pressure));
+                let n = self.rate(compression);
                 if n >= self.tuning.surface_tension {
                     self.transfer(p, q, n, size);
                 }
             }
-        }
-        if project {
-            self.project_pressure(w, obstacles, size, &airborne);
         }
         if self.falling.is_empty() {
             self.fall_cursor = None;

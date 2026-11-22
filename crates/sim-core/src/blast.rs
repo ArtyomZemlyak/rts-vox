@@ -6787,6 +6787,10 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        let water_pressure = self.water.has_state() && self.water.has_pressure_state();
+        if water_pressure {
+            b.u32(85);
+        }
         let greben_slots: Vec<_> = self.units.iter().chain(std::iter::once(&self.gun))
             .enumerate().filter(|(_, u)| u.full_greben()).map(|(i, _)| i).collect();
         let greben_sites = self.full_greben_sites();
@@ -7090,6 +7094,9 @@ impl BlastRange {
         if walker_poses {
             self.save_walker_poses(&mut b);
         }
+        if water_pressure {
+            self.water.save_pressure(&mut b);
+        }
         *out = b;
     }
     /// The sections appended to the snapshot after `version`, in order:
@@ -7320,6 +7327,10 @@ impl BlastRange {
             version = s.u32();
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
+        }
+        let water_pressure = version == 85;
+        if water_pressure {
+            version = s.u32();
         }
         let mut greben_slots = std::collections::BTreeSet::new();
         let mut greben_sites = std::collections::BTreeSet::new();
@@ -8133,6 +8144,12 @@ impl BlastRange {
         if walker_poses {
             observe("walker_poses", bytes.len() - s.left(), None);
             r.load_walker_poses(&mut s)?;
+        }
+        if water_pressure {
+            if !water {
+                return None;
+            }
+            r.water.load_pressure(&mut s, r.size)?;
         }
         let mut device_containers = std::collections::BTreeSet::new();
         for d in r.layout.as_ref().into_iter().flat_map(|l| &l.lab_devices) {
@@ -9689,52 +9706,46 @@ impl BlastRange {
         completed("heat_flush");
         self.granular.observe(self.world.edits(), self.size);
         let flow_begin = self.world.edits().len();
-        let body_obstacles = obstacles::Index::new(
-            self.bodies
-                .list
-                .iter()
-                .map(|b| obstacles::Obstacle {
-                    min: [b.ox, b.oy, b.oz],
-                    max: [
-                        b.ox + i64::from(b.sx),
-                        b.oy + i64::from(b.height()),
-                        b.oz + i64::from(b.sz),
-                    ],
-                })
-                .collect(),
-        );
-        if self.heat.has_molten() {
-            let mut bounds: Vec<_> = self
-                .bodies
-                .list
-                .iter()
-                .map(|b| obstacles::Obstacle {
-                    min: [b.ox, b.oy, b.oz],
-                    max: [
-                        b.ox + i64::from(b.sx),
-                        b.oy + i64::from(b.height()),
-                        b.oz + i64::from(b.sz),
-                    ],
-                })
-                .collect();
-            bounds.extend(self.units.iter().filter(|u| u.status.alive).map(|u| {
+        let has_molten = self.heat.has_molten();
+        let mut flow_boxes: Vec<_> = self
+            .bodies
+            .list
+            .iter()
+            .map(|b| obstacles::Obstacle {
+                min: [b.ox, b.oy, b.oz],
+                max: [
+                    b.ox + i64::from(b.sx),
+                    b.oy + i64::from(b.height()),
+                    b.oz + i64::from(b.sz),
+                ],
+            })
+            .collect();
+        let mut flow_tags = vec![obstacles::TAG_BODY; flow_boxes.len()];
+        if has_molten {
+            for u in self.units.iter().filter(|u| u.status.alive) {
                 let (lo, hi) = u.bounds();
-                obstacles::Obstacle {
+                flow_boxes.push(obstacles::Obstacle {
                     min: lo.map(i64::from),
                     max: hi.map(|v| i64::from(v) + 1),
-                }
-            }));
-            let fluid_obstacles = obstacles::Index::new(bounds);
+                });
+                flow_tags.push(obstacles::TAG_UNIT);
+            }
+        }
+        let flow_obstacles = obstacles::Index::new_tagged(flow_boxes, flow_tags);
+        if has_molten {
             self.heat
                 .step_molten(&mut self.world, &self.heat_tuning, self.tick, |p| {
                     self.matter.debris.claimed(p)
-                        || fluid_obstacles.contains(p)
+                        || flow_obstacles.contains_mask(p, obstacles::TAG_ALL)
                         || self.water.amount(p) > 0
                 });
         }
         self.granular.step_moist(
             &mut self.world,
-            |p| self.matter.debris.claimed(p) || body_obstacles.contains(p),
+            |p| {
+                self.matter.debris.claimed(p)
+                    || flow_obstacles.contains_mask(p, obstacles::TAG_BODY)
+            },
             |p| self.water.repose_bonus(p),
         );
         let flow_edits = &self.world.edits()[flow_begin..];
@@ -10181,9 +10192,9 @@ impl BlastRange {
                         }
                     }),
             );
-            let obstacles_index = obstacles::Index::new(obstacles.clone());
+            let obstacles_index = obstacles::Index::new(obstacles);
             self.water
-                .step_indexed(&self.world, &obstacles, &obstacles_index);
+                .step_indexed(&self.world, obstacles_index.boxes(), &obstacles_index);
             let erosion_begin = self.world.edits().len();
             self.granular
                 .erode(&mut self.world, &mut self.water, self.tick, |p| {
@@ -10195,13 +10206,8 @@ impl BlastRange {
             self.collapse_backlog.extend(erosion_edits);
             self.water.observe(erosion_edits, self.size);
             self.granular.observe(erosion_edits, self.size);
-            let wet_edits: Vec<_> = self
-                .water
-                .wet_changed
-                .iter()
-                .map(|p| voxel::Edit::put(p[0], p[1], p[2], self.world.material(p[0], p[1], p[2])))
-                .collect();
-            self.granular.observe(&wet_edits, self.size);
+            self.granular
+                .observe_positions(&self.water.wet_changed, self.size);
         }
         completed("water_flow");
         self.matter.step_unit_sections(&mut self.units);

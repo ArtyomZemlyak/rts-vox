@@ -199,7 +199,7 @@ impl Flow {
         // each swept cell and the same shared work budgets apply.
         let supported = p[1] > 1 && {
             let below = [p[0], p[1] - 1, p[2]];
-            read(w, changes, below) != 0
+            !is_air(w, changes, below)
                 || w.has_pending_dig(below[0], below[1], below[2])
                 || blocked(below)
         };
@@ -323,6 +323,14 @@ impl Flow {
 #[path = "range_granular_columns.rs"]
 mod columns;
 
+#[inline]
+fn is_air(w: &World, changes: &BTreeMap<Pos, u16>, p: Pos) -> bool {
+    let air = changes
+        .get(&p)
+        .map_or_else(|| !w.solid(p[0], p[1], p[2]), |&m| m == 0);
+    debug_assert_eq!(air, read(w, changes, p) == 0);
+    air
+}
 fn free(
     w: &World,
     changes: &BTreeMap<Pos, u16>,
@@ -335,7 +343,7 @@ fn free(
     }
     *checks -= 1;
     Ok(!w.on_frame(p[0], p[1], p[2])
-        && read(w, changes, p) == 0
+        && is_air(w, changes, p)
         && !w.has_pending_dig(p[0], p[1], p[2])
         && !blocked(p))
 }

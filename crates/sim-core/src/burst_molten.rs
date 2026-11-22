@@ -93,12 +93,6 @@ impl Bursts {
         if self.molten.cells.is_empty() {
             return;
         }
-        let indices: BTreeMap<_, _> = self
-            .fragments
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.id, i))
-            .collect();
         let cursor = self.molten.cursor.unwrap_or(0);
         let batch: Vec<_> = self
             .molten
@@ -112,6 +106,27 @@ impl Bursts {
             .take(heat.cells_per_tick)
             .collect();
         self.molten.cursor = batch.last().map(|p| p.0);
+        // `fragments` is not guaranteed to be sorted by `id` (loaded snapshots
+        // may carry arbitrary order with unique IDs). Collect slots only for
+        // the active molten batch in one linear pass without building a full
+        // BTreeMap over every solid fragment.
+        let mut indices = FxLookup::with_capacity(batch.len());
+        for &(id, _) in &batch {
+            indices.insert(id, usize::MAX);
+        }
+        let target = indices.len();
+        let mut found = 0usize;
+        for (i, f) in self.fragments.iter().enumerate() {
+            if let Some(slot) = indices.get_mut(&f.id) {
+                if *slot == usize::MAX {
+                    *slot = i;
+                    found += 1;
+                    if found == target {
+                        break;
+                    }
+                }
+            }
+        }
         let divisor = self
             .molten
             .cells
@@ -124,7 +139,7 @@ impl Bursts {
         motion.friction = Fx::ZERO;
         motion.liquid = true;
         for (id, energy) in batch {
-            let Some(&i) = indices.get(&id) else {
+            let Some(&i) = indices.get(&id).filter(|&&slot| slot != usize::MAX) else {
                 self.molten.cells.remove(&id);
                 continue;
             };

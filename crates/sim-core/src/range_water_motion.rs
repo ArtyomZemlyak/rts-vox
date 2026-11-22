@@ -172,7 +172,8 @@ impl Water {
             .fraction
             .add(old.speed.mul(time))
             .add(self.gravity.mul(time).mul(time).div(Fx::from_int(2)));
-        let speed = old.speed.add(self.gravity.mul(time));
+        let max_speed = Fx::from_int(self.tuning.motion.max_steps.min(w.ny) as i32);
+        let speed = old.speed.add(self.gravity.mul(time)).min(max_speed);
         let requested = (distance.to_int_trunc().max(0) as u32).min(self.tuning.motion.max_steps);
         if *checks < requested {
             self.wake(p);
@@ -230,11 +231,18 @@ impl Water {
         }
         let to = [bottom[0], bottom[1] - moved, bottom[2]];
         if !landed {
+            // Do not accumulate an unbounded catch-up remainder when capped at
+            // `max_steps` or starved by the shared motion budget; `load_motion`
+            // rejects remainders above world height.
+            let fraction = distance
+                .sub(Fx::from_int(moved as i32))
+                .max(Fx::ZERO)
+                .min(Fx::ONE);
             self.falling.insert(
                 to,
                 Fall {
                     speed,
-                    fraction: distance.sub(Fx::from_int(moved as i32)),
+                    fraction,
                     tick: self.contact_tick,
                 },
             );
@@ -306,10 +314,12 @@ impl Water {
         self.save_legacy(b);
         self.save_motion(b);
         self.save_thermal_remainder(b);
+        self.save_pressure(b);
     }
     pub fn load(&mut self, s: &mut Scan, size: Pos) -> Option<()> {
         self.load_legacy(s, size)?;
         self.load_motion(s, size)?;
-        self.load_thermal_remainder(s, size)
+        self.load_thermal_remainder(s, size)?;
+        self.load_pressure(s, size)
     }
 }

@@ -82,9 +82,7 @@ impl Heat {
                     && !blocked(q)
                     && changes
                         .get(&q)
-                        .copied()
-                        .unwrap_or_else(|| w.material(q[0], q[1], q[2]))
-                        == AIR
+                        .map_or_else(|| !w.solid(q[0], q[1], q[2]), |&m| m == AIR)
             };
             let down = [p[0], p[1].saturating_sub(1), p[2]];
             let mut dest = (p[1] > 0 && empty(down, &changes)).then_some(down);

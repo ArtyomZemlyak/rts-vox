@@ -7,23 +7,105 @@ impl Water {
             u64::from(self.thermal_remainder.get(&p).copied().unwrap_or(0)),
         )
     }
-    pub(crate) fn thermal_region(&self, lo: [i32; 3], hi: [i32; 3], limit: usize) -> Vec<Pos> {
-        if self.cells.is_empty() || lo[0] > hi[0] || hi[0] < 0 {
+    /// Collect water cells inside a laser halo tube without X-slab starvation
+    /// or low-X bias. Columns outside the beam's XZ strip are skipped, and
+    /// survivors are ranked by closest distance to the beam axis.
+    /// `a`, `d`, `length2` are in sixteenths of a voxel; `radius_voxels` is in voxels.
+    pub(crate) fn thermal_beam(
+        &self,
+        a: [i64; 3],
+        d: [i64; 3],
+        length2: i64,
+        radius_voxels: i32,
+        size: Pos,
+        limit: usize,
+    ) -> Vec<Pos> {
+        let radius = i64::from(radius_voxels) * 16;
+        if self.cells.is_empty() || limit == 0 || radius <= 0 || length2 <= 0 {
             return Vec::new();
         }
-        let x0 = lo[0].max(0) as u32;
-        let x1 = hi[0].max(0) as u32;
-        self.cells
-            .range([x0, 0, 0]..=[x1, u32::MAX, u32::MAX])
-            .take(self.tuning.checks_per_tick.min(512))
-            .map(|(&k, _)| key(k))
-            .filter(|p| {
-                (0..3).all(|a| {
-                    i64::from(p[a]) >= i64::from(lo[a]) && i64::from(p[a]) <= i64::from(hi[a])
-                })
-            })
-            .take(limit)
-            .collect()
+        let r2 = radius * radius;
+        let b = [a[0] + d[0], a[1] + d[1], a[2] + d[2]];
+        let lo = std::array::from_fn::<_, 3, _>(|i| {
+            ((a[i].min(b[i]) - radius - 8).div_euclid(16)).max(0) as u32
+        });
+        let hi = std::array::from_fn::<_, 3, _>(|i| {
+            ((a[i].max(b[i]) + radius - 8).div_euclid(16) + 1)
+                .clamp(0, i64::from(size[i].saturating_sub(1))) as u32
+        });
+        if (0..3).any(|i| lo[i] > hi[i]) {
+            return Vec::new();
+        }
+        let max_scan = self.tuning.checks_per_tick.max(limit * 8);
+        let mut scanned = 0usize;
+        let mut candidates: Vec<(i64, u64, Pos)> = Vec::new();
+        let dx = d[0];
+        let xz_len2 = d[0] * d[0] + d[2] * d[2];
+        'scan: for x in lo[0]..=hi[0] {
+            let cx = i64::from(x) * 16 + 8;
+            // Tight z/y bounds from intersecting the beam with this x slice.
+            let (z_lo, z_hi, y_lo, y_hi) = if dx != 0 {
+                let (mut t0, mut t1) = (cx - radius - a[0], cx + radius - a[0]);
+                if dx < 0 {
+                    std::mem::swap(&mut t0, &mut t1);
+                }
+                let adx = dx.abs();
+                let u0 = (t0 * if dx < 0 { -1 } else { 1 }).clamp(0, adx);
+                let u1 = (t1 * if dx < 0 { -1 } else { 1 }).clamp(0, adx);
+                if u0 > u1 {
+                    continue;
+                }
+                let span_axis = |axis: usize| {
+                    let v0 = a[axis] + d[axis] * u0 / adx;
+                    let v1 = a[axis] + d[axis] * u1 / adx;
+                    let mn = ((v0.min(v1) - radius - 8).div_euclid(16))
+                        .clamp(i64::from(lo[axis]), i64::from(hi[axis])) as u32;
+                    let mx = ((v0.max(v1) + radius - 8).div_euclid(16) + 1)
+                        .clamp(i64::from(lo[axis]), i64::from(hi[axis])) as u32;
+                    (mn, mx)
+                };
+                let (zl, zh) = span_axis(2);
+                let (yl, yh) = span_axis(1);
+                (zl, zh, yl, yh)
+            } else {
+                (lo[2], hi[2], lo[1], hi[1])
+            };
+            if z_lo > z_hi || y_lo > y_hi {
+                continue;
+            }
+            for z in z_lo..=z_hi {
+                let qx = cx - a[0];
+                let qz = i64::from(z) * 16 + 8 - a[2];
+                if xz_len2 > 0 {
+                    let dot_xz = (qx * d[0] + qz * d[2]).clamp(0, xz_len2);
+                    let px = qx - d[0] * dot_xz / xz_len2;
+                    let pz = qz - d[2] * dot_xz / xz_len2;
+                    if px * px + pz * pz >= r2 {
+                        continue;
+                    }
+                } else if qx * qx + qz * qz >= r2 {
+                    continue;
+                }
+                for (&k, _) in self.cells.range([x, z, y_lo]..=[x, z, y_hi]) {
+                    if scanned >= max_scan {
+                        break 'scan;
+                    }
+                    scanned += 1;
+                    let p = key(k);
+                    let q = [qx, i64::from(p[1]) * 16 + 8 - a[1], qz];
+                    let dot = (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]).clamp(0, length2);
+                    let dist2 = (0..3)
+                        .map(|i| (q[i] - d[i] * dot / length2).pow(2))
+                        .sum::<i64>();
+                    if dist2 < r2 {
+                        candidates.push((dist2, linear(p, size), p));
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|&(d2, lin, _)| (d2, lin));
+        candidates.truncate(limit);
+        candidates.into_iter().map(|(_, _, p)| p).collect()
     }
     /// Consume heat at an exposed water cell. The returned heat is absorbed;
     /// vapour stays in the same conserved volume ledger as liquid and moisture.
@@ -121,25 +203,64 @@ impl Water {
         }
         let radius = i64::from(radius);
         let r2 = radius * radius;
-        let x0 = (i64::from(at[0]) - radius).max(0) as u32;
-        let x1 = (i64::from(at[0]) + radius)
-            .min(i64::from(w.nx.saturating_sub(1)))
-            .max(0) as u32;
-        if x0 > x1 {
-            return;
-        }
-        let candidates: Vec<_> = self
-            .cells
-            .range([x0, 0, 0]..=[x1, u32::MAX, u32::MAX])
-            .take(self.tuning.checks_per_tick)
-            .filter_map(|(&k, _)| {
+        let size = [w.nx, w.ny, w.nz];
+        let max_scan = self.tuning.checks_per_tick;
+        let mut scanned = 0usize;
+        let mut candidates: Vec<(Pos, [i64; 3], i64)> = Vec::new();
+        // Visit columns in expanding square rings around `at` so remote water
+        // in the same X-slab cannot starve evaporation at the epicentre, then
+        // rank survivors radially by `(d2, linear)`.
+        let mut visit_col = |dx: i64, dz: i64| -> bool {
+            let xz2 = dx * dx + dz * dz;
+            if xz2 >= r2 {
+                return true;
+            }
+            let x = i64::from(at[0]) + dx;
+            let z = i64::from(at[2]) + dz;
+            if x < 0 || z < 0 || x >= i64::from(w.nx) || z >= i64::from(w.nz) {
+                return true;
+            }
+            let y_reach = (r2 - xz2 - 1).isqrt();
+            let y0 = (i64::from(at[1]) - y_reach).max(0) as u32;
+            let y1 = (i64::from(at[1]) + y_reach)
+                .min(i64::from(w.ny.saturating_sub(1)))
+                .max(0) as u32;
+            if y0 > y1 {
+                return true;
+            }
+            for (&k, _) in self.cells.range([x as u32, z as u32, y0]..=[x as u32, z as u32, y1]) {
+                if scanned >= max_scan {
+                    return false;
+                }
+                scanned += 1;
                 let p = key(k);
-                let d = std::array::from_fn::<_, 3, _>(|a| i64::from(p[a]) - i64::from(at[a]));
-                let d2 = d.iter().map(|v| v * v).sum::<i64>();
-                (d2 < r2).then_some((p, d, d2))
-            })
-            .take(self.tuning.moisture_checks)
-            .collect();
+                let dy = i64::from(p[1]) - i64::from(at[1]);
+                let d2 = xz2 + dy * dy;
+                if d2 < r2 {
+                    candidates.push((p, [dx, dy, dz], d2));
+                }
+            }
+            scanned < max_scan
+        };
+        if visit_col(0, 0) {
+            'rings: for ring in 1..=radius {
+                if ring * ring >= r2 {
+                    break;
+                }
+                for s in -ring..=ring {
+                    if !visit_col(s, -ring) || !visit_col(s, ring) {
+                        break 'rings;
+                    }
+                }
+                for s in (-ring + 1)..ring {
+                    if !visit_col(-ring, s) || !visit_col(ring, s) {
+                        break 'rings;
+                    }
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|&(p, _, d2)| (d2, linear(p, size)));
+        candidates.truncate(self.tuning.moisture_checks);
         let mut rays = self.tuning.moisture_checks.saturating_mul(8);
         for (p, d, d2) in candidates {
             let steps = d.iter().map(|v| v.abs()).max().unwrap_or(0) as usize;

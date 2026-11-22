@@ -637,3 +637,120 @@ fn water_shared_float_scene_keeps_wood_dynamic_after_displacing_its_own_water() 
     );
     assert_eq!(r.water.stats().units, r.water.stats().initial_units);
 }
+
+#[test]
+fn starved_tall_falling_water_column_clamps_fraction_and_roundtrips_snapshot() {
+    let w = World::new(64, 128, 64, 65536, Box::new(Flat));
+    let mut f = Water::new();
+    // Create many tall suspended columns and starve motion_checks so columns
+    // wait tens of ticks between visits (previously causing fraction > ny and
+    // snapshot load failure).
+    f.tuning.motion.checks_per_tick = 160;
+    for x in 10..26 {
+        for y in 90..110 {
+            assert!(f.edit_volume([x, y, 20], true));
+        }
+    }
+    let initial = f.stats().initial_units;
+    for _ in 0..80 {
+        f.step(&w, &[]);
+        assert_eq!(f.stats().units, initial);
+        let mut b = fx::blob::Blob::new();
+        f.save(&mut b);
+        let mut restored = Water::new();
+        restored.tuning = f.tuning.clone();
+        restored
+            .load(&mut fx::blob::Scan::new(&b.v), [64, 128, 64])
+            .expect("starved falling water snapshot must always reload");
+    }
+}
+
+#[test]
+fn radial_heat_boils_epicentre_despite_large_river_at_lower_z_in_same_x_slab() {
+    let w = World::new(64, 64, 64, 65536, Box::new(Flat));
+    let mut f = Water::new();
+    f.tuning.checks_per_tick = 64; // Tiny scan cap to force X-slab starvation if present.
+    // Fill a large river at low Z (z=2..22) across the exact same X range.
+    for x in 20..36 {
+        for z in 2..22 {
+            for y in 4..6 {
+                assert!(f.edit_volume([x, y, z], true));
+            }
+        }
+    }
+    // Place target puddle at high Z (z=50) in the same X-slab.
+    assert!(f.edit_volume([28, 4, 50], true));
+    let before = f.amount([28, 4, 50]);
+    f.absorb_radial_heat(&w, [28, 4, 50], 6, 8000);
+    assert!(
+        f.amount([28, 4, 50]) < before,
+        "epicentre water must boil even when low-Z river exceeds checks_per_tick"
+    );
+    assert!(f.stats().vapor_units > 0);
+    assert_eq!(f.stats().units, f.stats().initial_units);
+}
+
+#[test]
+fn disconnected_and_oversized_pools_relax_round_robin_and_sleep() {
+    let mut w = world();
+    // Build two separate sealed stone basins (including impermeable floors)
+    // at x=6..14 and x=40..50, z=10..20.
+    for (x0, x1) in [(5u32, 15u32), (39u32, 51u32)] {
+        put(&mut w, [x0, 3, 9], [x1 + 1, 4, 22], 6);
+        for z in 9..=21 {
+            for y in 4..12 {
+                put(&mut w, [x0, y, z], [x0 + 1, y + 1, z + 1], 6);
+                put(&mut w, [x1, y, z], [x1 + 1, y + 1, z + 1], 6);
+            }
+        }
+        for x in x0..=x1 {
+            for y in 4..12 {
+                put(&mut w, [x, y, 9], [x + 1, y + 1, 10], 6);
+                put(&mut w, [x, y, 21], [x + 1, y + 1, 22], 6);
+            }
+        }
+    }
+    let mut f = Water::new();
+    // Cap pressure_checks below total cells so both oversized and disconnected
+    // sleep paths are exercised.
+    f.tuning.pressure_checks = 40;
+    for x in 6..15 {
+        for z in 10..21 {
+            assert!(f.edit_volume([x, 4, z], true));
+        }
+    }
+    for x in 40..51 {
+        for z in 10..21 {
+            assert!(f.edit_volume([x, 4, z], true));
+        }
+    }
+    // Add an unequal mound in the second disconnected pool so round-robin
+    // pressure projection must reach past the first pool to level it.
+    assert!(f.edit_volume([45, 5, 15], true));
+    let initial = f.stats().initial_units;
+    assert!(f.cells().count() > f.tuning.pressure_checks * 4);
+    for _ in 0..600 {
+        f.step(&w, &[]);
+        assert_eq!(f.stats().units, initial);
+    }
+    assert!(
+        f.amount([45, 5, 15]) < f.tuning.units_per_voxel,
+        "round-robin must relax the second disconnected pool"
+    );
+    assert!(
+        !f.pressure_active(),
+        "settled disconnected oversized pools must sleep instead of running BFS forever (active={}, cells={})",
+        f.stats().active,
+        f.stats().cells
+    );
+    // Snapshot roundtrip preserves pressure state identically.
+    let mut b = fx::blob::Blob::new();
+    f.save(&mut b);
+    let mut copy = Water::new();
+    copy.tuning = f.tuning.clone();
+    copy.load(&mut fx::blob::Scan::new(&b.v), [64; 3]).unwrap();
+    assert!(!copy.pressure_active());
+    // Editing the second pool wakes pressure again.
+    assert!(f.edit_volume([45, 5, 15], true));
+    assert!(f.pressure_active());
+}
