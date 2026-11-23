@@ -31,6 +31,10 @@
 5. **Кэширование воксельных метаданных `O(U)`, защита импульса лазера `Spider` (`ADR-588`), стабилизация `Move`-точек и полосная дисциплина `focus_bonus` (`battle_ai_ml.rs`):**
    - подсчёт повреждений и оторванных ног вынесен из внутреннего цикла пар в плоский массив `unit_meta` (`O(U)` один раз за тик ИИ вместо `O(U²)` воксельных проходов);
    - добавлена стабилизация тактических точек `stabilize_wp` (исключающая сброс `coarse::Search`/`Hunt` каждые `20` тиков при `Replacement::Maintain`), защита 240-тикового лазерного импульса `Spider` и маршрута `Commander` от лишних `Move`-переключений, запрет кайтинга наружу из стоящего купола щита и условие `(in_reach && !blocked) || !any_clear_in_reach` для полного `focus_bonus`.
+6. **Сплошной аудит `520` прогонов `Hybrid` против `Classical` по всем `12` пакетам `walking-lab.py` (доводка `r717`):**
+   - расширение проверки с `--preset quick` (`4` рельефа) до полного `--preset all` (`12` рельефов × `4` шагохода на каждый из `10` сценариев + `solo-torture` `32` + `metronome` `4` = `520` прогонов на режим) выявило, что в плотном разъезде `bridge-2v2-all` одиночный проприоцептивный `MotorHead` (`MOTOR_IN = 24`, без признаков соседей) конкурировал с трафик-осведомлённым `NavHead` (`43/48`, `4107` простоев против `45/48`, `3324` у `Classical`): в режиме `Hybrid` вызов `MotorHead` и `window_limits_possible` ограничен условием `solo_or_damaged = !has_traffic_neighbor || has_damaged_legs()`, где `has_traffic_neighbor` опирается на реальное ведение `classical_traffic_active` и ближайшего соседа `neighbors[0]` (без ложного срабатывания `TrafficHint.active == following` в одиночном ходе);
+   - в `walking_ml.rs` исправлен порог `allow_fast_unready` (`summary.balance[1] <= 0` для `ready_cnt == 1` у двуногого) и добавлено отсечение `TransitionReason::NoHandoff -> (0, 0, usize::MAX)` для двуногих (`hold_bias < 64/127`), пропускающее несогласованные полношаговые пробы `nominal_intent == true` при подъёме `Walker04` по лестнице (`ds_min_ticks = 3`) и сразу переходящее к согласованным по скорости дугам `actual_cap`;
+   - выход с кромок динамических воронок `crater_rim_rejected` расширен на `rigs.len() >= 4` при `TransitionReason::Diagonal` (`CratersDynamic/Strider` в `slalom-all`), а в стенде `walking_lab.rs` (`PivotController::new`) убран ложный сдвиг старта `296` на узкой дамбе `SCanyonCauseway` (`272`).
 
 ## 3. Сводка верификации и замеров производительности
 
@@ -49,8 +53,26 @@
    - средний счёт вырос **`225.89 (Classical) -> 231.08 (v4) -> 250.35 (v5)`** (`+19.26` к `v4`, `+24.46` к `Classical`);
    - суммарные простои снизились **`983 (v4) -> 720 (v5)` (`−26.8%`)**, суммарные отказы окна опоры снизились **`5651 (Classical) -> 5440 (v4) -> 4735 (v5)` (`−16.2%`)**;
    - на невиданном `holdout_bridge_2v2_mixed` счёт вырос с `-40.41` (`v4`) до **`+118.93`** (`v5`), на `traffic_crossing_4way` — с `58.73` до **`132.47`**, на `holdout_strider_3leg_craters` сохранён точный результат `304.35` (`0` простоев, `0` отказов).
-3. **Бенчмарк тактического боя `train_battle_ai_ml --benchmark` (`12` симметричных матчей `ML vs Rules` на 4 тренировочных и 2 holdout-аренах):**
+3. **Сплошное сравнение `Hybrid` против `Classical` на всех `520` прогонах `walking-lab.py` (`12` пакетов, `100%` `replay-check`):**
+
+| Пакет (`walking-lab.py`) | `Hybrid` (`goal/total`) | `Classical` (`goal/total`) | Простои `Hybrid` vs `Classical` | Выходы `esc` `Hybrid` vs `Classical` | Реверсы маха `sw_rev` | Телепорты |
+|---|---:|---:|---:|---:|---:|---:|
+| `solo --preset all --gate` | **`48/48`** (`rc=0`) | `48/48` (`rc=2`) | **`0`** vs `6` | **`0`** vs `0` | `8` vs `11` | `0` |
+| `solo --preset torture --gate` | **`32/32`** (`rc=0`) | `32/32` (`rc=2`) | **`0`** vs `6` | **`0`** vs `0` | `16` vs `12` | `0` |
+| `metronome --preset all --gate` | **`4/4`** (`rc=0`) | `4/4` (`rc=0`) | **`0`** vs `0` | **`0`** vs `0` | `0` vs `0` | `0` |
+| `retarget --preset all` | **`48/48`** | `48/48` | **`0`** vs `71` | **`0`** vs `36` | `30` vs `33` | `0` |
+| `pivot --preset all` | **`48/48`** | `48/48` | **`1939`** vs `1954` | **`56`** vs `57` | `46` vs `50` | `0` |
+| `slalom --preset all` | **`47/48`** | `47/48` | **`1256`** vs `1284` | **`163`** vs `169` | `44` vs `45` | `0` |
+| `strafe-aim --preset all` | **`47/48`** | `46/48` | **`1730`** vs `2162` (`−20.0%`) | **`354`** vs `439` | `135` vs `140` | `0` |
+| `stop-reverse --preset all` | **`48/48`** | `48/48` | **`1628`** vs `1646` | **`250`** vs `248` | `66` vs `66` | `0` |
+| `shove --preset all` | **`48/48`** | `48/48` | `26` vs `14` | **`1`** vs `2` | `9` vs `9` | `0` |
+| `squad --preset all` | **`48/48`** | `46/48` | **`1128`** vs `1852` (`−39.1%`) | **`345`** vs `518` | `136` vs `174` | `0` |
+| `crossing --preset all` | **`47/48`** | `43/48` | **`1646`** vs `3236` (`−49.1%`) | **`536`** vs `1071` | **`79`** vs `408` | `0` |
+| `bridge-2v2 --preset all` | **`45/48`** | `45/48` | **`2536`** vs `3324` (`−23.7%`) | **`661`** vs `900` | **`157`** vs `206` | `0` |
+| **Итого (`520` прогонов)** | **`512/520` (`98.5%`)** | `503/520` (`96.7%`) | **`13 837`** vs `18 009` (**`−23.2%`**) | **`3 108`** vs `4 442` (**`−30.0%`**) | **`726`** vs `1 154` (**`−37.1%`**) | **`0`** |
+
+4. **Бенчмарк тактического боя `train_battle_ai_ml --benchmark` (`12` симметричных матчей `ML vs Rules` на 4 тренировочных и 2 holdout-аренах):**
    - общий баланс **`5 побед / 3 ничьи / 4 поражения`** при одновременно положительных **`train_mean = +120.5`** (`skirmish_ridge_cover_3v3`: `+532.4` и `+532.9`, `skirmish_brawl_shields_3v3`: `+533.2`) и **`holdout_mean = +32.2`** (`holdout_canyon_ambush_4v4`: победы `4:2` `+509.6` и `3:2` `+252.7`).
-4. **Полная матрица тестов и `walking-lab.py` (`0` `--skip`):**
-   - `test-fast.py`: `walking-gate + ml + ai + craters` (`166/166` `sim-core`, `21/21` `nav`, `9/9` `modding`, `20/20` `render`, `2/2` `blast`, `12/12` `architecture`), континуум и экономика (`176/176` `sim-core`), `traffic_index` + `real_foot_supports` (`21/21`), `render::gas` (`35/35`), `blast::water` (`10/10`), `gpu` (`ml_conformance` `8/8` + `conformance` `2/2`), `docs` (`7/7`), Python `unittest` (`230/230`);
-   - `walking-lab.py`: `solo --preset all --gate` (`48/48`), `solo --preset torture --gate` (`32/32`), `--locomotion-mode classical --gate` (`16/16`), `--locomotion-mode ml --gate` (`16/16`) — все с `0` простоев и `0` нарушений; групповые и манёвровые `squad` (`16/16`, простои `423`), `crossing` (`16/16`), `bridge-2v2` (`16/16`), `slalom` (`8/8`, простои `93`), `pivot` (`8/8`), `retarget` (`8/8`), `strafe-aim` (`8/8`) — `100%` достижений цели, `0` телепортов стоп, `100%` `replay-check`.
+5. **Полная матрица тестов и `walking-lab.py` (`0` `--skip`):**
+   - `test-fast.py`: `movement + supports + walking-blasts + walking-surfaces + walking-gate + ml + ai + craters` (`196/196` `sim-core` и все интеграционные пакеты), континуум и экономика (`176/176` `sim-core`), `traffic_index` + `real_foot_supports` + `walking_ml_tests` (`21/21`), `render::gas` (`35/35`), `blast::water` (`10/10`), `gpu` (`ml_conformance` `8/8` + `conformance` `2/2`), `docs` (`7/7`), `architecture` (`12/12`), Python `unittest` (`230/230`);
+   - `walking-lab.py`: `solo --preset all --gate` (`48/48`, `rc=0`), `solo --preset torture --gate` в режимах `hybrid` (`32/32`, `rc=0`) и `ml` (`32/32`, `rc=0`), `metronome --preset all --gate` (`4/4`, `rc=0`), все `12` пакетов `--preset all` (`512/520` в `Hybrid` против `503/520` в `Classical`, `0` телепортов стоп, `100%` `replay-check`).

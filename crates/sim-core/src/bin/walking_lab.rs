@@ -1473,7 +1473,9 @@ struct PivotController {
 
 impl PivotController {
     fn new(surface: EngineSurface, kind: RangeUnitKind, start: [i32; 2], goal: [i32; 2]) -> Self {
-        let spin_anchor = if kind == RangeUnitKind::Walker04 {
+        let spin_anchor = if surface != EngineSurface::SCanyonCauseway
+            && kind == RangeUnitKind::Walker04
+        {
             [start[0].max(296), start[1].max(296)]
         } else {
             start

@@ -325,7 +325,11 @@ pub fn encode_reason(reason: Option<TransitionReason>) -> i8 {
         None => 0,
         Some(TransitionReason::Reach) | Some(TransitionReason::StanceSpan) => 96,
         Some(TransitionReason::Lane) | Some(TransitionReason::ReachLane) => -96,
-        Some(TransitionReason::WindowUnready) | Some(TransitionReason::Diagonal) => 64,
+        Some(
+            TransitionReason::WindowUnready
+            | TransitionReason::Diagonal
+            | TransitionReason::NoHandoff,
+        ) => 64,
         Some(TransitionReason::LandingRejected) | Some(TransitionReason::VerticalStep) => -64,
         Some(TransitionReason::DepartingSpan) | Some(TransitionReason::DepartingHeight) => 32,
         _ => -32,
@@ -432,7 +436,7 @@ pub fn eval_motor_prefs(
     let biped = summary.total_legs < 4;
     let multipod = summary.total_legs > 4;
     let arc_weight = Fx::from_ratio(morphology_motor_weight_milli(ml, summary.total_legs), 1000);
-    let allow_fast_unready = biped && summary.balance[1] < 0;
+    let allow_fast_unready = biped && summary.balance[1] <= 0;
     let octopod_unready = summary.total_legs >= 8 && summary.balance[1] <= 64;
     let multipod_unready = multipod && summary.balance[1] <= 44;
 
@@ -520,7 +524,17 @@ impl MotorPrefs {
 
     #[inline]
     pub fn window_limits(&self, refusal: Option<TransitionReason>) -> (usize, usize, usize) {
-        if self.weight <= Fx::ZERO || !matches!(refusal, Some(TransitionReason::WindowUnready)) {
+        if self.weight <= Fx::ZERO {
+            return (usize::MAX, 0, usize::MAX);
+        }
+        if matches!(refusal, Some(TransitionReason::NoHandoff)) {
+            return if self.biped && self.hold_bias < Fx::from_ratio(64, 127) {
+                (0, 0, usize::MAX)
+            } else {
+                (usize::MAX, 0, usize::MAX)
+            };
+        }
+        if !matches!(refusal, Some(TransitionReason::WindowUnready)) {
             (usize::MAX, 0, usize::MAX)
         } else if self.allow_fast_unready && self.hold_bias < Fx::from_ratio(-48, 127) {
             (1, 0, 1)

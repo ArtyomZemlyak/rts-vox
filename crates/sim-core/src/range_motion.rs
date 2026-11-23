@@ -9128,19 +9128,20 @@ impl Motion {
             if actively_yielding {
                 self.blocked_ticks = 0;
             }
-            let crater_rim_rejected = self.rigs.len() > 4
+            let crater_rim_rejected = self.rigs.len() >= 4
                 && !self.partial_path
                 && !actively_yielding
                 && self.escape_left == 0
                 && self.blocked_ticks >= 3
                 && !self.searching()
                 && want != drive::NO_WAY
-                && self.feet.iter().enumerate().any(|(i, f)| {
+                && (self.feet.iter().enumerate().any(|(i, f)| {
                     !self.legs_lost[i]
                         && !self.legs_buckled[i]
                         && !f.planted()
                         && f.support.readiness == crate::gait::Readiness::Rejected
-                });
+                }) || (self.blocked_ticks >= 6
+                    && matches!(self.last_window_reason, Some(TransitionReason::Diagonal))));
             if alive && engine && crater_rim_rejected {
                 let old_path_first = self.path.get(self.cursor).copied();
                 self.try_unwedge_start_avoiding(w, b, others, rubble, None, Some(want));
@@ -9381,6 +9382,14 @@ impl Motion {
                 speed = speed.mul(limp_plan.speed_scale);
             }
         }
+        let classical_traffic_active = traffic_advice.is_some_and(|h| {
+            h.way.is_some()
+                || h.alt_way.is_some()
+                || h.oncoming_gap.is_some()
+                || h.speed < Fx::from_int(self.speed)
+        });
+        let has_traffic_neighbor =
+            classical_traffic_active || traffic_hint.is_some_and(|h| h.neighbors[0].is_some());
         // Level-2 Exteroceptive Terrain (`3x5`) + Multi-Walker Traffic (`3x4`) Steering (`v5`):
         // proactively shapes speed & steering angle BEFORE a step refusal occurs on boulders,
         // steep rims, and narrow bridge/squad crossings, with zero cost on open flat ground in `Hybrid`.
@@ -9654,11 +9663,19 @@ impl Motion {
                             ml_cfg,
                             self.rigs.len(),
                         );
+                        let solo_or_damaged = !ml_cfg.is_hybrid()
+                            || !has_traffic_neighbor
+                            || self.has_damaged_legs();
                         let window_limits_possible = !ml_cfg.is_classical()
+                            && solo_or_damaged
                             && ml_cfg.motor_weight_milli > 0
-                            && matches!(window_reason.get(), Some(TransitionReason::WindowUnready))
+                            && matches!(
+                                window_reason.get(),
+                                Some(TransitionReason::WindowUnready | TransitionReason::NoHandoff)
+                            )
                             && self.rigs.len() != 4;
                         let motor_active = !ml_cfg.is_classical()
+                            && solo_or_damaged
                             && !self.rigs.is_empty()
                             && (morph_motor_w > 0 || window_limits_possible);
                         let motor_prefs = if motor_active {
