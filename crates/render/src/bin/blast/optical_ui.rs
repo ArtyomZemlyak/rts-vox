@@ -22,7 +22,6 @@ impl Finish {
     pub const fn data()->Self {Self{kind:1,variant:1,events:false,glitch:false}}
     pub const fn crt()->Self {Self{kind:3,variant:2,events:true,glitch:true}}
     fn optical()->Self {Self{kind:2,variant:0,events:true,glitch:true}}
-    pub fn optical_chip()->Self {Self{variant:1,glitch:false,..Self::optical()}}
     fn fits(self,size:Vec2)->bool {size.x>0. && size.y>0. && size.x<=1100. && size.y<=700. && size.x*size.y<=480_000.
         && (self.kind!=3 || (size.x<=480. && size.y<=80.))}
 }
@@ -38,8 +37,6 @@ pub struct OpticalGlass {
     #[uniform(0)] detail:Vec4,
     #[uniform(0)] motion:Vec4,
 }
-#[derive(Component,Default)]
-pub(super) struct ProjectionEnvelope {pub source:Vec2,pub aperture:f32,pub energy:f32}
 impl UiMaterial for OpticalGlass {fn fragment_shader()->ShaderRef {SHADER.into()}}
 #[derive(SystemSet,Debug,Hash,PartialEq,Eq,Clone,Copy)]
 pub(super) enum SignalSet {Animate}
@@ -63,8 +60,8 @@ impl Event {
         Vec3::new(flash,split,sync)
     }
 }
-#[derive(Component)]struct Surface {finish:Option<Finish>,shown:bool,age:f32,event:Event,active:bool,interaction:Interaction,energy:f32,seed:u32,handle:Handle<OpticalGlass>,painted:bool}
-impl Surface {fn new(finish:Option<Finish>,seed:u32)->Self {Self{finish,shown:false,age:0.,event:default(),active:false,interaction:Interaction::None,energy:0.,seed,handle:default(),painted:false}}}
+#[derive(Component)]struct Surface {finish:Option<Finish>,shown:bool,age:f32,event:Event,active:bool,interaction:Interaction,seed:u32,handle:Handle<OpticalGlass>,painted:bool}
+impl Surface {fn new(finish:Option<Finish>,seed:u32)->Self {Self{finish,shown:false,age:0.,event:default(),active:false,interaction:Interaction::None,seed,handle:default(),painted:false}}}
 #[derive(Resource,Default)]
 pub(super) struct Audit {pub allocated:usize,pub drawn:usize,pub kinds:[usize;4],pub flash:f32,pub split:f32,pub sync:f32,pub area:f32}
 #[derive(Component,Default)]struct HoverLight(f32);
@@ -94,21 +91,21 @@ fn attach(mut commands:Commands,mut materials:ResMut<Assets<OpticalGlass>>,
 }
 fn active_color(c:Color)->bool {[panel::theme::ACTIVE,panel::theme::PRESSED,panel::theme::OPTICAL.active,panel::theme::OPTICAL.pressed].contains(&c)}
 fn animate(mut commands:Commands,time:Res<Time>,mut materials:ResMut<Assets<OpticalGlass>>,
-    mut panels:Query<(Entity,&mut Surface,&Node,Option<&ChildOf>,Option<&ProjectionEnvelope>,Option<&Interaction>,&BackgroundColor,Option<&ComputedNode>)>,
+    mut panels:Query<(Entity,&mut Surface,&Node,Option<&ChildOf>,Option<&Interaction>,&BackgroundColor,Option<&ComputedNode>)>,
     ancestors:Query<(&Node,Option<&ChildOf>)>,mut buttons:Query<(&Interaction,&mut HoverLight,&mut BoxShadow,Option<&panel::theme::Style>)>,
     menu:Option<Res<frontend::Menu>>,mut page:Local<Option<u8>>,mut audit:ResMut<Audit>,settings:Option<Res<ui_motion::Settings>>) {
     let strength=settings.as_ref().map_or(1.,|s|s.strength());
     let reduced=settings.as_ref().is_some_and(|s|s.reduced());
     let dt=time.delta_secs().min(0.1);let key=menu.as_ref().map(|m|m.signal_key());let page_event=*page!=key;*page=key;
     *audit=Audit{allocated:materials.len(),..default()};
-    for (entity,mut s,node,parent,envelope,interaction,background,computed) in &mut panels {
+    for (entity,mut s,node,parent,interaction,background,computed) in &mut panels {
         let Some(f)=s.finish else{continue};let mut shown=node.display!=Display::None;let mut parent=parent.map(ChildOf::parent);
         while shown {let Some(e)=parent else{break};let Ok((n,next))=ancestors.get(e)else{break};shown=n.display!=Display::None;parent=next.map(ChildOf::parent);}
         let size=computed.map_or(Vec2::ZERO,|n|n.size()*n.inverse_scale_factor());
-        let i=interaction.copied().unwrap_or(Interaction::None);let active=active_color(background.0);let energy=envelope.map_or(0.,|e|e.energy);
-        let changed=(!s.shown && shown) || (!s.active && active) || (i!=s.interaction && i!=Interaction::None) || energy>s.energy+0.2 || (f.kind==3 && page_event);
+        let i=interaction.copied().unwrap_or(Interaction::None);let active=active_color(background.0);
+        let changed=(!s.shown && shown) || (!s.active && active) || (i!=s.interaction && i!=Interaction::None) || (f.kind==3 && page_event);
         s.event.age+=dt;if shown && changed && f.events{s.event.trigger();}
-        s.age=if shown{if s.shown{s.age+dt}else{0.}}else{0.};s.shown=shown;s.active=active;s.interaction=i;s.energy=energy;
+        s.age=if shown{if s.shown{s.age+dt}else{0.}}else{0.};s.shown=shown;s.active=active;s.interaction=i;
         let event=s.event.sample(f.glitch && !reduced,s.seed)*strength;
         // A settled CRT insert is exactly transparent, so needs no draw at all.
         let paint=shown && f.fits(size) && (strength>0. || f.kind==2) && (f.kind!=3 || event.x>0.);
@@ -129,25 +126,51 @@ fn animate(mut commands:Commands,time:Res<Time>,mut materials:ResMut<Assets<Opti
             if event.x>0.{m.phase.x=time.elapsed_secs()%120.;}m.phase.y=1.;
             m.signal=Vec4::new(if active{1.}else{0.},if i!=Interaction::None{1.}else{0.},event.x,event.y);
             m.detail=Vec4::new(event.z,event.x,if shown && f.fits(size){1.}else{0.},(s.seed%127) as f32);
-            if f.kind==2 {m.phase.y=(s.age/panel::theme::REVEAL_SECONDS).clamp(0.,1.);
-                if let Some(e)=envelope{m.phase.y=e.aperture;m.source=Vec4::new(e.source.x,e.source.y,e.energy,1.);}}
+            if f.kind==2 {m.phase.y=(s.age/panel::theme::REVEAL_SECONDS).clamp(0.,1.);}
             if &m!=current {*materials.get_mut(&s.handle).expect("live optical material")=m;}
         }
     }
     for (i,mut light,mut shadow,style) in &mut buttons {
-        if style.copied()!=Some(panel::theme::Style::Optical){continue;}
-        let target=match i{Interaction::None=>0.,Interaction::Hovered=>1.,Interaction::Pressed=>0.65};
+        let gain=match style.copied() {
+            Some(panel::theme::Style::Optical)=>0.24,
+            Some(panel::theme::Style::Pixel)=>0.16,
+            _=>continue,
+        };
+        let target=match i{Interaction::None=>0.,Interaction::Hovered=>1.,Interaction::Pressed=>0.68};
         light.0+=(target-light.0)*(dt/if *i==Interaction::Pressed{panel::theme::PRESS_SECONDS}else{panel::theme::HOVER_SECONDS}).min(1.);
-        let next=BoxShadow::new(panel::theme::CYAN.with_alpha(light.0*0.23*strength),px(0),px(0),px(1),px(9));
+        if light.0<0.002 && target==0. {light.0=0.;}
+        let next=BoxShadow::new(panel::theme::CYAN.with_alpha(light.0*gain*strength),px(0),px(0),px(1),px(8));
         if *shadow!=next{*shadow=next;}
     }
 }
-/// Four-by-four native marks form a fixed pool beside category labels.
+#[cfg(test)]
+fn tier_pip_color(code:u8)->Color {
+    let alpha = match code {
+        1 => 0.50,
+        2 => 0.68,
+        3 => 0.84,
+        4 => 1.0,
+        _ => 0.68,
+    };
+    panel::theme::LAVENDER.with_alpha(alpha)
+}
+/// Delicate optical indicator pip beside filter labels (replaces blocky 4x4 bitmasks).
+#[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn pixel_glyph(p:&mut ChildSpawnerCommands,code:u8) {
-    let mask=[0x6996u16,0x44e4,0xe8e2,0xe6e6,0xaae2,0xf99f,0x6ff6,0x6f99][usize::from(code)%8];
-    p.spawn((Node{width:px(14),height:px(14),flex_shrink:0.,..default()},Pickable::IGNORE,bevy::ui::FocusPolicy::Pass)).with_children(|p|{
-        for bit in 0..16 {if mask&(1<<bit)!=0{p.spawn((Node{position_type:PositionType::Absolute,left:px(1+(bit%4)*3),top:px(1+(bit/4)*3),width:px(2),height:px(2),..default()},BackgroundColor(panel::theme::CYAN.with_alpha(0.70)),Pickable::IGNORE,bevy::ui::FocusPolicy::Pass));}}
-    });
+    let color = tier_pip_color(code);
+    p.spawn((
+        Node {
+            width: px(4),
+            height: px(4),
+            flex_shrink: 0.,
+            margin: UiRect::right(px(1)),
+            ..default()
+        },
+        BackgroundColor(color),
+        Pickable::IGNORE,
+        bevy::ui::FocusPolicy::Pass,
+    ));
 }
 /// Cached actual geometry, with warm edges, quantised facets and a transparent canvas.
 #[cfg(test)]
@@ -218,4 +241,13 @@ pub(super) fn pixel_thumbnail(mut image:Image)->Image {
     #[test]fn phosphor_icons_preserve_transparent_canvas_and_black_geometry(){use bevy::render::render_resource::{Extent3d,TextureDimension,TextureFormat};
         let src=Image::new(Extent3d{width:2,height:2,depth_or_array_layers:1},TextureDimension::D2,vec![0,0,0,255,5,5,5,0,100,120,140,255,200,200,200,255],TextureFormat::Rgba8UnormSrgb,bevy::asset::RenderAssetUsages::default());
         let result=pixel_thumbnail(src);let data=result.data.unwrap();assert_eq!(data[3],255);assert_eq!(data[7],0);assert_eq!(data.chunks_exact(4).filter(|p|p[3]>0).count(),3);assert!(data[0]>data[2]);}
+    #[test]fn tier_glyph_pips_use_cool_lavender_progression_without_amber(){
+        let mut prev_alpha=0.;
+        for tier in 1..=4 {
+            let c=tier_pip_color(tier).to_srgba();
+            assert!(c.blue>c.red,"tier {tier} pip must stay in cool lavender register, not amber");
+            assert!(c.alpha>prev_alpha);
+            prev_alpha=c.alpha;
+        }
+    }
 }

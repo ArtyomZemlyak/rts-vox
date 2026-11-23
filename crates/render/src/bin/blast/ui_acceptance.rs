@@ -129,6 +129,7 @@ fn restore_cursor(mut a: ResMut<Acceptance>, mut windows: Query<&mut Window>) {
 #[derive(Clone)]
 enum Aim {
     Recipe(usize),
+    Tier(u8),
     Front(frontend::Action),
     Lab(laboratory::LabAction),
     Part(spatial_ui::Part),
@@ -136,7 +137,6 @@ enum Aim {
     Queue,
     Producer(usize),
     World(usize),
-    Fan,
     Gap,
     Deck,
     MenuWorld,
@@ -252,17 +252,16 @@ fn drive(
     ];
     let motion = [
         (0.8, Aim::Queue),
-        (1.6, Aim::Fan),
-        (2.0, Aim::Deck),
+        (1.3, Aim::World(1)),
+        (1.9, Aim::Deck),
         (2.4, Aim::Gap),
-        (2.75, Aim::Queue),
-        (2.9, Aim::World(1)),
-        (3.6, Aim::Queue),
+        (2.9, Aim::Queue),
+        (3.4, Aim::Queue),
         (3.9, Aim::Producer(0)),
-        (4.3, Aim::Part(spatial_ui::Part::CatalogToggle)),
-        (4.8, Aim::Part(spatial_ui::Part::CatalogToggle)),
-        (5.2, Aim::Part(spatial_ui::Part::FoldToggle)),
-        (5.7, Aim::Part(spatial_ui::Part::Restore)),
+        (4.3, Aim::Tier(1)),
+        (4.9, Aim::Tier(0)),
+        (5.4, Aim::Part(spatial_ui::Part::Command(panel::Action::Ranges))),
+        (6.0, Aim::Part(spatial_ui::Part::Command(panel::Action::Ranges))),
         (6.9, Aim::Cancel),
         (8.8, Aim::Front(frontend::Action::Menu)),
         (9.2, Aim::MenuWorld),
@@ -278,7 +277,7 @@ fn drive(
         hover = Some(Aim::Recipe(0));
     }
     if !a.nav() && (6.1..6.65).contains(&a.clock) {
-        hover = Some(Aim::Part(spatial_ui::Part::ToolsToggle));
+        hover = Some(Aim::Part(spatial_ui::Part::Command(panel::Action::Ranges)));
     }
     let (at, aim, click) = if let Some((at, aim)) = event.filter(|(at, _)| a.clock >= *at) {
         (*at, aim.clone(), true)
@@ -300,7 +299,6 @@ fn drive(
                     .ok().map(|v| v / scale.0)
             })
         },
-        Aim::Fan=>{let source=parts.iter().find(|(p,..)|matches!(p,spatial_ui::Part::Emitter(0))).and_then(|(_,n,g)|geometry::rect(n,g)).map(|r|r.0+r.1*0.5);let deck=parts.iter().find(|(p,..)|matches!(p,spatial_ui::Part::Deck)).and_then(|(_,n,g)|geometry::rect(n,g));source.zip(deck).map(|(s,(p,size))|s.lerp(p+size*0.5,0.20))},
         Aim::Gap=>{
             let areas:Vec<_>=hit_roots.iter().filter(|(n,_,_,p)|geometry::visible(n,*p,&ancestors))
                 .filter_map(|(_,c,g,_)|geometry::rect(c,g)).collect();
@@ -321,7 +319,7 @@ fn drive(
         Aim::MenuWorld=>Some(windows.single().unwrap().size()/scale.0*Vec2::new(0.72,0.40)),
         Aim::Deck=>parts.iter().find(|(p,..)|matches!(p,spatial_ui::Part::Deck)).and_then(|(_,n,g)|geometry::rect(n,g)).map(|(p,s)|p+Vec2::new(s.x*0.5,12.)),
         _=>nodes.iter().find_map(|(f,l,part,q,n,c,g,parent,ctor)| {
-            let matches=match &aim{Aim::Recipe(slot)=>ctor==Some(&construction::Action::Choose(*slot)),Aim::Front(x)=>f==Some(x),Aim::Lab(x)=>l==Some(x),Aim::Part(x)=>part==Some(x),Aim::Cancel=>ctor==Some(&construction::Action::Cancel),Aim::Queue=>matches!(q,Some(construction::production_hud::Control::Toggle)),Aim::Producer(slot)=>matches!(q,Some(construction::production_hud::Control::Select(i)) if i==slot),_=>false};
+            let matches=match &aim{Aim::Recipe(slot)=>ctor==Some(&construction::Action::Choose(*slot)),Aim::Tier(t)=>ctor==Some(&construction::Action::Tier(*t)),Aim::Front(x)=>f==Some(x),Aim::Lab(x)=>l==Some(x),Aim::Part(x)=>part==Some(x),Aim::Cancel=>ctor==Some(&construction::Action::Cancel),Aim::Queue=>matches!(q,Some(construction::production_hud::Control::Toggle)),Aim::Producer(slot)=>matches!(q,Some(construction::production_hud::Control::Select(i)) if i==slot),_=>false};
             (matches&&geometry::visible(n,parent,&ancestors)).then(||geometry::rect(c,g).map(|(p,s)|p+s*0.5)).flatten()
         })
     };
@@ -347,7 +345,7 @@ fn drive(
                 a.event += 1;
                 return;
             }
-            let right = matches!(aim, Aim::Fan | Aim::Gap | Aim::Deck | Aim::MenuWorld);
+            let right = matches!(aim, Aim::Gap | Aim::Deck | Aim::MenuWorld);
             mouse.press(if right {
                 MouseButton::Right
             } else {
@@ -356,7 +354,6 @@ fn drive(
             a.pressed = true;
             let name = if right {
                 match aim {
-                    Aim::Fan => "fan-rally",
                     Aim::Gap => "gap-rally",
                     Aim::MenuWorld => "menu-block",
                     _ => "deck-block",

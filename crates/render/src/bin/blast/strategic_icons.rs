@@ -3,11 +3,21 @@ use super::*;
 use bevy::ui::FocusPolicy;
 use workbench::EditorCamera;
 
+struct IconEntry {
+    root: Entity,
+    label: Entity,
+    accent: Entity,
+    measured: Option<(String, f32)>,
+}
+
+#[derive(Component)]
+pub(super) struct BadgeAccent;
+
 #[derive(Resource)]
 pub(super) struct Icons {
     camera: Entity,
     font: TextFont,
-    entries: Vec<(Entity, Entity)>,
+    entries: Vec<IconEntry>,
     construction: Vec<(Entity, [Entity; 10])>,
 }
 
@@ -27,70 +37,108 @@ fn opacity(world_per_pixel: f32) -> f32 {
 }
 
 fn designation(kind: RangeUnitKind) -> &'static str {
+    crate::unit_names::names(kind).code
+}
+
+const BADGE_HEIGHT: f32 = 18.0;
+const DECONFLICT_GAP: f32 = 4.0;
+
+fn estimate_badge_width(shown: &str) -> f32 {
+    (shown.chars().count() as f32 * 6.8 + 10.0).max(30.0)
+}
+
+fn priority_rank(kind: RangeUnitKind, allied: bool, selected: bool) -> u8 {
     use RangeUnitKind::*;
-    match kind {
-        Tank => "◆ 1",
-        EidolonTank => "▰ 1",
-        Strider => "✣ 2",
-        Spider => "✣ 3",
-        Artillery => "▲ 1",
-        ArtilleryT2 => "▲ 2",
-        TurretT1 => "⊕ 1",
-        TurretT2 => "⊕ 2",
-        ArtilleryTurretT2 => "▴ 2",
-        ArtilleryTurretT3 => "▴ 3",
-        Base => "▣",
-        NuclearSilo => "☢",
-        Crawler => "⚙",
-        LightningTank => "ϟ 2",
-        Walker04 => "✣ 4",
-        RazlomT3 => "▴ 4",
-        GrebenStorage => "▥",
-        KilFactoryT1 => "⌂ 1",
-        KilFactoryT2 => "⌂ 2",
-        KilFactoryT3 => "⌂ 3",
-        KilFactoryT4 => "⌂ 4",
-        SkobaDrone => "⌁",
-        Commander => "✣ К",
-        PowerPlantT1 => "ϟ 1",
-        PowerPlantT2 => "ϟ 2",
-        PowerPlantT3 => "ϟ 3",
+    if selected {
+        0
+    } else if !allied {
+        1
+    } else if matches!(
+        kind,
+        Base | Commander
+            | KilFactoryT1
+            | KilFactoryT2
+            | KilFactoryT3
+            | KilFactoryT4
+            | NuclearSilo
+            | GrebenStorage
+            | PowerPlantT1
+            | PowerPlantT2
+            | PowerPlantT3
+    ) {
+        2
+    } else if kind == SkobaDrone {
+        5
+    } else if kind == Crawler {
+        4
+    } else {
+        3
     }
 }
 
-fn spawn_icon(commands: &mut Commands, camera: Entity, font: &TextFont) -> (Entity, Entity) {
+fn rects_overlap_with_gap(a: [f32; 4], b: [f32; 4], gap: f32) -> bool {
+    a[0] < b[2] + gap && a[2] + gap > b[0] && a[1] < b[3] + gap && a[3] + gap > b[1]
+}
+
+fn spawn_icon(commands: &mut Commands, camera: Entity, font: &TextFont) -> IconEntry {
     let root = commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                width: px(30),
-                height: px(16),
+                min_width: px(30),
+                height: px(BADGE_HEIGHT),
+                padding: UiRect::horizontal(px(4)),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(2)),
+                border_radius: BorderRadius::ZERO,
                 display: Display::None,
                 ..default()
             },
             BackgroundColor(Color::NONE),
             BorderColor::all(Color::NONE),
+            GlobalZIndex(-5),
             FocusPolicy::Pass,
+            Pickable::IGNORE,
             UiTargetCamera(camera),
+        ))
+        .id();
+    let accent = commands
+        .spawn((
+            BadgeAccent,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                right: px(0),
+                top: px(0),
+                height: px(2),
+                ..default()
+            },
+            BackgroundColor(Color::NONE),
+            FocusPolicy::Pass,
+            Pickable::IGNORE,
         ))
         .id();
     let label = commands
         .spawn((
             Text::new(""),
             TextFont {
-                font_size: FontSize::Px(11.0),
+                font_size: FontSize::Px(panel::theme::TYPE_SCALE[0]),
                 ..font.clone()
             },
             TextColor(Color::WHITE),
             FocusPolicy::Pass,
+            Pickable::IGNORE,
         ))
         .id();
+    commands.entity(root).add_child(accent);
     commands.entity(root).add_child(label);
-    (root, label)
+    IconEntry {
+        root,
+        label,
+        accent,
+        measured: None,
+    }
 }
 
 fn filled_segments(delivered: u64, required: u64) -> usize {
@@ -98,21 +146,73 @@ fn filled_segments(delivered: u64, required: u64) -> usize {
 }
 
 fn spawn_construction_bar(commands: &mut Commands, camera: Entity) -> (Entity, [Entity; 10]) {
-    let root = commands.spawn((Node {
-        position_type: PositionType::Absolute, height: px(12), width: px(77),
-        padding: UiRect::all(px(2)), column_gap: px(1), border: UiRect::all(px(1)),
-        display: Display::None, ..default()
-    }, BackgroundColor(Color::srgba(0.025, 0.05, 0.075, 0.9)),
-        BorderColor::all(Color::srgb(0.23, 0.42, 0.48)),
-        FocusPolicy::Pass, UiTargetCamera(camera))).id();
-    let segments = std::array::from_fn(|_| commands.spawn((Node {
-        width: px(6), height: px(6), flex_shrink: 0.0, ..default()
-    }, BackgroundColor(Color::srgb(0.12, 0.18, 0.20)),
-        BorderColor::all(Color::NONE), FocusPolicy::Pass)).id());
-    for segment in segments { commands.entity(root).add_child(segment); }
+    let root = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                height: px(11),
+                width: px(77),
+                padding: UiRect::all(px(2)),
+                column_gap: px(1),
+                border: UiRect::all(px(1)),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.016, 0.036, 0.056, 0.90)),
+            BorderColor::all(Color::srgba(0.35, 0.72, 0.86, 0.55)),
+            GlobalZIndex(-5),
+            FocusPolicy::Pass,
+            Pickable::IGNORE,
+            UiTargetCamera(camera),
+        ))
+        .id();
+    let segments = std::array::from_fn(|_| {
+        commands
+            .spawn((
+                Node {
+                    width: px(6),
+                    height: px(5),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.08, 0.14, 0.19)),
+                BorderColor::all(Color::NONE),
+                FocusPolicy::Pass,
+                Pickable::IGNORE,
+            ))
+            .id()
+    });
+    for segment in segments {
+        commands.entity(root).add_child(segment);
+    }
     (root, segments)
 }
 
+#[derive(Clone)]
+struct Cluster {
+    id: usize,
+    kind: RangeUnitKind,
+    allied: bool,
+    selected: bool,
+    pixel: Vec2,
+    alpha: f32,
+    count: usize,
+}
+
+enum BadgeMode {
+    Full { shown: String, width: f32 },
+    Pip,
+}
+
+struct ResolvedBadge {
+    allied: bool,
+    selected: bool,
+    pixel: Vec2,
+    alpha: f32,
+    mode: BadgeMode,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update(
     mut commands: Commands,
     scene: Res<Scene>,
@@ -122,8 +222,29 @@ pub fn update(
     mut icons: Option<ResMut<Icons>>,
     scale: Option<Res<UiScale>>,
     camera: Query<(&Camera, &Transform, &Projection), With<EditorCamera>>,
-    mut nodes: Query<(&mut Node, &mut BackgroundColor, &mut BorderColor)>,
+    mut nodes: Query<
+        (
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            Option<&ComputedNode>,
+        ),
+        Without<BadgeAccent>,
+    >,
+    mut accents: Query<&mut BackgroundColor, With<BadgeAccent>>,
     mut labels: Query<(&mut Text, &mut TextColor)>,
+    hud_islands: Query<
+        (&ComputedNode, &UiGlobalTransform, Option<&InheritedVisibility>),
+        (
+            Or<(
+                With<panel::HitIsland>,
+                With<panel::PanelRoot>,
+                With<construction::RecipeTooltip>,
+            )>,
+            Without<panel::LayoutOnly>,
+            Without<BadgeAccent>,
+        ),
+    >,
 ) {
     let Some(mut icons) = icons.take() else {
         return;
@@ -131,6 +252,32 @@ pub fn update(
     let ui_scale = scale.as_ref().map_or(1., |s| s.0);
     let active =
         !pilot.as_ref().is_some_and(|p| p.active()) && !lab.as_ref().is_some_and(|l| l.active());
+    let mut hud_rects: Vec<[f32; 4]> = Vec::new();
+    if active {
+        for (c, g, vis) in &hud_islands {
+            if vis.is_some_and(|v| !v.get()) {
+                continue;
+            }
+            let half = c.size() * 0.5;
+            if half.x <= 0.5 || half.y <= 0.5 {
+                continue;
+            }
+            let pts = [
+                -half,
+                Vec2::new(half.x, -half.y),
+                half,
+                Vec2::new(-half.x, half.y),
+            ]
+            .map(|p| g.affine().transform_point2(p) * c.inverse_scale_factor());
+            let lo = pts.into_iter().fold(Vec2::splat(f32::INFINITY), Vec2::min);
+            let hi = pts
+                .into_iter()
+                .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+            if hi.x - lo.x > 1.0 && hi.y - lo.y > 1.0 {
+                hud_rects.push([lo.x, lo.y, hi.x, hi.y]);
+            }
+        }
+    }
     let view = camera
         .single()
         .ok()
@@ -161,35 +308,69 @@ pub fn update(
             let entry = spawn_icon(&mut commands, icons.camera, &icons.font);
             icons.entries.push(entry);
         }
+        for entry in &mut icons.entries {
+            let Some((ref shown, ref mut width)) = entry.measured else {
+                continue;
+            };
+            if let Ok((node, _, _, Some(computed))) = nodes.get(entry.root) {
+                if node.display != Display::None && node.width == Val::Auto {
+                    let logical_w = computed.size().x * computed.inverse_scale_factor();
+                    if logical_w.is_finite() && logical_w >= 28.0 && !shown.is_empty() {
+                        *width = logical_w;
+                    }
+                }
+            }
+        }
     }
     // Bars are independent of strategic-icon zoom and use the same shared UI
     // camera. Reuse a small pool; completed or offscreen sites cost no draws.
     let construction_view = active && scene.sim.battle_mode();
     let projection = camera.single().ok().and_then(|(camera, transform, _)| {
-        Some((camera, GlobalTransform::from(*transform), camera.logical_viewport_size()? / ui_scale))
+        Some((
+            camera,
+            GlobalTransform::from(*transform),
+            camera.logical_viewport_size()? / ui_scale,
+        ))
     });
     let mut count = 0;
     if construction_view {
         for site in scene.sim.construction_progress_views() {
-            let Some((camera, transform, viewport)) = projection.as_ref() else { break };
+            let Some((camera, transform, viewport)) = projection.as_ref() else {
+                break;
+            };
             let anchor = if let Some(id) = site.unit {
-                let Some(unit) = scene.sim.units.get(id).filter(|u| u.status.alive) else { continue };
+                let Some(unit) = scene.sim.units.get(id).filter(|u| u.status.alive) else {
+                    continue;
+                };
                 let base = Vec3::from(unit.motion.pos.map(|v| v.to_f64_lossy() as f32));
-                let height = unit.body.vol.ny as f32 * unit.body.mm as f32 / voxel::unit::WORLD_MM as f32;
+                let height = unit.body.vol.ny as f32 * unit.body.mm as f32
+                    / voxel::unit::WORLD_MM as f32;
                 base + Vec3::Y * (height + 4.0)
             } else {
                 Vec3::from(site.at.map(|v| v as f32)) + Vec3::Y * 18.0
             };
-            let Ok(pixel) = camera.world_to_viewport(transform, anchor) else { continue };
+            let Ok(pixel) = camera.world_to_viewport(transform, anchor) else {
+                continue;
+            };
             let pixel = pixel / ui_scale;
-            if pixel.x < -40.0 || pixel.x > viewport.x + 40.0 || pixel.y < -50.0 || pixel.y > viewport.y + 20.0 { continue; }
+            let bar_rect = [pixel.x - 38.5, pixel.y - 43.0, pixel.x + 38.5, pixel.y - 32.0];
+            if pixel.x < -40.0
+                || pixel.x > viewport.x + 40.0
+                || pixel.y < -50.0
+                || pixel.y > viewport.y + 20.0
+                || hud_rects
+                    .iter()
+                    .any(|&h| rects_overlap_with_gap(bar_rect, h, 0.0))
+            {
+                continue;
+            }
             if count == icons.construction.len() {
                 let entry = spawn_construction_bar(&mut commands, icons.camera);
                 icons.construction.push(entry);
             }
             let (root, segments) = icons.construction[count];
             count += 1;
-            if let Ok((mut node, _, _)) = nodes.get_mut(root) {
+            if let Ok((mut node, _, _, _)) = nodes.get_mut(root) {
                 if node.display != Display::Flex {
                     node.display = Display::Flex;
                 }
@@ -203,28 +384,41 @@ pub fn update(
                 }
             }
             let filled = filled_segments(site.delivered, site.required);
-            let lit = if site.allied { Color::srgb(0.25, 0.90, 0.65) } else { Color::srgb(1.0, 0.46, 0.24) };
+            let lit = if site.allied {
+                panel::theme::CYAN
+            } else {
+                panel::theme::DANGER
+            };
             for (i, segment) in segments.into_iter().enumerate() {
-                if let Ok((_, mut background, _)) = nodes.get_mut(segment) {
-                    let colour = if i < filled { lit } else { Color::srgb(0.12, 0.18, 0.20) };
-                    if background.0 != colour { background.0 = colour; }
+                if let Ok((_, mut background, _, _)) = nodes.get_mut(segment) {
+                    let colour = if i < filled {
+                        lit
+                    } else {
+                        Color::srgb(0.08, 0.14, 0.19)
+                    };
+                    if background.0 != colour {
+                        background.0 = colour;
+                    }
                 }
             }
         }
     }
     for &(root, _) in icons.construction.iter().skip(count) {
-        if let Ok((mut node, _, _)) = nodes.get_mut(root) {
+        if let Ok((mut node, _, _, _)) = nodes.get_mut(root) {
             if node.display != Display::None {
                 node.display = Display::None;
             }
         }
     }
-    for (id, &(root, label)) in icons.entries.iter().enumerate() {
-        let Ok((mut node, mut background, mut border)) = nodes.get_mut(root) else {
-            continue;
-        };
-        let data = if visible {
-            scene
+
+    // 1) Merge nearby same-kind & same-side badges into `КОД ×N` when their boxes overlap.
+    // 2) Greedily place labels by tactical priority with +4px gap; losers collapse to 6x6 pips.
+    let mut resolved: Vec<Option<ResolvedBadge>> =
+        std::iter::repeat_with(|| None).take(icons.entries.len()).collect();
+    if visible {
+        let mut clusters: Vec<Cluster> = Vec::new();
+        for id in 0..icons.entries.len() {
+            let Some((kind, allied, pixel, alpha)) = scene
                 .sim
                 .units
                 .get(id)
@@ -236,16 +430,122 @@ pub fn update(
                         / voxel::unit::WORLD_MM as f32;
                     let at = base + Vec3::Y * (height + 4.0);
                     let pixel = camera.world_to_viewport(transform, at).ok()? / ui_scale;
-                    (pixel.x >= -22.0
-                        && pixel.x <= viewport.x + 22.0
-                        && pixel.y >= -24.0
-                        && pixel.y <= viewport.y + 24.0)
-                        .then_some((unit.kind, pixel, *alpha))
+                    (pixel.x >= -36.0
+                        && pixel.x <= viewport.x + 36.0
+                        && pixel.y >= -28.0
+                        && pixel.y <= viewport.y + 28.0)
+                        .then_some((unit.kind, scene.sim.allied(id), pixel, *alpha))
                 })
-        } else {
-            None
+            else {
+                continue;
+            };
+            let selected = edit.selected_units.contains(&id)
+                || (edit.selected_units.is_empty() && edit.controlled == Some(id));
+            let base_code = designation(kind);
+            let single_w = estimate_badge_width(base_code);
+            let cand_rect = [
+                pixel.x - single_w * 0.5,
+                pixel.y - 20.0,
+                pixel.x + single_w * 0.5,
+                pixel.y - 20.0 + BADGE_HEIGHT,
+            ];
+            if hud_rects
+                .iter()
+                .any(|&h| rects_overlap_with_gap(cand_rect, h, 0.0))
+            {
+                continue;
+            }
+            if let Some(lead) = clusters.iter_mut().find(|cl| {
+                if cl.kind != kind || cl.allied != allied {
+                    return false;
+                }
+                let cl_shown = if cl.count > 1 {
+                    format!("{} ×{}", designation(cl.kind), cl.count)
+                } else {
+                    designation(cl.kind).to_owned()
+                };
+                let cl_w = estimate_badge_width(&cl_shown);
+                let cl_rect = [
+                    cl.pixel.x - cl_w * 0.5,
+                    cl.pixel.y - 20.0,
+                    cl.pixel.x + cl_w * 0.5,
+                    cl.pixel.y - 20.0 + BADGE_HEIGHT,
+                ];
+                rects_overlap_with_gap(cl_rect, cand_rect, DECONFLICT_GAP)
+            }) {
+                lead.count += 1;
+                lead.selected |= selected;
+                continue;
+            }
+            clusters.push(Cluster {
+                id,
+                kind,
+                allied,
+                selected,
+                pixel,
+                alpha,
+                count: 1,
+            });
+        }
+
+        clusters.sort_by_key(|cl| {
+            (
+                priority_rank(cl.kind, cl.allied, cl.selected),
+                std::cmp::Reverse(cl.count),
+                cl.id,
+            )
+        });
+
+        let mut placed: Vec<[f32; 4]> = Vec::with_capacity(clusters.len());
+        for cl in clusters {
+            let base_name = designation(cl.kind);
+            let shown = if cl.count > 1 {
+                format!("{base_name} ×{}", cl.count)
+            } else {
+                base_name.to_owned()
+            };
+            let width = icons.entries[cl.id]
+                .measured
+                .as_ref()
+                .filter(|(prev_text, _)| *prev_text == shown)
+                .map_or_else(|| estimate_badge_width(&shown), |(_, w)| *w);
+            let rect = [
+                cl.pixel.x - width * 0.5,
+                cl.pixel.y - 20.0,
+                cl.pixel.x + width * 0.5,
+                cl.pixel.y - 20.0 + BADGE_HEIGHT,
+            ];
+            if hud_rects
+                .iter()
+                .any(|&h| rects_overlap_with_gap(rect, h, 0.0))
+            {
+                continue;
+            }
+            let overlaps = placed
+                .iter()
+                .any(|&other| rects_overlap_with_gap(rect, other, DECONFLICT_GAP));
+            let mode = if overlaps {
+                BadgeMode::Pip
+            } else {
+                placed.push(rect);
+                BadgeMode::Full { shown, width }
+            };
+            resolved[cl.id] = Some(ResolvedBadge {
+                allied: cl.allied,
+                selected: cl.selected,
+                pixel: cl.pixel,
+                alpha: cl.alpha,
+                mode,
+            });
+        }
+    }
+
+    for (id, entry) in icons.entries.iter_mut().enumerate() {
+        let Ok((mut node, mut background, mut border, _)) = nodes.get_mut(entry.root) else {
+            continue;
         };
-        let Some((kind, pixel, alpha)) = data else {
+        let Some(badge) = resolved.get_mut(id).and_then(Option::take) else {
+            entry.measured = None;
             if node.display != Display::None {
                 node.display = Display::None;
             }
@@ -254,43 +554,139 @@ pub fn update(
         if node.display != Display::Flex {
             node.display = Display::Flex;
         }
-        let left = px(pixel.x - 15.0);
-        let top = px(pixel.y - 20.0);
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
-        let selected = edit.selected_units.contains(&id)
-            || (edit.selected_units.is_empty() && edit.controlled == Some(id));
-        let allied = scene.sim.allied(id);
-        let (r, g, b) = if selected {
-            (1.0, 1.0, 1.0)
-        } else if allied {
-            (0.28, 0.80, 0.98)
-        } else {
-            (1.0, 0.34, 0.22)
-        };
-        let bg_alpha = if selected { 0.72 } else { 0.38 };
-        let frame_alpha = if selected { 0.95 } else { 0.28 };
-        let text_alpha = if selected { 1.0 } else { 0.80 };
-        let bg = Color::srgba(0.02, 0.04, 0.065, bg_alpha * alpha);
-        if background.0 != bg {
-            background.0 = bg;
-        }
-        let frame = BorderColor::all(Color::srgba(r, g, b, frame_alpha * alpha));
-        if *border != frame {
-            *border = frame;
-        }
-        if let Ok((mut text, mut colour)) = labels.get_mut(label) {
-            let name = designation(kind);
-            if text.0 != name {
-                text.0 = name.to_owned();
+        match badge.mode {
+            BadgeMode::Full { shown, width } => {
+                if entry
+                    .measured
+                    .as_ref()
+                    .is_none_or(|(prev, _)| *prev != shown)
+                {
+                    entry.measured = Some((shown.clone(), width));
+                }
+                let left = px(badge.pixel.x - width * 0.5);
+                let top = px(badge.pixel.y - 20.0);
+                let min_w = px(30.0);
+                let h = px(BADGE_HEIGHT);
+                let pad = UiRect::horizontal(px(4.0));
+                if node.left != left {
+                    node.left = left;
+                }
+                if node.top != top {
+                    node.top = top;
+                }
+                if node.min_width != min_w {
+                    node.min_width = min_w;
+                }
+                if node.width != Val::Auto {
+                    node.width = Val::Auto;
+                }
+                if node.height != h {
+                    node.height = h;
+                }
+                if node.padding != pad {
+                    node.padding = pad;
+                }
+
+                let bg_alpha = if badge.selected {
+                    0.84
+                } else if !badge.allied {
+                    0.68
+                } else {
+                    0.60
+                };
+                let bg = Color::srgba(0.020, 0.044, 0.070, bg_alpha * badge.alpha);
+                if background.0 != bg {
+                    background.0 = bg;
+                }
+                let frame_ink = if badge.selected {
+                    panel::theme::CYAN.with_alpha(0.95 * badge.alpha)
+                } else if badge.allied {
+                    panel::theme::CYAN.with_alpha(0.42 * badge.alpha)
+                } else {
+                    panel::theme::DANGER.with_alpha(0.60 * badge.alpha)
+                };
+                let frame = BorderColor::all(frame_ink);
+                if *border != frame {
+                    *border = frame;
+                }
+                if let Ok(mut accent_bg) = accents.get_mut(entry.accent) {
+                    let want = if !badge.allied {
+                        panel::theme::DANGER.with_alpha(0.95 * badge.alpha)
+                    } else {
+                        Color::NONE
+                    };
+                    if accent_bg.0 != want {
+                        accent_bg.0 = want;
+                    }
+                }
+                if let Ok((mut text, mut colour)) = labels.get_mut(entry.label) {
+                    if text.0 != shown {
+                        text.0 = shown;
+                    }
+                    let ink = if badge.selected {
+                        Color::WHITE.with_alpha(badge.alpha)
+                    } else if badge.allied {
+                        panel::theme::CYAN.with_alpha(0.90 * badge.alpha)
+                    } else {
+                        panel::theme::DANGER.with_alpha(0.92 * badge.alpha)
+                    };
+                    if colour.0 != ink {
+                        colour.0 = ink;
+                    }
+                }
             }
-            let ink = Color::srgba(r, g, b, text_alpha * alpha);
-            if colour.0 != ink {
-                colour.0 = ink;
+            BadgeMode::Pip => {
+                entry.measured = None;
+                let left = px(badge.pixel.x - 3.0);
+                let top = px(badge.pixel.y - 14.0);
+                let pip = px(6.0);
+                if node.left != left {
+                    node.left = left;
+                }
+                if node.top != top {
+                    node.top = top;
+                }
+                if node.min_width != pip {
+                    node.min_width = pip;
+                }
+                if node.width != pip {
+                    node.width = pip;
+                }
+                if node.height != pip {
+                    node.height = pip;
+                }
+                if node.padding != UiRect::ZERO {
+                    node.padding = UiRect::ZERO;
+                }
+
+                let bg = if badge.selected {
+                    Color::WHITE.with_alpha(0.95 * badge.alpha)
+                } else if badge.allied {
+                    panel::theme::CYAN.with_alpha(0.86 * badge.alpha)
+                } else {
+                    panel::theme::DANGER.with_alpha(0.90 * badge.alpha)
+                };
+                if background.0 != bg {
+                    background.0 = bg;
+                }
+                let frame = BorderColor::all(if badge.selected {
+                    panel::theme::CYAN.with_alpha(0.95 * badge.alpha)
+                } else {
+                    Color::srgba(0.012, 0.028, 0.044, 0.88 * badge.alpha)
+                });
+                if *border != frame {
+                    *border = frame;
+                }
+                if let Ok(mut accent_bg) = accents.get_mut(entry.accent) {
+                    if accent_bg.0 != Color::NONE {
+                        accent_bg.0 = Color::NONE;
+                    }
+                }
+                if let Ok((mut text, _)) = labels.get_mut(entry.label) {
+                    if !text.0.is_empty() {
+                        text.0.clear();
+                    }
+                }
             }
         }
     }
@@ -312,6 +708,7 @@ mod tests {
         assert_eq!(opacity(0.3), 0.0);
         assert!(opacity(0.7) > 0.0 && opacity(0.7) < 1.0);
         assert_eq!(opacity(1.0), 1.0);
+        assert_eq!(designation(RangeUnitKind::Walker04), "ШАГ·3");
         for kind in RangeUnitKind::ALL {
             assert!(!designation(kind).is_empty());
         }
@@ -323,60 +720,281 @@ mod tests {
 
     #[test]
     fn native_badges_and_construction_bars_follow_world_anchors_at_ui_scale_two() {
-        let mut layout=RangeLayout::from_ron(include_str!("../../../../../data/fixture-drive.ron")).unwrap();
-        layout.size=[1536,256,1536];layout.battle=true;layout.idle_enemies=true;
-        layout.course=None;layout.ready=None;layout.shields.clear();layout.unit_yaws.clear();
-        layout.gun=[64,16,64];layout.target=[1400,16,1400];layout.clear_min=[1,1];layout.clear_max=[1535,1535];
-        layout.blocks=vec![modding::range::RangeBlock{min:[0;3],max:[1536,256,1536],material:0},
-            modding::range::RangeBlock{min:[0;3],max:[1536,16,1536],material:1}];
-        layout.units=vec![modding::range::RangeUnitDef{kind:RangeUnitKind::Tank,allied:true,at:[500,16,500],weapon:None},
-            modding::range::RangeUnitDef{kind:RangeUnitKind::Tank,allied:false,at:[1400,16,1400],weapon:None}];
-        layout.economy=Some(modding::range_economy::RangeEconomy::stock());
-        let mut sim=BlastRange::with_layout(config(false,false),layout.clone()).unwrap();
-        sim.set_physics_workers(1);sim.set_navigation_workers(1);sim.start_battle().unwrap();
-        let edit=Workshop::new(Some(layout),false);
-        let mut app = panel::hud::tests::app_with_scene(sim,edit);
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/fixture-drive.ron")).unwrap();
+        layout.size = [1536, 256, 1536];
+        layout.battle = true;
+        layout.idle_enemies = true;
+        layout.course = None;
+        layout.ready = None;
+        layout.shields.clear();
+        layout.unit_yaws.clear();
+        layout.gun = [64, 16, 64];
+        layout.target = [1400, 16, 1400];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [1535, 1535];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1536, 256, 1536],
+                material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1536, 16, 1536],
+                material: 1,
+            },
+        ];
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [500, 16, 500],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: false,
+                at: [1400, 16, 1400],
+                weapon: None,
+            },
+        ];
+        layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+        let mut sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        sim.start_battle().unwrap();
+        let edit = Workshop::new(Some(layout), false);
+        let mut app = panel::hud::tests::app_with_scene(sim, edit);
         app.insert_resource(UiScale(1.));
-        let window=app.world_mut().spawn(Window{resolution:(1920,1080).into(),..default()}).id();
-        assert!(app.world_mut().resource_mut::<Scene>().sim
-            .create_construction_site(RangeUnitKind::TurretT1,true,[900,16,900]).is_some());
+        let window = app
+            .world_mut()
+            .spawn(Window {
+                resolution: (1920, 1080).into(),
+                ..default()
+            })
+            .id();
+        assert!(app
+            .world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .create_construction_site(RangeUnitKind::TurretT1, true, [900, 16, 900])
+            .is_some());
         let ui_camera = app.world_mut().spawn(Camera2d).id();
-        setup(&mut app.world_mut().commands(),ui_camera,&TextFont::default());
-        let mut camera=Camera::default();
-        camera.computed.target_info=Some(bevy::camera::RenderTargetInfo{physical_size:UVec2::new(1920,1080),scale_factor:1.});
-        camera.computed.clip_from_view=Mat4::orthographic_rh(-2200.,2200.,-1237.5,1237.5,0.1,10000.);
-        let transform=Transform::from_xyz(1550.,1500.,1950.).looking_at(Vec3::new(550.,100.,550.),Vec3::Y);
-        let projection=Projection::Orthographic(OrthographicProjection{scaling_mode:bevy::camera::ScalingMode::FixedVertical{viewport_height:2475.},..OrthographicProjection::default_3d()});
-        let camera_entity=app.world_mut().spawn((EditorCamera,camera,transform,projection)).id();
-        app.add_systems(PostUpdate,update);
-        for (width,height,ui_scale) in [(1920,1080,1.),(3840,2160,2.),(1920,1080,1.)] {
-            app.world_mut().get_mut::<Window>(window).unwrap().resolution=(width,height).into();
-            app.world_mut().resource_mut::<UiScale>().0=ui_scale;
-            app.world_mut().get_mut::<Camera>(camera_entity).unwrap().computed.target_info=Some(bevy::camera::RenderTargetInfo{physical_size:UVec2::new(width,height),scale_factor:1.});
-            app.update();app.update();
-            assert_eq!(app.world().resource::<UiScale>().0,ui_scale,"exercise the real panel scale");
-            let scene=app.world().resource::<Scene>();let unit=&scene.sim.units[0];
-            let anchor=Vec3::from(unit.motion.pos.map(|v|v.to_f64_lossy() as f32))+Vec3::Y*(unit.body.vol.ny as f32*unit.body.mm as f32/voxel::unit::WORLD_MM as f32+4.);
-            let camera=app.world().get::<Camera>(camera_entity).unwrap();let gt=GlobalTransform::from(transform);
-            let expected=camera.world_to_viewport(&gt,anchor).unwrap()/ui_scale;
-            let icons=app.world().resource::<Icons>();assert!(!icons.entries.is_empty());
-            let node=app.world().get::<Node>(icons.entries[0].0).unwrap();
-            assert_eq!(node.display,Display::Flex);
-            assert_eq!((node.left,node.top),(px(expected.x-15.),px(expected.y-20.)),"unit badge at UI scale{ui_scale}");
-            assert_eq!(icons.construction.len(),1);
-            let site=scene.sim.construction_progress_views().next().unwrap();assert!(site.unit.is_none());
-            let expected=camera.world_to_viewport(&gt,Vec3::from(site.at.map(|v|v as f32))+Vec3::Y*18.).unwrap()/ui_scale;
-            let node=app.world().get::<Node>(icons.construction[0].0).unwrap();
-            assert_eq!(node.display,Display::Flex);
-            assert_eq!((node.left,node.top),(px(expected.x-38.5),px(expected.y-43.)),"construction bar at UI scale{ui_scale}");
-            let (badge, bar) = (icons.entries[0].0, icons.construction[0].0);
+        setup(&mut app.world_mut().commands(), ui_camera, &TextFont::default());
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1920, 1080),
+            scale_factor: 1.,
+        });
+        camera.computed.clip_from_view =
+            Mat4::orthographic_rh(-2200., 2200., -1237.5, 1237.5, 0.1, 10000.);
+        let transform = Transform::from_xyz(1550., 1500., 1950.)
+            .looking_at(Vec3::new(550., 100., 550.), Vec3::Y);
+        let projection = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical {
+                viewport_height: 2475.,
+            },
+            ..OrthographicProjection::default_3d()
+        });
+        let camera_entity = app
+            .world_mut()
+            .spawn((EditorCamera, camera, transform, projection))
+            .id();
+        app.add_systems(PostUpdate, update);
+        let half_w = estimate_badge_width(designation(RangeUnitKind::Tank)) * 0.5;
+        for (width, height, ui_scale) in [(1920, 1080, 1.), (3840, 2160, 2.), (1920, 1080, 1.)] {
+            app.world_mut().get_mut::<Window>(window).unwrap().resolution = (width, height).into();
+            app.world_mut().resource_mut::<UiScale>().0 = ui_scale;
+            app.world_mut()
+                .get_mut::<Camera>(camera_entity)
+                .unwrap()
+                .computed
+                .target_info = Some(bevy::camera::RenderTargetInfo {
+                physical_size: UVec2::new(width, height),
+                scale_factor: 1.,
+            });
+            app.update();
+            app.update();
+            assert_eq!(
+                app.world().resource::<UiScale>().0,
+                ui_scale,
+                "exercise the real panel scale"
+            );
+            let scene = app.world().resource::<Scene>();
+            let unit = &scene.sim.units[0];
+            let anchor = Vec3::from(unit.motion.pos.map(|v| v.to_f64_lossy() as f32))
+                + Vec3::Y
+                    * (unit.body.vol.ny as f32 * unit.body.mm as f32
+                        / voxel::unit::WORLD_MM as f32
+                        + 4.);
+            let camera = app.world().get::<Camera>(camera_entity).unwrap();
+            let gt = GlobalTransform::from(transform);
+            let expected = camera.world_to_viewport(&gt, anchor).unwrap() / ui_scale;
+            let icons = app.world().resource::<Icons>();
+            assert!(!icons.entries.is_empty());
+            let node = app.world().get::<Node>(icons.entries[0].root).unwrap();
+            assert_eq!(node.display, Display::Flex);
+            assert_eq!(
+                (node.left, node.top),
+                (px(expected.x - half_w), px(expected.y - 20.)),
+                "unit badge at UI scale {ui_scale}"
+            );
+            let label_font = app.world().get::<TextFont>(icons.entries[0].label).unwrap();
+            assert_eq!(label_font.font_size, FontSize::Px(12.0));
+            let enemy_accent = app
+                .world()
+                .get::<BackgroundColor>(icons.entries[1].accent)
+                .unwrap();
+            assert!(
+                enemy_accent.0.to_linear().alpha > 0.5,
+                "enemy badge must carry 2px DANGER accent"
+            );
+
+            assert_eq!(icons.construction.len(), 1);
+            let site = scene.sim.construction_progress_views().next().unwrap();
+            assert!(site.unit.is_none());
+            let expected = camera
+                .world_to_viewport(&gt, Vec3::from(site.at.map(|v| v as f32)) + Vec3::Y * 18.)
+                .unwrap()
+                / ui_scale;
+            let node = app.world().get::<Node>(icons.construction[0].0).unwrap();
+            assert_eq!(node.display, Display::Flex);
+            assert_eq!(
+                (node.left, node.top),
+                (px(expected.x - 38.5), px(expected.y - 43.)),
+                "construction bar at UI scale {ui_scale}"
+            );
+            let (badge, bar) = (icons.entries[0].root, icons.construction[0].0);
             let badge_tick = app.world().entity(badge).get_ref::<Node>().unwrap().last_changed();
             let bar_tick = app.world().entity(bar).get_ref::<Node>().unwrap().last_changed();
             app.update();
-            assert_eq!(app.world().entity(badge).get_ref::<Node>().unwrap().last_changed(), badge_tick,
-                "stationary badge dirtied layout at UI scale {ui_scale}");
-            assert_eq!(app.world().entity(bar).get_ref::<Node>().unwrap().last_changed(), bar_tick,
-                "stationary construction bar dirtied layout at UI scale {ui_scale}");
+            assert_eq!(
+                app.world().entity(badge).get_ref::<Node>().unwrap().last_changed(),
+                badge_tick,
+                "stationary badge dirtied layout at UI scale {ui_scale}"
+            );
+            assert_eq!(
+                app.world().entity(bar).get_ref::<Node>().unwrap().last_changed(),
+                bar_tick,
+                "stationary construction bar dirtied layout at UI scale {ui_scale}"
+            );
         }
+    }
+
+    #[test]
+    fn overlapping_badges_merge_same_kind_and_collapse_lower_priority_into_pips() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/fixture-drive.ron")).unwrap();
+        layout.size = [1536, 256, 1536];
+        layout.battle = true;
+        layout.idle_enemies = true;
+        layout.course = None;
+        layout.ready = None;
+        layout.shields.clear();
+        layout.unit_yaws.clear();
+        layout.gun = [64, 16, 64];
+        layout.target = [1400, 16, 1400];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [1535, 1535];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1536, 256, 1536],
+                material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1536, 16, 1536],
+                material: 1,
+            },
+        ];
+        // Two nearby Tanks (merge into ТАНК ×2) right next to a selected Commander (collapses tank cluster to 6x6 pip).
+        layout.units = vec![
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [500, 16, 500],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [590, 16, 500],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Commander,
+                allied: true,
+                at: [545, 16, 580],
+                weapon: None,
+            },
+            modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: false,
+                at: [1400, 16, 1400],
+                weapon: None,
+            },
+        ];
+        let mut sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        sim.start_battle().unwrap();
+        let mut edit = Workshop::new(Some(layout), false);
+        edit.selected_units = vec![2];
+        edit.controlled = Some(2);
+        let mut app = panel::hud::tests::app_with_scene(sim, edit);
+        app.insert_resource(UiScale(1.));
+        app.world_mut().spawn(Window {
+            resolution: (1920, 1080).into(),
+            ..default()
+        });
+        let ui_camera = app.world_mut().spawn(Camera2d).id();
+        setup(&mut app.world_mut().commands(), ui_camera, &TextFont::default());
+        let mut camera = Camera::default();
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1920, 1080),
+            scale_factor: 1.,
+        });
+        camera.computed.clip_from_view =
+            Mat4::orthographic_rh(-2200., 2200., -1237.5, 1237.5, 0.1, 10000.);
+        let transform = Transform::from_xyz(1550., 1500., 1950.)
+            .looking_at(Vec3::new(550., 100., 550.), Vec3::Y);
+        let projection = Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::FixedVertical {
+                viewport_height: 2475.,
+            },
+            ..OrthographicProjection::default_3d()
+        });
+        app.world_mut()
+            .spawn((EditorCamera, camera, transform, projection));
+        app.add_systems(PostUpdate, update);
+        app.update();
+        app.update();
+
+        let icons = app.world().resource::<Icons>();
+        // Unit 1 merged into unit 0 -> hidden.
+        assert_eq!(
+            app.world().get::<Node>(icons.entries[1].root).unwrap().display,
+            Display::None
+        );
+        // Unit 2 (selected Commander) wins priority -> full badge with WHITE text and CYAN frame.
+        let tank_node = app.world().get::<Node>(icons.entries[2].root).unwrap();
+        assert_eq!(tank_node.display, Display::Flex);
+        assert_eq!(tank_node.width, Val::Auto);
+        assert_eq!(
+            app.world().get::<Text>(icons.entries[2].label).unwrap().0,
+            designation(RangeUnitKind::Commander)
+        );
+        // Unit 0 (drone cluster overlapping Tank) collapses to 6x6 pip with empty text.
+        let drone_node = app.world().get::<Node>(icons.entries[0].root).unwrap();
+        assert_eq!(drone_node.display, Display::Flex);
+        assert_eq!((drone_node.width, drone_node.height), (px(6.0), px(6.0)));
+        assert!(app
+            .world()
+            .get::<Text>(icons.entries[0].label)
+            .unwrap()
+            .0
+            .is_empty());
     }
 }

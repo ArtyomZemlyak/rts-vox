@@ -125,7 +125,7 @@ fn reference(witness: &Witness, scene: &Scene, visual: &Visual) -> Transform {
                 Some(w) if t < 1.0 => w.lerp(now, t),
                 _ => now,
             };
-            let mut pose = rig.solve(hull.inverse() * (contact.pos - p.pos), hull);
+            let mut pose = rig.solve_contact(hull.inverse() * (contact.pos - p.pos), hull);
             pose.foot.rot = hull.inverse() * contact.rot;
             if let Some(role) = rig.role(segment) {
                 local.translation = pose.part(role).pos;

@@ -72,6 +72,34 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(entries[0][2].count("gait::tests::"), 1)
         self.assertIn("walkers_keep_moving_across_small_reclaim_and_a_new_crater", entries[0][2])
 
+    def test_walking_tiered_suites_exist_and_merge_without_duplicates(self):
+        self.assertEqual(
+            fast.SUITES["walking-render"],
+            [("render", "lib", ["gait::tests::"]),
+             ("render", "bin:blast", ["hermite_curved_turn", "subtick_foot_swing_arc"])],
+        )
+        self.assertEqual(
+            fast.SUITES["walking-surfaces"],
+            [("sim-core", "lib", ["all_walkers_traverse_forest_hills_and_craters_smoothly",
+                                  "all_walkers_traverse_all_12_surfaces_smoothly"])],
+        )
+        self.assertIn("walking-gate", fast.SUITES)
+        component_suites = [
+            "movement-quick", "supports", "walking-blasts",
+            "walking-render", "walking-surfaces", "architecture",
+        ]
+        gate_entries = fast.suite_entries(["walking-gate"])
+        manual_merged = fast.suite_entries(component_suites)
+        self.assertEqual(gate_entries, manual_merged)
+        seen_targets = set()
+        for package, target, filters in gate_entries:
+            self.assertNotIn((package, target), seen_targets)
+            seen_targets.add((package, target))
+            self.assertEqual(len(filters), len(set(filters)), f"Duplicate filter in {package}:{target}")
+        # Merging walking-gate with one of its constituent suites remains duplicate-free.
+        combined = fast.suite_entries(["walking-gate", "walking-render", "walking-surfaces"])
+        self.assertEqual(combined, gate_entries)
+
     def test_same_counts_cannot_hide_wrong_duplicate_or_inconsistent_tests(self):
         good = "test a ... ok\ntest b ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored;"
         self.assertEqual(fast.completed_tests(good, ["a", "b"])["passed"], 2)

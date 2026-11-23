@@ -80,6 +80,140 @@ pub fn plan_explained(
         .expect("an unbounded allowance finishes the search")
 }
 
+/// Collapse octile staircase waypoints into bounded any-angle chords where
+/// both `extra_clear` and sectioned [`Ground::clear`] accept the corridor.
+#[allow(clippy::too_many_arguments)]
+pub fn smooth_corridor_path(
+    world: &World,
+    rubble: &Rubble,
+    shape: Shape,
+    cfg: Config,
+    origin: [Fx; 2],
+    path: &mut Vec<[i32; 2]>,
+    max_tests: usize,
+    extra_clear: impl Fn([i32; 2], [i32; 2]) -> bool,
+) {
+    if path.len() < 2 || max_tests == 0 {
+        return;
+    }
+    let mut ground = Ground::new(world, rubble, shape, cfg);
+    let mut anchor = origin.map(Fx::to_int_trunc);
+    let mut read_idx = 0usize;
+    let mut tests_spent = 0usize;
+    let mut smoothed = Vec::with_capacity(path.len());
+    while read_idx < path.len() && tests_spent < max_tests {
+        let mut chosen = None;
+        let mut fallback = None;
+        let mut margin_checks = 0usize;
+        for j in (read_idx + 1..path.len()).rev() {
+            tests_spent += 1;
+            if tests_spent > max_tests {
+                break;
+            }
+            let candidate = path[j];
+            if !extra_clear(anchor, candidate) {
+                continue;
+            }
+            if chord_clear(&mut ground, cfg, anchor, candidate) {
+                fallback.get_or_insert(j);
+                if chord_has_lateral_margin(&mut ground, anchor, candidate) {
+                    chosen = Some(j);
+                    break;
+                }
+                margin_checks += 1;
+                if margin_checks >= 6 {
+                    break;
+                }
+            }
+        }
+        if let Some(j) = chosen.or(fallback) {
+            smoothed.push(path[j]);
+            anchor = path[j];
+            read_idx = j + 1;
+        } else {
+            smoothed.push(path[read_idx]);
+            anchor = path[read_idx];
+            read_idx += 1;
+        }
+    }
+    if read_idx < path.len() {
+        smoothed.extend_from_slice(&path[read_idx..]);
+    }
+    *path = smoothed;
+}
+
+fn chord_has_lateral_margin(ground: &mut Ground<'_>, a: [i32; 2], b: [i32; 2]) -> bool {
+    if !wide_belly_shape(ground.shape) {
+        return true;
+    }
+    let dx = b[0] - a[0];
+    let dz = b[1] - a[1];
+    let dom = dx.abs().max(dz.abs());
+    if dom < 16 {
+        return true;
+    }
+    let margin = ground.shape.detail.max(8);
+    let nx = -dz * margin / dom;
+    let nz = dx * margin / dom;
+    let mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    let left = [mid[0] + nx, mid[1] + nz];
+    let right = [mid[0] - nx, mid[1] - nz];
+    ground.clear(left, left) && ground.clear(right, right)
+}
+
+pub fn corridor_segment_clear(
+    world: &World,
+    rubble: &Rubble,
+    shape: Shape,
+    cfg: Config,
+    a: [i32; 2],
+    b: [i32; 2],
+) -> bool {
+    let mut ground = Ground::new(world, rubble, shape, cfg);
+    chord_clear(&mut ground, cfg, a, b)
+}
+
+fn wide_belly_shape(shape: Shape) -> bool {
+    shape.wide_high_belly() && shape.clearance >= Fx::from_int(12)
+}
+
+fn wide_overhang_radius(shape: Shape) -> i32 {
+    let h0 = i64::from(shape.half[0].max(0));
+    let h1 = i64::from(shape.half[1].max(0));
+    let diag = ((h0 + h1) * 707 / 1000) as i32;
+    diag.max(shape.half[0].max(shape.half[1])) + 2
+}
+
+fn chord_clear(ground: &mut Ground<'_>, cfg: Config, a: [i32; 2], b: [i32; 2]) -> bool {
+    if ground.bounds(a, a).is_none()
+        || ground.bounds(b, b).is_none()
+        || !ground.rotated_chord_in_bounds(a, b)
+    {
+        return false;
+    }
+    let dx = i64::from(b[0]) - i64::from(a[0]);
+    let dz = i64::from(b[1]) - i64::from(a[1]);
+    let dist = dx.unsigned_abs().max(dz.unsigned_abs());
+    let span = if cfg.local_grade {
+        8
+    } else {
+        cfg.cell.max(16) as u64
+    };
+    let steps = dist.div_ceil(span).max(1);
+    let mut last = a;
+    for step in 1..=steps {
+        let next = [
+            (i128::from(a[0]) + i128::from(dx) * i128::from(step) / i128::from(steps)) as i32,
+            (i128::from(a[1]) + i128::from(dz) * i128::from(step) / i128::from(steps)) as i32,
+        ];
+        if !ground.clear(last, next) {
+            return false;
+        }
+        last = next;
+    }
+    true
+}
+
 /// The corridor test of the search and its price.
 struct Ground<'a> {
     world: &'a World,
@@ -88,6 +222,7 @@ struct Ground<'a> {
     radius: i32,
     step: i32,
     shape: Shape,
+    tan_tilt: Option<Fx>,
     local_grade: bool,
     /// Previous row of this corridor only; never retained across world views.
     row: Vec<[u16; 2]>,
@@ -97,6 +232,10 @@ struct Ground<'a> {
 impl<'a> Ground<'a> {
     fn proof_shape(&self)->Shape {Shape {step:self.step,..self.shape}}
     fn new(world: &'a World, rubble: &Rubble, shape: Shape, cfg: Config) -> Self {
+        let tan_tilt = wide_belly_shape(shape).then(|| {
+            let m = shape.min_up.max(Fx::from_ratio(1, 100)).min(Fx::ONE);
+            Fx::ONE.sub(m.mul(m)).max(Fx::ZERO).sqrt().div(m)
+        });
         Self {
             world,
             debris: rubble.coarse_tiles([world.nx, world.nz]),
@@ -107,10 +246,70 @@ impl<'a> Ground<'a> {
             radius: shape.half[0].min(shape.half[1]) + 1,
             step: shape.step,
             shape,
+            tan_tilt,
             local_grade: cfg.local_grade,
             row: Vec::new(),
             explain:false,refusal:None,
         }
+    }
+    fn read_radius(&self) -> i32 {
+        if wide_belly_shape(self.shape) {
+            wide_overhang_radius(self.shape).max(self.radius)
+        } else {
+            self.radius
+        }
+    }
+    fn steep_diagonal_in_bounds(&self, a: [i32; 2], b: [i32; 2]) -> bool {
+        self.diagonal_in_bounds_ratio(a, b, 2)
+    }
+    fn rotated_chord_in_bounds(&self, a: [i32; 2], b: [i32; 2]) -> bool {
+        self.diagonal_in_bounds_ratio(a, b, 3)
+    }
+    fn diagonal_in_bounds_ratio(&self, a: [i32; 2], b: [i32; 2], ratio: u64) -> bool {
+        if !wide_belly_shape(self.shape) || a == b {
+            return true;
+        }
+        let adx = (i64::from(b[0]) - i64::from(a[0])).unsigned_abs();
+        let adz = (i64::from(b[1]) - i64::from(a[1])).unsigned_abs();
+        if adx.min(adz).saturating_mul(ratio) <= adx.max(adz) {
+            return true;
+        }
+        let len = adx
+            .saturating_mul(adx)
+            .saturating_add(adz.saturating_mul(adz))
+            .isqrt()
+            .max(1);
+        let h0 = self.shape.half[0].max(0) as u64;
+        let h1 = self.shape.half[1].max(0) as u64;
+        let ext = [
+            ((adx.saturating_mul(h0).saturating_add(adz.saturating_mul(h1))) / len) as i32 + 2,
+            ((adz.saturating_mul(h0).saturating_add(adx.saturating_mul(h1))) / len) as i32 + 2,
+        ];
+        let runout = (self.shape.half[0].max(self.shape.half[1]) / 5).min(36);
+        let lo = [0, 1].map(|k| {
+            let pad_b = if b[k] < a[k] { runout / 2 } else { 0 };
+            (a[k] - ext[k]).min(b[k] - ext[k] - pad_b)
+        });
+        let hi = [0, 1].map(|k| {
+            let pad_b = if b[k] > a[k] { runout } else { 0 };
+            (a[k] + ext[k]).max(b[k] + ext[k] + pad_b)
+        });
+        lo[0] >= 1
+            && lo[1] >= 1
+            && hi[0] < self.world.nx as i32 - 1
+            && hi[1] < self.world.nz as i32 - 1
+    }
+    fn corner_floor(&self, tx: usize, tz: usize, with_debris: bool) -> i32 {
+        let [bot, top] = self
+            .world
+            .floor_tile(tx as u32, tz as u32, self.yielding)
+            .unwrap_or([0, 0]);
+        let d = if with_debris {
+            self.debris.top(tx, tz)
+        } else {
+            0
+        };
+        (i32::from(bot) + i32::from(top.max(d))) / 2
     }
     #[cfg(test)]
     fn tile(&self, x: i32, z: i32) -> [u16; 2] {
@@ -141,9 +340,56 @@ impl<'a> Ground<'a> {
     }
     fn clear(&mut self, a: [i32; 2], b: [i32; 2]) -> bool {
         self.refusal=None;
-        let Some((lo, hi)) = self.bounds(a, b) else {
+        let Some((hull_lo, hull_hi)) = self.bounds(a, b) else {
             let mut p=transition::TransitionProof::corridor(a.map(Fx::from_int),b.map(Fx::from_int),self.proof_shape(),0,0);
             p.refuse(transition::Reason::Bounds);self.refusal=Some(p);return false;
+        };
+        if !self.steep_diagonal_in_bounds(a, b) {
+            if self.explain {
+                let mut p = transition::TransitionProof::corridor(
+                    a.map(Fx::from_int),
+                    b.map(Fx::from_int),
+                    self.proof_shape(),
+                    0,
+                    0,
+                );
+                p.refuse(transition::Reason::Bounds);
+                self.refusal = Some(p);
+            }
+            return false;
+        }
+        let wide_belly = wide_belly_shape(self.shape);
+        let adx = (i64::from(b[0]) - i64::from(a[0])).unsigned_abs();
+        let adz = (i64::from(b[1]) - i64::from(a[1])).unsigned_abs();
+        let travel_u64 = adx
+            .saturating_mul(adx)
+            .saturating_add(adz.saturating_mul(adz))
+            .isqrt();
+        let (lo, hi) = if wide_belly {
+            let s0 = self.shape.support[0].max(1) as u64;
+            let s1 = self.shape.support[1].max(1) as u64;
+            let sup_ext = if travel_u64 == 0 {
+                let r = (self.shape.support[0].min(self.shape.support[1]).max(1) + 2)
+                    .min(self.radius);
+                [r, r]
+            } else {
+                [
+                    (((adx.saturating_mul(s0).saturating_add(adz.saturating_mul(s1))) / travel_u64)
+                        as i32
+                        + 2)
+                        .min(self.radius),
+                    (((adz.saturating_mul(s0).saturating_add(adx.saturating_mul(s1))) / travel_u64)
+                        as i32
+                        + 2)
+                        .min(self.radius),
+                ]
+            };
+            (
+                [0, 1].map(|k| (a[k].min(b[k]) - sup_ext[k]).clamp(hull_lo[k], hull_hi[k])),
+                [0, 1].map(|k| (a[k].max(b[k]) + sup_ext[k]).clamp(hull_lo[k], hull_hi[k])),
+            )
+        } else {
+            (hull_lo, hull_hi)
         };
         let first = [lo[0] as u32 / 8, lo[1] as u32 / 8];
         let end = [hi[0] as u32 / 8 + 1, hi[1] as u32 / 8 + 1];
@@ -153,7 +399,7 @@ impl<'a> Ground<'a> {
         // Tiny corridors already read only a handful of contiguous tiles.
         // Shared requirements amortize their lookup across standard and broad
         // corridors alike. Rubble must retain its live, exact tile overlay.
-        if !self.explain && no_debris && (end[0] - first[0]) * (end[1] - first[1]) >= 16 {
+        if !wide_belly && !self.explain && no_debris && (end[0] - first[0]) * (end[1] - first[1]) >= 16 {
             if let Some(clear) = self.world.prepared_floor_passage(
                 first,
                 end,
@@ -165,25 +411,61 @@ impl<'a> Ground<'a> {
             }
         }
         let shape = self.proof_shape();
-        if self.local_grade {
+        let mut min_support_bottom = u16::MAX;
+        let mut max_support_top = 0u16;
+        let support_ok = if self.local_grade {
             let width = (hi[0] / 8 - lo[0] / 8 + 1) as usize;
+            let win_slope = self.tan_tilt.map(|tan_tilt| {
+                let win = ((2 * self.shape.support[0].max(self.shape.support[1]).max(1)) as usize)
+                    .div_ceil(8)
+                    .clamp(2, 15);
+                let lim = tan_tilt
+                    .mul(Fx::from_int((win * 8) as i32))
+                    .to_int_trunc()
+                    .max(self.step);
+                (win, lim)
+            });
             // Missing upper/left neighbours have neutral extrema. Reset on
             // every rectangle: an earlier refusal may have left a partial row.
             self.row.resize(width, [u16::MAX, 0]);
             self.row.fill([u16::MAX, 0]);
-            for z in lo[1] / 8..=hi[1] / 8 {
+            let mut ok = true;
+            'grade_rows: for z in lo[1] / 8..=hi[1] / 8 {
                 let mut left = [u16::MAX, 0];
+                let mut hist_x = [[u16::MAX, 0]; 16];
                 let tiles = self
                     .world
                     .floor_tile_row(lo[0] as u32 / 8, z as u32, width, self.yielding)
                     .unwrap();
-                for (column, [bottom, top]) in tiles.enumerate() {
-                    let top = if no_debris {
-                        top
+                for (column, [bottom, world_top]) in tiles.enumerate() {
+                    min_support_bottom = min_support_bottom.min(bottom);
+                    let d_top = if no_debris {
+                        0
                     } else {
                         let x = lo[0] / 8 + column as i32;
-                        top.max(self.debris.top(x as usize, z as usize))
+                        self.debris.top(x as usize, z as usize)
                     };
+                    if d_top > 0
+                        && !self.shape.continuous
+                        && d_top > bottom.saturating_add(self.shape.detail.max(2) as u16)
+                        && i32::from(world_top.saturating_sub(bottom)) >= (self.step / 2).max(4)
+                    {
+                        if self.explain {
+                            let mut p = transition::TransitionProof::corridor(
+                                a.map(Fx::from_int),
+                                b.map(Fx::from_int),
+                                shape,
+                                i32::from(bottom),
+                                i32::from(d_top),
+                            );
+                            p.refuse(transition::Reason::Unsupported);
+                            self.refusal = Some(p);
+                        }
+                        ok = false;
+                        break 'grade_rows;
+                    }
+                    let top = world_top.max(d_top);
+                    max_support_top = max_support_top.max(top);
                     let above = self.row[column];
                     // Previously visited neighbours have already passed their
                     // own height checks. Only this tile and the cross terms
@@ -209,17 +491,45 @@ impl<'a> Ground<'a> {
                                     i32::from(high),
                                 ));
                             }
-                            return false;
+                            ok = false;
+                            break 'grade_rows;
                         }
+                    }
+                    if let Some((win, lim)) = win_slope {
+                        if column >= win {
+                            let prev = hist_x[(column - win) & 15];
+                            let rise = (i32::from(top) - i32::from(prev[0]))
+                                .max(i32::from(prev[1]) - i32::from(bottom));
+                            if rise > lim {
+                                if self.explain {
+                                    let low_b = i32::from(bottom.min(prev[0]));
+                                    let high_t = i32::from(top.max(prev[1]))
+                                        .min(low_b.saturating_add(self.step.max(0)));
+                                    let mut p = transition::TransitionProof::corridor(
+                                        a.map(Fx::from_int),
+                                        b.map(Fx::from_int),
+                                        shape,
+                                        low_b,
+                                        high_t,
+                                    );
+                                    p.refuse(transition::Reason::Normal);
+                                    self.refusal = Some(p);
+                                }
+                                ok = false;
+                                break 'grade_rows;
+                            }
+                        }
+                        hist_x[column & 15] = [bottom, top];
                     }
                     self.row[column] = [bottom, top];
                     left = [bottom, top];
                 }
             }
-            true
+            ok
         } else {
             let mut low = u16::MAX;
             let mut high = 0;
+            let mut ok = true;
             for z in lo[1] / 8..=hi[1] / 8 {
                 let width = (hi[0] / 8 - lo[0] / 8 + 1) as usize;
                 let tiles = self
@@ -252,11 +562,292 @@ impl<'a> Ground<'a> {
                             i32::from(high),
                         ));
                     }
-                    return false;
+                    ok = false;
+                    break;
                 }
             }
-            transition::TransitionProof::corridor_accepted(shape, i32::from(low), i32::from(high))
+            min_support_bottom = low;
+            max_support_top = high;
+            ok && transition::TransitionProof::corridor_accepted(shape, i32::from(low), i32::from(high))
+        };
+        if !support_ok {
+            return false;
         }
+        if wide_belly {
+            if min_support_bottom < max_support_top {
+                if let Some(tan_tilt) = self.tan_tilt {
+                    let sup_span =
+                        2 * self.shape.support[0].max(self.shape.support[1]).max(1) + 8;
+                    let max_rise = tan_tilt
+                        .mul(Fx::from_int((travel_u64 as i32).saturating_add(sup_span)))
+                        .to_int_trunc()
+                        .max(self.step);
+                    let support_cap = i32::from(min_support_bottom).saturating_add(self.step.max(0));
+                    if i32::from(max_support_top) - i32::from(min_support_bottom) > max_rise {
+                        if self.explain {
+                            let mut p = transition::TransitionProof::corridor(
+                                a.map(Fx::from_int),
+                                b.map(Fx::from_int),
+                                shape,
+                                i32::from(min_support_bottom),
+                                i32::from(max_support_top).min(support_cap),
+                            );
+                            p.refuse(transition::Reason::Normal);
+                            self.refusal = Some(p);
+                        }
+                        return false;
+                    }
+                }
+            }
+            if self.local_grade && self.step >= 0 {
+                let rot_sup = ((i64::from(self.shape.support[0].max(0))
+                    + i64::from(self.shape.support[1].max(0)))
+                    * 707
+                    / 1000) as i32;
+                let patch = (self.shape.half[0] - self.shape.support[0])
+                    .min(self.shape.half[1] - self.shape.support[1])
+                    .min(self.step)
+                    .max(1);
+                let span = if self.shape.span >= 2 {
+                    self.shape.span + self.shape.reach.max(0)
+                } else {
+                    0
+                };
+                let contact_r = (rot_sup.max(self.shape.support[0].max(self.shape.support[1]))
+                    + patch.max(span)
+                    + self.shape.detail_halo()
+                    + 2)
+                    .min(self.radius);
+                let c_lo = [0, 1].map(|k| (a[k].min(b[k]) - contact_r).clamp(hull_lo[k], hull_hi[k]));
+                let c_hi = [0, 1].map(|k| (a[k].max(b[k]) + contact_r).clamp(hull_lo[k], hull_hi[k]));
+                let c_first = [c_lo[0] as usize / 8, c_lo[1] as usize / 8];
+                let c_end = [c_hi[0] as usize / 8 + 1, c_hi[1] as usize / 8 + 1];
+                let c_debris = self.debris.may_touch(c_first, c_end);
+                let wall_cap = i32::from(max_support_top)
+                    .saturating_add(self.step)
+                    .saturating_add((self.step / 2).max(2));
+                let contact_cert_ok = !c_debris
+                    && (self
+                        .world
+                        .prepared_floor_upper(c_lo, c_hi, self.yielding)
+                        .is_some_and(|u| i32::from(u) <= wall_cap)
+                        || self.world.prepared_floor_passage(
+                            [c_first[0] as u32, c_first[1] as u32],
+                            [c_end[0] as u32, c_end[1] as u32],
+                            self.yielding,
+                            true,
+                            self.step,
+                        ) == Some(true));
+                if !contact_cert_ok {
+                    let c_width = c_end[0] - c_first[0];
+                    self.row.resize(c_width, [u16::MAX, 0]);
+                    self.row.fill([u16::MAX, 0]);
+                    for tz in c_first[1]..c_end[1] {
+                        let mut left = [u16::MAX, 0];
+                        let tiles = self
+                            .world
+                            .floor_tile_row(c_first[0] as u32, tz as u32, c_width, self.yielding)
+                            .unwrap();
+                        for (col, [bottom, world_top]) in tiles.enumerate() {
+                            let top = if c_debris {
+                                world_top.max(self.debris.top(c_first[0] + col, tz))
+                            } else {
+                                world_top
+                            };
+                            let above = self.row[col];
+                            let wall_hit = if i32::from(top) > wall_cap {
+                                let jump_self = i32::from(top) - i32::from(bottom);
+                                let jump_left = if left[0] == u16::MAX {
+                                    0
+                                } else {
+                                    i32::from(top.max(left[1])) - i32::from(bottom.min(left[0]))
+                                };
+                                let jump_above = if above[0] == u16::MAX {
+                                    0
+                                } else {
+                                    i32::from(top.max(above[1])) - i32::from(bottom.min(above[0]))
+                                };
+                                (jump_self > self.step
+                                    || jump_left > self.step
+                                    || jump_above > self.step)
+                                    .then_some(top)
+                            } else if i32::from(left[1]) > wall_cap
+                                && i32::from(left[1]) - i32::from(bottom) > self.step
+                            {
+                                Some(left[1])
+                            } else if i32::from(above[1]) > wall_cap
+                                && i32::from(above[1]) - i32::from(bottom) > self.step
+                            {
+                                Some(above[1])
+                            } else {
+                                None
+                            };
+                            if let Some(_wall_top) = wall_hit {
+                                if self.explain {
+                                    let support_cap =
+                                        i32::from(min_support_bottom).saturating_add(self.step.max(0));
+                                    let mut p = transition::TransitionProof::corridor(
+                                        a.map(Fx::from_int),
+                                        b.map(Fx::from_int),
+                                        shape,
+                                        i32::from(min_support_bottom),
+                                        i32::from(max_support_top).min(support_cap),
+                                    );
+                                    p.refuse(transition::Reason::Normal);
+                                    self.refusal = Some(p);
+                                }
+                                return false;
+                            }
+                            self.row[col] = [bottom, top];
+                            left = [bottom, top];
+                        }
+                    }
+                }
+            }
+            let max_x = self.world.nx as i32 - 2;
+            let max_z = self.world.nz as i32 - 2;
+            let over_r = wide_overhang_radius(self.shape);
+            let over_lo = [
+                (a[0].min(b[0]) - over_r).clamp(1, max_x),
+                (a[1].min(b[1]) - over_r).clamp(1, max_z),
+            ];
+            let over_hi = [
+                (a[0].max(b[0]) + over_r).clamp(1, max_x),
+                (a[1].max(b[1]) + over_r).clamp(1, max_z),
+            ];
+            let clearance = self.shape.clearance.max(Fx::from_int(self.step)).to_int_trunc();
+            let support_base = i32::from(if min_support_bottom == u16::MAX {
+                0
+            } else {
+                min_support_bottom
+            });
+            let max_belly = support_base + clearance;
+            let h_first = [over_lo[0] as usize / 8, over_lo[1] as usize / 8];
+            let h_end = [over_hi[0] as usize / 8 + 1, over_hi[1] as usize / 8 + 1];
+            let h_debris = self.debris.may_touch(h_first, h_end);
+
+            let mx = (a[0] + b[0]) / 2;
+            let mz = (a[1] + b[1]) / 2;
+            let tx_lo = (mx - self.shape.half[0]).clamp(1, max_x) as usize / 8;
+            let tx_hi = (mx + self.shape.half[0]).clamp(1, max_x) as usize / 8;
+            let tz_lo = (mz - self.shape.half[1]).clamp(1, max_z) as usize / 8;
+            let tz_hi = (mz + self.shape.half[1]).clamp(1, max_z) as usize / 8;
+            let c00 = self.corner_floor(tx_lo, tz_lo, h_debris);
+            let c10 = self.corner_floor(tx_hi, tz_lo, h_debris);
+            let c01 = self.corner_floor(tx_lo, tz_hi, h_debris);
+            let c11 = self.corner_floor(tx_hi, tz_hi, h_debris);
+            let w0 = ((tx_hi as i32 - tx_lo as i32) * 8).max(8);
+            let h0 = ((tz_hi as i32 - tz_lo as i32) * 8).max(8);
+            let gx0_num = c10 + c11 - c00 - c01;
+            let gz0_num = c01 + c11 - c00 - c10;
+
+            let dx_lo = h_first[0];
+            let dx_hi = h_end[0] - 1;
+            let dz_lo = h_first[1];
+            let dz_hi = h_end[1] - 1;
+            let dx_mid = (mx.clamp(1, max_x) as usize) / 8;
+            let dz_mid = (mz.clamp(1, max_z) as usize) / 8;
+            let cw = self.corner_floor(dx_lo, dz_mid, h_debris);
+            let ce = self.corner_floor(dx_hi, dz_mid, h_debris);
+            let cn = self.corner_floor(dx_mid, dz_lo, h_debris);
+            let cs = self.corner_floor(dx_mid, dz_hi, h_debris);
+            let wd = ((dx_hi as i32 - dx_lo as i32) * 8).max(8);
+            let hd = ((dz_hi as i32 - dz_lo as i32) * 8).max(8);
+            let gxd_num = ce - cw;
+            let gzd_num = cs - cn;
+
+            let sx_lo = lo[0] as usize / 8;
+            let sx_hi = hi[0] as usize / 8;
+            let sz_lo = lo[1] as usize / 8;
+            let sz_hi = hi[1] as usize / 8;
+            let sw = self.corner_floor(sx_lo, dz_mid.clamp(sz_lo, sz_hi), h_debris);
+            let se = self.corner_floor(sx_hi, dz_mid.clamp(sz_lo, sz_hi), h_debris);
+            let sn = self.corner_floor(dx_mid.clamp(sx_lo, sx_hi), sz_lo, h_debris);
+            let ss = self.corner_floor(dx_mid.clamp(sx_lo, sx_hi), sz_hi, h_debris);
+            let ws = ((sx_hi as i32 - sx_lo as i32) * 8).max(16);
+            let hs = ((sz_hi as i32 - sz_lo as i32) * 8).max(16);
+            let sup_cap = (clearance - 18).max(0).min(clearance / 4);
+            let deadband = self.shape.detail.max(2);
+            let gxs_num = if (se - sw).abs() > deadband { se - sw } else { 0 };
+            let gzs_num = if (ss - sn).abs() > deadband { ss - sn } else { 0 };
+
+            let drop0 = gx0_num.abs() * over_r / (2 * w0) + gz0_num.abs() * over_r / (2 * h0);
+            let drop45 = gxd_num.abs() * over_r / wd + gzd_num.abs() * over_r / hd;
+            let drop_sup = (gxs_num.abs() * over_r / ws + gzs_num.abs() * over_r / hs).min(sup_cap);
+            let max_tilt_drop = drop0.max(drop45).max(drop_sup);
+
+            if !h_debris {
+                if let Some(upper) = self.world.prepared_floor_upper(over_lo, over_hi, self.yielding) {
+                    if i32::from(upper) <= max_belly - max_tilt_drop {
+                        return true;
+                    }
+                    if i32::from(upper) > max_belly {
+                        if self.explain {
+                            let support_top = i32::from(max_support_top)
+                                .max(support_base)
+                                .min(support_base.saturating_add(self.step.max(0)));
+                            let mut p = transition::TransitionProof::corridor(
+                                a.map(Fx::from_int),
+                                b.map(Fx::from_int),
+                                shape,
+                                support_base,
+                                support_top,
+                            );
+                            p.refuse(transition::Reason::Obstacle);
+                            self.refusal = Some(p);
+                        }
+                        return false;
+                    }
+                }
+            }
+            let h_width = h_end[0] - h_first[0];
+            for tz in h_first[1]..h_end[1] {
+                let dz = (tz as i32 * 8 + 4) - mz;
+                let tiles = self
+                    .world
+                    .floor_tile_row(h_first[0] as u32, tz as u32, h_width, self.yielding)
+                    .unwrap();
+                for (col, [_bottom, top]) in tiles.enumerate() {
+                    let top = if h_debris {
+                        top.max(self.debris.top(h_first[0] + col, tz))
+                    } else {
+                        top
+                    };
+                    let top_i = i32::from(top);
+                    if top_i <= max_belly - max_tilt_drop {
+                        continue;
+                    }
+                    let tile_limit = if top_i > max_belly {
+                        max_belly
+                    } else {
+                        let tx = (h_first[0] + col) as i32;
+                        let dx = (tx * 8 + 4) - mx;
+                        let off0 = (gx0_num * dx / (2 * w0) + gz0_num * dz / (2 * h0)).min(0);
+                        let off45 = (gxd_num * dx / wd + gzd_num * dz / hd).min(0);
+                        let off_sup = (gxs_num * dx / ws + gzs_num * dz / hs).clamp(-sup_cap, 0);
+                        max_belly + off0.min(off45).min(off_sup)
+                    };
+                    if top_i > tile_limit {
+                        if self.explain {
+                            let support_top = i32::from(max_support_top)
+                                .max(support_base)
+                                .min(support_base.saturating_add(self.step.max(0)));
+                            let mut p = transition::TransitionProof::corridor(
+                                a.map(Fx::from_int),
+                                b.map(Fx::from_int),
+                                shape,
+                                support_base,
+                                support_top,
+                            );
+                            p.refuse(transition::Reason::Obstacle);
+                            self.refusal = Some(p);
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        true
     }
 }
 
@@ -312,7 +903,7 @@ impl Walk<'_> {
         if !self.meter.take(self.ground.cost(a, b).saturating_add(then)) {
             return None;
         }
-        let [lo, hi] = read_box(a, b, self.ground.radius);
+        let [lo, hi] = read_box(a, b, self.ground.read_radius());
         self.explored = Some(match self.explored {
             None => [lo, hi],
             Some([l, h]) => [
@@ -671,7 +1262,12 @@ impl Search {
         if changed.is_empty() {
             return;
         }
-        let radius = self.shape.half[0].min(self.shape.half[1]) + 1;
+        let base_r = self.shape.half[0].min(self.shape.half[1]) + 1;
+        let radius = if wide_belly_shape(self.shape) {
+            wide_overhang_radius(self.shape).max(base_r)
+        } else {
+            base_r
+        };
         if let Stage::Recheck(r) = &mut self.stage {
             let back = r.proof[..r.next].iter().position(|leg| {
                 let [lo, hi] = read_box(leg[0], leg[1], radius);
@@ -2727,6 +3323,360 @@ mod tests {
         far.note(&away);
         assert!(far.advance(&world, &r, u64::MAX).0.unwrap().unwrap().path == blind.path);
         assert_eq!(far.restarts(), 0);
+    }
+
+    #[test]
+    fn smooth_corridor_collapses_oblique_hillside_staircase_and_keeps_detours() {
+        struct ObliqueHill;
+        impl voxel::Generator for ObliqueHill {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                let climb = ((x * 2 + z) / 24).min(24);
+                if y < 12 + climb {
+                    2
+                } else {
+                    AIR
+                }
+            }
+        }
+        let mut world = World::new(512, 64, 384, 100_000, Box::new(ObliqueHill));
+        world.prepare_navigation([4, 5]);
+        let rubble = Rubble::new();
+        let walker = Shape {
+            half: [16, 16],
+            support: [10, 10],
+            step: 6,
+            clearance: Fx::from_int(12),
+            ..shape()
+        };
+        let cfg = Config {
+            cell: 16,
+            local_grade: true,
+            ..config()
+        };
+        let origin = [64, 64].map(Fx::from_int);
+        let goal = [352, 208];
+        // Build an octile 0/45-degree staircase across the 2:1 oblique slope.
+        let mut staircase = Vec::new();
+        let mut cur = [64, 64];
+        for step in 0..9 {
+            cur = [cur[0] + 16, cur[1] + 16];
+            staircase.push(cur);
+            cur = [cur[0] + 16, cur[1]];
+            staircase.push(cur);
+            let _ = step;
+        }
+        assert_eq!(cur, goal);
+        assert_eq!(staircase.len(), 18);
+
+        let mut untouched = staircase.clone();
+        smooth_corridor_path(&world, &rubble, walker, cfg, origin, &mut untouched, 0, |_, _| true);
+        assert_eq!(untouched.len(), 18);
+
+        let mut smoothed = staircase.clone();
+        smooth_corridor_path(&world, &rubble, walker, cfg, origin, &mut smoothed, 48, |_, _| true);
+        assert_eq!(
+            smoothed,
+            vec![goal],
+            "oblique walkable hillside staircase should collapse to one straight chord: {smoothed:?}"
+        );
+        let mut ground = Ground::new(&world, &rubble, walker, cfg);
+        assert!(chord_clear(&mut ground, cfg, [64, 64], goal));
+
+        // Budget exhaustion Mid-search retains the unchecked suffix and goal.
+        let mut budgeted = staircase.clone();
+        smooth_corridor_path(
+            &world,
+            &rubble,
+            walker,
+            cfg,
+            origin,
+            &mut budgeted,
+            2,
+            |_, b| b[0] < 120,
+        );
+        assert_eq!(budgeted.last(), Some(&goal));
+
+        // Carve an impassable sheer wall/crater barrier blocking the direct chord,
+        // leaving an open pass below z = 96.
+        for x in 196..212u32 {
+            for z in 96..360u32 {
+                for y in 1..48u32 {
+                    world.queue_edit(voxel::Edit::put(x, y, z, 3));
+                }
+            }
+        }
+        while world.queued() > 0 {
+            world.flush();
+        }
+        world.prepare_navigation([4, 5]);
+        let detour = plan(&world, &rubble, walker, origin, goal, cfg)
+            .expect("detour around barrier must exist");
+        assert!(!detour.partial);
+        let mut detour_path = detour.path.clone();
+        smooth_corridor_path(
+            &world,
+            &rubble,
+            walker,
+            cfg,
+            origin,
+            &mut detour_path,
+            48,
+            |_, _| true,
+        );
+        assert!(
+            detour_path.len() >= 2 && detour_path.len() <= detour.path.len(),
+            "barrier detour must stay multi-leg and not cross the wall: {detour_path:?}"
+        );
+        assert_eq!(detour_path.last(), Some(&goal));
+        let mut ground = Ground::new(&world, &rubble, walker, cfg);
+        let mut prev = [64, 64];
+        for &pt in &detour_path {
+            assert!(
+                chord_clear(&mut ground, cfg, prev, pt),
+                "smoothed leg {prev:?} -> {pt:?} crossed the barrier"
+            );
+            prev = pt;
+        }
+    }
+
+    #[test]
+    fn commander_refuses_tall_canyon_gap_and_accepts_elevated_causeway() {
+        struct CanyonGap;
+        impl voxel::Generator for CanyonGap {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                let wall = (248..264).contains(&x) && !(208..304).contains(&z);
+                let spur = (192..200).contains(&x) && (40..268).contains(&z);
+                let top = if wall || spur { 40 } else { 16 };
+                if y < top { 6 } else { AIR }
+            }
+        }
+        struct Causeway8;
+        impl voxel::Generator for Causeway8 {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                let top = if (228..284).contains(&z) {
+                    if (192..208).contains(&x) {
+                        19
+                    } else if (208..224).contains(&x) {
+                        22
+                    } else if (224..384).contains(&x) {
+                        24
+                    } else {
+                        16
+                    }
+                } else {
+                    16
+                };
+                if y < top { 6 } else { AIR }
+            }
+        }
+
+        let commander = Shape {
+            continuous: false,
+            detail: 2,
+            half: [72, 72],
+            support: [9, 9],
+            clearance: Fx::from_int(20),
+            step: 8,
+            min_up: Fx::from_ratio(82, 100),
+            height: 76,
+            span: 6,
+            reach: 0,
+            grade_slack: Fx::ZERO,
+            ramp: Fx::from_ratio(72, 100),
+        };
+        assert!(commander.wide_high_belly());
+        let cfg = Config {
+            cell: 16,
+            local_grade: true,
+            ..config()
+        };
+        let rubble = Rubble::new();
+
+        let canyon = World::new(512, 64, 512, 100_000, Box::new(CanyonGap));
+        for warm in [false, true] {
+            if warm {
+                canyon.prepare_navigation([4, 5]);
+            }
+            let mut g = Ground::new(&canyon, &rubble, commander, cfg);
+            assert!(
+                !g.clear([249, 256], [292, 256]),
+                "commander overhang must refuse +24 canyon gap (warm={warm})"
+            );
+            // Diagonal OBB overhang corner (~102 units at 45 deg) clips Spur 1 at x=192, z=267.
+            assert!(
+                !g.clear([100, 291], [100, 291]),
+                "commander rotated overhang radius must refuse +24 wall corner at 95 units (warm={warm})"
+            );
+            let proof = transition_proof(&canyon, &rubble, commander, [249, 256], [292, 256], cfg);
+            assert_eq!(proof.first_refusal, Some(transition::Reason::Obstacle));
+            assert!(
+                stops_before(
+                    plan(
+                        &canyon,
+                        &rubble,
+                        commander,
+                        [112, 384].map(Fx::from_int),
+                        [368, 256],
+                        cfg
+                    ),
+                    248
+                ),
+                "commander planned through narrow +24 canyon gap (warm={warm})"
+            );
+        }
+
+        let causeway = World::new(512, 64, 512, 100_000, Box::new(Causeway8));
+        for warm in [false, true] {
+            if warm {
+                causeway.prepare_navigation([4, 5]);
+            }
+            let mut g = Ground::new(&causeway, &rubble, commander, cfg);
+            assert!(
+                g.clear([240, 256], [352, 256]),
+                "commander must accept +8 causeway with 16-floor flanks (warm={warm})"
+            );
+            assert!(
+                complete(plan(
+                    &causeway,
+                    &rubble,
+                    commander,
+                    [144, 256].map(Fx::from_int),
+                    [368, 256],
+                    cfg,
+                )),
+                "commander failed to traverse +8 causeway (warm={warm})"
+            );
+        }
+    }
+
+    #[test]
+    fn walker04_refuses_pitched_dune_overhang_and_accepts_narrow_causeway() {
+        struct PitchedDune;
+        impl voxel::Generator for PitchedDune {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                let top = if z >= 512 {
+                    16 + ((z - 512) / 6).min(36)
+                } else if (336..360).contains(&z) && (480..544).contains(&x) {
+                    64
+                } else {
+                    16
+                };
+                if y < top { 10 } else { AIR }
+            }
+        }
+        struct Causeway56;
+        impl voxel::Generator for Causeway56 {
+            fn material(&self, x: u32, y: u32, z: u32) -> Mat {
+                let top = if (484..540).contains(&z) {
+                    if (360..376).contains(&x) {
+                        20
+                    } else if (376..392).contains(&x) {
+                        24
+                    } else if (392..408).contains(&x) {
+                        28
+                    } else if (408..680).contains(&x) {
+                        32
+                    } else {
+                        16
+                    }
+                } else {
+                    16
+                };
+                if y < top { 6 } else { AIR }
+            }
+        }
+        struct SteepStairs;
+        impl voxel::Generator for SteepStairs {
+            fn material(&self, x: u32, y: u32, _z: u32) -> Mat {
+                let rise = if x >= 400 { ((x - 400) / 8 * 8).min(64) } else { 0 };
+                if y < 16 + rise { 6 } else { AIR }
+            }
+        }
+
+        let walker04 = Shape {
+            continuous: false,
+            detail: 2,
+            half: [200, 200],
+            support: [24, 20],
+            clearance: Fx::from_int(55),
+            step: 8,
+            min_up: Fx::from_ratio(82, 100),
+            height: 150,
+            span: 6,
+            reach: 0,
+            grade_slack: Fx::ZERO,
+            ramp: Fx::from_ratio(72, 100),
+        };
+        assert!(walker04.wide_high_belly());
+        let cfg = Config {
+            cell: 32,
+            local_grade: true,
+            ..config()
+        };
+        let rubble = Rubble::new();
+
+        let dune = World::new(1024, 96, 1024, 100_000, Box::new(PitchedDune));
+        let mut probe = Probe::with_yield(&dune, &[4, 5]);
+        assert!(
+            probe.pose([512, 512].map(Fx::from_int), 0, walker04).blocked > 0,
+            "Probe::pose must reject tilted overhang collision with y=64 dune crest"
+        );
+        for warm in [false, true] {
+            if warm {
+                dune.prepare_navigation([4, 5]);
+            }
+            let mut g = Ground::new(&dune, &rubble, walker04, cfg);
+            assert!(
+                !g.clear([496, 512], [528, 512]),
+                "walker04 coarse clear must refuse pitched dune overhang collision (warm={warm})"
+            );
+            let proof = transition_proof(&dune, &rubble, walker04, [496, 512], [528, 512], cfg);
+            assert_eq!(proof.first_refusal, Some(transition::Reason::Obstacle));
+        }
+
+        let causeway = World::new(1024, 96, 1024, 100_000, Box::new(Causeway56));
+        assert!(
+            !Probe::with_yield(&causeway, &[4, 5])
+                .pose([544, 512].map(Fx::from_int), 0, walker04)
+                .refused(),
+            "Probe::pose must accept 56-unit-wide elevated causeway"
+        );
+        for warm in [false, true] {
+            if warm {
+                causeway.prepare_navigation([4, 5]);
+            }
+            let mut g = Ground::new(&causeway, &rubble, walker04, cfg);
+            assert!(
+                g.clear([448, 512], [640, 512]),
+                "walker04 must accept 56-unit-wide +16 elevated causeway (warm={warm})"
+            );
+            assert!(
+                complete(plan(
+                    &causeway,
+                    &rubble,
+                    walker04,
+                    [320, 512].map(Fx::from_int),
+                    [640, 512],
+                    cfg,
+                )),
+                "walker04 failed to traverse 56-unit-wide elevated causeway (warm={warm})"
+            );
+            // Steep 45-degree diagonal near world border (624 + 284 >= 1023 when shifted to 752->784).
+            assert!(
+                !g.clear([752, 512], [784, 544]),
+                "steep diagonal rotating [200,200] overhang past world border must refuse (warm={warm})"
+            );
+        }
+
+        let steep = World::new(1024, 96, 1024, 100_000, Box::new(SteepStairs));
+        steep.prepare_navigation([4, 5]);
+        let mut g_steep = Ground::new(&steep, &rubble, walker04, cfg);
+        assert!(
+            !g_steep.clear([400, 512], [448, 512]),
+            "1:1 steep staircase exceeding min_up must be refused"
+        );
+        let steep_proof = transition_proof(&steep, &rubble, walker04, [400, 512], [448, 512], cfg);
+        assert_eq!(steep_proof.first_refusal, Some(transition::Reason::Normal));
     }
 }
 

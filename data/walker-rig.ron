@@ -1,11 +1,13 @@
 // Heavy biped: slow, long steps and four independently traversing arm mounts.
 (
-    stride_cm: 750,
-    duty_pct: 60,
+    stride_cm: 860,
+    duty_pct: 58,
     offset_pct: (0, 50, 0, 50),
-    lift_cm: 80,
-    turn_step_degrees: 32,
+    lift_cm: 56,
+    turn_step_degrees: 35,
     turn_deg_s: 45,
+    thrust_pct: 200,
+    brake_pct: 200,
     arm_turn_deg_s: 60,
     arm_settle_ticks: 6,
     arm_pitch_limit_degrees: 35,
@@ -21,4 +23,9 @@
     inertia: 600,
     settle_tilt_pct: 15,
     body_sway_pct: 8,
+    spread_pct: 100,
+    ride_drop_cm: 65,
+    min_swing_ticks: 10,
+    max_swing_ticks: 16,
+    ds_min_ticks: 3,
 )

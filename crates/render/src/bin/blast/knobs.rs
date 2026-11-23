@@ -28,9 +28,10 @@ pub enum Group {
     Density,
     Strength,
     Picture,
+    Interface,
 }
 impl Group {
-    pub const ALL: [Group; 7] = [
+    pub const ALL: [Group; 8] = [
         Group::Weapon,
         Group::Tank,
         Group::Walker,
@@ -38,6 +39,17 @@ impl Group {
         Group::Density,
         Group::Strength,
         Group::Picture,
+        Group::Interface,
+    ];
+    pub const TABS: [Group; 8] = [
+        Group::Interface,
+        Group::Picture,
+        Group::Weapon,
+        Group::Tank,
+        Group::Walker,
+        Group::Debris,
+        Group::Density,
+        Group::Strength,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -48,6 +60,7 @@ impl Group {
             Group::Density => "Плотность",
             Group::Strength => "Прочность",
             Group::Picture => "Картинка",
+            Group::Interface => "Интерфейс",
         }
     }
 }
@@ -1111,29 +1124,147 @@ pub struct SlotLabel(pub usize);
 #[derive(Component)]
 pub struct SlotValue(pub usize);
 #[derive(Component)]
+pub struct SlotUnit(pub usize);
+#[derive(Component)]
 pub struct KnobNotice;
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPart {
+    DrawerChrome,
+    Interface,
+    SimKnobs,
+}
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub struct UiEffectsChoice(pub u8);
+#[derive(Component, Clone, Copy)]
+pub struct UiEffectsLabel(pub u8);
+#[derive(Component)]
+pub struct UiScaleReadout;
 
-/// The settings panel to the right of the main one, hidden until asked.
+fn knob_display(knob: &Knob) -> (&'static str, &'static str) {
+    match knob.key {
+        "weapon.material_energy_j" => ("Энергия на обломки", "Дж"),
+        "weapon.hull_impulse_milli" => ("Толчок корпуса", "‰"),
+        "weapon.armour_milli" => ("Броня машин", "‰"),
+        "weapon.fragment_box" => ("Куски (сторона)", "яч."),
+        "weapon.heat_units" => ("Радиус нагрева", "вокс."),
+        "weapon.gas_source_radius" => ("Радиус дыма", "вокс."),
+        "weapon.wave_work_per_tick" => ("Работа волны за тик", "яч."),
+        "weapon.capture_cells_per_tick" => ("Съём сетки за тик", "яч."),
+        "debris.drag_pct" => ("Воздух за тик", "%"),
+        "debris.bounce_pct" => ("Отскок", "%"),
+        "debris.friction_pct" => ("Трение", "%"),
+        "debris.sleep_mm_s" => ("Порог покоя", "мм/с"),
+        "debris.push_pct" => ("Толчок корпусом", "%"),
+        "debris.push_up_pct" => ("Подъём толчка", "%"),
+        "debris.rest_check_ticks" => ("Проверка опоры", "тик"),
+        "debris.pile_cell" => ("Ячейка кучи", "вокс."),
+        "debris.scatter_pct" => ("Разброс направления", "%"),
+        "debris.speed_min_pct" => ("Минимум скорости обломков", "%"),
+        "debris.small_piece_pct" => ("Мелкие зоны раскола грунта", "%"),
+        "debris.lift_pct" => ("Подброс осколков", "%"),
+        "debris.motion_pct" => ("Доля энергии в полёт", "%"),
+        "debris.max_flying" => ("Летящих кусков, лимит", "шт."),
+        "picture.blast_size" => ("Клуб взрыва", "рад."),
+        "picture.blast_puffs" => ("Клубов взрыва", "шт."),
+        "picture.spark_size" => ("Искра", "вокс."),
+        "picture.gas_display_cm" => ("Кубик дыма", "см"),
+        "picture.smoke_size" => ("Дым подбитой", "вокс."),
+        key if key.ends_with(".speed") => ("Скорость", "ед./с"),
+        key if key.ends_with(".step") => ("Шаг подъёма", "вокс."),
+        key if key.ends_with("_cm") => (knob.label.split(',').next().unwrap_or(knob.label), "см"),
+        key if key.ends_with("_pct")
+            || key.ends_with(".climb")
+            || key.ends_with(".descend") =>
+        {
+            (knob.label.split(',').next().unwrap_or(knob.label), "%")
+        }
+        key if key.starts_with("density.") => (knob.label, "ед."),
+        key if key.starts_with("strength.") => (knob.label, "ед."),
+        key if key.starts_with("melt.") => (knob.label, "тепл."),
+        _ => (knob.label, ""),
+    }
+}
+
+/// The settings panel to the left in battle or embedded inside the fullscreen Settings card.
 pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
-    let button = |label: &str, action: Action, width: Val| {
+    let tab_button = |label: &str, action: Action| {
         (
             Button,
             action,
+            panel::theme::Style::Pixel,
             Node {
-                width,
-                height: px(26),
+                height: px(30),
+                flex_shrink: 0.0,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                padding: UiRect::horizontal(px(3)),
-                border: UiRect::bottom(px(1)),
+                padding: UiRect::axes(px(5.5), px(4)),
+                border: UiRect::bottom(px(2)),
                 ..default()
             },
-            BackgroundColor(panel::theme::service::BUTTON),
-            BorderColor::all(panel::theme::service::FRAME),
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
             children![(
                 Text::new(label),
-                text_font.clone(),
-                TextColor(panel::theme::service::TEXT),
+                TextFont {
+                    font_size: FontSize::Px(12.5),
+                    ..text_font.clone()
+                },
+                TextColor(panel::theme::TEXT),
+                Pickable::IGNORE,
+            )],
+        )
+    };
+    let step_button = |glyph: &str, action: Action| {
+        (
+            Button,
+            action,
+            panel::theme::Style::Pixel,
+            Node {
+                width: px(28),
+                height: px(28),
+                flex_shrink: 0.0,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.12, 0.18, 0.45)),
+            BorderColor::all(panel::theme::FRAME),
+            children![(
+                Text::new(glyph),
+                TextFont {
+                    font_size: FontSize::Px(16.0),
+                    ..panel::theme::data_font(text_font)
+                },
+                TextColor(panel::theme::TEXT),
+                Pickable::IGNORE,
+            )],
+        )
+    };
+    let action_button = |label: &str, action: Action, width: Val| {
+        (
+            Button,
+            action,
+            panel::theme::Style::Pixel,
+            Node {
+                width,
+                height: px(30),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                padding: UiRect::horizontal(px(6)),
+                border: UiRect::bottom(px(2)),
+                ..default()
+            },
+            BackgroundColor(panel::theme::BUTTON),
+            BorderColor::all(Color::NONE),
+            children![(
+                Text::new(label),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..text_font.clone()
+                },
+                TextColor(panel::theme::TEXT),
+                Pickable::IGNORE,
             )],
         )
     };
@@ -1142,133 +1273,465 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
             SettingsRoot,
             GlobalZIndex(50),
             super::panel::PanelRoot,
+            panel::theme::Style::Pixel,
+            ui_motion::Target::panel(ui_motion::Role::Panel),
             super::panel::ScrollPanel,
             ScrollPosition::default(),
             bevy::ui::RelativeCursorPosition::default(),
             Node {
                 position_type: PositionType::Absolute,
-                left: px(310),
-                top: px(76),
-                bottom: px(224),
-                width: px(330),
+                left: px(16),
+                top: px(74),
+                bottom: px(196),
+                width: px(468),
                 overflow: Overflow::scroll_y(),
-                padding: UiRect::all(px(12)),
-                row_gap: px(4),
+                padding: UiRect::all(px(14)),
+                row_gap: px(6),
                 flex_direction: FlexDirection::Column,
                 border: UiRect::all(px(1)),
                 border_radius: BorderRadius::ZERO,
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(panel::theme::service::PANEL),
-            BorderColor::all(panel::theme::service::FRAME),
+            BackgroundColor(panel::theme::PANEL_MODAL),
+            BorderColor::all(panel::theme::FRAME),
             UiTargetCamera(camera),
         ))
         .with_children(|p| {
+            // In-session drawer header (hidden when hosted inside fullscreen Settings page).
             p.spawn((
-                Text::new("ПАРАМЕТРЫ"),
-                TextFont {
-                    font_size: FontSize::Px(19.0),
-                    ..text_font.clone()
-                },
-                TextColor(panel::theme::service::TEXT),
-            ));
-            p.spawn((
-                Text::new(
-                    "Ещё параметры ниже · колесо прокручивает; −/+ меняют значение; щелчок по числу — точный ввод, Enter",
-                ),
-                TextFont {
-                    font_size: FontSize::Px(12.0),
-                    ..text_font.clone()
-                },
-                TextColor(panel::theme::service::MUTED),
-            ));
-            ui_motion::settings_control(p,text_font);
-            for row in [&Group::ALL[..4], &Group::ALL[4..]] {
-                p.spawn(Node {
+                SettingsPart::DrawerChrome,
+                Node {
                     width: percent(100),
-                    column_gap: px(4),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(3),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|h| {
+                h.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(0),
+                        right: px(0),
+                        top: px(-13),
+                        height: px(1),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.62, 0.86, 1.0, 0.10)),
+                    Pickable::IGNORE,
+                ));
+                h.spawn((
+                    Text::new("КОНТУР / ПАРАМЕТРЫ"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.8),
+                    TextColor(panel::theme::LAVENDER),
+                    Pickable::IGNORE,
+                ));
+                h.spawn((
+                    Text::new("ПАРАМЕТРЫ"),
+                    TextFont {
+                        font_size: FontSize::Px(20.0),
+                        ..text_font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.5),
+                    TextColor(panel::theme::TEXT),
+                    Pickable::IGNORE,
+                ));
+            });
+
+            // Keep legacy ui_motion control wired in hidden slot while exposing the 3-segment control below.
+            p.spawn(Node {
+                display: Display::None,
+                ..default()
+            })
+            .with_children(|hidden| {
+                ui_motion::settings_control(hidden, text_font);
+            });
+
+            // Single-row underlined tab strip (no solid active fill).
+            p.spawn((
+                super::panel::ScrollPanel,
+                ScrollPosition::default(),
+                bevy::ui::RelativeCursorPosition::default(),
+                Node {
+                    width: percent(100),
+                    column_gap: px(2),
+                    overflow: Overflow::scroll_x(),
+                    flex_shrink: 0.0,
+                    border: UiRect::bottom(px(1)),
+                    ..default()
+                },
+                BorderColor::all(panel::theme::FRAME),
+            ))
+            .with_children(|r| {
+                for g in Group::TABS {
+                    let index = Group::ALL.iter().position(|x| *x == g).unwrap_or(0);
+                    r.spawn(tab_button(g.title(), Action::Group(index as u8)));
+                }
+            });
+
+            // Tab 1: Player-facing Interface settings.
+            p.spawn((
+                SettingsPart::Interface,
+                Node {
+                    width: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(10),
+                    padding: UiRect::top(px(6)),
+                    ..default()
+                },
+            ))
+            .with_children(|ui| {
+                ui.spawn((
+                    Text::new("ПОЛЬЗОВАТЕЛЬСКИЙ РАЗДЕЛ · ИНТЕРФЕЙС"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.8),
+                    TextColor(panel::theme::LAVENDER),
+                    Pickable::IGNORE,
+                ));
+
+                // Row 1: UI Effects 100% / 35% / 0% segmented control.
+                ui.spawn((
+                    Node {
+                        width: percent(100),
+                        min_height: px(44),
+                        column_gap: px(12),
+                        row_gap: px(6),
+                        flex_wrap: FlexWrap::Wrap,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        padding: UiRect::vertical(px(6)),
+                        border: UiRect::bottom(px(1)),
+                        ..default()
+                    },
+                    BorderColor::all(panel::theme::FRAME.with_alpha(0.5)),
+                ))
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(2),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|col| {
+                        col.spawn((
+                            Text::new("UI эффекты"),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..text_font.clone()
+                            },
+                            TextColor(panel::theme::TEXT),
+                            Pickable::IGNORE,
+                        ));
+                        col.spawn((
+                            Text::new("Переходы панелей, импульсы сборки и оптические блики"),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..text_font.clone()
+                            },
+                            TextColor(panel::theme::MUTED),
+                            Pickable::IGNORE,
+                        ));
+                    });
+
+                    row.spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            border: UiRect::all(px(1)),
+                            ..default()
+                        },
+                        BorderColor::all(panel::theme::FRAME),
+                    ))
+                    .with_children(|seg| {
+                        for (idx, (pct, title)) in
+                            [(100_u8, "100%"), (35_u8, "35%"), (0_u8, "0%")].into_iter().enumerate()
+                        {
+                            if idx > 0 {
+                                seg.spawn((
+                                    Node {
+                                        width: px(1),
+                                        height: px(18),
+                                        ..default()
+                                    },
+                                    BackgroundColor(panel::theme::FRAME),
+                                    Pickable::IGNORE,
+                                ));
+                            }
+                            seg.spawn((
+                                Button,
+                                UiEffectsChoice(pct),
+                                panel::theme::Style::Pixel,
+                                Node {
+                                    min_width: px(58),
+                                    height: px(30),
+                                    padding: UiRect::horizontal(px(10)),
+                                    align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::Center,
+                                    border: UiRect::bottom(px(2)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::NONE),
+                                BorderColor::all(Color::NONE),
+                            ))
+                            .with_children(|b| {
+                                b.spawn((
+                                    UiEffectsLabel(pct),
+                                    Text::new(title),
+                                    TextFont {
+                                        font_size: FontSize::Px(14.0),
+                                        ..panel::theme::data_font(text_font)
+                                    },
+                                    TextColor(panel::theme::TEXT),
+                                    Pickable::IGNORE,
+                                ));
+                            });
+                        }
+                    });
+                });
+
+                // Row 2: UI Scale readout & responsive guidance.
+                ui.spawn((
+                    Node {
+                        width: percent(100),
+                        min_height: px(44),
+                        column_gap: px(12),
+                        row_gap: px(6),
+                        flex_wrap: FlexWrap::Wrap,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        padding: UiRect::vertical(px(6)),
+                        border: UiRect::bottom(px(1)),
+                        ..default()
+                    },
+                    BorderColor::all(panel::theme::FRAME.with_alpha(0.5)),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|row| {
+                    row.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(2),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|col| {
+                        col.spawn((
+                            Text::new("Масштаб интерфейса"),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..text_font.clone()
+                            },
+                            TextColor(panel::theme::TEXT),
+                            Pickable::IGNORE,
+                        ));
+                        col.spawn((
+                            Text::new("Автоподстройка сетки: компакт от 960×540 до 200% на 4K UHD"),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..text_font.clone()
+                            },
+                            TextColor(panel::theme::MUTED),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                    row.spawn((
+                        Node {
+                            padding: UiRect::axes(px(10), px(4)),
+                            border: UiRect::all(px(1)),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.02, 0.08, 0.12, 0.55)),
+                        BorderColor::all(panel::theme::FRAME),
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|badge| {
+                        badge.spawn((
+                            UiScaleReadout,
+                            Text::new("АВТО · 100%"),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..panel::theme::data_font(text_font)
+                            },
+                            TextColor(panel::theme::CYAN),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                });
+
+                ui.spawn((
+                    Text::new(
+                        "Вкладки справа открывают стенд параметров симуляции и рендера (оружие, шасси, материалы).",
+                    ),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    TextColor(panel::theme::MUTED),
+                    Pickable::IGNORE,
+                ));
+            });
+
+            // Simulation & Render tuning tabs (`ПАРАМЕТРЫ СИМУЛЯЦИИ · СТЕНД`).
+            p.spawn((
+                SettingsPart::SimKnobs,
+                Node {
+                    width: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(4),
+                    padding: UiRect::top(px(4)),
+                    ..default()
+                },
+            ))
+            .with_children(|sim| {
+                sim.spawn((
+                    Text::new("ПАРАМЕТРЫ СИМУЛЯЦИИ · СТЕНД"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.8),
+                    TextColor(panel::theme::LAVENDER),
+                    Pickable::IGNORE,
+                ));
+                sim.spawn((
+                    Text::new(
+                        "Колесо прокручивает · −/+ меняют шаг (Shift ×10) · щелчок по числу — ввод, Enter",
+                    ),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    TextColor(panel::theme::MUTED),
+                    Pickable::IGNORE,
+                ));
+
+                for slot in 0..SLOTS {
+                    sim.spawn((
+                        Slot(slot),
+                        Node {
+                            width: percent(100),
+                            min_height: px(36),
+                            column_gap: px(6),
+                            padding: UiRect::vertical(px(2)),
+                            align_items: AlignItems::Center,
+                            border: UiRect::bottom(px(1)),
+                            display: Display::None,
+                            ..default()
+                        },
+                        BorderColor::all(panel::theme::FRAME.with_alpha(0.32)),
+                    ))
+                    .with_children(|r| {
+                        r.spawn((
+                            SlotLabel(slot),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..text_font.clone()
+                            },
+                            TextColor(panel::theme::TEXT),
+                            Node {
+                                flex_grow: 1.0,
+                                min_width: px(0),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                        r.spawn((
+                            Button,
+                            Action::EditKnob(slot as u8),
+                            panel::theme::Style::Pixel,
+                            Node {
+                                width: px(98),
+                                height: px(28),
+                                flex_shrink: 0.0,
+                                justify_content: JustifyContent::FlexEnd,
+                                align_items: AlignItems::Center,
+                                padding: UiRect::axes(px(7), px(2)),
+                                border: UiRect::all(px(1)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::NONE),
+                            BorderColor::all(Color::NONE),
+                        ))
+                        .with_children(|val_box| {
+                            val_box.spawn((
+                                SlotValue(slot),
+                                Text::new(""),
+                                TextFont {
+                                    font_size: FontSize::Px(15.0),
+                                    ..panel::theme::data_font(text_font)
+                                },
+                                TextColor(panel::theme::CYAN),
+                                Pickable::IGNORE,
+                            ));
+                        });
+                        r.spawn((
+                            SlotUnit(slot),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..text_font.clone()
+                            },
+                            TextColor(panel::theme::MUTED),
+                            Node {
+                                width: px(38),
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                        r.spawn(step_button("−", Action::Knob(slot as u8, false)));
+                        r.spawn(step_button("+", Action::Knob(slot as u8, true)));
+                    });
+                }
+
+                sim.spawn((
+                    Text::new("• изменено от стандарта"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    TextColor(panel::theme::LAVENDER),
+                    Node {
+                        margin: UiRect::top(px(4)),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+                sim.spawn(Node {
+                    width: percent(100),
+                    column_gap: px(6),
+                    margin: UiRect::top(px(4)),
                     ..default()
                 })
                 .with_children(|r| {
-                    for g in row {
-                        let index = Group::ALL.iter().position(|x| x == g).unwrap_or(0);
-                        r.spawn(button(
-                            g.title(),
-                            Action::Group(index as u8),
-                            percent(100.0 / row.len() as f32),
-                        ));
-                    }
+                    r.spawn(action_button("Сохранить", Action::SaveKnobs, percent(33.0)));
+                    r.spawn(action_button("Загрузить", Action::LoadKnobs, percent(33.0)));
+                    r.spawn(action_button("Сбросить", Action::ResetKnobs, percent(33.0)));
                 });
-            }
-            for slot in 0..SLOTS {
-                p.spawn((
-                    Slot(slot),
-                    Node {
-                        width: percent(100),
-                        column_gap: px(4),
-                        align_items: AlignItems::Center,
-                        display: Display::None,
-                        ..default()
+                sim.spawn((
+                    KnobNotice,
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
                     },
-                ))
-                .with_children(|r| {
-                    r.spawn((
-                        SlotLabel(slot),
-                        Text::new(""),
-                        TextFont {
-                            font_size: FontSize::Px(13.0),
-                            ..text_font.clone()
-                        },
-                        TextColor(panel::theme::service::TEXT),
-                        Node {
-                            flex_grow: 1.0,
-                            ..default()
-                        },
-                    ));
-                    r.spawn((
-                        Button,
-                        Action::EditKnob(slot as u8),
-                        SlotValue(slot),
-                        Text::new(""),
-                        TextFont {
-                            font_size: FontSize::Px(13.0),
-                            ..text_font.clone()
-                        },
-                        TextColor(panel::theme::service::FOCUS),
-                        Node {
-                            width: px(78),
-                            justify_content: JustifyContent::FlexEnd,
-                            padding: UiRect::horizontal(px(4)),
-                            border_radius: BorderRadius::all(px(4)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::NONE),
-                    ));
-                    r.spawn(button("−", Action::Knob(slot as u8, false), px(28)));
-                    r.spawn(button("+", Action::Knob(slot as u8, true), px(28)));
-                });
-            }
-            p.spawn(Node {
-                width: percent(100),
-                column_gap: px(4),
-                margin: UiRect::top(px(6)),
-                ..default()
-            })
-            .with_children(|r| {
-                r.spawn(button("Сохранить", Action::SaveKnobs, percent(33.0)));
-                r.spawn(button("Загрузить", Action::LoadKnobs, percent(33.0)));
-                r.spawn(button("Сбросить", Action::ResetKnobs, percent(33.0)));
+                    TextColor(panel::theme::MUTED),
+                    Pickable::IGNORE,
+                ));
             });
-            p.spawn((
-                KnobNotice,
-                Text::new(""),
-                TextFont {
-                    font_size: FontSize::Px(12.0),
-                    ..text_font.clone()
-                },
-                TextColor(panel::theme::service::MUTED),
-            ));
         });
 }
 
@@ -1294,9 +1757,24 @@ fn shown(o: &Overrides) -> Vec<&'static Knob> {
     let group = Group::ALL[o.group.min(Group::ALL.len() - 1)];
     knobs().filter(|k| k.group == group).take(SLOTS).collect()
 }
+fn group_int(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + usize::from(neg));
+    if neg {
+        out.push('−');
+    }
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(ch);
+    }
+    out
+}
 fn format_value(knob: &Knob, v: f64) -> String {
     if knob.step >= 1.0 {
-        format!("{}", v.round() as i64)
+        group_int(v.round() as i64)
     } else {
         format!("{v:.2}")
     }
@@ -1305,7 +1783,7 @@ fn format_value(knob: &Knob, v: f64) -> String {
 /// The knob presses: a step per press, ten with Shift; the file buttons;
 /// on the first frame the base values and the saved file; after a rebuild
 /// of the range, every turned knob again.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn actions(
     mut o: ResMut<Overrides>,
     mut scene: ResMut<Scene>,
@@ -1313,13 +1791,32 @@ pub fn actions(
     mut ambient: ResMut<GlobalAmbientLight>,
     mut bloom: Query<&mut Bloom>,
     interactions: Query<(&Action, &Interaction), Changed<Interaction>>,
+    (mut motion_settings, effect_clicks): (
+        Option<ResMut<ui_motion::Settings>>,
+        Query<(&UiEffectsChoice, &Interaction), Changed<Interaction>>,
+    ),
     keys: Res<ButtonInput<KeyCode>>,
     edit: Res<Workshop>,
     laboratory: Option<Res<laboratory::Laboratory>>,
     menu: Option<Res<frontend::Menu>>,
 ) {
-    if menu.as_ref().is_some_and(|m| m.shown() && !m.settings()) { return; }
-    if laboratory.as_ref().is_some_and(|l| l.active()) && !menu.as_ref().is_some_and(|m| m.settings()) {
+    if let Some(settings) = motion_settings.as_mut() {
+        if let Some((choice, _)) = effect_clicks
+            .iter()
+            .find(|(_, i)| **i == Interaction::Pressed)
+        {
+            settings.percent = choice.0;
+            if scene.out.is_none() {
+                let _ = std::fs::write("out/ui-motion.txt", format!("{}\n", settings.percent));
+            }
+        }
+    }
+    if menu.as_ref().is_some_and(|m| m.shown() && !m.settings()) {
+        return;
+    }
+    if laboratory.as_ref().is_some_and(|l| l.active())
+        && !menu.as_ref().is_some_and(|m| m.settings())
+    {
         return;
     }
     if edit.layout.is_none() {
@@ -1380,7 +1877,13 @@ pub fn actions(
                 KeyCode::Enter | KeyCode::NumpadEnter => {
                     keep = false;
                     let knob = shown(&o).get(slot).copied();
-                    match (knob, buffer.trim().parse::<f64>()) {
+                    let cleaned: String = buffer
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect::<String>()
+                        .replace('−', "-")
+                        .replace(',', ".");
+                    match (knob, cleaned.parse::<f64>()) {
                         (Some(knob), Ok(v)) => {
                             let v = v.clamp(knob.min, knob.max);
                             o.values.insert(knob.key, v);
@@ -1411,8 +1914,12 @@ pub fn actions(
         }
     }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    for action in interactions.iter().filter(|(_, i)| **i == Interaction::Pressed)
-        .map(|(a, _)| *a).chain(menu.as_ref().and_then(|m| m.panel_command())) {
+    for action in interactions
+        .iter()
+        .filter(|(_, i)| **i == Interaction::Pressed)
+        .map(|(a, _)| *a)
+        .chain(menu.as_ref().and_then(|m| m.panel_command()))
+    {
         match action {
             Action::Settings => o.open = !o.open,
             Action::EditKnob(slot) => {
@@ -1478,12 +1985,73 @@ pub fn refresh(
     snapshot: Res<ui_snapshot::UiSnapshot>,
     gas: Res<GasInput>,
     o: Res<Overrides>,
-    mut roots: Query<&mut Node, With<SettingsRoot>>,
-    mut slots: Query<(&Slot, &mut Node), Without<SettingsRoot>>,
-    mut labels: Query<(&SlotLabel, &mut Text)>,
-    mut values: Query<(&SlotValue, &mut Text), Without<SlotLabel>>,
-    mut buttons: Query<(&Action, &Interaction, &mut BackgroundColor)>,
-    mut notice: Query<&mut Text, (With<KnobNotice>, Without<SlotLabel>, Without<SlotValue>)>,
+    (motion_settings, menu, ui_scale): (
+        Option<Res<ui_motion::Settings>>,
+        Option<Res<frontend::Menu>>,
+        Option<Res<UiScale>>,
+    ),
+    mut roots: Query<&mut Node, (With<SettingsRoot>, Without<Slot>, Without<SettingsPart>)>,
+    mut parts: Query<(&SettingsPart, &mut Node), (Without<SettingsRoot>, Without<Slot>)>,
+    mut slots: Query<(&Slot, &mut Node), (Without<SettingsRoot>, Without<SettingsPart>)>,
+    mut labels: Query<
+        (&SlotLabel, &mut Text, Option<&mut TextColor>),
+        (
+            Without<SlotValue>,
+            Without<SlotUnit>,
+            Without<KnobNotice>,
+            Without<UiScaleReadout>,
+            Without<UiEffectsLabel>,
+        ),
+    >,
+    mut values: Query<
+        (&SlotValue, &mut Text),
+        (
+            Without<SlotLabel>,
+            Without<SlotUnit>,
+            Without<KnobNotice>,
+            Without<UiScaleReadout>,
+        ),
+    >,
+    mut units: Query<
+        (&SlotUnit, &mut Text),
+        (
+            Without<SlotLabel>,
+            Without<SlotValue>,
+            Without<KnobNotice>,
+            Without<UiScaleReadout>,
+        ),
+    >,
+    mut effect_labels: Query<(&UiEffectsLabel, &mut TextColor), Without<SlotLabel>>,
+    mut scale_readout: Query<
+        &mut Text,
+        (
+            With<UiScaleReadout>,
+            Without<SlotLabel>,
+            Without<SlotValue>,
+            Without<SlotUnit>,
+            Without<KnobNotice>,
+        ),
+    >,
+    mut buttons: Query<
+        (
+            Option<&Action>,
+            Option<&UiEffectsChoice>,
+            &Interaction,
+            &mut BackgroundColor,
+            Option<&mut BorderColor>,
+        ),
+        Or<(With<Action>, With<UiEffectsChoice>)>,
+    >,
+    mut notice: Query<
+        &mut Text,
+        (
+            With<KnobNotice>,
+            Without<SlotLabel>,
+            Without<SlotValue>,
+            Without<SlotUnit>,
+            Without<UiScaleReadout>,
+        ),
+    >,
 ) {
     for mut n in &mut roots {
         n.display = if o.open { Display::Flex } else { Display::None };
@@ -1491,6 +2059,62 @@ pub fn refresh(
     if !o.open {
         return;
     }
+    let active_group = Group::ALL[o.group.min(Group::ALL.len() - 1)];
+    let is_interface = active_group == Group::Interface;
+    let in_fullscreen_menu = menu.as_ref().is_some_and(|m| m.settings());
+
+    for (part, mut n) in &mut parts {
+        let want = match part {
+            SettingsPart::DrawerChrome => {
+                if in_fullscreen_menu {
+                    Display::None
+                } else {
+                    Display::Flex
+                }
+            }
+            SettingsPart::Interface => {
+                if is_interface {
+                    Display::Flex
+                } else {
+                    Display::None
+                }
+            }
+            SettingsPart::SimKnobs => {
+                if is_interface {
+                    Display::None
+                } else {
+                    Display::Flex
+                }
+            }
+        };
+        if n.display != want {
+            n.display = want;
+        }
+    }
+
+    let current_pct = motion_settings.as_ref().map_or(100, |s| match s.percent {
+        66..=100 => 100,
+        1..=65 => 35,
+        _ => 0,
+    });
+    for (UiEffectsLabel(pct), mut color) in &mut effect_labels {
+        let want = if *pct == current_pct {
+            panel::theme::CYAN
+        } else {
+            panel::theme::MUTED
+        };
+        if color.0 != want {
+            color.0 = want;
+        }
+    }
+    let pct_scale = (ui_scale.as_ref().map_or(1.0, |s| s.0) * 100.0).round() as u32;
+    let scale_str = format!("АВТО · {pct_scale}%");
+    for mut t in &mut scale_readout {
+        if t.0 != scale_str {
+            t.0.clone_from(&scale_str);
+        }
+    }
+
     let parameters = snapshot.parameters.as_ref().filter(|p| {
         snapshot
             .view
@@ -1505,14 +2129,27 @@ pub fn refresh(
             Display::None
         };
     }
-    for (slot, mut t) in &mut labels {
+    for (slot, mut t, color) in &mut labels {
         if let Some(knob) = list.get(slot.0) {
-            let mark = if o.values.contains_key(knob.key) {
-                " •"
-            } else {
-                ""
-            };
-            *t = Text::new(format!("{}{mark}", knob.label));
+            let modified = o.values.contains_key(knob.key);
+            let (title, _) = knob_display(knob);
+            let mark = if modified { " •" } else { "" };
+            *t = Text::new(format!("{title}{mark}"));
+            if let Some(mut color) = color {
+                color.0 = if modified {
+                    panel::theme::LAVENDER
+                } else {
+                    panel::theme::TEXT
+                };
+            }
+        }
+    }
+    for (slot, mut t) in &mut units {
+        if let Some(knob) = list.get(slot.0) {
+            let (_, unit) = knob_display(knob);
+            if t.0 != unit {
+                *t = Text::new(unit);
+            }
         }
     }
     for (slot, mut t) in &mut values {
@@ -1527,13 +2164,33 @@ pub fn refresh(
             } else {
                 parameters.and_then(|p| read_parameters(knob.key, p, &gas))
             };
-            *t =
-                Text::new(typed.unwrap_or_else(|| {
-                    v.map_or_else(|| "—".to_string(), |v| format_value(knob, v))
-                }));
+            *t = Text::new(typed.unwrap_or_else(|| {
+                v.map_or_else(|| "—".to_string(), |v| format_value(knob, v))
+            }));
         }
     }
-    for (a, interaction, mut color) in &mut buttons {
+    for (action, effect_choice, interaction, mut color, border) in &mut buttons {
+        if let Some(UiEffectsChoice(pct)) = effect_choice {
+            let active = *pct == current_pct;
+            color.0 = if *interaction == Interaction::Pressed {
+                panel::theme::PRESSED
+            } else if *interaction == Interaction::Hovered {
+                panel::theme::PIXEL.hover
+            } else {
+                Color::NONE
+            };
+            if let Some(mut border) = border {
+                *border = BorderColor::all(if active {
+                    panel::theme::CYAN
+                } else if *interaction != Interaction::None {
+                    panel::theme::CYAN.with_alpha(0.42)
+                } else {
+                    Color::NONE
+                });
+            }
+            continue;
+        }
+        let Some(a) = action else { continue };
         let active = match *a {
             Action::Settings => o.open,
             Action::Group(g) => usize::from(g) == o.group,
@@ -1543,18 +2200,67 @@ pub fn refresh(
                     .as_ref()
                     .is_some_and(|(s, _)| *s == usize::from(slot));
                 color.0 = if editing || *interaction != Interaction::None {
-                    panel::theme::service::button_background(*interaction, editing)
+                    panel::theme::button_background(*interaction, editing)
                 } else {
                     Color::NONE
                 };
+                if let Some(mut border) = border {
+                    *border = BorderColor::all(if editing {
+                        panel::theme::CYAN
+                    } else if *interaction != Interaction::None {
+                        panel::theme::FRAME
+                    } else {
+                        Color::NONE
+                    });
+                }
                 continue;
             }
+            Action::Knob(_, _) => {
+                color.0 = match *interaction {
+                    Interaction::Pressed => panel::theme::PRESSED,
+                    Interaction::Hovered => panel::theme::PIXEL.hover,
+                    Interaction::None => Color::srgba(0.05, 0.12, 0.18, 0.45),
+                };
+                if let Some(mut border) = border {
+                    *border = BorderColor::all(if *interaction != Interaction::None {
+                        panel::theme::CYAN.with_alpha(0.75)
+                    } else {
+                        panel::theme::FRAME
+                    });
+                }
+                continue;
+            }
+            Action::SaveKnobs | Action::LoadKnobs | Action::ResetKnobs => false,
             _ => continue,
         };
-        color.0 = panel::theme::service::button_background(*interaction, active);
+        let is_tab = matches!(*a, Action::Group(_));
+        if is_tab {
+            // Underlined tabs use 2px bottom stroke without solid box fill.
+            color.0 = match *interaction {
+                Interaction::Pressed => panel::theme::PIXEL.pressed.with_alpha(0.24),
+                Interaction::Hovered => panel::theme::PIXEL.hover.with_alpha(0.18),
+                Interaction::None => Color::NONE,
+            };
+            if let Some(mut border) = border {
+                *border = BorderColor::all(if active {
+                    panel::theme::CYAN
+                } else if *interaction != Interaction::None {
+                    panel::theme::CYAN.with_alpha(0.42)
+                } else {
+                    Color::NONE
+                });
+            }
+        } else {
+            color.0 = panel::theme::button_background(*interaction, active);
+            if let Some(mut border) = border {
+                *border = BorderColor::all(
+                    panel::theme::Style::Pixel.interactive_border(*interaction, active),
+                );
+            }
+        }
     }
     for mut t in &mut notice {
-        *t = Text::new(if Group::ALL[o.group] == Group::Density {
+        *t = Text::new(if active_group == Group::Density {
             format!(
                 "Плотность грунта: новые извлечения. Тела, обломки и топливо сохраняют массу.\n{}",
                 o.notice
@@ -1562,6 +2268,29 @@ pub fn refresh(
         } else {
             o.notice.clone()
         });
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    #[test]
+    fn interface_is_first_tab_while_preserving_simulation_group_indices() {
+        assert_eq!(Group::TABS[0], Group::Interface);
+        assert_eq!(Group::ALL[0], Group::Weapon);
+        assert_eq!(Group::ALL[1], Group::Tank);
+        assert_eq!(Group::ALL[2], Group::Walker);
+        assert_eq!(Group::ALL[3], Group::Debris);
+        assert_eq!(Group::ALL[4], Group::Density);
+        assert_eq!(Group::ALL[5], Group::Strength);
+        assert_eq!(Group::ALL[6], Group::Picture);
+    }
+    #[test]
+    fn integer_knob_values_group_thousands_with_spaces_and_expose_units() {
+        assert_eq!(format_value(&WEAPON[1], 19_000_000.0), "19 000 000");
+        assert_eq!(format_value(&WEAPON[11], 147_456.0), "147 456");
+        assert_eq!(format_value(&PICTURE[0], 0.35), "0.35");
+        assert_eq!(knob_display(&WEAPON[1]), ("Энергия на обломки", "Дж"));
     }
 }
 

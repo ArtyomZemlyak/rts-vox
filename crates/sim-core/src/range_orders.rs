@@ -196,6 +196,8 @@ impl Executor<'_> {
             if !u.kind.emplacement() {
                 u.motion.enabled = true;
             }
+        } else if !matches!(order, Order::Pilot { .. }) {
+            self.units[id].motion.pilot = None;
         }
         if order == Order::Move || digging && destination.is_some() {
             let others: Vec<_> = self
@@ -212,13 +214,17 @@ impl Executor<'_> {
             // A whole-map search begins with no work here; the range walks
             // it under its shared allowance from the next tick (ADR-680).
             u.motion.allow_coarse(Some(0));
-            let accepted = u.motion.move_to(
-                self.world,
-                destination.expect("admitted move"),
-                &u.body,
-                &others,
-                self.rubble,
-            );
+            let dest = destination.expect("admitted move");
+            let accepted = if order == Order::Move
+                && replacement == Replacement::Explicit
+                && u.motion.can_retarget_in_stride(dest)
+            {
+                u.motion
+                    .retarget(self.world, dest, &u.body, &others, self.rubble)
+            } else {
+                u.motion
+                    .move_to(self.world, dest, &u.body, &others, self.rubble)
+            };
             u.motion.allow_coarse(None);
             if !accepted {
                 return commands::Outcome::PathFailed;

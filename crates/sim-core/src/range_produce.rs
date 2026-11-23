@@ -694,6 +694,9 @@ impl BlastRange {
         if let Some(c) = self.layout.as_ref().and_then(|l| l.course.as_ref()) {
             u.apply_course(c);
         }
+        if let Some(ref ml) = self.walking_ml_override {
+            u.motion.set_walking_ml_override(Some(ml.clone()));
+        }
         // The gun's defaults stay last.
         self.motion_defaults
             .insert(id, motion_tuning::values(&u.motion));

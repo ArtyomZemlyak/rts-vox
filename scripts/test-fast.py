@@ -35,6 +35,10 @@ def cargo_local_command():
 SUITES = {
     "ui-animation": [("render", "bin:blast", ["ui_motion::", "optical_ui::tests::",
                        "construction::production_hud::tests::"])],
+    "walking-render": [("render", "lib", ["gait::tests::"]),
+                       ("render", "bin:blast", ["hermite_curved_turn", "subtick_foot_swing_arc"])],
+    "walking-surfaces": [("sim-core", "lib", ["all_walkers_traverse_forest_hills_and_craters_smoothly",
+                           "all_walkers_traverse_all_12_surfaces_smoothly"])],
     "walking-blasts": [("sim-core", "lib", ["walking_blast_tests::"]),
                        ("nav", "lib", ["support_route_change_tests::"])],
     "supports": [("sim-core", "lib", ["gait::tests::support_", "live_support_tests::",
@@ -168,6 +172,17 @@ def suite_entries(suites):
             dest = merged.setdefault((package, target), [])
             dest.extend(f for f in filters if f not in dest)
     return [(p, t, filters) for (p, t), filters in merged.items()]
+
+
+WALKING_GATE_SUITES = (
+    "movement-quick",
+    "supports",
+    "walking-blasts",
+    "walking-render",
+    "walking-surfaces",
+    "architecture",
+)
+SUITES["walking-gate"] = suite_entries(WALKING_GATE_SUITES)
 
 
 @contextmanager

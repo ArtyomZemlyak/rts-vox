@@ -29,8 +29,8 @@ docs/analysis/101-collapse-traversal-marks.md,historical_evidence_or_research,57
 docs/analysis/102-packed-anchor-chunks.md,historical_evidence_or_research,55,ebc5f3020b9fff793677dc30ef58a817bc84207e556f6857b5d812e76be9639f,# Упакованный индекс чанков без прямой опоры
 docs/analysis/103-hump-contact-weights.md,historical_evidence_or_research,60,952b612e51e45b6a35382dc8392b59c023efdac1c31e3582677c1ecaffa7d26b,# Коэффициенты подъёма гусеницы
 docs/analysis/104-direct-anchor-shortcut.md,historical_evidence_or_research,54,4018ed7dbdcb8a5fe812d9348560bf194475facf216d9c94b9e3386da3a7d0eb,# Прямой контакт с подтверждённой опорой
-docs/analysis/104-terrain-routes-local-hulls.md,historical_evidence_or_research,29,e1b36cf0a3cdd5f45bdde5f9aed7f2721aa98e05215bd1fbe5664d017b297c4d,"# ADR-484: маршрут по рельефу, корпуса — при контакте"
-docs/analysis/105-flat-route-poses.md,historical_evidence_or_research,29,75b54ebe17f59c49d97b0024557fbc3a51d5f0b9c7e978b82a5d9a506051b9c0,# ADR-485: точная поза на доказанно ровной плитке
+docs/analysis/674-terrain-routes-local-hulls.md,historical_evidence_or_research,29,e1b36cf0a3cdd5f45bdde5f9aed7f2721aa98e05215bd1fbe5664d017b297c4d,"# ADR-484: маршрут по рельефу, корпуса — при контакте"
+docs/analysis/675-flat-route-poses.md,historical_evidence_or_research,29,75b54ebe17f59c49d97b0024557fbc3a51d5f0b9c7e978b82a5d9a506051b9c0,# ADR-485: точная поза на доказанно ровной плитке
 docs/analysis/105-map-camera-flicker.md,historical_evidence_or_research,35,0e8ba7fb5d3b7bc325199d496d3d259311b1a32524181a389fb89ab965ecfbaf,# Камера километрового полигона и мерцание при перемещении
 docs/analysis/106-stock-weapon-balance.md,historical_evidence_or_research,35,f77d2827dd69b4c4fc556271bf8626a134eb4015dd5e1390babc24b89a6bb3b0,# Проверка мощности штатного оружия при масштабе 1×
 docs/analysis/107-continuous-map-rendering.md,historical_evidence_or_research,110,e5fd472e5f4e5cb38ef2ed09fa43086e3a6ef4596ab1d7dc01eb30f89e26a56a,# Непрерывный дальний вид километрового полигона

@@ -56,6 +56,8 @@ pub mod read_model;
 mod upheaval;
 #[path = "range_water.rs"]
 pub mod water;
+#[path = "walking_arenas.rs"]
+pub mod walking_arenas;
 #[cfg(test)]
 #[path = "range_water_tests.rs"]
 mod water_tests;
@@ -838,7 +840,12 @@ impl RangeUnit {
             seg_sections,
             seg_mounts,
         };
-        if matches!(kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) { unit.aim_walker_arms(0); }
+        if matches!(kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
+            unit.aim_walker_arms(0);
+        }
+        if !unit.motion.rigs().is_empty() {
+            unit.update_pose(0);
+        }
         unit
     }
     fn refresh_damage(&mut self, id: usize) {
@@ -5926,6 +5933,7 @@ pub struct BlastRange {
     /// in the snapshot or the hash.
     physics_pool: Option<rayon::ThreadPool>,
     physics_workers: usize,
+    pub(crate) walking_ml_override: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
     pub shields: Vec<RangeShield>,
     /// Transient renderer notification, like `surface_changed`.
     pub shield_hits: Vec<ShieldHit>,
@@ -6070,6 +6078,88 @@ impl BlastRange {
         self.navigation_pool = pool;
         self.navigation_workers = workers;
         true
+    }
+    /// Runtime `.ron` tuning overrides across all six walking data packs.
+    /// Kept outside serialized snapshots so live sweeps require zero recompilation.
+    pub fn apply_walking_overrides(
+        &mut self,
+        wt: Option<std::sync::Arc<modding::walking_terrain::Tuning>>,
+        ml: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
+        nav: Option<modding::navigation::Navigation>,
+    ) {
+        self.apply_full_walking_overrides(wt, ml, nav, None, None, None);
+    }
+
+    /// Sets a range-wide runtime `walking-ml` override across all existing units,
+    /// `gun.motion`, and any future factory-produced or spawned units.
+    pub fn set_walking_ml_override(
+        &mut self,
+        ml: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
+    ) {
+        self.walking_ml_override = ml.clone();
+        self.gun.motion.set_walking_ml_override(ml.clone());
+        for u in &mut self.units {
+            u.motion.set_walking_ml_override(ml.clone());
+        }
+    }
+
+    /// Applies runtime `.ron` tuning overrides (`walking-terrain`, `walking-ml`,
+    /// `range-navigation`, `sim`, `spider`, `walker-rig`) across the range and
+    /// every spawned unit without recompiling.
+    pub fn apply_full_walking_overrides(
+        &mut self,
+        wt: Option<std::sync::Arc<modding::walking_terrain::Tuning>>,
+        ml: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
+        nav: Option<modding::navigation::Navigation>,
+        sim: Option<&crate::Tuning>,
+        spider: Option<&modding::spider::Tuning>,
+        walker_rig: Option<&modding::walker_rig::Tuning>,
+    ) {
+        if let Some(ref m) = ml {
+            self.walking_ml_override = Some(m.clone());
+            self.gun.motion.set_walking_ml_override(Some(m.clone()));
+        }
+        if let Some(n) = nav {
+            self.navigation = n;
+            self.world.prepare_navigation(n.fell.materials);
+        }
+        let fallback_course;
+        let course = match self.layout.as_ref().and_then(|l| l.course.as_ref()) {
+            Some(c) => c,
+            None => {
+                fallback_course = RangeLayout::from_ron(include_str!(
+                    "../../../data/range-motion-yard.ron"
+                ))
+                .expect("stock motion yard")
+                .course
+                .expect("stock course");
+                &fallback_course
+            }
+        };
+        let turret_yaw = self.turret.angle;
+        let world_size = [self.world.nx, self.world.nz];
+        let search_env_changed = wt.is_some() || nav.is_some();
+        for u in &mut self.units {
+            u.motion.set_walking_terrain_override(wt.clone(), course);
+            u.motion.set_walking_ml_override(ml.clone());
+            if let Some(n) = nav {
+                u.motion.set_navigation_override(&u.body, u.kind, n);
+            }
+            let resettled = u.motion.apply_chassis_overrides(
+                &u.body,
+                u.kind,
+                course,
+                sim,
+                spider,
+                walker_rig,
+            );
+            if search_env_changed {
+                u.motion.rehydrate_active_searches(world_size);
+            }
+            if resettled {
+                u.update_pose(turret_yaw);
+            }
+        }
     }
     /// Known chunks, component nodes, chunks needing an anchor path and edges.
     pub fn support_graph_size(&self) -> [usize; 4] {
@@ -6518,6 +6608,7 @@ impl BlastRange {
             navigation_workers,
             physics_pool: None,
             physics_workers: DEFAULT_PHYSICS_WORKERS,
+            walking_ml_override: None,
             shields,
             shield_hits: Vec::new(),
             shield_tuning,
@@ -6790,6 +6881,9 @@ impl BlastRange {
         let greben_slots: Vec<_> = self.units.iter().chain(std::iter::once(&self.gun))
             .enumerate().filter(|(_, u)| u.full_greben()).map(|(i, _)| i).collect();
         let greben_sites = self.full_greben_sites();
+        if self.units.iter().chain(std::iter::once(&self.gun)).any(|u|!u.motion.feet.is_empty()) {
+            b.u32(85);
+        }
         if !greben_slots.is_empty() || !greben_sites.is_empty() {
             b.u32(84);
             b.u32(greben_slots.len() as u32);
@@ -7323,6 +7417,10 @@ impl BlastRange {
         }
         let mut greben_slots = std::collections::BTreeSet::new();
         let mut greben_sites = std::collections::BTreeSet::new();
+        let foot_v2 = version == 85;
+        if foot_v2 {
+            version = s.u32();
+        }
         if version == 84 {
             let count = s.u32() as usize;
             if count > modding::range::MAX_RANGE_UNITS + 1 || count > s.left() / 4 { return None; }
@@ -7636,7 +7734,7 @@ impl BlastRange {
         {
             observe("unit_motion", bytes.len() - s.left(), Some(id));
             let at = std::array::from_fn(|_| s.i32());
-            if !u.motion.load_version(&mut s, version >= 29,live_support) {
+            if !u.motion.load_version(&mut s, version >= 29, live_support, foot_v2) {
                 return None;
             }
             let head = u.motion.drive.head;
@@ -8240,6 +8338,9 @@ impl BlastRange {
         self.control_inner();
         self.gun.motion.route.clear();
         let rubble = self.current_rubble();
+        self.gun
+            .motion
+            .allow_coarse(Some(self.navigation.global_work_per_search));
         let accepted = self.gun.motion.move_to(
             &self.world,
             to,
@@ -8251,6 +8352,7 @@ impl BlastRange {
                 .collect::<Vec<_>>(),
             &rubble,
         );
+        self.gun.motion.allow_coarse(None);
         self.manual_route = accepted && self.gun.motion.destination.is_some();
         accepted
     }
@@ -8793,13 +8895,23 @@ impl BlastRange {
         if driven && !changed.is_empty() {
             for u in &mut self.units {
                 if u.status.alive && u.status.engine && u.motion.can_drive(u.mobility) {
-                    u.motion.terrain_changed(&u.body, self.tick, &changed);
+                    u.motion.terrain_changed_in_world(
+                        &self.world,
+                        &self.rubble,
+                        &u.body,
+                        self.tick,
+                        &changed,
+                    );
                 }
             }
             if physical_gun && self.gun.status.alive && self.gun.status.engine {
-                self.gun
-                    .motion
-                    .terrain_changed(&self.gun.body, self.tick, &changed);
+                self.gun.motion.terrain_changed_in_world(
+                    &self.world,
+                    &self.rubble,
+                    &self.gun.body,
+                    self.tick,
+                    &changed,
+                );
             }
         }
         let traffic: Vec<_> = self
@@ -10741,6 +10853,14 @@ mod collapse_admission_tests;
 #[cfg(test)]
 #[path = "range_transition_tests.rs"]
 mod transition_contract_tests;
+
+#[cfg(test)]
+#[path = "range_walking_smoothness_tests.rs"]
+mod walking_smoothness_tests;
+
+#[cfg(test)]
+#[path = "range_all_surfaces_walking_tests.rs"]
+mod all_surfaces_walking_tests;
 
 #[cfg(test)]
 mod tests {

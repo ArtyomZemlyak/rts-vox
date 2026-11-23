@@ -88,6 +88,8 @@ mod terrain_publication_tests;
 mod terrain_units;
 #[path = "blast/ui_snapshot.rs"]
 mod ui_snapshot;
+#[path = "blast/unit_names.rs"]
+mod unit_names;
 #[path = "blast/water.rs"]
 mod water;
 #[path = "blast/witness.rs"]
@@ -452,6 +454,9 @@ fn main() {
     let mut window_size = [1600, 900];
     let mut maximized = false;
     let mut ai_rules_file = None;
+    let mut locomotion_mode: Option<modding::walking_ml::LocomotionMode> = None;
+    let mut disable_walking_ml_flag = false;
+    let mut explicit_locomotion_mode = false;
     let mut attack_unit: Option<usize> = None;
     let mut go: Option<[i32; 2]> = None;
     let mut record_dir = None;
@@ -497,6 +502,33 @@ fn main() {
             "--object-tools" => object_tools=true,
             "--object-tooltip" => {i+=1;object_tooltip=Some(args[i].parse::<usize>().expect("--object-tooltip recipe slot 0..3"));assert!(object_tooltip.unwrap()<4);},
             "--laboratory" => start_laboratory = true,
+            "--disable-walking-ml" => {
+                assert!(
+                    !explicit_locomotion_mode
+                        || matches!(
+                            locomotion_mode,
+                            Some(modding::walking_ml::LocomotionMode::Classical)
+                        ),
+                    "--disable-walking-ml conflicts with --locomotion-mode"
+                );
+                disable_walking_ml_flag = true;
+                locomotion_mode = Some(modding::walking_ml::LocomotionMode::Classical);
+            }
+            "--locomotion-mode" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .expect("--locomotion-mode classical, hybrid or ml");
+                let parsed = modding::walking_ml::LocomotionMode::from_token(raw)
+                    .expect("--locomotion-mode classical, hybrid or ml");
+                assert!(
+                    !disable_walking_ml_flag
+                        || matches!(parsed, modding::walking_ml::LocomotionMode::Classical),
+                    "--locomotion-mode conflicts with --disable-walking-ml"
+                );
+                explicit_locomotion_mode = true;
+                locomotion_mode = Some(parsed);
+            }
             "--profile" => {
                 i += 1;
                 profile_output = Some(args[i].clone());
@@ -955,6 +987,12 @@ fn main() {
         let tuning = modding::battle_ai::Tuning::from_ron(&source).expect("--ai-rules RON");
         sim.configure_enemy_ai(tuning).expect("valid AI rules");
     }
+    if let Some(mode) = locomotion_mode {
+        let ovr = std::sync::Arc::new(
+            sim_core::blast::motion::stock_walking_ml().with_mode(mode),
+        );
+        sim.set_walking_ml_override(Some(ovr));
+    }
     if let Some(weapon) = battle_weapon {
         assert!(
             sim.battle_mode(),
@@ -1230,12 +1268,22 @@ fn main() {
         .insert_resource(construction::production_hud::State::initial(production_details))
         .init_resource::<construction::plans::Visuals>()
         .insert_resource(lab)
-        .insert_resource(knobs::Overrides::new(settings, stock_tuning))
+        .insert_resource({
+            let mut initial_knobs = knobs::Overrides::new(settings, stock_tuning);
+            if menu_capture_page.as_deref() == Some("settings") {
+                initial_knobs.group = knobs::Group::ALL
+                    .iter()
+                    .position(|g| *g == knobs::Group::Interface)
+                    .unwrap();
+            }
+            initial_knobs
+        })
         .insert_resource(pilot::Pilot::requested(view == 7))
         .init_resource::<moving::Visual>()
         .init_resource::<fragments::batches::Enabled>()
         .init_resource::<fire::Effects>()
         .init_resource::<workbench::ShieldFlashes>()
+        .init_resource::<workbench::ControlGroups>()
         .insert_resource(workshop)
         .insert_resource(recording)
         .insert_resource(profiler)
@@ -1246,7 +1294,7 @@ fn main() {
         .init_resource::<streaming::Streaming>()
         .init_resource::<overview::Distant>()
         .init_resource::<ui_snapshot::UiSnapshot>()
-        .add_plugins((GasPlugin, OcclusionPlugin, optical_ui::OpticalUiPlugin, ui_motion::MotionPlugin,ui_acceptance::AcceptancePlugin))
+        .add_plugins((GasPlugin, OcclusionPlugin, render::splat::SplatPlugin, optical_ui::OpticalUiPlugin, ui_motion::MotionPlugin,ui_acceptance::AcceptancePlugin))
         .add_systems(Startup, (setup, workbench::setup, panel::setup))
         .add_systems(
             Update,
@@ -1982,9 +2030,10 @@ fn advance(
     if !workshop.editing && keys.just_pressed(KeyCode::KeyC) {
         scene.view = 0;
     }
+    let solo_range_keys = !scene.sim.battle_mode() && !pilot.active();
     let mut energy = scene.energy;
     let mut anni = scene.anni;
-    let delivery = if keys.just_pressed(KeyCode::KeyW) {
+    let delivery = if solo_range_keys && keys.just_pressed(KeyCode::KeyW) {
         Delivery::Blast
     } else {
         scene.sim.config.delivery
@@ -1993,7 +2042,7 @@ fn advance(
     let mut uncovered = scene.uncovered;
     let mut kind = scene.unit_override;
     let mut changed = keys.just_pressed(KeyCode::F5);
-    if keys.just_pressed(KeyCode::KeyW) {
+    if solo_range_keys && keys.just_pressed(KeyCode::KeyW) {
         // Shell, energy bolt, annihilation bolt, and round again.
         (energy, anni) = match (energy, anni) {
             (false, _) => (true, false),
@@ -2002,18 +2051,18 @@ fn advance(
         };
         changed = true;
     }
-    if keys.just_pressed(KeyCode::KeyP) {
+    if solo_range_keys && keys.just_pressed(KeyCode::KeyP) {
         if let Some(r) = &scene.sim.layout {
             let i = r.power_milli.iter().position(|p| *p == power).unwrap_or(0);
             power = r.power_milli[(i + 1) % r.power_milli.len()];
             changed = true;
         }
     }
-    if !workshop.editing && scene.layout_file.is_some() && keys.just_pressed(KeyCode::KeyB) {
+    if solo_range_keys && !workshop.editing && scene.layout_file.is_some() && keys.just_pressed(KeyCode::KeyB) {
         uncovered = !uncovered;
         changed = true;
     }
-    if !workshop.editing && scene.layout_file.is_some() && keys.just_pressed(KeyCode::KeyT) {
+    if solo_range_keys && !workshop.editing && scene.layout_file.is_some() && keys.just_pressed(KeyCode::KeyT) {
         kind = Some(if kind == Some(RangeUnitKind::Strider) {
             RangeUnitKind::Tank
         } else {
@@ -3085,9 +3134,9 @@ fn framing(
                     // допускает ноль тел. Тогда остаётся общий план, а не
                     // кроп в 150 единиц по пустому рельефу.
                     if let Some((i, u)) = id.and_then(|i| Some((i, scene.sim.units.get(i)?))) {
-                        aim =
-                            moving::visible(u, visual.previous.get(i), &scene).pos + Vec3::Y * 14.0;
-                        height = 150.0;
+                        let y_off = ((u.body.extent_mm().1 as f32) / 100.0 * 0.35).clamp(14.0, 75.0);
+                        aim = moving::visible(u, visual.previous.get(i), &scene).pos + Vec3::Y * y_off;
+                        height = 150.0_f32.max(y_off * 2.6);
                     }
                 }
                 // Reserve the top bar and command deck; the map stays centred

@@ -1,35 +1,41 @@
 //! Signal tokens: shared semantics, distinct pixel/optical/service registers.
 use bevy::prelude::*;
 use bevy::text::{FontSmoothing, FontVariationTag, FontVariations, FontWeight};
+#[allow(dead_code)]
 pub const GRID:f32=4.;
+#[allow(dead_code)]
 pub const SPACE:f32=8.;
-pub const CORNER:f32=8.;
+pub const CORNER:f32=6.;
 pub const HAIRLINE:f32=1.;
+#[allow(dead_code)]
 pub const PIXEL_LINE:f32=2.;
 pub const TYPE_SCALE:[f32;6]=[12.,14.,16.,20.,28.,40.];
 pub const PRESS_SECONDS:f32=0.09;
 pub const HOVER_SECONDS:f32=0.09;
 pub const REVEAL_SECONDS:f32=0.22;
 pub const TRANSITION_SECONDS:f32=0.32;
-pub const AMBER:Color=Color::srgb(1.0,0.80,0.29);
-pub const CYAN:Color=Color::srgb(0.35,0.86,1.0);
-pub const LAVENDER:Color=Color::srgb(0.73,0.68,0.94);
-pub const DANGER:Color=Color::srgb(0.97,0.32,0.28);
+pub const AMBER:Color=Color::srgb(1.0,0.78,0.28);
+pub const CYAN:Color=Color::srgb(0.36,0.88,1.0);
+pub const LAVENDER:Color=Color::srgb(0.75,0.70,0.97);
+pub const DANGER:Color=Color::srgb(0.97,0.34,0.30);
+pub const PANEL_GLASS:Color=Color::srgba(0.020,0.044,0.070,0.70);
+pub const PANEL_SHEET:Color=Color::srgba(0.016,0.036,0.058,0.93);
+pub const PANEL_MODAL:Color=PANEL_SHEET;
 #[derive(Component,Clone,Copy,Debug,Default,PartialEq,Eq)]
 pub enum Style { #[default] Pixel, Optical, Service, Crt }
 #[derive(Clone,Copy)]
 pub struct Palette { pub panel:Color,pub frame:Color,pub button:Color,pub hover:Color,pub active:Color,pub pressed:Color,pub text:Color,pub muted:Color }
 pub const PIXEL:Palette=Palette {
- panel:Color::srgba(0.025,0.045,0.065,0.78),frame:Color::srgba(0.36,0.54,0.65,0.35),
- button:Color::srgba(0.035,0.075,0.105,0.65),hover:Color::srgba(0.07,0.20,0.26,0.84),
- active:Color::srgba(0.055,0.20,0.27,0.86),pressed:Color::srgba(0.085,0.28,0.37,0.94),
- text:Color::srgb(0.89,0.95,0.98),muted:Color::srgb(0.59,0.69,0.76),
+ panel:PANEL_GLASS,frame:Color::srgba(0.58,0.82,0.96,0.16),
+ button:Color::srgba(0.035,0.078,0.120,0.14),hover:Color::srgba(0.10,0.34,0.52,0.24),
+ active:Color::srgba(0.11,0.42,0.64,0.28),pressed:Color::srgba(0.15,0.52,0.76,0.44),
+ text:Color::srgb(0.93,0.97,1.0),muted:Color::srgb(0.58,0.70,0.79),
 };
 pub const OPTICAL:Palette=Palette {
- panel:Color::srgba(0.018,0.048,0.066,0.42),frame:Color::srgba(0.45,0.78,0.86,0.48),
- button:Color::srgba(0.04,0.12,0.15,0.16),hover:Color::srgba(0.10,0.30,0.35,0.38),
- active:Color::srgba(0.06,0.28,0.34,0.47),pressed:Color::srgba(0.08,0.37,0.44,0.64),
- text:Color::srgb(0.87,0.95,0.98),muted:Color::srgb(0.59,0.78,0.84),
+ panel:Color::srgba(0.014,0.036,0.054,0.50),frame:Color::srgba(0.54,0.84,0.96,0.22),
+ button:Color::srgba(0.035,0.11,0.15,0.18),hover:Color::srgba(0.10,0.34,0.48,0.40),
+ active:Color::srgba(0.10,0.40,0.58,0.50),pressed:Color::srgba(0.14,0.50,0.68,0.64),
+ text:Color::srgb(0.93,0.98,1.0),muted:Color::srgb(0.60,0.78,0.86),
 };
 pub const SERVICE:Palette=Palette {
  panel:Color::srgba(0.86,0.91,0.92,0.96),frame:Color::srgba(0.28,0.49,0.54,0.60),
@@ -40,7 +46,18 @@ pub const SERVICE:Palette=Palette {
 impl Style {
  pub const fn palette(self)->Palette { match self {Self::Pixel|Self::Crt=>PIXEL,Self::Optical=>OPTICAL,Self::Service=>SERVICE} }
  pub fn button(self,i:Interaction,active:bool)->Color {let p=self.palette();match i {Interaction::Pressed=>p.pressed,Interaction::Hovered=>p.hover,Interaction::None if active=>p.active,Interaction::None=>p.button}}
- pub fn border(self,active:bool)->Color {if active {match self {Self::Service=>service::FOCUS,Self::Optical|Self::Pixel|Self::Crt=>CYAN}}else{self.palette().frame}}
+ pub fn border(self,active:bool)->Color {
+  match self {
+   Self::Service=>if active{service::FOCUS}else{SERVICE.frame},
+   Self::Optical|Self::Pixel|Self::Crt=>if active{CYAN.with_alpha(0.78)}else{Color::NONE},
+  }
+ }
+ pub fn interactive_border(self,i:Interaction,active:bool)->Color {
+  match self {
+   Self::Service=>self.border(active || i!=Interaction::None),
+   Self::Optical|Self::Pixel|Self::Crt=>if active{CYAN.with_alpha(0.84)}else if i!=Interaction::None{CYAN.with_alpha(0.42)}else{Color::NONE},
+  }
+ }
 }
 // Battle/static categories are pixel by default; other callers opt in explicitly.
 pub const PANEL:Color=PIXEL.panel;
@@ -50,6 +67,7 @@ pub const ACTIVE:Color=PIXEL.active;
 pub const PRESSED:Color=PIXEL.pressed;
 pub const TEXT:Color=PIXEL.text;
 pub const MUTED:Color=PIXEL.muted;
+#[allow(dead_code)]
 pub const FOCUS:Color=CYAN;
 pub const ACCENT:Color=AMBER;
 pub mod service {
@@ -72,24 +90,47 @@ impl Fonts {
  pub fn load(fonts:&mut Assets<Font>)->Self {
   let narrow=fonts.add(Font::from_bytes(include_bytes!("../../../../../../data/ui/menu/Oswald.ttf").to_vec()));
   let raster=fonts.add(Font::from_bytes(include_bytes!("../../../../../../data/ui/menu/Handjet.ttf").to_vec()));
-  let optical=TextFont{font:narrow.into(),font_size:FontSize::Px(TYPE_SCALE[1]),weight:FontWeight::LIGHT,..default()};
+  let optical=TextFont{font:narrow.clone().into(),font_size:FontSize::Px(TYPE_SCALE[1]),weight:FontWeight::LIGHT,font_smoothing:FontSmoothing::AntiAliased,..default()};
   let service=TextFont{weight:FontWeight::NORMAL,..optical.clone()};
-  let pixel=TextFont{font:raster.clone().into(),font_size:FontSize::Px(TYPE_SCALE[2]),weight:FontWeight::BOLD,font_smoothing:FontSmoothing::AntiAliased,
-   font_variations:FontVariations::builder().set(FontVariationTag::new(b"ELSH"),8.).set(FontVariationTag::new(b"ELGR"),1.).build(),..default()};
-  let data=TextFont{font:raster.into(),font_size:FontSize::Px(TYPE_SCALE[2]),font_variations:FontVariations::builder().set(FontVariationTag::new(b"ELSH"),1.).set(FontVariationTag::new(b"ELGR"),1.).build(),..default()};
+  let pixel=TextFont{font:narrow.into(),font_size:FontSize::Px(TYPE_SCALE[1]),weight:FontWeight::NORMAL,font_smoothing:FontSmoothing::AntiAliased,..default()};
+  let data=TextFont{font:raster.into(),font_size:FontSize::Px(TYPE_SCALE[1]),font_smoothing:FontSmoothing::AntiAliased,
+   font_variations:FontVariations::builder().set(FontVariationTag::new(b"ELSH"),1.).set(FontVariationTag::new(b"ELGR"),1.).build(),..default()};
   Self{pixel,data,optical,service}
  }
 }
 /// Fixed marks; decoration never intercepts input or changes a hit rectangle.
 pub fn corners(p:&mut ChildSpawnerCommands){corners_for(p,Style::Pixel);}
+pub fn corners_card(p:&mut ChildSpawnerCommands){
+ corners_sized(p, CORNER, Color::srgba(0.76,0.90,1.0,0.46));
+}
 pub fn corners_for(p:&mut ChildSpawnerCommands,style:Style){
- let pixel=style==Style::Pixel;let line=if pixel{PIXEL_LINE}else{HAIRLINE};let ink=style.palette().frame;
+ let ink=match style {
+  Style::Service=>SERVICE.frame,
+  Style::Optical=>Color::srgba(0.76,0.92,1.0,0.74),
+  Style::Pixel|Style::Crt=>Color::srgba(0.76,0.91,1.0,0.66),
+ };
+ corners_sized(p, CORNER, ink);
+}
+pub fn corners_sized(p:&mut ChildSpawnerCommands,size:f32,ink:Color){
+ let line=HAIRLINE;
  for (right,bottom) in [(false,false),(true,false),(false,true),(true,true)] {
   p.spawn((Node{position_type:PositionType::Absolute,
-   left:if right{Val::Auto}else{px(-line)},right:if right{px(-line)}else{Val::Auto},
-   top:if bottom{Val::Auto}else{px(-line)},bottom:if bottom{px(-line)}else{Val::Auto},
-   width:px(CORNER),height:px(CORNER),border:UiRect{left:px(if right{0.}else{line}),right:px(if right{line}else{0.}),top:px(if bottom{0.}else{line}),bottom:px(if bottom{line}else{0.})},..default()},BorderColor::all(ink),Pickable::IGNORE));
-  if pixel {p.spawn((Node{position_type:PositionType::Absolute,left:if right{Val::Auto}else{px(GRID)},right:if right{px(GRID)}else{Val::Auto},top:if bottom{Val::Auto}else{px(GRID)},bottom:if bottom{px(GRID)}else{Val::Auto},width:px(PIXEL_LINE),height:px(PIXEL_LINE),..default()},BackgroundColor(ink),Pickable::IGNORE));}
+   left:if right{Val::Auto}else{px(0.)},right:if right{px(0.)}else{Val::Auto},
+   top:if bottom{Val::Auto}else{px(0.)},bottom:if bottom{px(0.)}else{Val::Auto},
+   width:px(size),height:px(size),border:UiRect{left:px(if right{0.}else{line}),right:px(if right{line}else{0.}),top:px(if bottom{0.}else{line}),bottom:px(if bottom{line}else{0.})},..default()},BorderColor::all(ink),Pickable::IGNORE));
  }
 }
 pub fn button_background(i:Interaction,active:bool)->Color{Style::Pixel.button(i,active)}
+#[cfg(test)]
+mod tests {
+ use super::*;
+ #[test]
+ fn dark_panel_tokens_stay_below_service_threshold() {
+  assert_eq!(PANEL, PANEL_GLASS);
+  assert_eq!(PANEL_MODAL, PANEL_SHEET);
+  for token in [PANEL_GLASS, PANEL_SHEET, OPTICAL.panel] {
+   assert!(token.to_linear().red < 0.4);
+  }
+  assert!(SERVICE.panel.to_linear().red > 0.4);
+ }
+}

@@ -2,6 +2,7 @@
 use sim_core::blast::battle::Order;
 use sim_core::blast::BlastRange;
 use std::{io::Write, time::Instant};
+#[allow(dead_code)]
 #[path = "../src/bin/blast/profile/core.rs"]
 mod core;
 

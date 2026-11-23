@@ -23,26 +23,93 @@ impl Drop for Job {
     }
 }
 
-fn build(source: Columns, size: [u32; 3], cancel: &AtomicBool) -> Vec<u32> {
-    let [nx, nz, step] = distant::grid(size);
-    let stride = distant::column_words(size[1]);
-    let mut words = vec![0; nx as usize * nz as usize * stride];
-    let mut column = vec![0; size[1] as usize];
-    for z in 0..nz {
+fn bounded_workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 4))
+}
+
+fn build_rows(
+    source: &Columns,
+    size: [u32; 3],
+    nx: u32,
+    step: u32,
+    stride: usize,
+    z_start: u32,
+    out: &mut [u32],
+    cancel: &AtomicBool,
+) {
+    let row_words = nx as usize * stride;
+    if row_words == 0 || size[0] == 0 || size[2] == 0 {
+        return;
+    }
+    let mut column = vec![0u16; size[1] as usize];
+    for (dz, row) in out.chunks_exact_mut(row_words).enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            return Vec::new();
+            return;
         }
-        for x in 0..nx {
-            source.column(
-                (x * step + step / 2).min(size[0] - 1),
-                (z * step + step / 2).min(size[2] - 1),
-                &mut column,
-            );
-            let i = (x + nx * z) as usize * stride;
-            words[i..i + stride].copy_from_slice(&distant::encode(&column)[..stride]);
+        let z = ((z_start + dz as u32) * step + step / 2).min(size[2] - 1);
+        for (x, dst) in row.chunks_exact_mut(stride).enumerate() {
+            if x & 63 == 0 && cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let wx = (x as u32 * step + step / 2).min(size[0] - 1);
+            source.column(wx, z, &mut column);
+            let encoded: [u32; distant::MAX_COLUMN_WORDS] = distant::encode(&column);
+            dst.copy_from_slice(&encoded[..stride]);
         }
     }
+}
+
+fn build_parallel(
+    source: &Columns,
+    size: [u32; 3],
+    workers: usize,
+    cancel: &AtomicBool,
+) -> Vec<u32> {
+    if cancel.load(Ordering::Relaxed) || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+        return Vec::new();
+    }
+    let [nx, nz, step] = distant::grid(size);
+    let stride = distant::column_words(size[1]);
+    let row_words = nx as usize * stride;
+    let total_words = nz as usize * row_words;
+    if total_words == 0 {
+        return Vec::new();
+    }
+    let workers = workers.clamp(1, 4).min(nz as usize);
+    let mut words = vec![0u32; total_words];
+    if workers <= 1 {
+        build_rows(source, size, nx, step, stride, 0, &mut words, cancel);
+    } else {
+        let rows_per_worker = (nz as usize).div_ceil(workers);
+        let chunk_words = rows_per_worker * row_words;
+        std::thread::scope(|s| {
+            let mut rest = words.as_mut_slice();
+            let mut z_start = 0u32;
+            while !rest.is_empty() {
+                let take = chunk_words.min(rest.len());
+                let (head, tail) = rest.split_at_mut(take);
+                rest = tail;
+                let rows = (take / row_words) as u32;
+                let z0 = z_start;
+                z_start += rows;
+                if rest.is_empty() {
+                    build_rows(source, size, nx, step, stride, z0, head, cancel);
+                } else {
+                    s.spawn(move || {
+                        build_rows(source, size, nx, step, stride, z0, head, cancel);
+                    });
+                }
+            }
+        });
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     words
+}
+
+fn build(source: Columns, size: [u32; 3], cancel: &AtomicBool) -> Vec<u32> {
+    build_parallel(&source, size, bounded_workers(), cancel)
 }
 
 pub fn sync(scene: Res<Scene>, mut far: ResMut<Distant>, mut gas: ResMut<GasInput>) {
@@ -324,6 +391,154 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn build_parallel_produces_bit_identical_words_across_worker_counts() {
+        use voxel::world::{Edit, Generator, World};
+        struct Varied(u32);
+        impl Generator for Varied {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                let ridge = self.0 + ((x * 5 + z * 7) % 19);
+                if y < ridge {
+                    1
+                } else if y == ridge {
+                    if (x + z).is_multiple_of(3) {
+                        10
+                    } else {
+                        7
+                    }
+                } else if (x / 12 + z / 10).is_multiple_of(4) && (ridge + 8..ridge + 12).contains(&y)
+                {
+                    3
+                } else if (x / 14 + z / 16).is_multiple_of(5)
+                    && (ridge + 18..ridge + 26).contains(&y)
+                {
+                    4
+                } else {
+                    0
+                }
+            }
+        }
+
+        for (size, base) in [([148, 128, 156], 20), ([108, 320, 116], 180)] {
+            let mut world = World::new(size[0], size[1], size[2], 10000, Box::new(Varied(base)));
+            world.queue_edit(Edit::dig(18, base + 2, 22));
+            world.queue_edit(Edit::put(42, base + 30, 54, 3));
+            world.queue_edit(Edit::dig(86, base + 1, 90));
+            world.flush();
+            let cols = Columns::capture(&world);
+            let cancel = AtomicBool::new(false);
+            let w1 = build_parallel(&cols, size, 1, &cancel);
+            let w2 = build_parallel(&cols, size, 2, &cancel);
+            let w4 = build_parallel(&cols, size, 4, &cancel);
+            let w8 = build_parallel(&cols, size, 8, &cancel);
+            assert!(!w1.is_empty());
+            assert!(w1.iter().any(|&w| w != 0));
+            assert_eq!(w1, w2, "workers=2 diverged from workers=1 for size={size:?}");
+            assert_eq!(w1, w4, "workers=4 diverged from workers=1 for size={size:?}");
+            assert_eq!(w1, w8, "clamped workers=8 diverged for size={size:?}");
+        }
+    }
+    #[test]
+    fn build_parallel_aborts_cleanly_when_cancelled() {
+        use std::sync::atomic::AtomicUsize;
+        use voxel::world::{Generator, World};
+        struct Cancelling {
+            calls: AtomicUsize,
+            cancel: Arc<AtomicBool>,
+        }
+        impl Generator for Cancelling {
+            fn material(&self, _: u32, y: u32, _: u32) -> u16 {
+                if self.calls.fetch_add(1, Ordering::Relaxed) > 256 {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+                u16::from(y < 16)
+            }
+        }
+
+        let size = [128, 64, 128];
+        let preset = AtomicBool::new(true);
+        let world = World::new(
+            size[0],
+            size[1],
+            size[2],
+            1024,
+            Box::new(Cancelling {
+                calls: AtomicUsize::new(0),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let cols = Columns::capture(&world);
+        for workers in [1, 2, 4] {
+            assert!(build_parallel(&cols, size, workers, &preset).is_empty());
+        }
+        assert!(build(cols, size, &preset).is_empty());
+
+        let mid_cancel = Arc::new(AtomicBool::new(false));
+        let mid_world = World::new(
+            size[0],
+            size[1],
+            size[2],
+            1024,
+            Box::new(Cancelling {
+                calls: AtomicUsize::new(0),
+                cancel: Arc::clone(&mid_cancel),
+            }),
+        );
+        let mid_cols = Columns::capture(&mid_world);
+        assert!(build_parallel(&mid_cols, size, 4, &mid_cancel).is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual R&D micro-benchmark"]
+    fn bench_build_parallel_1_vs_4_workers_1024x192x1024() {
+        use std::time::Instant;
+        use voxel::world::{Edit, Generator, World};
+
+        struct ForestKm;
+        impl Generator for ForestKm {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                let ridge = 32 + ((x * 5 + z * 7) % 28);
+                if y < ridge {
+                    if y + 4 >= ridge { 1 } else { 2 }
+                } else if y == ridge {
+                    if (x + z).is_multiple_of(5) { 7 } else { 8 }
+                } else if (x / 16 + z / 14).is_multiple_of(6) && (ridge + 1..ridge + 14).contains(&y)
+                {
+                    if y + 5 >= ridge + 14 { 4 } else { 3 }
+                } else {
+                    0
+                }
+            }
+        }
+
+        let size = [1024u32, 192, 1024];
+        let mut world = World::new(size[0], size[1], size[2], 16384, Box::new(ForestKm));
+        world.queue_edit(Edit::dig(512, 36, 512));
+        world.flush();
+        let cols = Columns::capture(&world);
+        let cancel = AtomicBool::new(false);
+
+        // Warm up generator-backed chunks once so 1 vs 2 vs 4 workers compare pure column encoding.
+        let ref_words = build_parallel(&cols, size, 1, &cancel);
+        assert!(!ref_words.is_empty());
+
+        for workers in [1usize, 2, 4] {
+            let mut runs_ms = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let t0 = Instant::now();
+                let words = build_parallel(&cols, size, workers, &cancel);
+                runs_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(words, ref_words);
+            }
+            runs_ms.sort_by(f64::total_cmp);
+            println!(
+                "BENCH overview::build_parallel 1024x192x1024 workers={workers}: median_ms={:.3} min_ms={:.3} words={}",
+                runs_ms[2],
+                runs_ms[0],
+                ref_words.len()
+            );
         }
     }
 }

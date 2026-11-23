@@ -43,7 +43,7 @@ fn fresh_short_effect_renders_its_first_frame_even_after_a_slow_combat_step() {
             *app.world_mut().get_mut::<Interaction>(owner).unwrap()=if over {Interaction::Hovered}else{Interaction::None};
             app.world_mut().resource_mut::<Registry>().tracks.insert(owner,Track{role:Role::Button,
                 shown:true,over:!over,active:false,rect:Box2{at:Vec2::new(20.,30.),size:Vec2::new(160.,40.)},
-                base:Color::BLACK,output:Color::BLACK,opening:1.,optical:false,service:false});
+                base:Color::BLACK,output:Color::BLACK,opening:1.,service:false});
             frame(&mut app,delta);
             let effects=&app.world().resource::<Registry>().effects;
             assert_eq!(effects.len(),1,"{kind:?} birth at {delta}ms must render before ageing");

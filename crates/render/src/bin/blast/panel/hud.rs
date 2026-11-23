@@ -10,6 +10,8 @@ pub struct HudText(pub(super) u8);
 #[derive(Component)]
 pub struct Roster(usize);
 #[derive(Component)]
+pub struct RosterKindTile(usize);
+#[derive(Component)]
 pub struct BattleLoadout;
 #[derive(Component)]
 pub struct SoloLoadout;
@@ -17,21 +19,74 @@ pub struct SoloLoadout;
 pub struct BattleButton;
 #[derive(Component)]
 pub struct BriefingCard;
-#[derive(Component)]pub struct HeaderIsland;
+#[derive(Component)]
+pub struct HeaderIsland;
 #[derive(Component)]
 pub struct RosterStrip;
 #[derive(Component)]
 pub struct CommandDeck;
 #[derive(Component)]
 pub struct FixedCommand;
-#[derive(Component,Clone,Copy,PartialEq,Eq)]
-pub enum LowerIsland { Navigation, Commands }
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum LowerIsland {
+    Navigation,
+    Commands,
+}
 #[derive(Component)]
 pub struct HeaderBrand;
+#[derive(Component)]
+pub struct HeaderEconomy;
+#[derive(Component)]
+pub struct HeaderForce;
+#[derive(Component)]
+pub struct HeaderMeter(pub u8, pub u8);
+#[derive(Component)]
+pub struct PauseIcon {
+    pub pause: Handle<Image>,
+    pub play: Handle<Image>,
+}
+#[derive(Component)]
+pub struct RosterThumb(#[allow(dead_code)] pub usize);
+#[derive(Component)]
+pub struct RosterHp(#[allow(dead_code)] pub usize);
+#[derive(Component)]
+pub struct RosterBracket(#[allow(dead_code)] pub usize);
 #[derive(Component)]
 pub struct BattleControls;
 #[derive(Component)]
 pub struct SelectionBox;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RosterSlot {
+    Unit(usize),
+    Kind(usize),
+}
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterThumbSlot(RosterSlot);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterHpSlot(RosterSlot);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterBracketSlot(RosterSlot);
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterGroupText(RosterSlot);
+#[derive(Component)]
+pub(crate) struct AutoFireLabel;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HudPart {
+    MassCell,
+    MassValueRow,
+    MassDivider,
+    EnergyCell,
+    EnergyValueRow,
+    ForceLeadDivider,
+    StatusLeadDivider,
+    NavButton,
+    NavLabel,
+    RosterPager,
+    RosterGroupToggle,
+}
+
 pub const ROSTER_PAGE_SIZE: usize = 8;
 pub fn roster_page_size(window_width: f32) -> usize {
     if window_width < 1280.0 {
@@ -43,11 +98,15 @@ pub fn roster_page_size(window_width: f32) -> usize {
 /// The compact layout handles the supported 960×540 window without shrinking
 /// labels and click targets along with the rest of the interface.
 pub fn scale(size: Vec2) -> f32 {
-    (size.x/1920.).min(size.y/1080.).clamp(1.,2.)
+    (size.x / 1920.).min(size.y / 1080.).clamp(1., 2.)
 }
-fn notice_layout(viewport:Vec2,header_width:f32,_compact:bool)->(Vec2,f32,f32){
-    let left=32.+header_width.max(132.);
-    (Vec2::new(left,12.),(viewport.x-472.-left).clamp(120.,380.),88.)
+fn notice_layout(viewport: Vec2, header_width: f32, _compact: bool) -> (Vec2, f32, f32) {
+    let left = 32. + header_width.max(132.);
+    (
+        Vec2::new(left, 12.),
+        (viewport.x - 472. - left).clamp(120., 380.),
+        88.,
+    )
 }
 
 pub fn section(editor: bool, a: Action) -> u8 {
@@ -100,35 +159,83 @@ fn label(
     p.spawn((
         Text::new(text),
         TextFont {
-            font_size: FontSize::Px(size.max(theme::TYPE_SCALE[2])),
+            font_size: FontSize::Px(size.max(theme::TYPE_SCALE[0])),
             ..font.clone()
         },
         TextColor(color),
     ))
     .id()
 }
+fn hud_icon(bytes: &[u8], images: &mut Assets<Image>) -> Handle<Image> {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let mut img = Image::new(
+        Extent3d {
+            width: 40,
+            height: 40,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes.to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    img.sampler = bevy::image::ImageSampler::linear();
+    images.add(img)
+}
 fn button(p: &mut ChildSpawnerCommands, font: &TextFont, text: &str, action: Action) -> Entity {
+    button_icon(p, font, text, action, None, None)
+}
+fn button_icon(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    text: &str,
+    action: Action,
+    icon: Option<Handle<Image>>,
+    hotkey: Option<&str>,
+) -> Entity {
     let mut b = p.spawn((
         Button,
         theme::Style::Pixel,
         action,
         Node {
-        min_height: px(32),
-            padding: UiRect::axes(px(theme::SPACE), px(theme::SPACE)),
+            min_height: px(30),
+            padding: UiRect::axes(px(9), px(4)),
+            column_gap: px(6),
             align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            border: UiRect::bottom(px(theme::HAIRLINE)),
+            justify_content: if hotkey.is_some() {
+                JustifyContent::SpaceBetween
+            } else {
+                JustifyContent::Center
+            },
+            border: UiRect::bottom(px(2)),
             border_radius: BorderRadius::ZERO,
             ..default()
         },
-        BackgroundColor(theme::BUTTON),
-        BorderColor::all(theme::FRAME),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
     ));
     if matches!(action, Action::BattleStart | Action::NextOwn) {
         b.insert(BattleButton);
     }
     b.with_children(|p| {
-        let e = label(p, font, text, 12.0, theme::TEXT);
+        if let Some(handle) = icon {
+            p.spawn((
+                ImageNode {
+                    image: handle,
+                    color: theme::CYAN.with_alpha(0.92),
+                    ..default()
+                },
+                Node {
+                    width: px(14),
+                    height: px(14),
+                    flex_shrink: 0.,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+        }
+        let e = label(p, font, text, 13.0, theme::TEXT);
         if let Action::SelectUnit(id) = action {
             p.commands().entity(e).insert(HudText(100 + id as u8));
         } else if action == Action::Pause {
@@ -138,8 +245,184 @@ fn button(p: &mut ChildSpawnerCommands, font: &TextFont, text: &str, action: Act
         } else if action == Action::NuclearLaunch {
             p.commands().entity(e).insert(HudText(8));
         }
+        if let Some(hk) = hotkey {
+            p.spawn((
+                Text::new(hk),
+                TextFont {
+                    font_size: FontSize::Px(12.0),
+                    ..theme::data_font(font)
+                },
+                TextColor(theme::MUTED),
+                Pickable::IGNORE,
+            ));
+        }
     })
     .id()
+}
+fn spawn_roster_tile(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    data_font: &TextFont,
+    slot: RosterSlot,
+    action: Action,
+    initial_name: &str,
+) {
+    let mut tile = p.spawn((
+        Button,
+        theme::Style::Pixel,
+        action,
+        Node {
+            width: px(64),
+            min_width: px(64),
+            height: px(58),
+            min_height: px(58),
+            padding: UiRect {
+                left: px(4),
+                right: px(4),
+                top: px(4),
+                bottom: px(3),
+            },
+            row_gap: px(2),
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            border: UiRect::bottom(px(2)),
+            border_radius: BorderRadius::ZERO,
+            ..default()
+        },
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
+    ));
+    match slot {
+        RosterSlot::Unit(id) => {
+            tile.insert(Roster(id));
+        }
+        RosterSlot::Kind(idx) => {
+            tile.insert(RosterKindTile(idx));
+        }
+    }
+    tile.with_children(|p| {
+        for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut br = p.spawn((
+                RosterBracketSlot(slot),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: if right { Val::Auto } else { px(0) },
+                    right: if right { px(0) } else { Val::Auto },
+                    top: if bottom { Val::Auto } else { px(0) },
+                    bottom: if bottom { px(0) } else { Val::Auto },
+                    width: px(6),
+                    height: px(6),
+                    display: Display::None,
+                    border: UiRect {
+                        left: px(if right { 0. } else { 1. }),
+                        right: px(if right { 1. } else { 0. }),
+                        top: px(if bottom { 0. } else { 1. }),
+                        bottom: px(if bottom { 1. } else { 0. }),
+                    },
+                    ..default()
+                },
+                BorderColor::all(theme::CYAN),
+                Pickable::IGNORE,
+            ));
+            if let RosterSlot::Unit(id) = slot {
+                br.insert(RosterBracket(id));
+            }
+        }
+        // Control group 1..9 badge in top-left corner.
+        p.spawn((
+            RosterGroupText(slot),
+            Text::new(""),
+            TextFont {
+                font_size: FontSize::Px(12.0),
+                ..data_font.clone()
+            },
+            TextColor(theme::CYAN),
+            TextLayout::no_wrap(),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(3),
+                top: px(1),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
+        // Type-grouped count badge (×N) in top-right corner.
+        if let RosterSlot::Kind(idx) = slot {
+            p.spawn((
+                HudText(170 + idx as u8),
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..data_font.clone()
+                },
+                TextColor(theme::TEXT),
+                TextLayout::no_wrap(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: px(3),
+                    top: px(1),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+        }
+        let mut thumb = p.spawn((
+            RosterThumbSlot(slot),
+            ImageNode::default(),
+            Node {
+                width: px(44),
+                height: px(30),
+                flex_shrink: 0.,
+                display: Display::None,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
+        if let RosterSlot::Unit(id) = slot {
+            thumb.insert(RosterThumb(id));
+        }
+        p.spawn((
+            Node {
+                width: percent(100),
+                height: px(2),
+                flex_shrink: 0.,
+                ..default()
+            },
+            BackgroundColor(theme::FRAME),
+            Pickable::IGNORE,
+        ))
+        .with_children(|p| {
+            let mut hp = p.spawn((
+                RosterHpSlot(slot),
+                Node {
+                    height: px(2),
+                    width: percent(100),
+                    ..default()
+                },
+                BackgroundColor(theme::CYAN),
+                Pickable::IGNORE,
+            ));
+            if let RosterSlot::Unit(id) = slot {
+                hp.insert(RosterHp(id));
+            }
+        });
+        let text_id = match slot {
+            RosterSlot::Unit(id) => 100 + id as u8,
+            RosterSlot::Kind(idx) => 200 + idx as u8,
+        };
+        p.spawn((
+            Text::new(initial_name),
+            TextFont {
+                font_size: FontSize::Px(12.0),
+                ..font.clone()
+            },
+            TextColor(theme::TEXT.with_alpha(0.74)),
+            TextLayout::no_wrap(),
+            HudText(text_id),
+            Pickable::IGNORE,
+        ));
+    });
 }
 fn row() -> Node {
     Node {
@@ -156,50 +439,786 @@ fn chrome(node: Node, camera: Entity) -> impl Bundle {
         bevy::ui::RelativeCursorPosition::default(),
         node,
         BackgroundColor(theme::PANEL),
-        BorderColor::all(theme::FRAME),
+        BorderColor::all(Color::NONE),
         UiTargetCamera(camera),
     )
 }
+#[cfg(test)]
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
-    // Two small islands keep navigation and readouts off the centre of the map.
-    commands.spawn(chrome(Node {
-        position_type: PositionType::Absolute, left: px(16), top: px(10),
-        padding: UiRect::axes(px(10), px(5)), flex_direction: FlexDirection::Column,
-        row_gap: px(2), max_width: percent(44), border: UiRect::bottom(px(1)), ..default()
-    }, camera)).insert((HeaderIsland,optical_ui::Rail,BackgroundColor(Color::srgba(0.02,0.04,0.06,0.58)))).with_children(|p| {
-        p.spawn(Node { align_items: AlignItems::Center, column_gap: px(14), ..default() })
-            .with_children(|p| {
+    build_with_icons(commands, camera, font, None, None);
+}
+pub fn build_with_icons(
+    commands: &mut Commands,
+    camera: Entity,
+    font: &TextFont,
+    data_face: Option<&TextFont>,
+    mut images: Option<&mut Assets<Image>>,
+) {
+    let _ = frontend::entry as fn(&mut ChildSpawnerCommands, &TextFont);
+    let oswald_data = theme::data_font(font);
+    let badge_face = data_face.unwrap_or(&oswald_data);
+    let data = &oswald_data;
 
-                let brand = label(p, font, "ПЕРИМЕТР / ПОЛИГОН", 14., theme::TEXT);
-                p.commands().entity(brand).insert((HeaderBrand, Visibility::Visible));
+    let icon_grid = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/grid-3x3.rgba"), im));
+    let icon_layers = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/layers.rgba"), im));
+    let icon_sliders = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/sliders.rgba"), im));
+    let icon_pause = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/pause.rgba"), im));
+    let icon_play = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/play.rgba"), im));
+    let icon_move = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/move.rgba"), im));
+    let icon_bomb = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/bomb.rgba"), im));
+    let icon_square = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/square.rgba"), im));
+    let icon_patrol = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/rotate-cw.rgba"), im));
+    let icon_cross = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/crosshair.rgba"), im));
+    let icon_more = images.as_deref_mut().map(|im| {
+        hud_icon(
+            include_bytes!("../../../../../../data/ui/icons/more-horizontal.rgba"),
+            im,
+        )
+    });
+    let icon_users = images
+        .as_deref_mut()
+        .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/users.rgba"), im));
+
+    // Frameless optical telemetry strip with 3-row resource cells (P0-1, P2-5, P2-7).
+    commands
+        .spawn(chrome(
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(16),
+                top: px(10),
+                padding: UiRect::axes(px(10), px(6)),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: px(10),
+                row_gap: px(4),
+                max_width: percent(46),
+                border: UiRect::ZERO,
+                ..default()
+            },
+            camera,
+        ))
+        .insert((
+            HeaderIsland,
+            optical_ui::Rail,
+            BackgroundColor(theme::PANEL_GLASS),
+        ))
+        .with_children(|p| {
+            theme::corners(p);
+            // Collapsed marker retained for compatibility; duplicate ПЕРИМЕТР brand is omitted in combat HUD.
+            p.spawn((
+                HeaderBrand,
+                Node {
+                    display: Display::None,
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                HeaderEconomy,
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(10),
+                    ..default()
+                },
+            ))
+            .with_children(|p| {
+                // MASS 3-row cell: kicker -> held/cap + rate -> 20-segment 120x3 bar.
+                p.spawn((
+                    HudPart::MassCell,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        min_width: px(120),
+                        ..default()
+                    },
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Text::new("МАССА"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..font.clone()
+                        },
+                        bevy::text::LetterSpacing::Px(1.5),
+                        TextColor(theme::MUTED),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                    p.spawn((
+                        HudPart::MassValueRow,
+                        Node {
+                            min_width: px(138),
+                            align_items: AlignItems::Baseline,
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: px(6),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        p.spawn((
+                            HudText(9),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(16.0),
+                                ..data.clone()
+                            },
+                            TextColor(theme::TEXT),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
+                        p.spawn((
+                            HudText(13),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(13.0),
+                                ..data.clone()
+                            },
+                            TextColor(theme::MUTED),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                    p.spawn((
+                        Node {
+                            width: px(120),
+                            height: px(3),
+                            column_gap: px(1),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        for seg in 0..20 {
+                            p.spawn((
+                                HeaderMeter(0, seg),
+                                Node {
+                                    width: px(5),
+                                    height: px(3),
+                                    ..default()
+                                },
+                                BackgroundColor(theme::FRAME),
+                                Pickable::IGNORE,
+                            ));
+                        }
+                    });
+                });
+                p.spawn((
+                    HudPart::MassDivider,
+                    Node {
+                        width: px(1),
+                        height: px(30),
+                        ..default()
+                    },
+                    BackgroundColor(theme::FRAME),
+                    Pickable::IGNORE,
+                ));
+                // ENERGY 3-row cell: kicker -> prominent net balance + gen/dem -> 20-segment 120x3 load bar.
+                p.spawn((
+                    HudPart::EnergyCell,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(2),
+                        min_width: px(120),
+                        ..default()
+                    },
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Text::new("ЭНЕРГИЯ"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..font.clone()
+                        },
+                        bevy::text::LetterSpacing::Px(1.5),
+                        TextColor(theme::MUTED),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                    p.spawn((
+                        HudPart::EnergyValueRow,
+                        Node {
+                            min_width: px(132),
+                            align_items: AlignItems::Baseline,
+                            justify_content: JustifyContent::SpaceBetween,
+                            column_gap: px(6),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        p.spawn((
+                            HudText(11),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(16.0),
+                                ..data.clone()
+                            },
+                            TextColor(theme::CYAN),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
+                        p.spawn((
+                            HudText(14),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..data.clone()
+                            },
+                            TextColor(theme::MUTED),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                    p.spawn((
+                        Node {
+                            width: px(120),
+                            height: px(3),
+                            column_gap: px(1),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        for seg in 0..20 {
+                            p.spawn((
+                                HeaderMeter(1, seg),
+                                Node {
+                                    width: px(5),
+                                    height: px(3),
+                                    ..default()
+                                },
+                                BackgroundColor(theme::FRAME),
+                                Pickable::IGNORE,
+                            ));
+                        }
+                    });
+                });
             });
-        let status = label(p, font, "", 12., theme::MUTED);
-        p.commands().entity(status).insert(HudText(0));
-        let resources = label(p, &theme::data_font(font), "", 14., theme::AMBER);
-        p.commands().entity(resources).insert(HudText(9));
-    });
-    commands.spawn(chrome(Node {
-        position_type: PositionType::Absolute, left:px(186), bottom:px(16),
-        max_width:px(450), flex_wrap:FlexWrap::Wrap,
-        padding: UiRect::axes(px(theme::SPACE), px(theme::SPACE)), column_gap: px(theme::SPACE),
-        align_items: AlignItems::Center, ..default()
-    }, camera)).insert((LowerIsland::Navigation,optical_ui::Rail,LayoutOnly,Pickable::IGNORE,BackgroundColor(Color::NONE))).with_children(|p| {
-        p.spawn((HitIsland,bevy::ui::RelativeCursorPosition::default(),Node::default())).with_children(|p|frontend::entry(p,font));
-        p.spawn((HitIsland,bevy::ui::RelativeCursorPosition::default(),Node::default())).with_children(|p|spatial_ui::entry(p,font));
-        for (name, action) in [
-            ("Системы", Action::Drawer(6)),
-            ("Пауза", Action::Pause),
-        ] { let id=button(p,font,name,action); p.commands().entity(id).insert((HitIsland,bevy::ui::RelativeCursorPosition::default())); }
-    });
-    commands.spawn(chrome(Node {position_type:PositionType::Absolute,right:px(16),bottom:px(16),
-        padding:UiRect::all(px(4)),column_gap:px(4),border:UiRect::all(px(1)),..default()},camera))
-        .insert((LowerIsland::Commands,optical_ui::Rail)).with_children(|p| {
-        theme::corners(p);
-        for (name,action) in [("Стоп",Action::Stop),("Авто",Action::AutoAttack),
-            ("Атака",Action::Fire),("Ещё",Action::Drawer(5))] {
-            let id=button(p,font,name,action);p.commands().entity(id).insert(FixedCommand);
-        }
-    });
+            // Force census cell: grid-3x3 icon + own (CYAN) / foe (DANGER), hidden on compact.
+            p.spawn((
+                HeaderForce,
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(4),
+                    ..default()
+                },
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    HudPart::ForceLeadDivider,
+                    Node {
+                        width: px(1),
+                        height: px(28),
+                        margin: UiRect::right(px(4)),
+                        ..default()
+                    },
+                    BackgroundColor(theme::FRAME),
+                    Pickable::IGNORE,
+                ));
+                if let Some(h) = icon_grid.clone() {
+                    p.spawn((
+                        ImageNode {
+                            image: h,
+                            color: theme::LAVENDER,
+                            ..default()
+                        },
+                        Node {
+                            width: px(13),
+                            height: px(13),
+                            margin: UiRect::right(px(2)),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                }
+                p.spawn((
+                    HudText(12),
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(14.0),
+                        ..data.clone()
+                    },
+                    TextColor(theme::CYAN),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+                p.spawn((
+                    Text::new("/"),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..data.clone()
+                    },
+                    TextColor(theme::MUTED),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+                p.spawn((
+                    HudText(15),
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(14.0),
+                        ..data.clone()
+                    },
+                    TextColor(theme::DANGER),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+            });
+            // Clock + compact phase chip (MM:SS LAVENDER + 1px LAVENDER 0.45 bordered chip).
+            p.spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+                ..default()
+            })
+            .with_children(|p| {
+                p.spawn((
+                    HudPart::StatusLeadDivider,
+                    Node {
+                        width: px(1),
+                        height: px(28),
+                        ..default()
+                    },
+                    BackgroundColor(theme::FRAME),
+                    Pickable::IGNORE,
+                ));
+                p.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::FlexEnd,
+                    justify_content: JustifyContent::Center,
+                    row_gap: px(3),
+                    ..default()
+                })
+                .with_children(|p| {
+                    p.spawn((
+                        HudText(10),
+                        Text::new(""),
+                        TextFont {
+                            font_size: FontSize::Px(14.0),
+                            ..data.clone()
+                        },
+                        TextColor(theme::LAVENDER),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                    p.spawn((
+                        Node {
+                            padding: UiRect::axes(px(5), px(1)),
+                            border: UiRect::all(px(1)),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.08, 0.08, 0.16, 0.34)),
+                        BorderColor::all(theme::LAVENDER.with_alpha(0.45)),
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        p.spawn((
+                            HudText(0),
+                            Text::new(""),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..font.clone()
+                            },
+                            bevy::text::LetterSpacing::Px(0.8),
+                            TextColor(theme::LAVENDER),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                });
+            });
+        });
+
+    // LowerIsland::Navigation — Menu (layers), Systems (sliders), Pause/Play (dynamic PauseIcon), 30x30 icon-only on <1480x780.
+    commands
+        .spawn(chrome(
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(186),
+                bottom: px(16),
+                max_width: px(450),
+                flex_wrap: FlexWrap::Wrap,
+                padding: UiRect::axes(px(6), px(4)),
+                column_gap: px(4),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            camera,
+        ))
+        .insert((
+            LowerIsland::Navigation,
+            optical_ui::Rail,
+            LayoutOnly,
+            Pickable::IGNORE,
+            BackgroundColor(theme::PANEL_GLASS),
+        ))
+        .with_children(|p| {
+            theme::corners(p);
+            // Menu entry button with layers icon and compact-collapsible label.
+            p.spawn((
+                Button,
+                frontend::Action::Menu,
+                theme::Style::Pixel,
+                ui_motion::Target::panel(ui_motion::Role::Button),
+                HitIsland,
+                bevy::ui::RelativeCursorPosition::default(),
+                HudPart::NavButton,
+                Node {
+                    min_height: px(30),
+                    padding: UiRect::axes(px(9), px(4)),
+                    column_gap: px(6),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(px(2)),
+                    border_radius: BorderRadius::ZERO,
+                    ..default()
+                },
+                BackgroundColor(theme::Style::Pixel.palette().button),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|p| {
+                if let Some(h) = icon_layers {
+                    p.spawn((
+                        ImageNode {
+                            image: h,
+                            color: theme::CYAN.with_alpha(0.92),
+                            ..default()
+                        },
+                        Node {
+                            width: px(14),
+                            height: px(14),
+                            flex_shrink: 0.,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                }
+                p.spawn((
+                    HudPart::NavLabel,
+                    frontend::ReadableInk(13.),
+                    Text::new("Меню"),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..font.clone()
+                    },
+                    TextColor(theme::TEXT),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+            });
+
+            // Systems button (sliders.rgba).
+            p.spawn((
+                Node {
+                    width: px(1),
+                    height: px(12),
+                    ..default()
+                },
+                BackgroundColor(theme::FRAME),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                Button,
+                theme::Style::Pixel,
+                Action::Drawer(6),
+                HitIsland,
+                bevy::ui::RelativeCursorPosition::default(),
+                HudPart::NavButton,
+                Node {
+                    min_height: px(30),
+                    padding: UiRect::axes(px(9), px(4)),
+                    column_gap: px(6),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(px(2)),
+                    border_radius: BorderRadius::ZERO,
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|p| {
+                if let Some(h) = icon_sliders {
+                    p.spawn((
+                        ImageNode {
+                            image: h,
+                            color: theme::CYAN.with_alpha(0.92),
+                            ..default()
+                        },
+                        Node {
+                            width: px(14),
+                            height: px(14),
+                            flex_shrink: 0.,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                }
+                p.spawn((
+                    HudPart::NavLabel,
+                    Text::new("Системы"),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..font.clone()
+                    },
+                    TextColor(theme::TEXT),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+            });
+
+            // Pause / Resume button with dynamic PauseIcon (pause.rgba <-> play.rgba).
+            p.spawn((
+                Node {
+                    width: px(1),
+                    height: px(12),
+                    ..default()
+                },
+                BackgroundColor(theme::FRAME),
+                Pickable::IGNORE,
+            ));
+            let pause_handle = icon_pause.unwrap_or_default();
+            let play_handle = icon_play.unwrap_or_default();
+            p.spawn((
+                Button,
+                theme::Style::Pixel,
+                Action::Pause,
+                HitIsland,
+                bevy::ui::RelativeCursorPosition::default(),
+                HudPart::NavButton,
+                Node {
+                    min_height: px(30),
+                    padding: UiRect::axes(px(9), px(4)),
+                    column_gap: px(6),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(px(2)),
+                    border_radius: BorderRadius::ZERO,
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    PauseIcon {
+                        pause: pause_handle.clone(),
+                        play: play_handle,
+                    },
+                    ImageNode {
+                        image: pause_handle,
+                        color: theme::CYAN.with_alpha(0.92),
+                        ..default()
+                    },
+                    Node {
+                        width: px(14),
+                        height: px(14),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+                p.spawn((
+                    HudPart::NavLabel,
+                    HudText(4),
+                    Text::new("Пауза"),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..font.clone()
+                    },
+                    TextColor(theme::TEXT),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+            });
+        });
+
+    // LowerIsland::Commands — 3x2 frameless matrix (3 cols * 66px + 2 * 1px gap + 2px pad = 202px x 87px).
+    commands
+        .spawn(chrome(
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(16),
+                bottom: px(16),
+                width: px(202),
+                flex_wrap: FlexWrap::Wrap,
+                padding: UiRect::all(px(1)),
+                column_gap: px(1),
+                row_gap: px(1),
+                border: UiRect::ZERO,
+                ..default()
+            },
+            camera,
+        ))
+        .insert((
+            LowerIsland::Commands,
+            optical_ui::Rail,
+            BackgroundColor(theme::PANEL_GLASS),
+        ))
+        .with_children(|p| {
+            theme::corners(p);
+            // Internal 1px FRAME dividers aligned strictly to the 3x2 66x42 matrix.
+            for left_px in [67.0, 134.0] {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(left_px),
+                        top: px(6),
+                        bottom: px(6),
+                        width: px(1),
+                        ..default()
+                    },
+                    BackgroundColor(theme::FRAME),
+                    Pickable::IGNORE,
+                ));
+            }
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(6),
+                    right: px(6),
+                    top: px(43),
+                    height: px(1),
+                    ..default()
+                },
+                BackgroundColor(theme::FRAME),
+                Pickable::IGNORE,
+            ));
+            for (name, action, ic, hk) in [
+                ("Ход", Action::MoveOrder, icon_move, "M"),
+                ("Атака", Action::Fire, icon_bomb, "T"),
+                ("Стоп", Action::Stop, icon_square, "S"),
+                ("Патруль", Action::Patrol, icon_patrol, "P"),
+                ("Огонь", Action::AutoAttack, icon_cross, "D"),
+                ("Ещё", Action::Drawer(5), icon_more, "I"),
+            ] {
+                p.spawn((
+                    Button,
+                    theme::Style::Pixel,
+                    action,
+                    FixedCommand,
+                    Node {
+                        width: px(66),
+                        height: px(42),
+                        min_height: px(42),
+                        padding: UiRect {
+                            left: px(3),
+                            right: px(3),
+                            top: px(5),
+                            bottom: px(3),
+                        },
+                        row_gap: px(2),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        border: UiRect::bottom(px(2)),
+                        border_radius: BorderRadius::ZERO,
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
+                ))
+                .with_children(|p| {
+                    // 15x15px 1px FRAME top-right hotkey badge.
+                    p.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            right: px(2),
+                            top: px(2),
+                            width: px(15),
+                            height: px(15),
+                            border: UiRect::all(px(1)),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.014, 0.028, 0.046, 0.72)),
+                        BorderColor::all(theme::FRAME),
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        p.spawn((
+                            Text::new(hk),
+                            TextFont {
+                                font_size: FontSize::Px(12.0),
+                                ..badge_face.clone()
+                            },
+                            TextColor(theme::MUTED),
+                            TextLayout::no_wrap(),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                    if let Some(handle) = ic {
+                        p.spawn((
+                            ImageNode {
+                                image: handle,
+                                color: theme::CYAN.with_alpha(0.92),
+                                ..default()
+                            },
+                            Node {
+                                width: px(16),
+                                height: px(16),
+                                flex_shrink: 0.,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                    } else {
+                        p.spawn((
+                            Node {
+                                width: px(16),
+                                height: px(16),
+                                flex_shrink: 0.,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                    }
+                    let mut lbl = p.spawn((
+                        Text::new(name),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..font.clone()
+                        },
+                        TextColor(if action == Action::AutoAttack {
+                            theme::MUTED
+                        } else {
+                            theme::TEXT
+                        }),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                    if action == Action::AutoAttack {
+                        lbl.insert(AutoFireLabel);
+                    }
+                });
+            }
+        });
+
     commands
         .spawn(chrome(
             Node {
@@ -345,33 +1364,184 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 ));
             });
         });
+
+    // RosterStrip — PANEL_GLASS strip, users.rgba select-all + count, grouping toggle, conditional ‹ ›, 64x58 unit & kind tiles.
     commands
         .spawn(chrome(
             Node {
                 position_type: PositionType::Absolute,
                 left: px(186),
                 right: Val::Auto,
-                bottom: px(112),
-                padding: UiRect::all(px(6)),
-                column_gap: px(theme::SPACE),
-                max_width: px(960),
+                bottom: px(64),
+                padding: UiRect::axes(px(8), px(5)),
+                column_gap: px(6),
+                row_gap: px(4),
+                border: UiRect::ZERO,
+                max_width: px(860),
                 flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
                 ..default()
             },
             camera,
         ))
-        .insert((RosterStrip, optical_ui::Rail))
+        .insert((
+            RosterStrip,
+            optical_ui::Rail,
+            BackgroundColor(theme::PANEL_GLASS),
+        ))
         .with_children(|p| {
-            button(p, font, "Назад", Action::RosterPage(-1));
-            let label = label(p, font, "", 13.0, theme::TEXT);
-            p.commands().entity(label).insert(HudText(5));
-            button(p, font, "Все", Action::SelectAllOwn);
+            theme::corners(p);
+            // Left controls: Select-All button (users.rgba 16x16 + selected count).
+            p.spawn((
+                Button,
+                theme::Style::Pixel,
+                Action::SelectAllOwn,
+                Node {
+                    min_height: px(32),
+                    padding: UiRect::axes(px(7), px(4)),
+                    column_gap: px(5),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(px(2)),
+                    border_radius: BorderRadius::ZERO,
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|p| {
+                if let Some(h) = icon_users {
+                    p.spawn((
+                        ImageNode {
+                            image: h,
+                            color: theme::CYAN.with_alpha(0.92),
+                            ..default()
+                        },
+                        Node {
+                            width: px(16),
+                            height: px(16),
+                            flex_shrink: 0.,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                } else {
+                    p.spawn((
+                        Text::new("Все"),
+                        TextFont {
+                            font_size: FontSize::Px(12.0),
+                            ..font.clone()
+                        },
+                        TextColor(theme::TEXT),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                }
+                p.spawn((
+                    HudText(16),
+                    Text::new(""),
+                    TextFont {
+                        font_size: FontSize::Px(13.0),
+                        ..data.clone()
+                    },
+                    TextColor(theme::TEXT),
+                    TextLayout::no_wrap(),
+                    Pickable::IGNORE,
+                ));
+            });
+
+            // Grouping toggle button (grid-3x3.rgba).
+            p.spawn((
+                Button,
+                theme::Style::Pixel,
+                Action::ToggleRosterGrouping,
+                HudPart::RosterGroupToggle,
+                Node {
+                    min_width: px(28),
+                    min_height: px(32),
+                    padding: UiRect::axes(px(6), px(4)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(px(2)),
+                    border_radius: BorderRadius::ZERO,
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|p| {
+                if let Some(h) = icon_grid {
+                    p.spawn((
+                        ImageNode {
+                            image: h,
+                            color: theme::LAVENDER,
+                            ..default()
+                        },
+                        Node {
+                            width: px(14),
+                            height: px(14),
+                            flex_shrink: 0.,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                } else {
+                    p.spawn((
+                        Text::new("×"),
+                        TextFont {
+                            font_size: FontSize::Px(13.0),
+                            ..data.clone()
+                        },
+                        TextColor(theme::LAVENDER),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                }
+            });
+
+            // Conditional paginator (shown ONLY when display_pages > 1).
+            let prev = button(p, font, "‹", Action::RosterPage(-1));
+            p.commands().entity(prev).insert(HudPart::RosterPager);
+            let label_id = label(p, data, "", 12.5, theme::LAVENDER);
+            p.commands()
+                .entity(label_id)
+                .insert((HudText(5), HudPart::RosterPager));
+            let next = button(p, font, "›", Action::RosterPage(1));
+            p.commands().entity(next).insert(HudPart::RosterPager);
+
+            p.spawn((
+                Node {
+                    width: px(1),
+                    height: px(32),
+                    margin: UiRect::horizontal(px(2)),
+                    ..default()
+                },
+                BackgroundColor(theme::FRAME),
+                Pickable::IGNORE,
+            ));
+
             for id in 0..modding::range::MAX_RANGE_UNITS {
-                let e = button(p, font, &format!("Юнит {}", id + 1), Action::SelectUnit(id));
-                p.commands().entity(e).insert(Roster(id));
+                spawn_roster_tile(
+                    p,
+                    font,
+                    data,
+                    RosterSlot::Unit(id),
+                    Action::SelectUnit(id),
+                    "",
+                );
             }
-            button(p, font, "Далее", Action::RosterPage(1));
+            for (idx, kind) in RangeUnitKind::ALL.into_iter().enumerate() {
+                spawn_roster_tile(
+                    p,
+                    font,
+                    data,
+                    RosterSlot::Kind(idx),
+                    Action::SelectKind(kind),
+                    crate::unit_names::names(kind).short,
+                );
+            }
         });
+
     commands
         .spawn(chrome(
             Node {
@@ -404,24 +1574,31 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 button(p, font, "Выбрать исполнителей", Action::MissionParticipants);
             });
         });
-    commands.spawn((
-        SelectionBox,
-        Node {
-            position_type: PositionType::Absolute,
-            display: Display::None,
-            border: UiRect::all(px(theme::PIXEL_LINE)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.24, 0.68, 0.9, 0.0)),
-        BorderColor::all(Color::srgba(0.55, 0.9, 1.0, 0.9)),
-        FocusPolicy::Pass,
-        UiTargetCamera(camera),
-    ));
+    commands
+        .spawn((
+            SelectionBox,
+            Node {
+                position_type: PositionType::Absolute,
+                display: Display::None,
+                border: UiRect::all(px(theme::HAIRLINE)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.16, 0.68, 0.92, 0.08)),
+            BorderColor::all(theme::CYAN.with_alpha(0.92)),
+            FocusPolicy::Pass,
+            UiTargetCamera(camera),
+        ))
+        .with_children(|p| {
+            theme::corners(p);
+        });
+    // BriefingCard — P2-12: 2px left CYAN rail + corners_card (no 3-sided solid cyan box).
     commands
         .spawn((
             BriefingCard,
-            ScrollPanel,ScrollPosition::default(),
+            ScrollPanel,
+            ScrollPosition::default(),
             PanelRoot,
+            theme::Style::Pixel,
             bevy::ui::RelativeCursorPosition::default(),
             Node {
                 position_type: PositionType::Absolute,
@@ -434,11 +1611,12 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 row_gap: px(6),
                 ..default()
             },
-            BackgroundColor(theme::PANEL),
-            BorderColor::all(theme::ACCENT),
+            BackgroundColor(theme::PANEL_GLASS),
+            BorderColor::all(theme::CYAN.with_alpha(0.82)),
             UiTargetCamera(camera),
         ))
         .with_children(|p| {
+            theme::corners_card(p);
             p.spawn((
                 Text::new(""),
                 TextFont {
@@ -465,38 +1643,105 @@ fn weapon_name(w: BattleWeapon) -> &'static str {
     }
 }
 
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn refresh(
     scene: Res<super::super::ui_snapshot::UiSnapshot>,
     edit: Res<Workshop>,
     panel: Res<Panel>,
     _spatial: Option<Res<spatial_ui::State>>,
+    (catalog, control_groups): (
+        Option<Res<construction::Catalog>>,
+        Option<Res<workbench::ControlGroups>>,
+    ),
     windows: Query<&Window>,
-    (_battle_bar,header_nodes): (Query<&ComputedNode, With<BattleControls>>,Query<&ComputedNode,With<HeaderIsland>>),
-    mut text: Query<(&HudText, &mut Text)>,
-    mut nodes: Query<(
-        &mut Node,
-        Option<&Drawer>,
-        Option<&Roster>,
-        Option<&BattleLoadout>,
-        Option<&SoloLoadout>,
-        Option<&BattleButton>,
-        Option<&Action>,
-        Option<&BriefingCard>,
-        Option<&RosterStrip>,
-        Option<&CommandDeck>,
-        Option<&HeaderBrand>,
-        Option<&BattleControls>,
-        Option<&FixedCommand>,
-    )>,
+    (_battle_bar, header_nodes): (
+        Query<&ComputedNode, With<BattleControls>>,
+        Query<&ComputedNode, With<HeaderIsland>>,
+    ),
+    mut text: Query<
+        (
+            Option<&HudText>,
+            Option<&RosterGroupText>,
+            Option<&AutoFireLabel>,
+            &mut Text,
+            Option<&mut TextColor>,
+        ),
+        Or<(With<HudText>, With<RosterGroupText>, With<AutoFireLabel>)>,
+    >,
+    mut nodes: Query<
+        (
+            &mut Node,
+            Option<&Drawer>,
+            Option<&Roster>,
+            Option<&RosterKindTile>,
+            Option<&BattleLoadout>,
+            Option<&SoloLoadout>,
+            Option<&BattleButton>,
+            Option<&Action>,
+            Option<&BriefingCard>,
+            Option<&RosterStrip>,
+            Option<&CommandDeck>,
+            Option<&BattleControls>,
+            Option<&FixedCommand>,
+            (
+                Option<&HeaderBrand>,
+                Option<&HudPart>,
+                Has<HeaderEconomy>,
+                Has<HeaderForce>,
+            ),
+        ),
+        (
+            Without<RosterThumbSlot>,
+            Without<RosterHpSlot>,
+            Without<RosterBracketSlot>,
+        ),
+    >,
+    tile_interactions: Query<
+        (&Interaction, Option<&Roster>, Option<&RosterKindTile>),
+        Or<(With<Roster>, With<RosterKindTile>)>,
+    >,
+    (
+        mut header_meters,
+        mut roster_thumbs,
+        mut roster_hps,
+        mut roster_brackets,
+        mut pause_icons,
+    ): (
+        Query<(&HeaderMeter, &mut BackgroundColor), Without<RosterHpSlot>>,
+        Query<
+            (&RosterThumbSlot, &mut Node, &mut ImageNode),
+            (
+                Without<PauseIcon>,
+                Without<RosterHpSlot>,
+                Without<RosterBracketSlot>,
+            ),
+        >,
+        Query<
+            (&RosterHpSlot, &mut Node, &mut BackgroundColor),
+            (
+                Without<HeaderMeter>,
+                Without<RosterThumbSlot>,
+                Without<RosterBracketSlot>,
+            ),
+        >,
+        Query<(&RosterBracketSlot, &mut Node), (Without<RosterThumbSlot>, Without<RosterHpSlot>)>,
+        Query<(&PauseIcon, &mut ImageNode), Without<RosterThumbSlot>>,
+    ),
 ) {
     let Some(view) = &scene.view else { return };
     let battle = view.battle;
-    let (compact, hide_brand) = windows.single().map_or((false, false), |w| {
-        (w.width() < 1280.0 || w.height() < 760.0, w.width() < 1280.0)
-    });
-    let viewport=windows.single().map_or(Vec2::new(1920.,1080.),|w|w.size()/scale(w.size()));
-    let header_width=header_nodes.iter().map(|n|n.size().x*n.inverse_scale_factor()).fold(0.,f32::max);
-    let (notice_at,notice_width,notice_height)=notice_layout(viewport,header_width,compact);
+    let compact = windows
+        .single()
+        .is_ok_and(|w| w.width() < 1280.0 || w.height() < 760.0);
+    let viewport = windows
+        .single()
+        .map_or(Vec2::new(1920., 1080.), |w| w.size() / scale(w.size()));
+    let compact_nav = viewport.x < 1480.0 || viewport.y < 780.0;
+    let header_width = header_nodes
+        .iter()
+        .map(|n| n.size().x * n.inverse_scale_factor())
+        .fold(0., f32::max);
+    let (notice_at, notice_width, notice_height) = notice_layout(viewport, header_width, compact);
     let selected = if battle {
         edit.controlled
             .and_then(|i| view.units.get(i).map(|u| (i, u)))
@@ -516,22 +1761,67 @@ pub fn refresh(
                 .is_some_and(|u| matches!(u.kind, RangeUnitKind::Tank | RangeUnitKind::Artillery))
         })
         .count();
-    let roster: Vec<_> = view
+    let roster: Vec<usize> = view
         .units
         .iter()
         .enumerate()
         .filter(|(_, u)| u.allied && u.status.alive)
         .map(|(i, _)| i)
         .collect();
-    let page_size = windows
-        .single()
-        .map_or(ROSTER_PAGE_SIZE, |window| roster_page_size(window.width()));
-    let pages = roster.len().div_ceil(page_size).max(1);
-    let page = panel.roster_page % pages;
+
+    let mut kind_counts = [0usize; RangeUnitKind::ALL.len()];
+    let mut kind_hp_sum = [0i64; RangeUnitKind::ALL.len()];
+    let mut kind_selected = [false; RangeUnitKind::ALL.len()];
+    let mut kind_group = [None::<u8>; RangeUnitKind::ALL.len()];
+    if battle {
+        for &unit_id in &roster {
+            if let Some(u) = view.units.get(unit_id) {
+                let idx = RangeUnitKind::ALL
+                    .iter()
+                    .position(|&k| k == u.kind)
+                    .unwrap_or(0);
+                kind_counts[idx] += 1;
+                let hp = u
+                    .integrity
+                    .core
+                    .mul(fx::Fx::from_int(100))
+                    .to_int_trunc()
+                    .clamp(0, 100);
+                kind_hp_sum[idx] += i64::from(hp);
+                if selected_ids.contains(&unit_id) {
+                    kind_selected[idx] = true;
+                }
+                if let Some(g) = control_groups.as_ref().and_then(|cg| cg.group_of(unit_id)) {
+                    kind_group[idx] = Some(kind_group[idx].map_or(g, |cur| cur.min(g)));
+                }
+            }
+        }
+    }
+    let active_kind_indices: Vec<usize> = (0..RangeUnitKind::ALL.len())
+        .filter(|&idx| kind_counts[idx] > 0)
+        .collect();
+
+    let page_size = roster_page_size(viewport.x);
+    let grouped = battle && panel.is_roster_grouped(roster.len(), page_size);
+    let display_total = if grouped {
+        active_kind_indices.len()
+    } else {
+        roster.len()
+    };
+    let display_pages = display_total.div_ceil(page_size).max(1);
+    let display_page = panel.roster_page % display_pages;
+    let catalog_hidden = catalog.as_ref().is_none_or(|c| c.is_hidden());
+
+    let has_mass = battle && scene.matter_total.is_some();
+    let has_energy = battle && (scene.matter_total.is_some() || scene.energy_total != (0, 0));
+    let has_economy = has_mass || has_energy;
+    let show_force = battle && !compact;
+
     for (
         mut node,
         drawer,
         roster_button,
+        kind_button,
         loadout,
         solo,
         battle_button,
@@ -539,9 +1829,9 @@ pub fn refresh(
         briefing,
         strip,
         deck,
-        brand,
         battle_controls,
         fixed,
+        (brand, part, header_econ, header_force),
     ) in &mut nodes
     {
         if deck.is_some() {
@@ -551,37 +1841,147 @@ pub fn refresh(
             }
         }
         if drawer.is_some() {
-            let bottom = px(if compact { 16 } else { 236 });
+            let bottom = px(if compact { 16 } else { 196 });
             if node.bottom != bottom {
                 node.bottom = bottom;
             }
         }
         if briefing.is_some() {
-            node.width=px(notice_width);node.max_width=percent(42);
-            node.left=px(notice_at.x);node.right=Val::Auto;node.top=px(notice_at.y);
-            node.max_height=if notice_height.is_finite(){px(notice_height)}else{Val::Auto};node.overflow=Overflow::scroll_y();
+            let w = px(notice_width);
+            let max_w = percent(42);
+            let l = px(notice_at.x);
+            let t = px(notice_at.y);
+            let max_h = if notice_height.is_finite() {
+                px(notice_height)
+            } else {
+                Val::Auto
+            };
+            let ov = Overflow::scroll_y();
+            if node.width != w {
+                node.width = w;
+            }
+            if node.max_width != max_w {
+                node.max_width = max_w;
+            }
+            if node.left != l {
+                node.left = l;
+            }
+            if node.right != Val::Auto {
+                node.right = Val::Auto;
+            }
+            if node.top != t {
+                node.top = t;
+            }
+            if node.max_height != max_h {
+                node.max_height = max_h;
+            }
+            if node.overflow != ov {
+                node.overflow = ov;
+            }
         }
         if battle_controls.is_some() {
-            // Minimap ends at x=170 in the compact layout. The drawer
-            // occupies the rightmost 330px, so neither may cover a button.
-            node.left = px(if compact { 182 } else { 16 });
-            node.right = if battle && compact {
+            let l = px(if compact { 182 } else { 16 });
+            let r = if battle && compact {
                 px(if panel.drawer != 0 { 362 } else { 16 })
             } else {
                 Val::Auto
             };
-            node.top = px(132);
-            node.width = if !battle {
+            let t = px(132);
+            let w = if !battle {
                 px(230)
             } else if compact {
                 Val::Auto
             } else {
                 px(420)
             };
+            if node.left != l {
+                node.left = l;
+            }
+            if node.right != r {
+                node.right = r;
+            }
+            if node.top != t {
+                node.top = t;
+            }
+            if node.width != w {
+                node.width = w;
+            }
         }
-        if strip.is_some() {node.bottom=px(112);node.right=Val::Auto;node.max_width=px(windows.single().map_or(960.,|w|(w.width()-202.).min(960.)));}
-        let visible = if fixed.is_some() {Some(true)} else if deck.is_some() {Some(false)} else if brand.is_some() {
-            Some(!hide_brand)
+        if strip.is_some() {
+            let max_w = px(if compact_nav {
+                (viewport.x - 416.0).clamp(300.0, 820.0)
+            } else {
+                (viewport.x - 690.0).clamp(420.0, 860.0)
+            });
+            if node.bottom != px(64) {
+                node.bottom = px(64);
+            }
+            if node.right != Val::Auto {
+                node.right = Val::Auto;
+            }
+            if node.max_width != max_w {
+                node.max_width = max_w;
+            }
+        }
+        match part {
+            Some(HudPart::MassValueRow) => {
+                let mw = px(if compact { 118.0 } else { 138.0 });
+                if node.min_width != mw {
+                    node.min_width = mw;
+                }
+            }
+            Some(HudPart::EnergyValueRow) => {
+                let mw = px(if compact { 116.0 } else { 132.0 });
+                if node.min_width != mw {
+                    node.min_width = mw;
+                }
+            }
+            Some(HudPart::NavButton) => {
+                let (w, h, pad, gap) = if compact_nav {
+                    (px(30), px(30), UiRect::ZERO, px(0))
+                } else {
+                    (Val::Auto, Val::Auto, UiRect::axes(px(9), px(4)), px(6))
+                };
+                if node.width != w {
+                    node.width = w;
+                }
+                if node.height != h {
+                    node.height = h;
+                }
+                if node.padding != pad {
+                    node.padding = pad;
+                }
+                if node.column_gap != gap {
+                    node.column_gap = gap;
+                }
+            }
+            _ => {}
+        }
+        let visible = if let Some(p) = part {
+            match p {
+                HudPart::MassCell => Some(has_mass),
+                HudPart::MassDivider => Some(has_mass && has_energy),
+                HudPart::EnergyCell => Some(has_energy),
+                HudPart::ForceLeadDivider => Some(has_economy && show_force),
+                HudPart::StatusLeadDivider => Some(has_economy || show_force),
+                HudPart::NavLabel => Some(!compact_nav),
+                HudPart::RosterPager => Some(battle && display_pages > 1),
+                HudPart::RosterGroupToggle => Some(battle && roster.len() > 1),
+                HudPart::MassValueRow | HudPart::EnergyValueRow => None,
+                HudPart::NavButton => {
+                    if action == Some(&Action::Pause) {
+                        Some(!edit.editing)
+                    } else {
+                        None
+                    }
+                }
+            }
+        } else if fixed.is_some() {
+            Some(true)
+        } else if deck.is_some() {
+            Some(false)
+        } else if brand.is_some() {
+            Some(false)
         } else if battle_controls.is_some() {
             Some(false)
         } else if drawer.is_some() {
@@ -589,14 +1989,25 @@ pub fn refresh(
         } else if let Some(Roster(i)) = roster_button {
             Some(
                 battle
+                    && !grouped
                     && roster
                         .iter()
-                        .skip(page * page_size)
+                        .skip(display_page * page_size)
                         .take(page_size)
                         .any(|id| id == i),
             )
+        } else if let Some(RosterKindTile(idx)) = kind_button {
+            Some(
+                battle
+                    && grouped
+                    && active_kind_indices
+                        .iter()
+                        .skip(display_page * page_size)
+                        .take(page_size)
+                        .any(|k| k == idx),
+            )
         } else if matches!(action, Some(Action::RosterPage(_))) {
-            Some(battle && pages > 1)
+            Some(battle && display_pages > 1)
         } else if loadout.is_some() {
             Some(battle && loadout_count > 0)
         } else if solo.is_some() {
@@ -648,9 +2059,9 @@ pub fn refresh(
                 battle
                     && !edit.editing
                     && selected_ids.iter().any(|&id| {
-                        view.units.get(id).is_some_and(|u| {
-                            u.kind == RangeUnitKind::LightningTank && u.status.alive
-                        })
+                        view.units
+                            .get(id)
+                            .is_some_and(|u| u.kind == RangeUnitKind::LightningTank && u.status.alive)
                     }),
             )
         } else if matches!(action, Some(Action::Fire | Action::AutoAttack)) {
@@ -698,25 +2109,389 @@ pub fn refresh(
                         || (!battle && !panel.briefing.is_empty())),
             )
         } else if strip.is_some() {
-            Some(battle && view.counts[0] > 0)
+            Some(battle && view.counts[0] > 0 && catalog_hidden)
+        } else if header_econ {
+            Some(has_economy)
+        } else if header_force {
+            Some(show_force)
         } else {
             None
         };
         if let Some(show) = visible {
-            node.display = if show { Display::Flex } else { Display::None };
+            let want = if show { Display::Flex } else { Display::None };
+            if node.display != want {
+                node.display = want;
+            }
         }
     }
-    for (id, mut t) in &mut text {
+
+    // Dynamic Pause/Play icon switching (P0-5).
+    for (pause_ic, mut img) in &mut pause_icons {
+        let want = if scene.paused {
+            &pause_ic.play
+        } else {
+            &pause_ic.pause
+        };
+        if &img.image != want {
+            img.image = want.clone();
+        }
+    }
+
+    // 20-segment 120x3px resource meters (P0-1):
+    // Mass: held / cap (AMBER at >= 95% full, else CYAN).
+    // Energy: load dem / max(gen, 1) with NO 0.18 floor; all 20 DANGER on deficit (dem > gen).
+    let mass_ratio = scene.matter_total.map_or(0.0, |(held, cap)| {
+        if cap == 0 {
+            0.0
+        } else {
+            (held as f32 / cap as f32).clamp(0.0, 1.0)
+        }
+    });
+    let mass_full = mass_ratio >= 0.95;
+    let (gen_e, dem_e) = scene.energy_total;
+    let energy_deficit = battle && dem_e > gen_e;
+    let energy_load_ratio = if gen_e == 0 && dem_e == 0 {
+        0.0
+    } else if energy_deficit {
+        1.0
+    } else {
+        (dem_e as f32 / gen_e.max(1) as f32).clamp(0.0, 1.0)
+    };
+    for (HeaderMeter(kind, seg), mut bg) in &mut header_meters {
+        let next = if *kind == 0 {
+            let lit = (*seg as f32 + 0.5) / 20.0 <= mass_ratio;
+            if !lit {
+                theme::FRAME
+            } else if mass_full {
+                theme::AMBER
+            } else {
+                theme::CYAN
+            }
+        } else if energy_deficit {
+            theme::DANGER
+        } else {
+            let lit = (*seg as f32 + 0.5) / 20.0 <= energy_load_ratio;
+            if lit {
+                theme::CYAN
+            } else {
+                theme::FRAME
+            }
+        };
+        if bg.0 != next {
+            bg.0 = next;
+        }
+    }
+
+    let mut hovered_unit = [false; modding::range::MAX_RANGE_UNITS];
+    let mut hovered_kind = [false; RangeUnitKind::ALL.len()];
+    for (interaction, roster_u, roster_k) in &tile_interactions {
+        if *interaction != Interaction::None {
+            if let Some(Roster(id)) = roster_u {
+                if *id < hovered_unit.len() {
+                    hovered_unit[*id] = true;
+                }
+            }
+            if let Some(RosterKindTile(idx)) = roster_k {
+                if *idx < hovered_kind.len() {
+                    hovered_kind[*idx] = true;
+                }
+            }
+        }
+    }
+
+    for (RosterThumbSlot(slot), mut node, mut img) in &mut roster_thumbs {
+        let (handle, sel) = match *slot {
+            RosterSlot::Unit(id) => {
+                let h = view
+                    .units
+                    .get(id)
+                    .filter(|u| battle && u.allied && u.status.alive)
+                    .and_then(|u| catalog.as_ref().and_then(|c| c.profile_icon(u.kind)))
+                    .unwrap_or_default();
+                (h, selected_ids.contains(&id))
+            }
+            RosterSlot::Kind(idx) => {
+                let kind = RangeUnitKind::ALL[idx];
+                let h = if battle && kind_counts[idx] > 0 {
+                    catalog
+                        .as_ref()
+                        .and_then(|c| c.profile_icon(kind))
+                        .unwrap_or_default()
+                } else {
+                    Handle::default()
+                };
+                (h, kind_selected[idx])
+            }
+        };
+        let display = if handle != Handle::default() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let settled = if handle == Handle::default() {
+            Color::NONE
+        } else if sel {
+            Color::WHITE
+        } else {
+            Color::srgba(0.84, 0.92, 0.98, 0.86)
+        };
+        if img.image != handle || img.color != settled {
+            img.image = handle;
+            img.color = settled;
+        }
+    }
+
+    for (RosterBracketSlot(slot), mut node) in &mut roster_brackets {
+        let show = battle
+            && match *slot {
+                RosterSlot::Unit(id) => {
+                    selected_ids.contains(&id) || hovered_unit.get(id).copied().unwrap_or(false)
+                }
+                RosterSlot::Kind(idx) => {
+                    kind_selected[idx] || hovered_kind.get(idx).copied().unwrap_or(false)
+                }
+            };
+        let display = if show { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+
+    for (RosterHpSlot(slot), mut node, mut bg) in &mut roster_hps {
+        let (hp, sel) = match *slot {
+            RosterSlot::Unit(id) => {
+                let hp = view.units.get(id).map_or(0, |u| {
+                    u.integrity
+                        .core
+                        .mul(fx::Fx::from_int(100))
+                        .to_int_trunc()
+                        .clamp(0, 100)
+                });
+                (hp, selected_ids.contains(&id))
+            }
+            RosterSlot::Kind(idx) => {
+                let c = kind_counts[idx];
+                let avg = if c > 0 {
+                    (kind_hp_sum[idx] / c as i64).clamp(0, 100) as i32
+                } else {
+                    0
+                };
+                (avg, kind_selected[idx])
+            }
+        };
+        let width = percent(if hp <= 0 {
+            0.0
+        } else {
+            (hp as f32).clamp(6.0, 100.0)
+        });
+        if node.width != width {
+            node.width = width;
+        }
+        let next = if hp >= 65 {
+            theme::CYAN.with_alpha(if sel { 0.95 } else { 0.62 })
+        } else if hp >= 30 {
+            theme::AMBER
+        } else {
+            theme::DANGER
+        };
+        if bg.0 != next {
+            bg.0 = next;
+        }
+    }
+
+    let auto_fire_active = if battle {
+        !selected_ids.is_empty()
+            && selected_ids.iter().all(|&i| {
+                view.units
+                    .get(i)
+                    .is_some_and(|a| a.order == Some(sim_core::blast::battle::Order::Auto))
+            })
+    } else {
+        view.auto_attack
+    };
+    let separate_energy = text
+        .iter()
+        .any(|(hud_id, _, _, _, _)| hud_id.is_some_and(|id| id.0 == 11));
+
+    for (hud_id, group_badge, auto_fire, mut t, color) in &mut text {
+        if let Some(RosterGroupText(slot)) = group_badge {
+            let value = if battle {
+                match *slot {
+                    RosterSlot::Unit(unit_id) => view
+                        .units
+                        .get(unit_id)
+                        .filter(|u| u.allied && u.status.alive)
+                        .and_then(|_| control_groups.as_ref().and_then(|cg| cg.group_of(unit_id)))
+                        .map_or_else(String::new, |g| g.to_string()),
+                    RosterSlot::Kind(idx) => kind_group[idx].map_or_else(String::new, |g| g.to_string()),
+                }
+            } else {
+                String::new()
+            };
+            if **t != value {
+                **t = value;
+            }
+            continue;
+        }
+        if auto_fire.is_some() {
+            if let Some(mut c) = color {
+                let want = if auto_fire_active {
+                    theme::TEXT
+                } else {
+                    theme::MUTED
+                };
+                if c.0 != want {
+                    c.0 = want;
+                }
+            }
+            continue;
+        }
+        let Some(id) = hud_id else { continue };
+        if let Some(mut c) = color {
+            let want_color = match id.0 {
+                0 => {
+                    if battle {
+                        match view.phase {
+                            sim_core::blast::battle::Phase::Victory => Some(theme::CYAN),
+                            sim_core::blast::battle::Phase::Defeat => Some(theme::DANGER),
+                            _ => Some(theme::LAVENDER),
+                        }
+                    } else {
+                        Some(theme::LAVENDER)
+                    }
+                }
+                11 => Some(if energy_deficit {
+                    theme::DANGER
+                } else if gen_e > dem_e {
+                    theme::CYAN
+                } else {
+                    theme::MUTED
+                }),
+                13 => Some(match scene.matter_rate_per_sec {
+                    Some(r) if r > 0 => theme::CYAN,
+                    Some(r) if r < 0 => theme::DANGER,
+                    _ => theme::MUTED,
+                }),
+                16 => Some(if !selected_ids.is_empty() {
+                    theme::TEXT
+                } else {
+                    theme::MUTED
+                }),
+                n if (100..164).contains(&n) => {
+                    let unit_id = (n - 100) as usize;
+                    Some(if selected_ids.contains(&unit_id) {
+                        Color::WHITE
+                    } else {
+                        theme::TEXT.with_alpha(0.74)
+                    })
+                }
+                n if (200..226).contains(&n) => {
+                    let idx = (n - 200) as usize;
+                    Some(if kind_selected.get(idx).copied().unwrap_or(false) {
+                        Color::WHITE
+                    } else {
+                        theme::TEXT.with_alpha(0.74)
+                    })
+                }
+                _ => None,
+            };
+            if let Some(want) = want_color {
+                if c.0 != want {
+                    c.0 = want;
+                }
+            }
+        }
         let value = match id.0 {
             9 => {
-                if battle {
+                if !separate_energy {
+                    let matter = scene
+                        .matter_total
+                        .map_or_else(|| "—".into(), |v| economy_display::mass(v.0));
                     let (generation, demand) = scene.energy_total;
-                    let matter = scene.matter_total.map_or_else(|| "—".into(), |v| economy_display::mass(v.0));
-                    format!("М {matter}  /  Э +{} · −{}",
-                        economy_display::energy(generation), economy_display::energy(demand))
-                } else { String::new() }
+                    format!(
+                        "М {matter}  /  Э +{} · −{}",
+                        economy_display::energy(generation),
+                        economy_display::energy(demand)
+                    )
+                } else if battle {
+                    match scene.matter_total {
+                        Some((held, cap)) if cap > 0 => {
+                            format!("{} / {}", economy_display::mass(held), economy_display::mass(cap))
+                        }
+                        Some((held, _)) => economy_display::mass(held),
+                        None => String::new(),
+                    }
+                } else {
+                    String::new()
+                }
             }
-            5 => format!("{}/{}", page + 1, pages),
+            10 => {
+                let secs = view.tick / (sim_core::TICKS_PER_SECOND as u32).max(1);
+                format!("{:02}:{:02}", secs / 60, secs % 60)
+            }
+            11 => {
+                if has_energy {
+                    let (generation, demand) = scene.energy_total;
+                    if generation > demand {
+                        format!("+{}/с", economy_display::energy(generation - demand))
+                    } else if demand > generation {
+                        format!("−{}/с", economy_display::energy(demand - generation))
+                    } else {
+                        "0/с".into()
+                    }
+                } else {
+                    String::new()
+                }
+            }
+            12 => {
+                if battle {
+                    view.counts[0].to_string()
+                } else {
+                    String::new()
+                }
+            }
+            13 => {
+                if has_mass {
+                    match scene.matter_rate_per_sec {
+                        Some(r) if r > 0 => format!("+{r}/с"),
+                        Some(r) if r < 0 => format!("−{}/с", r.unsigned_abs()),
+                        Some(_) => "0/с".into(),
+                        None => "0/с".into(),
+                    }
+                } else {
+                    String::new()
+                }
+            }
+            14 => {
+                if has_energy {
+                    let (generation, demand) = scene.energy_total;
+                    format!(
+                        "{} / {}",
+                        economy_display::energy(generation),
+                        economy_display::energy(demand)
+                    )
+                } else {
+                    String::new()
+                }
+            }
+            15 => {
+                if battle {
+                    view.counts[1].to_string()
+                } else {
+                    String::new()
+                }
+            }
+            16 => {
+                if battle {
+                    selected_ids.len().to_string()
+                } else {
+                    String::new()
+                }
+            }
+            5 => format!("{}/{}", display_page + 1, display_pages),
             7 => format!(
                 "Метки снарядов: {}",
                 if panel.projectile_markers {
@@ -738,57 +2513,27 @@ pub fn refresh(
                         )
                     },
                 ),
-            n if n >= 100 => view
-                .units
-                .get((n - 100) as usize)
-                .map_or_else(String::new, |u| {
-                    format!(
-                        "{} {:02} · {}%",
-                        if u.kind == RangeUnitKind::Spider {
-                            "П"
-                        } else if u.kind == RangeUnitKind::Tank {
-                            "Т"
-                        } else if u.kind == RangeUnitKind::LightningTank {
-                            "ЭТ"
-                        } else if u.kind == RangeUnitKind::EidolonTank {
-                            "СК"
-                        } else if u.kind == RangeUnitKind::NuclearSilo {
-                            "ЯДЕРНАЯ ШАХТА"
-                        } else if u.kind == RangeUnitKind::ArtilleryTurretT3 {
-                            "ОСАДНАЯ ТУРЕЛЬ T3"
-                        } else if u.kind == RangeUnitKind::ArtilleryTurretT2 {
-                            "АТ2"
-                        } else if u.kind == RangeUnitKind::ArtilleryT2 {
-                            "А2"
-                        } else if u.kind == RangeUnitKind::Artillery {
-                            "А"
-                        } else if u.kind == RangeUnitKind::TurretT1 {
-                            "1"
-                        } else if u.kind == RangeUnitKind::TurretT2 {
-                            "2"
-                        } else if u.kind == RangeUnitKind::Base {
-                            "Б"
-                        } else if matches!(u.kind, RangeUnitKind::Crawler) {
-                            "КР"
-                        } else if matches!(u.kind, RangeUnitKind::PowerPlantT1 | RangeUnitKind::PowerPlantT2 | RangeUnitKind::PowerPlantT3) {
-                            "ЭС"
-                        } else if u.kind == RangeUnitKind::Commander {
-                            "КМ"
-                        } else if u.kind == RangeUnitKind::Walker04 {
-                            "ВЛ"
-                        } else if u.kind == RangeUnitKind::SkobaDrone {
-                            "ДР"
-                        } else if u.kind == RangeUnitKind::GrebenStorage {
-                            "ГР"
-                        } else if matches!(u.kind, RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4) {
-                            "ЗВ"
-                        } else {
-                            "Ш"
-                        },
-                        n - 99,
-                        u.integrity.core.mul(fx::Fx::from_int(100)).to_int_trunc()
-                    )
-                }),
+            n if (100..164).contains(&n) => {
+                let unit_id = (n - 100) as usize;
+                view.units.get(unit_id).map_or_else(String::new, |u| {
+                    format!("{} {:02}", crate::unit_names::names(u.kind).short, unit_id + 1)
+                })
+            }
+            n if (170..196).contains(&n) => {
+                let idx = (n - 170) as usize;
+                let count = kind_counts.get(idx).copied().unwrap_or(0);
+                if battle && count > 0 {
+                    format!("×{count}")
+                } else {
+                    String::new()
+                }
+            }
+            n if (200..226).contains(&n) => {
+                let idx = (n - 200) as usize;
+                RangeUnitKind::ALL
+                    .get(idx)
+                    .map_or_else(String::new, |&k| crate::unit_names::names(k).short.into())
+            }
             4 => {
                 if scene.paused {
                     "Продолжить".into()
@@ -805,62 +2550,60 @@ pub fn refresh(
             }
             0 => {
                 if battle {
-                    let [a, b] = view.counts;
-                    let phase = match view.phase {
-                        sim_core::blast::battle::Phase::Setup if !edit.editing => "БЕЗ БОЯ",
-                        sim_core::blast::battle::Phase::Setup => "РАССТАНОВКА",
+                    match view.phase {
+                        sim_core::blast::battle::Phase::Setup if !edit.editing => "БЕЗ БОЯ".into(),
+                        sim_core::blast::battle::Phase::Setup => "РАССТАНОВКА".into(),
                         sim_core::blast::battle::Phase::Fighting
                             if edit.layout.as_ref().is_some_and(|l| l.idle_enemies) =>
                         {
-                            "НЕПОДВИЖНЫЕ МИШЕНИ"
+                            "МИШЕНИ".into()
                         }
-                        sim_core::blast::battle::Phase::Fighting => "ИИ АКТИВЕН",
-                        sim_core::blast::battle::Phase::Victory => "ПОБЕДА",
-                        sim_core::blast::battle::Phase::Defeat => "ПОРАЖЕНИЕ",
-                        sim_core::blast::battle::Phase::Draw => "НИЧЬЯ",
-                    };
-                    let name = if panel.battle_name.is_empty() {
-                        "БОЙ"
-                    } else {
-                        &panel.battle_name
-                    };
-                    if compact {
-                        // Long scenario titles otherwise wrap outside the
-                        // fixed header and cover navigation in 960x540.
-                        if view.phase == sim_core::blast::battle::Phase::Fighting {
-                            if edit.layout.as_ref().is_some_and(|l| l.idle_enemies) {
-                                "МИШЕНИ".into()
-                            } else { "БОЙ".into() }
-                        } else { phase.into() }
-                    } else {
-                        let headline = if let Some([own, enemy]) = view.base_integrity {
-                            format!("{name} · БАЗЫ {own}% / {enemy}% · {phase}")
-                        } else {
-                            format!("{name} · СВОИ {a} / ВРАГИ {b} · {phase}")
-                        };
-                        headline
+                        sim_core::blast::battle::Phase::Fighting if compact => "БОЙ".into(),
+                        sim_core::blast::battle::Phase::Fighting => "ИИ АКТИВЕН".into(),
+                        sim_core::blast::battle::Phase::Victory => "ПОБЕДА".into(),
+                        sim_core::blast::battle::Phase::Defeat => "ПОРАЖЕНИЕ".into(),
+                        sim_core::blast::battle::Phase::Draw => "НИЧЬЯ".into(),
                     }
+                } else if scene.paused {
+                    "ПАУЗА".into()
                 } else {
-                    format!(
-                        "1 КМ  ·  {:.0} FPS  ·  {}",
-                        scene.fps,
-                        if scene.paused {
-                            "ПАУЗА"
-                        } else {
-                            "ИСПЫТАНИЯ"
-                        }
-                    )
+                    "ИСПЫТАНИЯ".into()
                 }
             }
             1 => selected.map_or_else(
                 || "Выберите свой юнит".into(),
                 |(id, u)| {
-                    if matches!(u.kind, RangeUnitKind::PowerPlantT1 | RangeUnitKind::PowerPlantT2 | RangeUnitKind::PowerPlantT3) {
-                        let tier = match u.kind { RangeUnitKind::PowerPlantT1 => 1, RangeUnitKind::PowerPlantT2 => 2, _ => 3 };
-                        let state = if !u.status.alive { "УНИЧТОЖЕНА" } else if scene.unfinished.get(id).copied().unwrap_or(false) { "СТРОИТСЯ" } else if !u.status.engine { "РЕАКТОР ПОВРЕЖДЁН" } else { "В СТРОЮ" };
-                        let generation = sim_core::blast::economy::construction::energy_generation(u.kind);
-                        let number = if id == usize::MAX { String::new() } else { format!(" {:02}", id + 1) };
-                        return format!("ЭЛЕКТРОСТАНЦИЯ T{tier}{number} · {state}\nНоминальная выработка: +{} мощн.", economy_display::energy(generation));
+                    if matches!(
+                        u.kind,
+                        RangeUnitKind::PowerPlantT1
+                            | RangeUnitKind::PowerPlantT2
+                            | RangeUnitKind::PowerPlantT3
+                    ) {
+                        let tier = match u.kind {
+                            RangeUnitKind::PowerPlantT1 => 1,
+                            RangeUnitKind::PowerPlantT2 => 2,
+                            _ => 3,
+                        };
+                        let state = if !u.status.alive {
+                            "УНИЧТОЖЕНА"
+                        } else if scene.unfinished.get(id).copied().unwrap_or(false) {
+                            "СТРОИТСЯ"
+                        } else if !u.status.engine {
+                            "РЕАКТОР ПОВРЕЖДЁН"
+                        } else {
+                            "В СТРОЮ"
+                        };
+                        let generation =
+                            sim_core::blast::economy::construction::energy_generation(u.kind);
+                        let number = if id == usize::MAX {
+                            String::new()
+                        } else {
+                            format!(" {:02}", id + 1)
+                        };
+                        return format!(
+                            "ЭЛЕКТРОСТАНЦИЯ T{tier}{number} · {state}\nНоминальная выработка: +{} мощн.",
+                            economy_display::energy(generation)
+                        );
                     }
                     if u.kind == RangeUnitKind::NuclearSilo {
                         let state = if !u.status.alive {
@@ -894,10 +2637,24 @@ pub fn refresh(
                             u.integrity.core.mul(fx::Fx::from_int(100)).to_int_trunc()
                         );
                     }
-                    if matches!(u.kind, RangeUnitKind::Base | RangeUnitKind::GrebenStorage | RangeUnitKind::KilFactoryT1 | RangeUnitKind::KilFactoryT2 | RangeUnitKind::KilFactoryT3 | RangeUnitKind::KilFactoryT4) {
-                        if let Some((stored, capacity)) = scene.base_cargo.get(id).copied().flatten() {
-                            return format!("БАЗА {:02} · {}\nЗапас стороны {} / {}", id + 1,
-                                if u.status.alive { "В СТРОЮ" } else { "УНИЧТОЖЕНА" }, economy_display::mass(stored), economy_display::mass(capacity));
+                    if matches!(
+                        u.kind,
+                        RangeUnitKind::Base
+                            | RangeUnitKind::GrebenStorage
+                            | RangeUnitKind::KilFactoryT1
+                            | RangeUnitKind::KilFactoryT2
+                            | RangeUnitKind::KilFactoryT3
+                            | RangeUnitKind::KilFactoryT4
+                    ) {
+                        if let Some((stored, capacity)) = scene.base_cargo.get(id).copied().flatten()
+                        {
+                            return format!(
+                                "БАЗА {:02} · {}\nЗапас стороны {} / {}",
+                                id + 1,
+                                if u.status.alive { "В СТРОЮ" } else { "УНИЧТОЖЕНА" },
+                                economy_display::mass(stored),
+                                economy_display::mass(capacity)
+                            );
                         }
                         return format!(
                             "БАЗА {:02}  ·  {}\nЯдро {}%   ·   ЦЕЛЬ БОЯ",
@@ -912,26 +2669,65 @@ pub fn refresh(
                     }
                     if u.kind == RangeUnitKind::Commander {
                         let cargo = scene.crawler_cargo.get(id).copied().flatten();
-                        let detail = cargo.map_or_else(|| "Бак недоступен".to_string(), |(held, cap, _, _, _, _, mode)| {
-                            format!("Масса {} / {} · {mode}\nПостройка: выберите здание · ПКМ по союзнику: ремонт / помощь стройке\nДобыча: Ctrl+ПКМ · Сбор: Ctrl+Shift+ПКМ", economy_display::mass(held), economy_display::mass(cap))
-                        });
+                        let detail = cargo.map_or_else(
+                            || "Бак недоступен".to_string(),
+                            |(held, cap, _, _, _, _, mode)| {
+                                format!(
+                                    "Масса {} / {} · {mode}\nПостройка: выберите здание · ПКМ по союзнику: ремонт / помощь стройке\nДобыча: Ctrl+ПКМ · Сбор: Ctrl+Shift+ПКМ",
+                                    economy_display::mass(held),
+                                    economy_display::mass(cap)
+                                )
+                            },
+                        );
                         return format!("КОМАНДИР · ПРОТОТИП {:02}\n{}", id + 1, detail);
                     }
                     if matches!(u.kind, RangeUnitKind::Crawler) {
                         let cargo = scene.crawler_cargo.get(id).copied().flatten();
-                        let detail = cargo.map_or_else(|| "Бак недоступен: экономика сцены выключена".to_string(), |(held, cap, hauling, drill, stored, capacity, mode)| {
-                            format!("Груз {} / {} · база {} / {}\n{} · бур: {}", economy_display::mass(held), economy_display::mass(cap), economy_display::mass(stored), economy_display::mass(capacity), if hauling { "ДОСТАВКА" } else { mode }, if drill { "ГОТОВ" } else { "ПОВРЕЖДЁН" })
-                        });
-                        let number = if id == usize::MAX { String::new() } else { format!(" {:02}", id + 1) };
-                        return format!("КРАУЛЕР{number} · {}\n{}", if u.status.alive { "В СТРОЮ" } else { "УНИЧТОЖЕН" }, detail);
+                        let detail = cargo.map_or_else(
+                            || "Бак недоступен: экономика сцены выключена".to_string(),
+                            |(held, cap, hauling, drill, stored, capacity, mode)| {
+                                format!(
+                                    "Груз {} / {} · база {} / {}\n{} · бур: {}",
+                                    economy_display::mass(held),
+                                    economy_display::mass(cap),
+                                    economy_display::mass(stored),
+                                    economy_display::mass(capacity),
+                                    if hauling { "ДОСТАВКА" } else { mode },
+                                    if drill { "ГОТОВ" } else { "ПОВРЕЖДЁН" }
+                                )
+                            },
+                        );
+                        let number = if id == usize::MAX {
+                            String::new()
+                        } else {
+                            format!(" {:02}", id + 1)
+                        };
+                        return format!(
+                            "КРАУЛЕР{number} · {}\n{}",
+                            if u.status.alive { "В СТРОЮ" } else { "УНИЧТОЖЕН" },
+                            detail
+                        );
                     }
                     if u.kind == RangeUnitKind::LightningTank {
                         let detail = match u.order {
-                            Some(sim_core::blast::battle::Order::Support(target)) => format!("ПОДДЕРЖИВАЕТ ЭЛЕКТРОТАНК {:02}", target + 1),
-                            _ => format!("АКТИВНЫХ ПОМОЩНИКОВ: {}", scene.electric_support.get(id).copied().unwrap_or(0)),
+                            Some(sim_core::blast::battle::Order::Support(target)) => {
+                                format!("ПОДДЕРЖИВАЕТ ЭЛЕКТРОТАНК {:02}", target + 1)
+                            }
+                            _ => format!(
+                                "АКТИВНЫХ ПОМОЩНИКОВ: {}",
+                                scene.electric_support.get(id).copied().unwrap_or(0)
+                            ),
                         };
-                        let number = if id == usize::MAX { String::new() } else { format!(" {:02}", id + 1) };
-                        return format!("ЭЛЕКТРОТАНК T2{number} · {}\n{}", if u.status.alive { "В СТРОЮ" } else { "УНИЧТОЖЕН" }, detail);
+                        let number = if id == usize::MAX {
+                            String::new()
+                        } else {
+                            format!(" {:02}", id + 1)
+                        };
+                        return format!(
+                            "ЭЛЕКТРОТАНК T2{number} · {}\n{}",
+                            if u.status.alive { "В СТРОЮ" } else { "УНИЧТОЖЕН" },
+                            detail
+                        );
                     }
                     if matches!(
                         u.kind,
@@ -955,39 +2751,7 @@ pub fn refresh(
                     }
                     format!(
                         "{} {}  ·  {}\nЯдро {}%   Ходовая {}%",
-                        if u.kind == RangeUnitKind::Spider {
-                            "ПАУК"
-                        } else if u.kind == RangeUnitKind::Tank {
-                            "ТАНК"
-                        } else if u.kind == RangeUnitKind::LightningTank {
-                            "ЭЛЕКТРОТАНК T2"
-                        } else if u.kind == RangeUnitKind::EidolonTank {
-                            "СКАТ · ЭЙДОЛОНЫ"
-                        } else if u.kind == RangeUnitKind::ArtilleryTurretT3 {
-                            "ОСАДНАЯ ТУРЕЛЬ T3"
-                        } else if u.kind == RangeUnitKind::ArtilleryTurretT2 {
-                            "АТ2"
-                        } else if u.kind == RangeUnitKind::ArtilleryT2 {
-                            "АРТИЛЛЕРИЯ T2"
-                        } else if u.kind == RangeUnitKind::Artillery {
-                            "АРТИЛЛЕРИЯ T1"
-                        } else if u.kind == RangeUnitKind::TurretT1 {
-                            "ТУРЕЛЬ T1"
-                        } else if u.kind == RangeUnitKind::TurretT2 {
-                            "ТУРЕЛЬ T2"
-                        } else if u.kind == RangeUnitKind::Walker04 {
-                            "WALKER 04"
-                        } else if u.kind == RangeUnitKind::RazlomT3 {
-                            "РАЗЛОМ T3"
-                        } else if u.kind == RangeUnitKind::Crawler {
-                            "СТАРАТЕЛЬ"
-                        } else if matches!(u.kind, RangeUnitKind::Crawler) {
-                            "КРАУЛЕР"
-                        } else if u.kind == RangeUnitKind::Base {
-                            "КОМАНДНАЯ БАЗА"
-                        } else {
-                            "ШАГОХОД"
-                        },
+                        crate::unit_names::names(u.kind).full.to_uppercase(),
                         if id == usize::MAX {
                             String::new()
                         } else {
@@ -1016,7 +2780,11 @@ pub fn refresh(
                             |(_, u)| {
                                 format!(
                                     "{} · дальность {} м\n{}",
-                                    if u.kind == RangeUnitKind::RazlomT3 { "Разрушительная волна" } else { weapon_name(u.weapon.unwrap_or(BattleWeapon::Blast)) },
+                                    if u.kind == RangeUnitKind::RazlomT3 {
+                                        "Разрушительная волна"
+                                    } else {
+                                        weapon_name(u.weapon.unwrap_or(BattleWeapon::Blast))
+                                    },
                                     u.attack_range.unwrap_or(0) / 10,
                                     if matches!(
                                         u.kind,
@@ -1044,7 +2812,7 @@ pub fn refresh(
                     )
                 }
             }
-            _ => {
+            3 => {
                 let phase = if battle {
                     match view.phase {
                         sim_core::blast::battle::Phase::Setup if !edit.editing => {
@@ -1102,16 +2870,28 @@ pub fn refresh(
                     }
                 )
             }
+            _ => String::new(),
         };
         let value = if id.0 == 1 && battle {
-            if let Some((unit_id, _)) = selected.filter(|(_, u)| u.allied && (u.kind.emplacement() || u.kind == RangeUnitKind::Commander)) {
+            if let Some((unit_id, _)) = selected
+                .filter(|(_, u)| u.allied && (u.kind.emplacement() || u.kind == RangeUnitKind::Commander))
+            {
                 let power = scene.energy_local.get(unit_id).copied().flatten();
                 match power {
-                    Some((generation, demand)) => format!("{value}\nСеть рядом: +{} / −{} · свободно {}", super::super::economy_display::energy(generation), super::super::economy_display::energy(demand), super::super::economy_display::energy(generation.saturating_sub(demand))),
+                    Some((generation, demand)) => format!(
+                        "{value}\nСеть рядом: +{} / −{} · свободно {}",
+                        super::super::economy_display::energy(generation),
+                        super::super::economy_display::energy(demand),
+                        super::super::economy_display::energy(generation.saturating_sub(demand))
+                    ),
                     None => format!("{value}\nЭнергосеть: нет подключения"),
                 }
-            } else { value }
-        } else { value };
+            } else {
+                value
+            }
+        } else {
+            value
+        };
         let value = if id.0 == 1 {
             let count = selected_ids.len();
             if count > 1 {
@@ -1160,12 +2940,23 @@ pub fn refresh_selection_box(
             };
             let lo = start.min(end);
             let hi = start.max(end);
-            node.left = px(lo.x);
-            node.top = px(lo.y);
-            node.width = px(hi.x - lo.x);
-            node.height = px(hi.y - lo.y);
-            node.display = Display::Flex;
-        } else {
+            let (l, t, w, h) = (px(lo.x), px(lo.y), px(hi.x - lo.x), px(hi.y - lo.y));
+            if node.left != l {
+                node.left = l;
+            }
+            if node.top != t {
+                node.top = t;
+            }
+            if node.width != w {
+                node.width = w;
+            }
+            if node.height != h {
+                node.height = h;
+            }
+            if node.display != Display::Flex {
+                node.display = Display::Flex;
+            }
+        } else if node.display != Display::None {
             node.display = Display::None;
         }
     }
@@ -1197,14 +2988,48 @@ pub(crate) mod tests {
     #[test]
     fn optical_resource_rail_reads_allied_store_and_keeps_network_totals_separate() {
         let mut app = optical_app();
+        app.add_systems(Startup, |mut commands: Commands| {
+            let camera = commands.spawn_empty().id();
+            build(&mut commands, camera, &TextFont::default());
+        });
         app.add_systems(PostUpdate, refresh.after(super::super::super::ui_snapshot::publish));
-        let text = app.world_mut().spawn((HudText(9), Text::new(""))).id();
         app.update();
         let scene = app.world().resource::<Scene>();
-        let matter = scene.sim.side_store(true).map_or_else(|| "—".into(), |v| economy_display::mass(v.0));
+        let (held, cap) = scene.sim.side_store(true).unwrap();
         let (generation, demand) = scene.sim.construction_energy(true);
-        assert_eq!(app.world().get::<Text>(text).unwrap().0,
-            format!("М {matter}  /  Э +{} · −{}", economy_display::energy(generation), economy_display::energy(demand)));
+        let expected_mass = format!("{} / {}", economy_display::mass(held), economy_display::mass(cap));
+        let expected_energy_net = if generation > demand {
+            format!("+{}/с", economy_display::energy(generation - demand))
+        } else if demand > generation {
+            format!("−{}/с", economy_display::energy(demand - generation))
+        } else {
+            "0/с".into()
+        };
+        let expected_energy_pair = format!(
+            "{} / {}",
+            economy_display::energy(generation),
+            economy_display::energy(demand)
+        );
+        let mut texts = app.world_mut().query::<(&HudText, &Text)>();
+        let mut find_text = |world: &World, code: u8| -> String {
+            texts
+                .iter(world)
+                .find(|(id, _)| id.0 == code)
+                .unwrap()
+                .1
+                .0
+                .clone()
+        };
+        assert_eq!(find_text(app.world(), 9), expected_mass);
+        assert_eq!(find_text(app.world(), 13), "0/с");
+        assert_eq!(find_text(app.world(), 11), expected_energy_net);
+        assert_eq!(find_text(app.world(), 14), expected_energy_pair);
+        let meters = app
+            .world_mut()
+            .query::<&HeaderMeter>()
+            .iter(app.world())
+            .count();
+        assert_eq!(meters, 40, "20 segments per resource bar (mass + energy)");
     }
     #[test]
     fn compact_battle_header_keeps_long_scenario_titles_out_of_navigation() {
@@ -1233,12 +3058,11 @@ pub(crate) mod tests {
             .resolution
             .set(3840.0, 2160.0);
         app.update();
-        assert!(app
-            .world()
-            .get::<Text>(status)
-            .unwrap()
-            .0
-            .contains("Гребень:"));
+        let desktop_text = &app.world().get::<Text>(status).unwrap().0;
+        assert!(
+            !desktop_text.contains("Гребень:") && desktop_text.chars().count() <= 14,
+            "desktop combat header keeps a concise phase chip without overflowing resources: {desktop_text}"
+        );
     }
     #[test]fn compact_notice_stays_between_header_and_queue_above_the_projection(){
         for width in [960.,1280.] {
@@ -1628,14 +3452,14 @@ pub(crate) mod tests {
         app.update();
         let label = &app.world().get::<Text>(text).unwrap().0;
         assert!(
-            label.contains("Груз 0 / 100000000") && label.contains("база 0 / 100100000"),
+            label.contains("Груз 0 / 1 600") && label.contains("база 0 / 1 501"),
             "{label}"
         );
         app.world_mut().resource_mut::<Workshop>().controlled = Some(1);
         app.update();
         let label = &app.world().get::<Text>(text).unwrap().0;
         assert!(
-            label.contains("БАЗА") && label.contains("Запас стороны 0 / 100100000"),
+            label.contains("БАЗА") && label.contains("Запас стороны 0 / 1 501"),
             "{label}"
         );
     }
@@ -1662,7 +3486,7 @@ pub(crate) mod tests {
         app.update();
         let label = &app.world().get::<Text>(text).unwrap().0;
         assert!(label.contains("КРАУЛЕР"), "{label}");
-        assert!(label.contains("Груз 0 / 100000000"), "{label}");
+        assert!(label.contains("Груз 0 / 1 600"), "{label}");
         assert!(label.contains("СБОР ОБЛОМКОВ"), "{label}");
     }
     #[test]
@@ -2005,10 +3829,10 @@ pub(crate) mod tests {
         click(&mut app, Action::RangeMode);
         rebuild_pending(&mut app);
         let visible = |app: &mut App, action| {
-            let mut query = app.world_mut().query::<(&Action, &Node)>();
+            let mut query = app.world_mut().query::<(&Action, &Node, Has<FixedCommand>)>();
             query
                 .iter(app.world())
-                .find(|(a, _)| **a == action)
+                .find(|(a, _, fixed)| **a == action && !*fixed)
                 .unwrap()
                 .1
                 .display
@@ -2022,7 +3846,7 @@ pub(crate) mod tests {
             .world_mut()
             .query_filtered::<&Node, With<BattleControls>>();
         let bar = bars.single(app.world()).unwrap();
-        assert_ne!(bar.display, Display::None);
+        assert_eq!(bar.display, Display::None);
         assert_eq!(bar.width, px(230));
         click(&mut app, Action::FreeRange);
         rebuild_pending(&mut app);
@@ -2593,5 +4417,485 @@ pub(crate) mod tests {
             .world()
             .resource::<ButtonInput<KeyCode>>()
             .pressed(KeyCode::KeyZ));
+    }
+
+    #[test]
+    fn header_hides_dead_economy_when_absent_and_flags_energy_deficit_and_full_mass() {
+        use super::super::super::ui_snapshot::UiSnapshot;
+        let source = app();
+        let view =
+            sim_core::blast::read_model::View::new(&source.world().resource::<Scene>().sim, 3);
+        drop(source);
+
+        let mut ui = App::new();
+        let mut images = Assets::<Image>::default();
+        let camera = ui.world_mut().spawn_empty().id();
+        build_with_icons(
+            &mut ui.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+            None,
+            Some(&mut images),
+        );
+        ui.world_mut().flush();
+        ui.insert_resource(images)
+            .insert_resource(Workshop::new(None, false))
+            .insert_resource(Panel::new(true, false))
+            .insert_resource(UiSnapshot {
+                view: Some(view),
+                matter_total: None,
+                matter_rate_per_sec: None,
+                energy_total: (0, 0),
+                ..default()
+            })
+            .add_systems(Update, refresh);
+        ui.update();
+
+        for text in ui.world_mut().query::<&Text>().iter(ui.world()) {
+            assert!(!text.0.contains("ПЕРИМЕТР"), "duplicate brand left in HUD: {}", text.0);
+            assert!(!text.0.contains("ВР"), "cryptogram ВР left in HUD: {}", text.0);
+        }
+
+        let briefing_border = ui
+            .world_mut()
+            .query_filtered::<&Node, With<BriefingCard>>()
+            .single(ui.world())
+            .unwrap()
+            .border;
+        assert_eq!(briefing_border, UiRect::left(px(2)));
+
+        let econ_display = ui
+            .world_mut()
+            .query_filtered::<&Node, With<HeaderEconomy>>()
+            .single(ui.world())
+            .unwrap()
+            .display;
+        assert_eq!(econ_display, Display::None);
+        for (part, node) in ui.world_mut().query::<(&HudPart, &Node)>().iter(ui.world()) {
+            if matches!(part, HudPart::MassCell | HudPart::EnergyCell) {
+                assert_eq!(node.display, Display::None);
+            }
+        }
+
+        {
+            let mut snap = ui.world_mut().resource_mut::<UiSnapshot>();
+            snap.matter_total = Some((98_000_000, 100_000_000));
+            snap.matter_rate_per_sec = Some(24);
+            snap.energy_total = (100_000, 220_000);
+        }
+        ui.update();
+
+        for (part, node) in ui.world_mut().query::<(&HudPart, &Node)>().iter(ui.world()) {
+            if matches!(part, HudPart::MassCell | HudPart::EnergyCell) {
+                assert_eq!(node.display, Display::Flex);
+            }
+        }
+        for (id, t, col) in ui
+            .world_mut()
+            .query::<(&HudText, &Text, &TextColor)>()
+            .iter(ui.world())
+        {
+            if id.0 == 13 {
+                assert_eq!(t.0, "+24/с");
+                assert_eq!(col.0, theme::CYAN);
+            } else if id.0 == 11 {
+                assert!(t.0.starts_with('−'), "deficit must show negative net rate: {}", t.0);
+                assert_eq!(col.0, theme::DANGER);
+            }
+        }
+        let mut mass_amber = 0usize;
+        let mut energy_danger = 0usize;
+        for (HeaderMeter(kind, _), bg) in ui
+            .world_mut()
+            .query::<(&HeaderMeter, &BackgroundColor)>()
+            .iter(ui.world())
+        {
+            if *kind == 0 && bg.0 == theme::AMBER {
+                mass_amber += 1;
+            } else if *kind == 1 && bg.0 == theme::DANGER {
+                energy_danger += 1;
+            }
+        }
+        assert!(mass_amber >= 19, "full mass bar must turn AMBER, got {mass_amber}");
+        assert_eq!(energy_danger, 20, "energy deficit must turn all 20 segments DANGER");
+    }
+
+    #[test]
+    fn command_matrix_3x2_pause_icon_and_compact_navigation() {
+        let mut app = app();
+        let mut images = Assets::<Image>::default();
+        let camera = app.world_mut().spawn_empty().id();
+        build_with_icons(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+            None,
+            Some(&mut images),
+        );
+        app.world_mut().flush();
+        app.insert_resource(images);
+        app.add_systems(
+            PostUpdate,
+            (refresh, super::super::refresh)
+                .chain()
+                .after(super::super::super::ui_snapshot::publish),
+        );
+
+        let win = app
+            .world_mut()
+            .spawn(Window {
+                resolution: (1920, 1080).into(),
+                ..default()
+            })
+            .id();
+        app.update();
+
+        let cmd_node = app
+            .world_mut()
+            .query::<(&LowerIsland, &Node)>()
+            .iter(app.world())
+            .find(|(k, _)| **k == LowerIsland::Commands)
+            .unwrap()
+            .1;
+        assert_eq!(cmd_node.width, px(202));
+        assert_eq!(cmd_node.right, px(16));
+
+        let fixed_cells: Vec<_> = app
+            .world_mut()
+            .query_filtered::<(&Action, &Node), With<FixedCommand>>()
+            .iter(app.world())
+            .map(|(a, n)| (*a, n.width, n.height))
+            .collect();
+        assert_eq!(fixed_cells.len(), 6);
+        for (_, w, h) in &fixed_cells {
+            assert_eq!((*w, *h), (px(66), px(42)));
+        }
+
+        // Initially paused == true in test app -> PauseIcon displays play handle.
+        let (pause_h, play_h, shown_paused) = {
+            let (pi, im) = app
+                .world_mut()
+                .query::<(&PauseIcon, &ImageNode)>()
+                .single(app.world())
+                .unwrap();
+            (pi.pause.clone(), pi.play.clone(), im.image.clone())
+        };
+        assert_ne!(pause_h, play_h);
+        assert_eq!(shown_paused, play_h);
+
+        // Stop cell icon must never share pause.rgba or play.rgba.
+        let stop_entity = app
+            .world_mut()
+            .query_filtered::<(Entity, &Action), With<FixedCommand>>()
+            .iter(app.world())
+            .find(|(_, a)| **a == Action::Stop)
+            .unwrap()
+            .0;
+        let stop_children: Vec<Entity> = app
+            .world()
+            .get::<Children>(stop_entity)
+            .unwrap()
+            .iter()
+            .collect();
+        let stop_icon = stop_children
+            .into_iter()
+            .find_map(|ch| app.world().get::<ImageNode>(ch).map(|i| i.image.clone()))
+            .unwrap();
+        assert_ne!(stop_icon, pause_h);
+        assert_ne!(stop_icon, play_h);
+
+        click(&mut app, Action::BattleStart);
+        let shown_running = app
+            .world_mut()
+            .query::<(&PauseIcon, &ImageNode)>()
+            .single(app.world())
+            .unwrap()
+            .1
+            .image
+            .clone();
+        assert_eq!(shown_running, pause_h);
+
+        // Active AutoAttack ("Огонь") uses bottom 2px CYAN rail + TEXT color without ACTIVE box fill; clicking toggles off and back on.
+        click(&mut app, Action::SelectAllOwn);
+        let (auto_bg, auto_border) = app
+            .world_mut()
+            .query_filtered::<(&Action, &BackgroundColor, &BorderColor), With<FixedCommand>>()
+            .iter(app.world())
+            .find(|(a, _, _)| **a == Action::AutoAttack)
+            .map(|(_, bg, bd)| (bg.0, *bd))
+            .unwrap();
+        assert_eq!(auto_bg, Color::NONE);
+        assert_eq!(auto_border, BorderColor::all(theme::CYAN));
+        let fire_label_color = app
+            .world_mut()
+            .query_filtered::<&TextColor, With<AutoFireLabel>>()
+            .single(app.world())
+            .unwrap()
+            .0;
+        assert_eq!(fire_label_color, theme::TEXT);
+
+        click(&mut app, Action::AutoAttack);
+        let off_label_color = app
+            .world_mut()
+            .query_filtered::<&TextColor, With<AutoFireLabel>>()
+            .single(app.world())
+            .unwrap()
+            .0;
+        assert_eq!(off_label_color, theme::MUTED);
+        click(&mut app, Action::AutoAttack);
+
+        // Compact <1480x780 hides navigation text labels and shrinks buttons to 30x30.
+        app.world_mut()
+            .get_mut::<Window>(win)
+            .unwrap()
+            .resolution
+            .set(1280.0, 720.0);
+        app.update();
+        for (part, node) in app.world_mut().query::<(&HudPart, &Node)>().iter(app.world()) {
+            if *part == HudPart::NavLabel {
+                assert_eq!(node.display, Display::None);
+            } else if *part == HudPart::NavButton {
+                assert_eq!((node.width, node.height), (px(30), px(30)));
+            }
+        }
+        app.world_mut()
+            .get_mut::<Window>(win)
+            .unwrap()
+            .resolution
+            .set(1920.0, 1080.0);
+        app.update();
+        for (part, node) in app.world_mut().query::<(&HudPart, &Node)>().iter(app.world()) {
+            if *part == HudPart::NavLabel {
+                assert_eq!(node.display, Display::Flex);
+            }
+        }
+
+        // Combat command matrix hotkeys M, T, S, D.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyM);
+        app.update();
+        *app.world_mut().resource_mut::<ButtonInput<KeyCode>>() = default();
+        assert!(app.world().resource::<Panel>().ground_move);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyT);
+        app.update();
+        *app.world_mut().resource_mut::<ButtonInput<KeyCode>>() = default();
+        assert!(app.world().resource::<Panel>().ground_fire);
+        assert!(!app.world().resource::<Panel>().ground_move);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyS);
+        app.update();
+        *app.world_mut().resource_mut::<ButtonInput<KeyCode>>() = default();
+        assert!(!app.world().resource::<Panel>().ground_fire);
+        assert_eq!(
+            app.world().resource::<Scene>().sim.battle.actors[0].order,
+            sim_core::blast::battle::Order::Hold
+        );
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyD);
+        app.update();
+        *app.world_mut().resource_mut::<ButtonInput<KeyCode>>() = default();
+        assert_eq!(
+            app.world().resource::<Scene>().sim.battle.actors[0].order,
+            sim_core::blast::battle::Order::Auto
+        );
+    }
+
+    #[test]
+    fn roster_strip_groups_by_kind_shows_control_groups_and_hides_single_page_arrows() {
+        let mut app = app();
+        app.init_resource::<workbench::ControlGroups>();
+        let camera = app.world_mut().spawn_empty().id();
+        build(&mut app.world_mut().commands(), camera, &TextFont::default());
+        app.world_mut().flush();
+        app.add_systems(
+            PostUpdate,
+            (refresh, super::super::refresh)
+                .chain()
+                .after(super::super::super::ui_snapshot::publish),
+        );
+
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../../data/fixture-drive.ron"))
+                .unwrap();
+        layout.size = [1024, 256, 1024];
+        layout.battle = true;
+        layout.idle_enemies = true;
+        layout.course = None;
+        layout.ready = None;
+        layout.shields.clear();
+        layout.unit_yaws.clear();
+        layout.gun = [64, 16, 64];
+        layout.target = [940, 16, 940];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [1023, 1023];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1024, 256, 1024],
+                material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3],
+                max: [1024, 16, 1024],
+                material: 1,
+            },
+        ];
+        layout.units = (0..6)
+            .map(|i| modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: true,
+                at: [160 + i * 90, 16, 220],
+                weapon: None,
+            })
+            .chain((0..4).map(|i| modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Artillery,
+                allied: true,
+                at: [160 + i * 90, 16, 360],
+                weapon: None,
+            }))
+            .chain(std::iter::once(modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                allied: false,
+                at: [900, 16, 900],
+                weapon: None,
+            }))
+            .collect();
+        let mut sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+        sim.start_battle().unwrap();
+        app.world_mut().resource_mut::<Scene>().sim = sim;
+        app.world_mut().resource_mut::<Workshop>().layout = Some(layout);
+        app.world_mut().resource_mut::<Workshop>().editing = false;
+        app.world_mut().resource_mut::<workbench::ControlGroups>().0[2].push(1);
+        app.update();
+
+        // 10 allied units > 8 per page, 2 distinct kinds -> automatic type grouping on 1 page -> paginator hidden.
+        let visible_kinds = app
+            .world_mut()
+            .query::<(&RosterKindTile, &Node)>()
+            .iter(app.world())
+            .filter(|(_, n)| n.display != Display::None)
+            .count();
+        assert!(visible_kinds > 0);
+        let visible_units = app
+            .world_mut()
+            .query::<(&Roster, &Node)>()
+            .iter(app.world())
+            .filter(|(_, n)| n.display != Display::None)
+            .count();
+        assert_eq!(visible_units, 0);
+        for (part, node) in app.world_mut().query::<(&HudPart, &Node)>().iter(app.world()) {
+            if *part == HudPart::RosterPager {
+                assert_eq!(node.display, Display::None);
+            }
+        }
+
+        // Group tile click selects all live allied units of that kind; Shift-click adds another kind.
+        click(&mut app, Action::SelectKind(RangeUnitKind::Tank));
+        let tanks: Vec<usize> = app
+            .world()
+            .resource::<Scene>()
+            .sim
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(i, u)| {
+                app.world().resource::<Scene>().sim.allied(*i)
+                    && u.status.alive
+                    && u.kind == RangeUnitKind::Tank
+            })
+            .map(|(i, _)| i)
+            .collect();
+        assert!(!tanks.is_empty());
+        assert_eq!(app.world().resource::<Workshop>().selected_units, tanks);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        click(&mut app, Action::SelectKind(RangeUnitKind::Artillery));
+        *app.world_mut().resource_mut::<ButtonInput<KeyCode>>() = default();
+        assert!(
+            app.world().resource::<Workshop>().selected_units.len() > tanks.len(),
+            "Shift-clicking another kind tile must add its units to selection"
+        );
+
+        // Toggle grouping off -> 64x58 individual tiles, 44x30 thumbs, control group badge "3", paginator visible.
+        click(&mut app, Action::ToggleRosterGrouping);
+        let (tile_w, tile_h) = app
+            .world_mut()
+            .query::<(&Roster, &Node)>()
+            .iter(app.world())
+            .find(|(r, _)| r.0 == 1)
+            .map(|(_, n)| (n.width, n.height))
+            .unwrap();
+        assert_eq!((tile_w, tile_h), (px(64), px(58)));
+        let (thumb_w, thumb_h) = app
+            .world_mut()
+            .query::<(&RosterThumb, &Node)>()
+            .iter(app.world())
+            .find(|(r, _)| r.0 == 1)
+            .map(|(_, n)| (n.width, n.height))
+            .unwrap();
+        assert_eq!((thumb_w, thumb_h), (px(44), px(30)));
+        let badge_1 = app
+            .world_mut()
+            .query::<(&RosterGroupText, &Text)>()
+            .iter(app.world())
+            .find(|(g, _)| g.0 == RosterSlot::Unit(1))
+            .unwrap()
+            .1
+            .0
+            .clone();
+        assert_eq!(badge_1, "3");
+        let unit_1_kind = app.world().resource::<Scene>().sim.units[1].kind;
+        let label_1 = app
+            .world_mut()
+            .query::<(&HudText, &Text)>()
+            .iter(app.world())
+            .find(|(id, _)| id.0 == 101)
+            .unwrap()
+            .1
+            .0
+            .clone();
+        assert_eq!(
+            label_1,
+            format!("{} 02", crate::unit_names::names(unit_1_kind).short)
+        );
+        for (part, node) in app.world_mut().query::<(&HudPart, &Node)>().iter(app.world()) {
+            if *part == HudPart::RosterPager {
+                assert_eq!(node.display, Display::Flex);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_viewport_drawer_and_knobs_mutually_yield() {
+        let mut app = app();
+        let mut overrides = knobs::Overrides::default();
+        overrides.open = true;
+        app.insert_resource(overrides);
+        app.world_mut().spawn(Window {
+            resolution: (1920, 1080).into(),
+            ..default()
+        });
+        click(&mut app, Action::Drawer(6));
+        assert_eq!(app.world().resource::<Panel>().drawer, 6);
+        assert!(
+            !app.world().resource::<knobs::Overrides>().open,
+            "opening systems drawer on <2200px must close knobs sheet"
+        );
+        click(&mut app, Action::Settings);
+        assert_eq!(
+            app.world().resource::<Panel>().drawer,
+            0,
+            "opening settings/knobs on <2200px must close systems drawer"
+        );
     }
 }

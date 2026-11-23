@@ -562,7 +562,7 @@ impl Replay {
     pub fn text(&self, tick: u32) -> String {
         if self.recording {
             return format!(
-                "● Запись · тик {} · остановите запись для просмотра",
+                "• Запись · тик {} · остановите запись для просмотра",
                 self.tape.as_ref().map_or(tick, |t| t.end)
             );
         }
@@ -571,7 +571,7 @@ impl Replay {
         };
         if let Some(target) = self.target {
             format!(
-                "Перемотка: {} → {target} · {}…{}",
+                "Перемотка: {} › {target} · {}…{}",
                 self.job.as_ref().map_or(a, |j| j.sim.tick),
                 a,
                 b
@@ -579,7 +579,7 @@ impl Replay {
         } else {
             format!(
                 "{}Тик {} / {} · начало {}",
-                if self.playing { "▶ " } else { "" },
+                if self.playing { "› " } else { "" },
                 self.position.unwrap_or(tick),
                 b,
                 a

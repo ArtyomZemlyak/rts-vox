@@ -346,7 +346,8 @@ fn walkers_cross_small_stairs_both_ways_and_still_start_immediately() {
         m.drive.head=if reverse {angle::HALF} else {0};
         m.enabled=true;
         assert!(m.move_to(&w,[end,1024],&b,&[],&rubble));
-        let mut first=None;let mut high=Fx::from_int(16);let mut error=Fx::ZERO;
+        let init_y=m.pos[1];
+        let mut first=None;let mut high=init_y;let mut error=Fx::ZERO;
         let mut last=0;let mut stationary=0;let mut longest=0;
         for tick in 0..1100 {
             let before=m.pos;
@@ -375,7 +376,7 @@ fn walkers_cross_small_stairs_both_ways_and_still_start_immediately() {
         println!("STAIRS {kind:?} reverse={reverse} first={first:?} high={high:?} error={error:?} end={:?} goal={:?}",m.pos,m.destination);
         assert!(first.is_some_and(|t|t<=2),"{kind:?} input latency");
         assert!(m.destination.is_none(),"{kind:?} stuck on modest stairs");
-        assert!(high>Fx::from_int(22),"{kind:?} did not climb");
+        assert!(high>init_y.add(Fx::from_int(6)),"{kind:?} did not climb");
         evidence.push_str(&format!("{kind:?}\t{reverse}\t{last}\t{}\t{longest}\n",error.raw()));
         assert!(longest<=80,"{kind:?} exceeded the real support-wait horizon: {longest}");
         if error>Fx::from_ratio(1,20) {

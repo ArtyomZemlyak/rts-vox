@@ -41,6 +41,8 @@ pub mod unit_heat;
 pub mod upheaval;
 pub mod vox;
 pub mod water;
+pub mod walking_gate;
+pub mod walking_ml;
 pub mod walking_terrain;
 pub mod weapons;
 

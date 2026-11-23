@@ -61,6 +61,8 @@ pub struct ObjectName(usize);
 pub struct ControlText(LabAction);
 #[derive(Component)]
 pub struct Icon(&'static str);
+#[derive(Component, Clone, Copy)]
+pub struct InspectorTab(u8);
 // Responsive service islands keep native-size text at small viewports.
 #[derive(Component,Clone,Copy)]
 pub(crate) struct Dock(pub u8);
@@ -77,17 +79,28 @@ pub(crate) fn responsive(lab:Res<Laboratory>,windows:Query<&Window>,scale:Res<Ui
     mut original:Local<std::collections::BTreeMap<Entity,Node>>) {
     if !lab.active(){return;}let Ok(w)=windows.single()else{return;};
     let compact=w.width()/scale.0<1400. || w.height()/scale.0<780.;
+    let empty_scene=lab.constructor.placed.is_empty() && !lab.constructor.creating() && !lab.constructor.can_return();
     for (e,mut node,dock,library,strip,row,card,image,label) in &mut nodes {
         let base=original.entry(e).or_insert_with(||node.clone());let mut next=base.clone();next.display=node.display;
+        if let Some(Dock(4))=dock {
+            if empty_scene {
+                next.bottom=Val::Auto;
+                next.max_height=px(if compact {184.}else{196.});
+            }
+        }
         if compact {
             if let Some(Dock(id))=dock {
                 next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};
                 match id {
-                    0=>{next.width=px(250);next.height=px(100);next.flex_wrap=FlexWrap::Wrap;next.row_gap=px(0);},
+                    0=>{next.width=px(250);next.height=px(100);next.flex_wrap=FlexWrap::Wrap;next.row_gap=px(4);},
                     1=>{next.width=px(380);next.height=px(100);},
                     2=>{next.width=px(260);next.height=px(180);},
                     3=>{next.left=px(224);next.right=px(284);next.bottom=px(202);next.height=px(64);},
-                    4=>{next.width=px(200);next.top=px(120);next.bottom=px(202);},
+                    4=>{
+                        next.width=px(200);next.top=px(120);
+                        if empty_scene {next.bottom=Val::Auto;next.max_height=px(184.);}
+                        else {next.bottom=px(202);}
+                    },
                     5=>{next.width=px(260);next.top=px(120);next.bottom=px(202);next.overflow=Overflow::clip();next.row_gap=px(6);},
                     6=>{next.left=px(274);next.right=px(404);next.max_width=Val::Auto;next.height=px(100);},
                     7=>{next.left=px(224);next.top=px(120);next.width=Val::Auto;next.right=px(284);next.height=px(46);},
@@ -96,7 +109,7 @@ pub(crate) fn responsive(lab:Res<Laboratory>,windows:Query<&Window>,scale:Res<Ui
                 }
             }
             if library{next.height=px(62);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};}
-            if strip{next.max_height=px(72);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};next.flex_shrink=0.;}
+            if strip{next.max_height=px(76);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};next.flex_shrink=0.;}
             if row||card.is_some(){next.height=px(106);next.flex_shrink=0.;}
             if image.is_some(){next.height=px(64);}
             if label.is_some_and(|Label(id)|*id==15){next.display=Display::None;}
@@ -243,6 +256,65 @@ fn controls(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, &'static
         }
     });
 }
+fn inspector_tabs(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, &'static str, u8)]) {
+    p.spawn((
+        panel::HitIsland,
+        ui_motion::Target::panel(ui_motion::Role::Service),
+        bevy::ui::RelativeCursorPosition::default(),
+        BackgroundColor(theme::PANEL),
+        Node {
+            width: percent(100),
+            padding: UiRect::all(px(4)),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(2),
+            ..default()
+        },
+    ))
+    .with_children(|p| {
+        for &(name, image, tab) in items {
+            let a = LabAction::Tab(tab);
+            p.spawn((
+                Button,
+                a,
+                InspectorTab(tab),
+                Node {
+                    width: percent(100),
+                    min_height: px(30),
+                    flex_shrink: 0.0,
+                    padding: UiRect::axes(px(8), px(4)),
+                    column_gap: px(8),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::FlexStart,
+                    border: UiRect::left(px(2)),
+                    border_radius: BorderRadius::ZERO,
+                    ..default()
+                },
+                BackgroundColor(theme::BUTTON),
+                BorderColor::all(theme::FRAME),
+            ))
+            .with_children(|row| {
+                row.spawn((
+                    Icon(image),
+                    ImageNode::default(),
+                    Node {
+                        width: px(16),
+                        height: px(16),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+                row.spawn((
+                    ControlText(a),
+                    Text::new(name),
+                    font(f, 13.0),
+                    TextColor(theme::TEXT),
+                    Pickable::IGNORE,
+                ));
+            });
+        }
+    });
+}
 fn panel_node() -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -300,6 +372,7 @@ fn section_visible(lab: &Laboratory, id: u8) -> bool {
         19 => !lab.constructor.voxel_editing() && !lab.tools.live,
         20 => lab.constructor.voxel_editing(),
         22 => lab.tools.live,
+        23 => !lab.constructor.placed.is_empty() || lab.constructor.creating(),
         26 => scenario::has_actor(lab),
         27 => scenario::has_target(lab),
         28 => scenario::has_pilot(lab),
@@ -322,9 +395,17 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let mut header=panel_node();
     header.left=px(12);header.top=px(10);header.width=px(340);header.height=px(58);
     header.flex_direction=FlexDirection::Row;header.align_items=AlignItems::Center;
-    header.column_gap=px(10);
+    header.justify_content=JustifyContent::SpaceBetween;header.padding=UiRect::axes(px(12),px(8));
+    header.column_gap=px(8);
     commands.spawn((root(header,camera),Dock(0),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
-        icon(p,"flask-conical");heading(p,&f,"ЛАБОРАТОРИЯ");label(p,&f,"",Some(14));
+        p.spawn((Node{align_items:AlignItems::Center,column_gap:px(8),..default()},Pickable::IGNORE)).with_children(|p| {
+            icon(p,"flask-conical");
+            p.spawn((Text::new("ЛАБОРАТОРИЯ"),font(&f,16.0),bevy::text::LetterSpacing::Px(1.4),TextColor(theme::TEXT),Pickable::IGNORE));
+        });
+        p.spawn((Node{padding:UiRect::axes(px(8),px(3)),border:UiRect::all(px(1)),align_items:AlignItems::Center,..default()},
+            BackgroundColor(theme::BUTTON),BorderColor::all(theme::FRAME),Pickable::IGNORE)).with_children(|p| {
+            label(p,&font(&f,12.0),"",Some(14));
+        });
     });
     let mut transport=panel_node();
     transport.right=px(12);transport.top=px(10);transport.width=px(440);
@@ -335,7 +416,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let mut auxiliary=panel_node();
     auxiliary.right=px(12);auxiliary.bottom=px(10);auxiliary.width=px(330);
     commands.spawn((root(auxiliary,camera),Dock(2),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
-        frontend::entry(p,&f);
+        frontend::entry_styled(p,&f,panel::theme::Style::Service);
         controls(p,&f,&[("Опыты","flask-conical",LabAction::Experiments),
             ("Стенд · F6","camera",LabAction::StandView),("Сохранить","save",LabAction::SaveScene),
             ("Открыть","folder-open",LabAction::LoadScene),("Помощь","circle-help",LabAction::Help),
@@ -361,45 +442,58 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     commands.spawn((root(left, camera),Dock(4),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
         heading(p, &f, "Состав сцены");
         controls(p, &f, &[("Новый элемент", "plus", LabAction::Create)]);
-        scrolling::area(p, 0, |p| {
-            caption(p, &f, "Объекты выбираются здесь или кликом в сцене.");
-            for i in 0..32 {
-                p.spawn((
-                    Button,
-                    Object(i),
-                    LabAction::PickObject(i),
-                    Node {
-                        min_height: px(35),
-                        padding: UiRect::all(px(7)),
-                        column_gap: px(8),
-                        align_items: AlignItems::Center,
-                        display: Display::None,
-                        border: UiRect::all(px(1)),
-                        border_radius: BorderRadius::ZERO,
-                        ..default()
-                    },
-                    BackgroundColor(theme::BUTTON),
-                    BorderColor::all(theme::FRAME),
-                ))
-                .with_children(|p| {
-                    icon(p, "box");
+        p.spawn((
+            Inspector(23),
+            Node {
+                width: percent(100),
+                flex_grow: 1.0,
+                min_height: px(0),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+                ..default()
+            },
+        ))
+        .with_children(|p| {
+            scrolling::area(p, 0, |p| {
+                caption(p, &f, "Объекты выбираются здесь или кликом в сцене.");
+                for i in 0..32 {
                     p.spawn((
-                        ObjectName(i),
-                        Text::new(""),
-                        f.clone(),
-                        TextColor(theme::TEXT),
-                    ));
-                });
-            }
+                        Button,
+                        Object(i),
+                        LabAction::PickObject(i),
+                        Node {
+                            min_height: px(35),
+                            padding: UiRect::all(px(7)),
+                            column_gap: px(8),
+                            align_items: AlignItems::Center,
+                            display: Display::None,
+                            border: UiRect::all(px(1)),
+                            border_radius: BorderRadius::ZERO,
+                            ..default()
+                        },
+                        BackgroundColor(theme::BUTTON),
+                        BorderColor::all(theme::FRAME),
+                    ))
+                    .with_children(|p| {
+                        icon(p, "box");
+                        p.spawn((
+                            ObjectName(i),
+                            Text::new(""),
+                            f.clone(),
+                            TextColor(theme::TEXT),
+                        ));
+                    });
+                }
+            });
+            controls(
+                p,
+                &f,
+                &[
+                    ("Копия", "copy", LabAction::Duplicate),
+                    ("Удалить", "trash-2", LabAction::Delete),
+                ],
+            );
         });
-        controls(
-            p,
-            &f,
-            &[
-                ("Копия", "copy", LabAction::Duplicate),
-                ("Удалить", "trash-2", LabAction::Delete),
-            ],
-        );
         label(p, &f, "", Some(18));
         p.spawn((
             Inspector(4),
@@ -430,8 +524,8 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     right.width = px(330);
     commands.spawn((root(right,camera),Dock(5),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
         heading(p,&f,"Инспектор");
-        section(p,19,|p|{p.spawn((CompactStrip,panel::ScrollPanel,ScrollPosition::default(),bevy::ui::RelativeCursorPosition::default(),Node{width:percent(100),flex_direction:FlexDirection::Column,..default()})).with_children(|p|controls(p,&font(&f,12.0),&[("Объект","box",LabAction::Tab(0)),("Материал","layers",LabAction::Tab(1)),
-            ("Оружие","crosshair",LabAction::Tab(2)),("Результат","file-text",LabAction::Tab(3)),("Сцена","settings-2",LabAction::Tab(9)),("Сценарий","file-text",LabAction::Tab(24)),("Устройства","hammer",LabAction::Tab(25)),("Источники","crosshair",LabAction::Tab(10)),("Инструменты","hammer",LabAction::Tab(16)),("Пипетка","pipette",LabAction::Tab(14)),("Кубики","grid-3x3",LabAction::Tab(17)),("Реплей","circle",LabAction::Tab(31))]));});
+        section(p,19,|p|{p.spawn((CompactStrip,panel::ScrollPanel,ScrollPosition::default(),bevy::ui::RelativeCursorPosition::default(),Node{width:percent(100),max_height:px(188),overflow:Overflow::scroll_y(),flex_shrink:0.0,flex_direction:FlexDirection::Column,..default()})).with_children(|p|inspector_tabs(p,&f,&[("Объект","box",0),("Материал","layers",1),
+            ("Оружие","crosshair",2),("Результат","file-text",3),("Сцена","settings-2",9),("Сценарий","file-text",24),("Устройства","hammer",25),("Источники","crosshair",10),("Инструменты","hammer",16),("Пипетка","pipette",14),("Кубики","grid-3x3",17),("Реплей","circle",31)]));});
         section(p,20,|p|{controls(p,&font(&f,12.0),&[("Кубики","grid-3x3",LabAction::Tab(17)),("Материал","layers",LabAction::Tab(1))]);});
         section(p,22,|p|{controls(p,&font(&f,12.0),&[("Инструмент","hammer",LabAction::Tab(21)),("Материал","layers",LabAction::Tab(1))]);});
         scrolling::area(p, 1, |p| {
@@ -965,7 +1059,7 @@ pub fn sync(
     >,
     mut cards: Query<
         (&Card, &mut Node, &mut LabAction, &mut BorderColor),
-        (Without<Object>, Without<Inspector>, Without<Help>),
+        (Without<Object>, Without<Inspector>, Without<Help>, Without<InspectorTab>),
     >,
     mut card_images: Query<
         (&CardImage, &mut ImageNode, &mut Node),
@@ -980,7 +1074,7 @@ pub fn sync(
     mut card_names: Query<(&CardName, &mut Text), Without<ObjectName>>,
     mut objects: Query<
         (&Object, &mut Node, &mut BorderColor),
-        (Without<Card>, Without<Inspector>, Without<Help>),
+        (Without<Card>, Without<Inspector>, Without<Help>, Without<InspectorTab>),
     >,
     mut object_names: Query<(&ObjectName, &mut Text), Without<CardName>>,
     mut tabs: Query<(&Inspector, &mut Node), (Without<Card>, Without<Object>, Without<Help>)>,
@@ -993,9 +1087,10 @@ pub fn sync(
             Without<Inspector>,
         ),
     >,
-    (mut buttons, hovers): (
+    (mut buttons, hovers, mut inspector_tabs): (
         Query<(Entity, &LabAction, Has<bevy::ui::InteractionDisabled>), Without<Card>>,
         Query<(&Card, &Interaction)>,
+        Query<(&InspectorTab, &mut BorderColor), (Without<Card>, Without<Object>, Without<Inspector>, Without<Help>)>,
     ),
 ) {
     if !lab.active() {
@@ -1251,6 +1346,13 @@ pub fn sync(
         if text.0 != value {
             **text = value;
         }
+    }
+    for (InspectorTab(tab), mut border) in &mut inspector_tabs {
+        *border = BorderColor::all(if selected(&lab, LabAction::Tab(*tab)) {
+            theme::FOCUS
+        } else {
+            theme::FRAME.with_alpha(0.35)
+        });
     }
     for (Inspector(i), mut node) in &mut tabs {
         display(
@@ -1897,6 +1999,7 @@ mod tests {
         assert!(text(&lab, 28).contains("5 м/с"));
         assert!(text(&lab, 29).contains("Весь мир"));
         assert!(text(&lab, 29).contains("все юниты и обломки"));
+        assert!(!section_visible(&lab, 23));
     }
     #[test]
     fn scenario_and_device_panels_show_only_applicable_fields() {

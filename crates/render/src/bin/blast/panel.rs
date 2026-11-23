@@ -345,6 +345,8 @@ pub struct Panel {
     pub drive: bool,
     pub demo: bool,
     pub ground_fire: bool,
+    pub ground_move: bool,
+    pub ground_patrol: bool,
     pub crawler_mode: CrawlerMode,
     pub construction_kind: Option<RangeUnitKind>,
     pub electric_support_target: bool,
@@ -360,6 +362,7 @@ pub struct Panel {
     pub battle_auto: bool,
     pub battle_name: String,
     pub roster_page: usize,
+    pub roster_grouped: Option<bool>,
     pub briefing: String,
     pub scenario_run: Option<ScenarioRun>,
     pub mission: Option<MissionRun>,
@@ -376,6 +379,14 @@ impl Panel {
             }
         }
     }
+    pub fn is_roster_grouped(&self, unit_count: usize, page_size: usize) -> bool {
+        self.roster_grouped.unwrap_or(unit_count > page_size.max(1))
+    }
+    pub fn clear_ground_modes(&mut self) {
+        self.ground_fire = false;
+        self.ground_move = false;
+        self.ground_patrol = false;
+    }
     pub fn new(drive: bool, demo: bool) -> Self {
         Self {
             sandbox: true,
@@ -383,6 +394,8 @@ impl Panel {
             drive,
             demo,
             ground_fire: false,
+            ground_move: false,
+            ground_patrol: false,
             crawler_mode: CrawlerMode::Move,
             construction_kind: None,
             electric_support_target: false,
@@ -398,6 +411,7 @@ impl Panel {
             battle_auto: false,
             battle_name: String::new(),
             roster_page: 0,
+            roster_grouped: None,
             briefing: String::new(),
             scenario_run: None,
             mission: None,
@@ -422,8 +436,11 @@ pub enum Action {
     Ranges,
     ProjectileMarkers,
     SelectUnit(usize),
+    SelectKind(RangeUnitKind),
     SelectAllOwn,
+    ToggleRosterGrouping,
     RosterPage(i32),
+    MoveOrder,
     BattleWeapon(Option<BattleWeapon>),
     Skirmish(u8),
     Play,
@@ -549,75 +566,150 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
         .collect();
     let camera = commands.spawn(ui_camera()).id();
     let faces = theme::Fonts::load(&mut fonts);
-    let text_font = faces.service.clone();
+    let text_font = faces.pixel.clone();
     commands.insert_resource(faces.clone());
     strategic_icons::setup(&mut commands, camera, &faces.pixel);
-    knobs::build(&mut commands, camera, &faces.service);
-    hud::build(&mut commands, camera, &faces.pixel);
+    knobs::build(&mut commands, camera, &faces.pixel);
+    hud::build_with_icons(&mut commands, camera, &faces.pixel, Some(&faces.data), Some(&mut images));
     pilot::build(&mut commands, camera, &faces.pixel);
     minimap::build(&mut commands, camera, &faces.pixel);
     laboratory::build(&mut commands, camera, &faces.service);
-    frontend::build(&mut commands, camera, &faces.service, &mut fonts, &mut images);
+    frontend::build(&mut commands, camera, &faces.optical, &mut fonts, &mut images);
     construction::build(&mut commands, camera, &faces.pixel);
     ui_motion::build(&mut commands,camera);
     spatial_ui::build(&mut commands, camera, &faces.optical, &mut fonts, &mut images);
     let mut root = commands.spawn((
         PanelRoot,
         hud::Drawer,
-        theme::Style::Service,
+        theme::Style::Pixel,
+        ui_motion::Target::panel(ui_motion::Role::Panel),
         ScrollPanel,
         ScrollPosition::default(),
         bevy::ui::RelativeCursorPosition::default(),
         Node {
             position_type: PositionType::Absolute,
             right: px(16),
-            top: px(76),
-            width: px(330),
-            bottom: px(236),
+            top: px(74),
+            width: px(336),
+            bottom: px(196),
             display: Display::None,
             overflow: Overflow::scroll_y(),
             padding: UiRect::all(px(14)),
-            row_gap: px(5),
+            row_gap: px(6),
             flex_direction: FlexDirection::Column,
             border: UiRect::all(px(1)),
             border_radius: BorderRadius::ZERO,
             ..default()
         },
-        BackgroundColor(theme::service::PANEL),
-        BorderColor::all(theme::service::FRAME),
+        BackgroundColor(theme::PANEL_SHEET),
+        BorderColor::all(theme::FRAME),
         ZIndex(10),
         UiTargetCamera(camera),
     ));
     root.with_children(|p| {
+        theme::corners(p);
+        p.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(1),
+                right: px(1),
+                top: px(0),
+                height: px(1),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.62, 0.86, 1.0, 0.10)),
+            Pickable::IGNORE,
+        ));
+        p.spawn(Node { width: percent(100), justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
+            .with_children(|p| {
+                p.spawn((
+                    Text::new("КОНТУР / СИСТЕМЫ"),
+                    TextFont {
+                        font_size: FontSize::Px(12.0),
+                        ..text_font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.8),
+                    TextColor(theme::LAVENDER),
+                ));
+            });
         p.spawn((
             Text::new("ЦЕНТР УПРАВЛЕНИЯ"),
             TextFont {
-                font_size: FontSize::Px(23.0),
+                font_size: FontSize::Px(22.0),
                 ..text_font.clone()
             },
-            TextColor(theme::service::TEXT),
+            bevy::text::LetterSpacing::Px(1.5),
+            TextColor(theme::TEXT),
         ));
         p.spawn((
             Text::new("Операции на километровой карте"),
-            text_font.clone(),
-            TextColor(theme::service::MUTED),
+            TextFont {
+                font_size: FontSize::Px(13.0),
+                ..text_font.clone()
+            },
+            TextColor(theme::MUTED),
         ));
         p.spawn((
             Text::new(""),
-            text_font.clone(),
-            TextColor(theme::service::ACCENT),
+            TextFont {
+                font_size: FontSize::Px(13.0),
+                ..text_font.clone()
+            },
+            TextColor(theme::CYAN),
             SectorLabel,
         ));
-        p.spawn((hud::DrawerSection(6),Node{width:percent(100),row_gap:px(6),column_gap:px(8),
+        // Persistent frameless submenu tab bar across all Drawer 1..6 sections.
+        p.spawn(Node {
+            width: percent(100),
+            column_gap: px(4),
+            row_gap: px(3),
+            flex_wrap: FlexWrap::Wrap,
+            padding: UiRect::vertical(px(2)),
+            border: UiRect::bottom(px(1)),
+            ..default()
+        })
+        .insert(BorderColor::all(theme::FRAME))
+        .with_children(|p| {
+            for (tab_name, tab_id) in [
+                ("Обзор", 6),
+                ("Бои", 1),
+                ("Опыты", 2),
+                ("Камера", 3),
+                ("Сводка", 5),
+            ] {
+                p.spawn((
+                    Button,
+                    Action::Drawer(tab_id),
+                    theme::Style::Pixel,
+                    Node {
+                        padding: UiRect::axes(px(7), px(3)),
+                        border: UiRect::bottom(px(2)),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Text::new(tab_name),
+                        TextFont { font_size: FontSize::Px(12.5), ..text_font.clone() },
+                        TextColor(theme::TEXT),
+                    ));
+                });
+            }
+        });
+        p.spawn((hud::DrawerSection(6),Node{width:percent(100),row_gap:px(5),column_gap:px(6),
             flex_wrap:FlexWrap::Wrap,..default()})).with_children(|p| {
             for (name,action) in [("Начать бой",Action::BattleStart),("Сражения",Action::Drawer(1)),("Опыты",Action::Drawer(2)),
                 ("Лаборатория",Action::Laboratory),("Редактор",Action::Drawer(4)),
                 ("Камера",Action::Drawer(3)),("Настройки",Action::Settings)] {
-                let mut button=p.spawn((Button,action,Node{min_height:px(32),padding:UiRect::all(px(6)),..default()},
-                    BackgroundColor(theme::service::BUTTON)));
+                let mut button=p.spawn((Button,action,theme::Style::Pixel,
+                    Node{min_height:px(30),padding:UiRect::axes(px(10),px(4)),border:UiRect::left(px(2)),align_items:AlignItems::Center,..default()},
+                    BackgroundColor(theme::BUTTON),BorderColor::all(Color::NONE)));
                 if action==Action::BattleStart {button.insert(hud::BattleButton);}
                 button.with_children(|p| {
-                    p.spawn((Text::new(name),text_font.clone(),TextColor(theme::service::TEXT)));
+                    p.spawn((Text::new(name),TextFont{font_size:FontSize::Px(13.5),..text_font.clone()},TextColor(theme::TEXT)));
                 });
             }
         });
@@ -906,20 +998,23 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                     r.spawn((
                         Button,
                         action,
+                        theme::Style::Pixel,
                         Node {
                             width: percent(width),
                             height: px(30),
                             align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            padding: UiRect::horizontal(px(3)),
+                            justify_content: if width > 99.0 { JustifyContent::FlexStart } else { JustifyContent::Center },
+                            padding: UiRect::horizontal(px(8)),
+                            border: UiRect::left(px(2)),
                             border_radius: BorderRadius::ZERO,
                             ..default()
                         },
-                        BackgroundColor(theme::service::BUTTON),
+                        BackgroundColor(theme::BUTTON),
+                        BorderColor::all(Color::NONE),
                     ))
                     .with_children(|b| {
                         let mut text =
-                            b.spawn((Text::new(label), text_font.clone(), TextColor(theme::service::TEXT)));
+                            b.spawn((Text::new(label), TextFont { font_size: FontSize::Px(13.0), ..text_font.clone() }, TextColor(theme::TEXT)));
                         if action == Action::ProjectileMarkers {
                             text.insert(hud::HudText(7));
                         }
@@ -929,8 +1024,8 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
         }
         p.spawn((
             Text::new(""),
-            text_font,
-            TextColor(theme::service::MUTED),
+            TextFont { font_size: FontSize::Px(13.5), ..faces.data },
+            TextColor(theme::MUTED),
             Readout,
             hud::DrawerSection(5),
         ));
@@ -948,8 +1043,60 @@ pub struct LayoutOnly;
 #[derive(Component)]
 pub struct HitIsland;
 
+fn issue_battle_patrol_order(
+    scene: &mut Scene,
+    edit: &Workshop,
+    panel: &mut Panel,
+    goal: [i32; 2],
+) -> bool {
+    let ids: Vec<usize> = edit
+        .battle_selected_ids(&scene.sim)
+        .into_iter()
+        .filter(|&id| scene.sim.units.get(id).is_some_and(|u| !u.kind.emplacement()))
+        .collect();
+    if ids.is_empty() {
+        scene.notice = "В выделении нет подвижных юнитов для патруля".into();
+        return false;
+    }
+    let origins: Vec<(usize, [i32; 2])> = ids
+        .iter()
+        .filter_map(|&id| {
+            let u = scene.sim.units.get(id)?;
+            Some((
+                id,
+                [u.motion.pos[0].to_int_trunc(), u.motion.pos[2].to_int_trunc()],
+            ))
+        })
+        .collect();
+    let destinations = scene.sim.battle_formation_destinations(&ids, goal);
+    let accepted = scene.sim.battle_group_move(&destinations, goal);
+    if accepted > 0 {
+        for &(actor, origin) in &origins {
+            let leg_goal = destinations
+                .iter()
+                .find(|&&(id, _)| id == actor)
+                .map_or(goal, |&(_, at)| at);
+            for waypoint in [origin, leg_goal, origin] {
+                let _ = scene.sim.execute_command(Command::QueueOrder {
+                    actor,
+                    order: sim_core::blast::battle::Order::Move,
+                    destination: Some(waypoint),
+                });
+            }
+        }
+        panel.script.clear();
+        panel.clear_ground_modes();
+        panel.electric_support_target = false;
+        scene.notice = format!("Патруль назначен юнитам: {accepted}");
+        true
+    } else {
+        scene.notice = "Маршрут патруля сюда недоступен".into();
+        false
+    }
+}
+
 // Bevy injects each resource independently into this system.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn actions(
     mut panel: ResMut<Panel>,
     mut scene: ResMut<Scene>,
@@ -961,10 +1108,18 @@ pub fn actions(
     mut scrolls: Query<&mut ScrollPosition, With<ScrollPanel>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut gas: ResMut<GasInput>,
-    scale: Option<ResMut<UiScale>>,
-    overrides: Option<Res<knobs::Overrides>>,
-    laboratory: Option<Res<laboratory::Laboratory>>,
-    menu: Option<Res<frontend::Menu>>,
+    (scale, mut overrides, laboratory, menu): (
+        Option<ResMut<UiScale>>,
+        Option<ResMut<knobs::Overrides>>,
+        Option<Res<laboratory::Laboratory>>,
+        Option<Res<frontend::Menu>>,
+    ),
+    (pilot, catalog, mut mouse, cameras): (
+        Option<Res<pilot::Pilot>>,
+        Option<Res<construction::Catalog>>,
+        Option<ResMut<ButtonInput<MouseButton>>>,
+        Query<(&Camera, &GlobalTransform), With<GasCamera>>,
+    ),
 ) {
     let navigation = menu.as_ref().and_then(|m| m.panel_command());
     if menu.as_ref().is_some_and(|m| m.shown()) && navigation.is_none() {
@@ -974,11 +1129,12 @@ pub fn actions(
         panel.blocked = roots.iter().any(|r| r.cursor_over());
         return;
     }
-    let stock = knobs::Overrides::default();
-    let overrides = overrides.as_deref().unwrap_or(&stock);
-    let factor = windows
-        .single()
-        .map_or(1.0, |w| hud::scale(Vec2::new(w.width(), w.height())));
+    let default_overrides = knobs::Overrides::default();
+    let (win_size, factor) = windows.single().map_or((Vec2::new(1920.0, 1080.0), 1.0), |w| {
+        let s = Vec2::new(w.width(), w.height());
+        (s, hud::scale(s))
+    });
+    let logical_width = win_size.x / factor.max(0.01);
     if let Some(mut scale) = scale {
         scale.0 = factor;
     }
@@ -991,6 +1147,83 @@ pub fn actions(
         }
     }
     let additive_selection = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+
+    // Handle armed MoveOrder / Patrol map target selection before world selection consumes LMB.
+    if !edit.editing && (panel.ground_move || panel.ground_patrol) {
+        if keys.just_pressed(KeyCode::Escape) {
+            panel.ground_move = false;
+            panel.ground_patrol = false;
+            keys.clear_just_pressed(KeyCode::Escape);
+        } else if !panel.blocked {
+            let lmb = mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Left));
+            let rmb = mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Right));
+            if panel.ground_move && rmb {
+                // RMB already executes ordinary move in workbench::input; disarm ground_move cleanly.
+                panel.ground_move = false;
+            } else if lmb || (panel.ground_patrol && rmb) {
+                if let (Some(cursor), Ok((camera, gt))) =
+                    (windows.single().ok().and_then(|w| w.cursor_position()), cameras.single())
+                {
+                    if let Ok(ray) = camera.viewport_to_world(gt, cursor) {
+                        if let Some((hit, _)) = workbench::pick(&scene.sim, ray) {
+                            let goal = [hit[0], hit[2]];
+                            if panel.ground_patrol && scene.sim.battle_mode() {
+                                let _ = issue_battle_patrol_order(&mut scene, &edit, &mut panel, goal);
+                            } else {
+                                let _ = workbench::issue_minimap_move_order(
+                                    &mut scene,
+                                    &edit,
+                                    Some(&mut panel),
+                                    goal,
+                                    additive_selection,
+                                );
+                                panel.ground_move = false;
+                            }
+                            edit.drag_start = None;
+                            edit.drag_current = None;
+                            if let Some(ref mut m) = mouse {
+                                if lmb {
+                                    m.reset(MouseButton::Left);
+                                }
+                                if rmb {
+                                    m.reset(MouseButton::Right);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Combat command matrix hotkeys: M (Move), T/F (Attack), S (Stop), P (Patrol), D/A (Fire-at-will), I (More).
+    let mut hotkey_actions: Vec<Action> = Vec::new();
+    let pilot_active = pilot.as_ref().is_some_and(|p| p.active());
+    let knob_editing = overrides.as_ref().is_some_and(|o| o.editing.is_some());
+    let placing = catalog.as_ref().is_some_and(|c| c.placing());
+    let catalog_open = catalog.as_ref().is_some_and(|c| !c.is_hidden());
+    let ctrl_or_alt = keys.pressed(KeyCode::ControlLeft)
+        || keys.pressed(KeyCode::ControlRight)
+        || keys.pressed(KeyCode::AltLeft)
+        || keys.pressed(KeyCode::AltRight);
+    if scene.sim.battle_mode() && !edit.editing && !pilot_active && !knob_editing && !placing && !ctrl_or_alt {
+        for (code, allow, act) in [
+            (KeyCode::KeyM, true, Action::MoveOrder),
+            (KeyCode::KeyT, !catalog_open, Action::Fire),
+            (KeyCode::KeyF, true, Action::Fire),
+            (KeyCode::KeyS, true, Action::Stop),
+            (KeyCode::KeyP, true, Action::Patrol),
+            (KeyCode::KeyD, true, Action::AutoAttack),
+            (KeyCode::KeyA, true, Action::AutoAttack),
+            (KeyCode::KeyI, !catalog_open, Action::Drawer(5)),
+        ] {
+            if allow && keys.just_pressed(code) {
+                keys.clear_just_pressed(code);
+                hotkey_actions.push(act);
+            }
+        }
+    }
+
     let mut key = |k: KeyCode, p: &mut Panel| {
         keys.press(k);
         p.keys.push(k);
@@ -999,6 +1232,7 @@ pub fn actions(
         .iter()
         .filter(|(_, i)| **i == Interaction::Pressed)
         .map(|(a, _)| *a)
+        .chain(hotkey_actions)
         .chain(navigation)
     {
         scene.notice.clear();
@@ -1019,6 +1253,9 @@ pub fn actions(
                 | Action::ProjectileMarkers
                 | Action::Settings
                 | Action::SelectUnit(_)
+                | Action::SelectKind(_)
+                | Action::ToggleRosterGrouping
+                | Action::MoveOrder
                 | Action::CrawlerMode(_)
                 | Action::CrawlerUnload
                 | Action::SelectAllOwn
@@ -1100,6 +1337,11 @@ pub fn actions(
             Action::Drawer(id) => {
                 panel.drawer = if panel.drawer == id { 0 } else { id };
                 if panel.drawer != 0 {
+                    if logical_width < 2200.0 {
+                        if let Some(ref mut o) = overrides {
+                            o.open = false;
+                        }
+                    }
                     for mut scroll in &mut scrolls {
                         scroll.y = 0.0;
                     }
@@ -1115,6 +1357,21 @@ pub fn actions(
                     edit.select_battle_unit(&scene.sim, id, additive_selection);
                 }
             }
+            Action::SelectKind(kind) => {
+                if scene.sim.battle_mode() {
+                    let ids: Vec<_> = scene
+                        .sim
+                        .units
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, u)| scene.sim.allied(*i) && u.status.alive && u.kind == kind)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if !ids.is_empty() {
+                        edit.select_battle_group(&scene.sim, &ids, additive_selection);
+                    }
+                }
+            }
             Action::SelectAllOwn => {
                 if scene.sim.battle_mode() {
                     let ids: Vec<_> = scene
@@ -1128,10 +1385,8 @@ pub fn actions(
                     edit.select_battle_group(&scene.sim, &ids, false);
                 }
             }
-            Action::RosterPage(delta) => {
-                let page_size = windows.single().map_or(hud::ROSTER_PAGE_SIZE, |window| {
-                    hud::roster_page_size(window.width())
-                });
+            Action::ToggleRosterGrouping => {
+                let page_size = hud::roster_page_size(logical_width);
                 let count = scene
                     .sim
                     .units
@@ -1139,7 +1394,38 @@ pub fn actions(
                     .enumerate()
                     .filter(|(i, u)| scene.sim.allied(*i) && u.status.alive)
                     .count();
-                let pages = count.div_ceil(page_size).max(1);
+                let currently_grouped = panel.is_roster_grouped(count, page_size);
+                panel.roster_grouped = Some(!currently_grouped);
+                panel.roster_page = 0;
+            }
+            Action::RosterPage(delta) => {
+                let page_size = windows.single().map_or(hud::ROSTER_PAGE_SIZE, |window| {
+                    hud::roster_page_size(window.width() / hud::scale(window.size()).max(0.01))
+                });
+                let mut distinct_kinds: Vec<RangeUnitKind> = Vec::new();
+                let mut count = 0usize;
+                for (i, u) in scene.sim.units.iter().enumerate() {
+                    if scene.sim.allied(i) && u.status.alive {
+                        count += 1;
+                        if !distinct_kinds.contains(&u.kind) {
+                            distinct_kinds.push(u.kind);
+                        }
+                    }
+                }
+                let kind_pages = distinct_kinds.len().div_ceil(page_size).max(1);
+                let unit_pages = count.div_ceil(page_size).max(1);
+                let pages = if panel.roster_grouped == Some(true) {
+                    kind_pages
+                } else if panel.roster_grouped == Some(false) {
+                    unit_pages
+                } else if kind_pages > 1 {
+                    kind_pages
+                } else {
+                    if unit_pages > 1 {
+                        panel.roster_grouped = Some(false);
+                    }
+                    unit_pages
+                };
                 panel.roster_page =
                     (panel.roster_page as i32 + delta).rem_euclid(pages as i32) as usize;
             }
@@ -1185,7 +1471,8 @@ pub fn actions(
                     panel.pending = None;
                     panel.drive = true;
                     panel.demo = false;
-                    panel.ground_fire = false;
+                    panel.clear_ground_modes();
+                    panel.roster_grouped = None;
                     panel.construction_kind = None;
                     if id == 23 {
                         panel.crawler_mode = CrawlerMode::Reclaim;
@@ -1228,7 +1515,8 @@ pub fn actions(
                         scene.view = 1;
                         scene.repeat = false;
                         panel.demo = false;
-                        panel.ground_fire = false;
+                        panel.clear_ground_modes();
+                        panel.roster_grouped = None;
                     }
                     Err(e) => scene.notice = e,
                 }
@@ -1250,7 +1538,8 @@ pub fn actions(
                         scene.view = 1;
                         scene.repeat = false;
                         panel.demo = false;
-                        panel.ground_fire = false;
+                        panel.clear_ground_modes();
+                        panel.roster_grouped = None;
                     }
                     Err(e) => scene.notice = e,
                 }
@@ -1261,11 +1550,12 @@ pub fn actions(
                     panel.battle_launch = false;
                     panel.battle_auto = false;
                     panel.roster_page = 0;
+                    panel.roster_grouped = None;
                     panel.drawer = 0;
                     panel.pending = None;
                     panel.drive = true;
                     panel.demo = false;
-                    panel.ground_fire = false;
+                    panel.clear_ground_modes();
                     panel.pending = None;
                     scene.repeat = false;
                     scene.paused = false;
@@ -1289,7 +1579,7 @@ pub fn actions(
                     scene.paused = false;
                     panel.drive = true;
                     panel.demo = false;
-                    panel.ground_fire = false;
+                    panel.clear_ground_modes();
                     scene.repeat = false;
                     let selected = edit.battle_selected_ids(&scene.sim);
                     edit.controlled = if panel.mission.is_some() {
@@ -1344,7 +1634,7 @@ pub fn actions(
                     }
                     panel.drawer = 0;
                     panel.roster_page = 0;
-                    panel.ground_fire = false;
+                    panel.clear_ground_modes();
                     panel.pending = None;
                     scene.paused = true;
                     scene.repeat = false;
@@ -1353,6 +1643,11 @@ pub fn actions(
             },
             Action::BattleChoose => {
                 panel.drawer = 1;
+                if logical_width < 2200.0 {
+                    if let Some(ref mut o) = overrides {
+                        o.open = false;
+                    }
+                }
                 for mut scroll in &mut scrolls {
                     scroll.y = 0.0;
                 }
@@ -1395,7 +1690,7 @@ pub fn actions(
             }
             Action::Play => {
                 panel.drive = true;
-                panel.ground_fire = false;
+                panel.clear_ground_modes();
                 edit.editing = false;
                 scene.sim.control();
                 scene.paused = false;
@@ -1462,12 +1757,30 @@ pub fn actions(
                 edit.selected = edit.controlled.map(Selection::Unit);
                 edit.editing = false;
                 panel.ground_fire = true;
+                panel.ground_move = false;
+                panel.ground_patrol = false;
                 scene.paused = false;
                 scene.notice = "Ядерный запуск: укажите точку ЛКМ. «Стоп» отменяет подготовку. Взрыв опасен и для своих.".into();
+            }
+            Action::MoveOrder => {
+                panel.ground_move = !panel.ground_move;
+                panel.ground_fire = false;
+                panel.ground_patrol = false;
+                panel.electric_support_target = false;
+                panel.crawler_mode = CrawlerMode::Move;
+                panel.drive = true;
+                edit.editing = false;
+                scene.sim.control();
+                scene.paused = false;
+                if panel.ground_move {
+                    scene.notice = "Движение: укажите точку на карте ЛКМ или ПКМ".into();
+                }
             }
             Action::Fire => {
                 scene.sim.set_auto_attack(false);
                 panel.ground_fire = !panel.ground_fire;
+                panel.ground_move = false;
+                panel.ground_patrol = false;
                 panel.drive = true;
                 edit.editing = false;
                 scene.sim.control();
@@ -1477,17 +1790,26 @@ pub fn actions(
                 if scene.sim.battle_mode() {
                     let selected = edit.battle_selected_ids(&scene.sim);
                     panel.script.retain(|order| !selected.contains(&order.actor));
+                    let all_auto = !selected.is_empty()
+                        && selected.iter().all(|&id| {
+                            scene.sim.battle.actors.get(id).is_some_and(|a| {
+                                a.order == sim_core::blast::battle::Order::Auto
+                            })
+                        });
+                    let next_order = if all_auto {
+                        sim_core::blast::battle::Order::Hold
+                    } else {
+                        sim_core::blast::battle::Order::Auto
+                    };
                     for id in selected {
-                        scene
-                            .sim
-                            .battle_order(id, sim_core::blast::battle::Order::Auto, None);
+                        scene.sim.battle_order(id, next_order, None);
                     }
-                    panel.ground_fire = false;
+                    panel.clear_ground_modes();
                     continue;
                 }
                 let enabled = !scene.sim.auto_attack;
                 scene.sim.set_auto_attack(enabled);
-                panel.ground_fire = false;
+                panel.clear_ground_modes();
                 panel.drive = true;
                 edit.editing = false;
                 scene.paused = false;
@@ -1508,7 +1830,7 @@ pub fn actions(
             }
             Action::CrawlerMode(mode) => {
                 panel.crawler_mode = mode;
-                panel.ground_fire = false;
+                panel.clear_ground_modes();
                 scene.notice = match mode {
                     CrawlerMode::Move => "Движение краулера: укажите точку ПКМ",
                     CrawlerMode::Reclaim => {
@@ -1535,7 +1857,7 @@ pub fn actions(
                     continue;
                 }
                 panel.construction_kind = Some(kind);
-                panel.ground_fire = false;
+                panel.clear_ground_modes();
                 scene.notice =
                     "Стройка: укажите свободную землю ПКМ. Дроны сами принесут материал со склада."
                         .into();
@@ -1565,7 +1887,7 @@ pub fn actions(
                     scene.notice = "Выберите союзные электротанки".into();
                     continue;
                 }
-                panel.ground_fire = false;
+                panel.clear_ground_modes();
                 panel.electric_support_target = true;
                 scene.notice = "Поддержка: щёлкните ПКМ по союзному электротанку".into();
             }
@@ -1581,10 +1903,31 @@ pub fn actions(
                 } else {
                     scene.sim.order_stop();
                 }
-                panel.ground_fire = false;
+                panel.clear_ground_modes();
                 panel.electric_support_target = false;
             }
-            Action::Patrol => scene.sim.toggle_patrols(),
+            Action::Patrol => {
+                if scene.sim.battle_mode() {
+                    let has_mobile = edit
+                        .battle_selected_ids(&scene.sim)
+                        .iter()
+                        .any(|&id| scene.sim.units.get(id).is_some_and(|u| !u.kind.emplacement()));
+                    if !has_mobile {
+                        scene.notice = "Для патруля выберите подвижные юниты".into();
+                        continue;
+                    }
+                    panel.ground_patrol = !panel.ground_patrol;
+                    panel.ground_fire = false;
+                    panel.ground_move = false;
+                    panel.electric_support_target = false;
+                    scene.paused = false;
+                    if panel.ground_patrol {
+                        scene.notice = "Патруль: укажите рубеж на карте ЛКМ или ПКМ".into();
+                    }
+                } else {
+                    scene.sim.toggle_patrols();
+                }
+            }
             Action::Routes => panel.routes = !panel.routes,
             Action::Chassis(kind) => {
                 panel.pending = None;
@@ -1629,7 +1972,7 @@ pub fn actions(
                         scene.anni,
                         scene.power,
                         delivery,
-                        overrides,
+                        overrides.as_deref().unwrap_or(&default_overrides),
                     );
                     match edit.commit(layout, cfg) {
                         Ok(()) => {
@@ -1718,7 +2061,7 @@ pub fn actions(
                             scene.anni,
                             scene.power,
                             scene.sim.config.delivery,
-                            overrides,
+                            overrides.as_deref().unwrap_or(&default_overrides),
                         ),
                     ) {
                         scene.notice = e;
@@ -1745,12 +2088,12 @@ pub fn actions(
                     scene.anni,
                     scene.power,
                     scene.sim.config.delivery,
-                    overrides,
+                    overrides.as_deref().unwrap_or(&default_overrides),
                 )) {
                     Ok(()) => {
                         panel.drive = true;
                         panel.demo = false;
-                        panel.ground_fire = false;
+                        panel.clear_ground_modes();
                         scene.repeat = false;
                         scene.view = 1;
                     }
@@ -1792,7 +2135,7 @@ pub fn actions(
                         anni,
                         scenario.power_milli,
                         delivery,
-                        overrides,
+                        overrides.as_deref().unwrap_or(&default_overrides),
                     );
                     edit.commit(layout, config)?;
                     Ok::<_, String>((scenario, energy, anni))
@@ -1810,7 +2153,7 @@ pub fn actions(
                         panel.drive = false;
                         panel.demo = false;
                         panel.pending = None;
-                        panel.ground_fire = false;
+                        panel.clear_ground_modes();
                         panel.scenario_run = Some(ScenarioRun::new(
                             id,
                             &scenario,
@@ -1906,15 +2249,20 @@ pub fn actions(
                     edit.pan = Vec2::new(point[0] as f32, point[1] as f32) - centre;
                     edit.zoom = 1.0;
                     scene.view = 1;
-                    panel.ground_fire = false;
+                    panel.clear_ground_modes();
                 }
             }
             Action::Zoom(z) => edit.zoom = (edit.zoom * z).clamp(0.3, 32.0),
             Action::Pan(x, z) => {
                 edit.pan_by(Vec2::new(x, z));
             }
-            Action::Settings
-            | Action::Group(_)
+            Action::Settings => {
+                let will_open = !overrides.as_ref().is_some_and(|o| o.open);
+                if will_open && logical_width < 2200.0 {
+                    panel.drawer = 0;
+                }
+            }
+            Action::Group(_)
             | Action::Knob(..)
             | Action::EditKnob(_)
             | Action::SaveKnobs
@@ -1934,7 +2282,13 @@ pub fn actions(
         };
         scene.anni = w == 2;
         scene.power = p;
-        let cfg = knobs::effective_config(scene.energy, scene.anni, p, delivery, overrides);
+        let cfg = knobs::effective_config(
+            scene.energy,
+            scene.anni,
+            p,
+            delivery,
+            overrides.as_deref().unwrap_or(&default_overrides),
+        );
         scene.sim.execute_command(
             sim_core::blast::battle::commands::Command::ConfigureWeapon { config: cfg },
         );
@@ -1974,7 +2328,7 @@ fn enter_free_control(panel: &mut Panel, scene: &mut Scene, edit: &mut Workshop)
             scene.paused = false;
             panel.drive = true;
             panel.demo = false;
-            panel.ground_fire = false;
+            panel.clear_ground_modes();
             panel.battle_launch = false;
             panel.battle_auto = false;
             panel.free_launch = false;
@@ -2106,6 +2460,7 @@ pub fn refresh(
     edit: Res<Workshop>,
     panel: Res<Panel>,
     streaming: Option<Res<streaming::Streaming>>,
+    windows: Query<&Window>,
     mut rows: Query<
         (
             &mut Node,
@@ -2127,6 +2482,7 @@ pub fn refresh(
         &mut BackgroundColor,
         Option<&mut BorderColor>,
         Option<&theme::Style>,
+        Has<hud::FixedCommand>,
     )>,
     mut text: Query<&mut Text, (With<Readout>, Without<SectorLabel>)>,
     mut sectors: Query<&mut Text, (With<SectorLabel>, Without<Readout>)>,
@@ -2144,7 +2500,7 @@ pub fn refresh(
                 )
             },
         );
-        **t = if view.battle && panel.drawer == 1 {
+        let next = if view.battle && panel.drawer == 1 {
             let name = if panel.battle_name.is_empty() {
                 "Текущий бой"
             } else {
@@ -2156,9 +2512,12 @@ pub fn refresh(
         } else {
             sector
         };
+        if **t != next {
+            **t = next;
+        }
     }
     for (mut n, editor, range, scenario, section) in &mut rows {
-        n.display = if (editor.is_none() || edit.editing)
+        let next = if (editor.is_none() || edit.editing)
             && (range.is_none() || !view.battle)
             && (scenario.is_none() || panel.scenarios_open)
             && section.is_none_or(|s| s.0 == panel.drawer)
@@ -2167,7 +2526,14 @@ pub fn refresh(
         } else {
             Display::None
         };
+        if n.display != next {
+            n.display = next;
+        }
     }
+    let page_size = windows.single().map_or(hud::ROSTER_PAGE_SIZE, |w| {
+        hud::roster_page_size(w.width() / hud::scale(w.size()).max(0.01))
+    });
+    let roster_grouped = panel.is_roster_grouped(view.counts[0], page_size);
     let selected_ids = view.selected_allies(edit.controlled, &edit.selected_units);
     let weapons: Vec<_> = selected_ids
         .iter()
@@ -2182,7 +2548,7 @@ pub fn refresh(
         .first()
         .copied()
         .filter(|weapon| weapons.iter().all(|other| other == weapon));
-    for (a, interaction, mut color, border, style) in &mut buttons {
+    for (a, interaction, mut color, border, style, fixed_cmd) in &mut buttons {
         let active = match *a {
             Action::Drawer(id) => panel.drawer == id,
             Action::Ranges => panel.ranges,
@@ -2194,10 +2560,14 @@ pub fn refresh(
                     edit.selected_units.contains(&id)
                 }
             }
+            Action::SelectKind(kind) => view.units.iter().enumerate().any(|(i, u)| {
+                u.allied && u.status.alive && u.kind == kind && selected_ids.contains(&i)
+            }),
             Action::SelectAllOwn => {
                 let selected = selected_ids.len();
                 selected > 0 && selected == view.counts[0]
             }
+            Action::ToggleRosterGrouping => view.battle && roster_grouped,
             Action::BattleWeapon(w) => group_weapon == Some(w),
             Action::Side(own) => edit.allied == own,
             Action::BattleStart => {
@@ -2207,14 +2577,18 @@ pub fn refresh(
             Action::Edit => edit.editing,
             Action::FreePlacement => panel.free_placement,
             Action::Pause => scene.paused,
+            Action::MoveOrder => panel.ground_move,
             Action::Fire | Action::NuclearLaunch => panel.ground_fire,
             Action::CrawlerMode(mode) => panel.crawler_mode == mode,
             Action::ElectricSupport => panel.electric_support_target,
             Action::AutoAttack => {
                 if view.battle {
-                    edit.controlled
-                        .and_then(|i| view.units.get(i))
-                        .is_some_and(|a| a.order == Some(sim_core::blast::battle::Order::Auto))
+                    !selected_ids.is_empty()
+                        && selected_ids.iter().all(|&i| {
+                            view.units
+                                .get(i)
+                                .is_some_and(|a| a.order == Some(sim_core::blast::battle::Order::Auto))
+                        })
                 } else {
                     view.auto_attack
                 }
@@ -2223,15 +2597,56 @@ pub fn refresh(
             Action::Weapon(w) => w == panel.pending.map_or(scene.weapon, |v| v.0),
             Action::Power(p) => p == panel.pending.map_or(scene.power, |v| v.1),
             Action::Tool(t) => edit.tool == t,
-            Action::Patrol => view.patrols_running,
+            Action::Patrol => {
+                if view.battle {
+                    panel.ground_patrol
+                } else {
+                    view.patrols_running
+                }
+            }
             Action::Routes => panel.routes,
             Action::ScenarioMenu => panel.scenarios_open,
             _ => false,
         };
-        let style = style.copied().unwrap_or(theme::Style::Service);
-        color.0 = style.button(*interaction, active);
+        let style = style.copied().unwrap_or(theme::Style::Pixel);
+        let rail_only_active = fixed_cmd
+            || matches!(
+                *a,
+                Action::AutoAttack
+                    | Action::MoveOrder
+                    | Action::ToggleRosterGrouping
+                    | Action::RosterPage(_)
+                    | Action::SelectAllOwn
+                    | Action::Stop
+                    | Action::Pause
+            );
+        let frameless_tile = matches!(*a, Action::SelectUnit(_) | Action::SelectKind(_))
+            || (*a == Action::Drawer(6));
+        let next_bg = if rail_only_active {
+            if *interaction == Interaction::None {
+                Color::NONE
+            } else {
+                style.button(*interaction, false)
+            }
+        } else if frameless_tile && !active && *interaction == Interaction::None {
+            Color::NONE
+        } else if matches!(*a, Action::Drawer(_)) && !active && *interaction == Interaction::None {
+            Color::NONE
+        } else {
+            style.button(*interaction, active)
+        };
+        if color.0 != next_bg {
+            color.0 = next_bg;
+        }
         if let Some(mut border) = border {
-            *border = BorderColor::all(style.border(active));
+            let next_border = BorderColor::all(if rail_only_active && active {
+                theme::CYAN
+            } else {
+                style.interactive_border(*interaction, active)
+            });
+            if *border != next_border {
+                *border = next_border;
+            }
         }
     }
     if panel.drawer != 5 || text.is_empty() {

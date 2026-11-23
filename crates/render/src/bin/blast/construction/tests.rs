@@ -55,7 +55,7 @@ fn greben_preview_distinguishes_headroom_from_real_terrain() {
     }
 }
 
-fn fixture() -> (BlastRange, Workshop) {
+pub(super) fn fixture() -> (BlastRange, Workshop) {
     let mut layout = modding::laboratory::Definition::stock().layout;
     layout.battle = true;
     layout.idle_enemies = true;
@@ -615,7 +615,7 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
     assert!(details.contains("Масса") && details.contains("Энергия"),
         "live quotes stay in hover details, not recipe cells");
     let mass = app.world().resource::<Scene>().sim.production_quote(1, recipe)
-        .map(|(mass, _, _)| economy_display::mass(mass)).expect("live recipe quote");
+        .map(|(mass, _, _)| economy_display::mass_cost(mass)).expect("live recipe quote");
     assert!(details.contains(&format!("Масса {mass}")));
     let projected = spatial_catalog(app.world().resource::<Catalog>(),
         &app.world().resource::<Scene>().sim, app.world().resource::<Scene>().generation, 1)
@@ -833,10 +833,12 @@ fn actual_hover_and_capture_preview_share_the_real_quote_island() {
     assert_eq!(app.world().get::<Node>(tip).unwrap().display,Display::Flex);
     let hover=app.world().get::<Text>(label).unwrap().0.clone();
     let quote=app.world().resource::<Scene>().sim.production_quote(1,RangeUnitKind::Tank).unwrap();
-    assert!(hover.contains(&economy_display::mass(quote.0))&&hover.contains("Пит."));
+    let expected_mmss=economy_display::seconds_mmss(u64::from(quote.1),sim_core::TICKS_PER_SECOND as u64);
+    assert!(hover.contains(&economy_display::mass_cost(quote.0))&&hover.contains(&expected_mmss)&&hover.contains("питание"));
+    assert!(!hover.contains("Пит.")&&!hover.contains("М "));
     let node=app.world().get::<Node>(tip).unwrap();
     let placement=(node.left,node.top,node.bottom,node.width);
-    assert_eq!(placement,(px(16),Val::Auto,px(200),px(160)));
+    assert_eq!(placement,(px(186),Val::Auto,px(quote_bottom(Vec2::new(960.,540.))),px(212)));
     *app.world_mut().get_mut::<Interaction>(card).unwrap()=Interaction::None;
     app.insert_resource(spatial_ui::State::default().with_tooltip_preview(Some(0)));
     app.update();
@@ -924,12 +926,6 @@ fn hidden_combat_context_hides_filters_and_deselection_preserves_projection_togg
         parts.iter(app.world()).all(|(_, n)| n.display == Display::None),
         "combat unit without build/produce capability must hide both Filters and Row"
     );
-    // FoldToggle and ToolsToggle must remain Display::Flex after projection == None frames!
-    for required in [spatial_ui::Part::FoldToggle, spatial_ui::Part::ToolsToggle] {
-        let d = app.world_mut().query::<(&spatial_ui::Part, &Node)>().iter(app.world())
-            .find_map(|(p, n)| (*p == required).then_some(n.display)).unwrap();
-        assert_eq!(d, Display::Flex, "projection toggle must survive projection == None frames");
-    }
     let qroot = app.world_mut().query_filtered::<Entity, With<production_hud::Root>>().iter(app.world()).next().unwrap();
     assert_eq!(app.world().get::<Node>(qroot).unwrap().width, px(960. * 0.28));
 
@@ -946,11 +942,6 @@ fn hidden_combat_context_hides_filters_and_deselection_preserves_projection_togg
     fn part(app: &mut App, want: spatial_ui::Part) -> Entity {
         app.world_mut().query::<(Entity,&spatial_ui::Part)>().iter(app.world()).find_map(|(e,p)|(*p==want).then_some(e)).unwrap()
     }
-    fn press(app: &mut App, want: spatial_ui::Part) {
-        let e=part(app,want);assert_eq!(app.world().get::<Node>(e).unwrap().display,Display::Flex);
-        *app.world_mut().get_mut::<Interaction>(e).unwrap()=Interaction::Pressed;app.update();
-        *app.world_mut().get_mut::<Interaction>(e).unwrap()=Interaction::None;settle(app);
-    }
     for (width,height,scale) in [(960,540,1.),(1920,1080,1.),(3840,2160,2.)] {
         app.world_mut().query::<&mut Window>().single_mut(app.world_mut()).unwrap().resolution=(width,height).into();
         app.world_mut().resource_mut::<UiScale>().0=scale;
@@ -959,31 +950,428 @@ fn hidden_combat_context_hides_filters_and_deselection_preserves_projection_togg
         for selected in [Some(1),None,Some(3),None] {
             {let mut edit=app.world_mut().resource_mut::<Workshop>();edit.controlled=selected;edit.selected_units=selected.into_iter().collect();}
             settle(&mut app);catalog_display(&mut app,Display::None,Display::None);
-            for want in [spatial_ui::Part::FoldToggle,spatial_ui::Part::ToolsToggle] {
-                let e=part(&mut app,want);assert_eq!(app.world().get::<Node>(e).unwrap().display,Display::Flex);
-            }
+            let deck=part(&mut app,spatial_ui::Part::Deck);
+            let expected=if selected.is_some(){Display::Flex}else{Display::None};
+            assert_eq!(app.world().get::<Node>(deck).unwrap().display,expected);
         }
         select(&mut app,0);settle(&mut app);
-        assert!(app.world().resource::<spatial_ui::State>().visible,"factory projection must actually open");
-        let compact=height as f32/scale<780.;
-        catalog_display(&mut app,if compact {Display::None}else{Display::Flex},if compact {Display::None}else{Display::Flex});
-        press(&mut app,spatial_ui::Part::ToolsToggle);assert!(app.world().resource::<spatial_ui::State>().tools_open);
-        press(&mut app,spatial_ui::Part::ToolsToggle);assert!(!app.world().resource::<spatial_ui::State>().tools_open);
-        press(&mut app,spatial_ui::Part::CatalogToggle);
-        assert!(app.world().resource::<spatial_ui::State>().catalog_open);
-        catalog_display(&mut app,Display::Flex,if compact {Display::Flex}else{Display::None});
+        assert!(app.world().resource::<spatial_ui::State>().visible,"fixed unit inspector must open for selected factory");
+        catalog_display(&mut app,Display::Flex,Display::Flex);
         let ticks:Vec<_>=app.world_mut().query_filtered::<Entity,With<CatalogPart>>().iter(app.world())
             .map(|e|(e,app.world().entity(e).get_ref::<Node>().unwrap().last_changed())).collect();
         settle(&mut app);
         for (e,tick) in ticks {assert_eq!(app.world().entity(e).get_ref::<Node>().unwrap().last_changed(),tick,"catalogue visibility must have one owner");}
-        press(&mut app,spatial_ui::Part::CatalogToggle);
-        press(&mut app,spatial_ui::Part::FoldToggle);
-        let deck=part(&mut app,spatial_ui::Part::Deck);assert_eq!(app.world().get::<Node>(deck).unwrap().display,Display::None);
-        press(&mut app,spatial_ui::Part::Restore);assert!(app.world().resource::<spatial_ui::State>().visible);
         app.insert_resource(frontend::Menu::new(true));settle(&mut app);catalog_display(&mut app,Display::None,Display::None);
+        let deck=part(&mut app,spatial_ui::Part::Deck);
+        assert_eq!(app.world().get::<Node>(deck).unwrap().display,Display::None);
         app.insert_resource(frontend::Menu::new(false));settle(&mut app);
         assert!(app.world().resource::<spatial_ui::State>().visible);
-        press(&mut app,spatial_ui::Part::ToolsToggle);assert!(app.world().resource::<spatial_ui::State>().tools_open);
-        press(&mut app,spatial_ui::Part::ToolsToggle);
+        catalog_display(&mut app,Display::Flex,Display::Flex);
     }
+}
+
+#[test]
+fn construction_systems_initialize_without_ecs_aliasing_and_avoid_forbidden_glyphs() {
+    use bevy::ecs::system::{IntoSystem, System};
+    let mut w = World::new();
+    IntoSystem::into_system(input).initialize(&mut w);
+    IntoSystem::into_system(refresh).initialize(&mut w);
+    IntoSystem::into_system(responsive).initialize(&mut w);
+    IntoSystem::into_system(sync_visibility).initialize(&mut w);
+    IntoSystem::into_system(tooltip).initialize(&mut w);
+    IntoSystem::into_system(production_hud::refresh).initialize(&mut w);
+
+    let mut app = App::new();
+    app.insert_resource(Assets::<Image>::default());
+    let camera = app.world_mut().spawn_empty().id();
+    build(&mut app.world_mut().commands(), camera, &TextFont::default());
+    app.world_mut().flush();
+
+    let texts: Vec<String> = app
+        .world_mut()
+        .query::<&Text>()
+        .iter(app.world())
+        .map(|t| t.0.clone())
+        .collect();
+    for t in &texts {
+        for forbidden in ['⬡', '⚡', '⏱', '●', '▸', '#'] {
+            assert!(
+                !t.contains(forbidden),
+                "forbidden glyph {forbidden:?} found in UI text {t:?}"
+            );
+        }
+    }
+    assert!(!texts.iter().any(|t| t == "Все" || t == "Всё"));
+    assert!(texts.iter().any(|t| t == "Техника"));
+    assert!(texts.iter().any(|t| t == "Постройки"));
+    for &(_, hk) in &SLOT_HOTKEYS {
+        assert!(texts.iter().any(|t| t == hk), "missing slot hotkey label {hk}");
+    }
+    assert_eq!(name(RangeUnitKind::Walker04), "Тяжёлый шагоход");
+}
+
+#[test]
+fn recipe_hotkeys_q_to_o_batch_orders_rmb_tail_cancel_and_yaw_guard() {
+    let mut app = app();
+    app.world_mut().spawn(Window {
+        resolution: (1920, 1080).into(),
+        focused: true,
+        ..default()
+    });
+    let camera = app.world_mut().spawn(Camera2d).id();
+    build(&mut app.world_mut().commands(), camera, &TextFont::default());
+    app.world_mut().flush();
+    app.insert_resource(Assets::<Image>::default())
+        .insert_resource(Templates::default())
+        .insert_resource(frontend::Menu::new(false))
+        .init_resource::<Time>()
+        .init_resource::<UiScale>()
+        .init_resource::<spatial_ui::State>()
+        .add_systems(PostUpdate, (responsive, refresh, sync_visibility).chain());
+
+    select(&mut app, 1);
+    app.update();
+    assert_eq!(app.world().resource::<Catalog>().context, Context::Factory(1));
+
+    // Q queues 1 Tank; Shift+Q queues 5 Tanks; Ctrl+Q queues 10 Tanks.
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyQ);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(
+        app.world().resource::<Scene>().sim.production_queue(1).unwrap().len(),
+        1
+    );
+
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ShiftLeft);
+        keys.press(KeyCode::KeyQ);
+    }
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(
+        app.world().resource::<Scene>().sim.production_queue(1).unwrap().len(),
+        6
+    );
+
+    // Cancel 2 orders -> len == 4, then Ctrl+Q queues 10 Tanks -> len == 14 (under 16-slot SIM queue limit).
+    for _ in 0..2 {
+        assert!(app
+            .world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .execute_command(Command::Cancel { actor: 1 })
+            .accepted());
+    }
+    {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyQ);
+    }
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(
+        app.world().resource::<Scene>().sim.production_queue(1).unwrap().len(),
+        14
+    );
+
+    // W queues slot 1 (2nd recipe) at the end of the queue -> len == 15.
+    let second_kind = choices(
+        app.world().resource::<Catalog>(),
+        &app.world().resource::<Scene>().sim,
+    )[1];
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyW);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(
+        app.world()
+            .resource::<Scene>()
+            .sim
+            .production_queue(1)
+            .unwrap()
+            .last()
+            .copied(),
+        Some(second_kind)
+    );
+
+    let slot0_entity = app
+        .world_mut()
+        .query::<(Entity, &Slot)>()
+        .iter(app.world())
+        .find_map(|(e, s)| (s.0 == 0).then_some(e))
+        .unwrap();
+    let slot1_entity = app
+        .world_mut()
+        .query::<(Entity, &Slot)>()
+        .iter(app.world())
+        .find_map(|(e, s)| (s.0 == 1).then_some(e))
+        .unwrap();
+
+    // RMB on slot 0 (Tank) must NOT cancel when second_kind is at the tail.
+    *app.world_mut()
+        .get_mut::<bevy::ui::RelativeCursorPosition>(slot0_entity)
+        .unwrap() = bevy::ui::RelativeCursorPosition {
+        cursor_over: true,
+        normalized: Some(Vec2::splat(0.5)),
+    };
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    *app.world_mut()
+        .get_mut::<bevy::ui::RelativeCursorPosition>(slot0_entity)
+        .unwrap() = default();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .reset_all();
+    assert_eq!(
+        app.world().resource::<Scene>().sim.production_queue(1).unwrap().len(),
+        15
+    );
+    assert!(app.world().resource::<Scene>().notice.contains("конца очереди"));
+
+    // RMB on slot 1 (matching queue tail) cancels that last order -> len == 14.
+    *app.world_mut()
+        .get_mut::<bevy::ui::RelativeCursorPosition>(slot1_entity)
+        .unwrap() = bevy::ui::RelativeCursorPosition {
+        cursor_over: true,
+        normalized: Some(Vec2::splat(0.5)),
+    };
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    *app.world_mut()
+        .get_mut::<bevy::ui::RelativeCursorPosition>(slot1_entity)
+        .unwrap() = default();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .reset_all();
+    assert_eq!(
+        app.world().resource::<Scene>().sim.production_queue(1).unwrap().len(),
+        14
+    );
+
+    // When placing in free-placement Sandbox, Q and E rotate yaw without re-selecting recipes.
+    app.world_mut().resource_mut::<panel::Panel>().free_placement = true;
+    app.update();
+    assert_eq!(app.world().resource::<Catalog>().context, Context::Sandbox);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyQ);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    let chosen = app.world().resource::<Catalog>().pending.expect("Q starts placement");
+    assert_eq!(app.world().resource::<Catalog>().yaw, 0);
+
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(app.world().resource::<Catalog>().pending, Some(chosen));
+    assert_eq!(app.world().resource::<Catalog>().yaw, 1);
+}
+
+#[test]
+fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
+    let mut app = app();
+    let window = app
+        .world_mut()
+        .spawn(Window {
+            resolution: (1920, 1080).into(),
+            focused: true,
+            ..default()
+        })
+        .id();
+    let camera = app.world_mut().spawn(Camera2d).id();
+    build(&mut app.world_mut().commands(), camera, &TextFont::default());
+    app.world_mut().flush();
+    app.insert_resource(Assets::<Image>::default())
+        .insert_resource(Templates::default())
+        .insert_resource(frontend::Menu::new(false))
+        .init_resource::<Time>()
+        .init_resource::<UiScale>()
+        .init_resource::<spatial_ui::State>()
+        .add_systems(
+            PostUpdate,
+            (responsive, refresh, sync_visibility, tooltip).chain(),
+        );
+
+    // Check PANEL_SHEET surface and 10x5 notch on RecipeTooltip.
+    let tip = app
+        .world_mut()
+        .query_filtered::<Entity, With<RecipeTooltip>>()
+        .single(app.world())
+        .unwrap();
+    let notch = app
+        .world_mut()
+        .query_filtered::<Entity, With<RecipeTooltipNotch>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(
+        app.world().get::<BackgroundColor>(tip).unwrap().0,
+        theme::PANEL_SHEET
+    );
+    assert_eq!(
+        app.world().get::<BackgroundColor>(notch).unwrap().0,
+        theme::PANEL_SHEET
+    );
+    let notch_node = app.world().get::<Node>(notch).unwrap();
+    assert_eq!((notch_node.width, notch_node.height), (px(10.), px(5.)));
+
+    // AuxRoot must not contain duplicate factory Upgrade or catalog Page buttons.
+    assert_eq!(
+        app.world_mut()
+            .query::<&Action>()
+            .iter(app.world())
+            .filter(|a| **a == Action::Upgrade)
+            .count(),
+        0
+    );
+
+    select(&mut app, 1);
+    app.insert_resource(spatial_ui::State::default().with_tooltip_preview(Some(0)));
+    app.update();
+
+    // Desktop 1920x1080: 96px row height, 72x38 thumb box, paginators hidden on 1-page T1 factory, AuxRoot hidden.
+    let row_entity = app
+        .world_mut()
+        .query::<(Entity, &CatalogPart)>()
+        .iter(app.world())
+        .find_map(|(e, p)| matches!(p, CatalogPart::Row).then_some(e))
+        .unwrap();
+    assert_eq!(app.world().get::<Node>(row_entity).unwrap().height, px(96.));
+    let thumb0 = app
+        .world_mut()
+        .query::<(Entity, &SlotThumbBox)>()
+        .iter(app.world())
+        .find_map(|(e, b)| (b.0 == 0).then_some(e))
+        .unwrap();
+    assert_eq!(
+        (
+            app.world().get::<Node>(thumb0).unwrap().width,
+            app.world().get::<Node>(thumb0).unwrap().height
+        ),
+        (px(72.), px(38.))
+    );
+    assert!(app
+        .world_mut()
+        .query::<(&PageArrow, &Node)>()
+        .iter(app.world())
+        .all(|(_, n)| n.display == Display::None));
+    let aux = app
+        .world_mut()
+        .query_filtered::<Entity, With<AuxRoot>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(app.world().get::<Node>(aux).unwrap().display, Display::None);
+
+    // Verify [Q] keycap and CYAN availability status on tooltip.
+    let key_txt = app
+        .world_mut()
+        .query::<(&RecipeTooltipMeta, &Text)>()
+        .iter(app.world())
+        .find_map(|(m, t)| matches!(m, RecipeTooltipMeta::Key).then_some(t.0.clone()))
+        .unwrap();
+    assert_eq!(key_txt, "[Q]");
+    let status_txt = app
+        .world_mut()
+        .query::<(&RecipeTooltipMeta, &Text)>()
+        .iter(app.world())
+        .find_map(|(m, t)| matches!(m, RecipeTooltipMeta::Status).then_some(t.0.clone()))
+        .unwrap();
+    assert_eq!(status_txt, "Доступен к производству");
+
+    // Clicking Tier(2) on T1 factory previews locked T2 units (slot 1, after KilFactoryT2 upgrade) with LAVENDER status; clicking again resets to 0.
+    app.insert_resource(spatial_ui::State::default().with_tooltip_preview(Some(1)));
+    click(&mut app, Action::Tier(2));
+    app.update();
+    assert_eq!(app.world().resource::<Catalog>().tier, 2);
+    let locked_status = app
+        .world_mut()
+        .query::<(&RecipeTooltipMeta, &Text)>()
+        .iter(app.world())
+        .find_map(|(m, t)| matches!(m, RecipeTooltipMeta::Status).then_some(t.0.clone()))
+        .unwrap();
+    assert_eq!(locked_status, "Нужен завод T2");
+    app.insert_resource(spatial_ui::State::default().with_tooltip_preview(Some(0)));
+    click(&mut app, Action::Tier(2));
+    app.update();
+    assert_eq!(app.world().resource::<Catalog>().tier, 0);
+
+    // Queuing two orders and stepping SIM shows the ×2 AMBER badge and active SlotProgress bar.
+    click(&mut app, Action::Choose(0));
+    click(&mut app, Action::Choose(0));
+    for _ in 0..4 {
+        app.world_mut().resource_mut::<Scene>().sim.step();
+    }
+    app.update();
+    let (q_txt, q_disp) = app
+        .world_mut()
+        .query::<(&SlotCostPart, &Text, &Node)>()
+        .iter(app.world())
+        .find_map(|(p, t, n)| {
+            matches!(p, SlotCostPart::QueueCount(0)).then_some((t.0.clone(), n.display))
+        })
+        .unwrap();
+    assert_eq!((q_txt.as_str(), q_disp), ("×2", Display::Flex));
+    let prog_disp = app
+        .world_mut()
+        .query::<(&SlotProgress, &Node)>()
+        .iter(app.world())
+        .find_map(|(p, n)| (p.0 == 0).then_some(n.display))
+        .unwrap();
+    assert_eq!(prog_disp, Display::Flex);
+
+    // Mass deficit colors slot mass cost in DANGER and surfaces explicit shortfall in tooltip.
+    app.insert_resource(ui_snapshot::UiSnapshot {
+        matter_total: Some((0, 1_000_000)),
+        ..default()
+    });
+    bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), refresh).unwrap();
+    bevy::ecs::system::RunSystemOnce::run_system_once(app.world_mut(), tooltip).unwrap();
+    let mass_col = app
+        .world_mut()
+        .query::<(&SlotCostPart, &TextColor)>()
+        .iter(app.world())
+        .find_map(|(p, c)| matches!(p, SlotCostPart::MassText(0)).then_some(c.0))
+        .unwrap();
+    assert_eq!(mass_col, theme::DANGER);
+    let deficit_status = app
+        .world_mut()
+        .query::<(&RecipeTooltipMeta, &Text)>()
+        .iter(app.world())
+        .find_map(|(m, t)| matches!(m, RecipeTooltipMeta::Status).then_some(t.0.clone()))
+        .unwrap();
+    assert!(
+        deficit_status.starts_with("Не хватает ") && deficit_status.ends_with(" массы"),
+        "unexpected deficit status: {deficit_status:?}"
+    );
+
+    // Compact 960x540 hides SlotCostRow and shrinks CatalogPart::Row to 82px.
+    app.world_mut().get_mut::<Window>(window).unwrap().resolution = (960, 540).into();
+    app.update();
+    assert_eq!(app.world().get::<Node>(row_entity).unwrap().height, px(82.));
+    assert!(app
+        .world_mut()
+        .query::<(&SlotCostRow, &Node)>()
+        .iter(app.world())
+        .all(|(_, n)| n.display == Display::None));
 }

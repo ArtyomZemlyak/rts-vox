@@ -28,6 +28,7 @@ pub mod occlusion;
 pub mod presentation;
 pub mod realtime;
 pub mod recording;
+pub mod splat;
 pub mod stream;
 pub mod terrain_scene;
 pub mod tex;

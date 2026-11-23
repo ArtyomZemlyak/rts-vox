@@ -2,7 +2,7 @@
 use super::*;
 
 use render::footing::Contact;
-use render::gait::{self, LegRig, Pose};
+use render::gait::{self, LegRig, Pose, PoseTangent};
 use sim_core::blast::RangeUnit;
 
 #[cfg(test)]
@@ -17,8 +17,18 @@ mod pose_tests;
 #[derive(Resource, Default)]
 pub struct Visual {
     pub previous: Vec<Pose>,
+    /// Two-ticks-ago actor poses, feeding causal 3-point `C^1` Hermite tangents.
+    prev_previous: Vec<Pose>,
+    /// Previous tick's end tangents (`m_0` at `t = 0`), preserving `C^1` velocity continuity.
+    previous_tangents: Vec<PoseTangent>,
+    /// Previous tick's `(translating, turning)` drive flags for braking-to-rest tangent zeroing.
+    previous_driving: Vec<(bool, bool)>,
     /// Foot contacts of the previous tick, per unit and leg (ADR-279).
     previous_feet: Vec<Vec<Option<Contact>>>,
+    /// Previous tick airborne foot swing arcs for analytic sub-tick evaluation and cross-fade.
+    previous_swings: Vec<Vec<Option<SwingArc>>>,
+    /// Previous tick end world foot velocities (`d(pos)/dtick` at `t = 1`) for causal `C^1` handover.
+    previous_foot_vels: Vec<Vec<Vec3>>,
     /// Previous physical drill position, for tick-rate-independent rendering.
     previous_bores: Vec<Option<(f32, Vec3)>>,
     pub fragments: super::fragments::history::History,
@@ -42,6 +52,9 @@ pub struct Visual {
     window: Option<TerrainWindow>,
     rigs: Vec<Vec<LegRig>>,
     frame_poses: Vec<ActorFrame>,
+    pose_caches: Vec<UnitPoseCache>,
+    #[cfg(test)]
+    pose_rebuilds: usize,
     gates_generation: Option<u64>,
     gates_count: usize,
     cutter_clock: Option<(u64, f32)>,
@@ -281,6 +294,153 @@ fn segment_picture(frame: &sim_core::damage::Frame) -> Transform {
     Transform::from_translation(vector(frame.base)).with_rotation(rotation)
 }
 
+type PoseBits = ([u32; 3], u32, [u32; 3], u32, bool);
+type TangentBits = ([u32; 3], u32, [u32; 3]);
+type HeadBits = ([u32; 4], [u32; 3]);
+type ContactBits = ([u32; 3], [u32; 4]);
+type SwingBits = ([u32; 3], [u32; 3], u32, u32, bool, Option<([u32; 3], u32)>);
+type TransformBits = ([u32; 3], [u32; 4], [u32; 3]);
+type SimFootSwing = (
+    sim_core::gait::Contact,
+    sim_core::gait::Contact,
+    fx::Fx,
+    fx::Fx,
+    Option<(sim_core::damage::V3, fx::Fx)>,
+    Option<bool>,
+);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SwingArc {
+    from: Vec3,
+    goal: Vec3,
+    progress: f32,
+    clearance: f32,
+    ledge_mode: bool,
+    pivot: Option<(Vec3, f32)>,
+}
+
+fn pose_bits(p: Pose) -> PoseBits {
+    (
+        p.pos.to_array().map(f32::to_bits),
+        p.yaw.to_bits(),
+        p.up.to_array().map(f32::to_bits),
+        p.phase.to_bits(),
+        p.alive,
+    )
+}
+
+fn tangent_bits(t: PoseTangent) -> TangentBits {
+    (
+        t.vel.to_array().map(f32::to_bits),
+        t.yaw_rate.to_bits(),
+        t.up_rate.to_array().map(f32::to_bits),
+    )
+}
+
+fn head_bits((rot, offset): (Quat, Vec3)) -> HeadBits {
+    (
+        rot.to_array().map(f32::to_bits),
+        offset.to_array().map(f32::to_bits),
+    )
+}
+
+fn contact_bits(c: Contact) -> ContactBits {
+    (
+        c.pos.to_array().map(f32::to_bits),
+        c.rot.to_array().map(f32::to_bits),
+    )
+}
+
+fn swing_bits(s: SwingArc) -> SwingBits {
+    (
+        s.from.to_array().map(f32::to_bits),
+        s.goal.to_array().map(f32::to_bits),
+        s.progress.to_bits(),
+        s.clearance.to_bits(),
+        s.ledge_mode,
+        s.pivot
+            .map(|(p, q)| (p.to_array().map(f32::to_bits), q.to_bits())),
+    )
+}
+
+fn transform_bits(t: Transform) -> TransformBits {
+    (
+        t.translation.to_array().map(f32::to_bits),
+        t.rotation.to_array().map(f32::to_bits),
+        t.scale.to_array().map(f32::to_bits),
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq)]
+struct PoseStamp {
+    generation: u64,
+    kind: RangeUnitKind,
+    prev_pose: Option<PoseBits>,
+    cur_pose: PoseBits,
+    pose_tangents: Option<(TangentBits, TangentBits)>,
+    was_head: Option<HeadBits>,
+    now_head: HeadBits,
+    prev_pitch: i32,
+    cur_pitch: i32,
+    fraction_bits: Option<u32>,
+    feet_epoch: u64,
+    was_feet_epoch: u64,
+    seg_epoch: u64,
+    prev_arms_epoch: u64,
+    crawler_idle: bool,
+    crawler_cutter: [u32; 2],
+    crawler_depth: u32,
+    crawler_offset: [u32; 3],
+}
+
+impl PartialEq for PoseStamp {
+    fn eq(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && self.kind == other.kind
+            && self.prev_pose == other.prev_pose
+            && self.cur_pose == other.cur_pose
+            && self.pose_tangents == other.pose_tangents
+            && self.was_head == other.was_head
+            && self.now_head == other.now_head
+            && self.prev_pitch == other.prev_pitch
+            && self.cur_pitch == other.cur_pitch
+            && self.fraction_bits == other.fraction_bits
+            && self.feet_epoch == other.feet_epoch
+            && self.was_feet_epoch == other.was_feet_epoch
+            && self.seg_epoch == other.seg_epoch
+            && self.prev_arms_epoch == other.prev_arms_epoch
+            && self.crawler_idle == other.crawler_idle
+            && self.crawler_cutter == other.crawler_cutter
+            && self.crawler_depth == other.crawler_depth
+            && self.crawler_offset == other.crawler_offset
+    }
+}
+
+#[derive(Default)]
+struct UnitPoseCache {
+    stamp: Option<PoseStamp>,
+    witness_synced: bool,
+    weapon_key: Option<(RangeUnitKind, u8, sim_core::damage::Frame, i32, i32)>,
+    now_head: (Quat, Vec3),
+    now_head_bits: Option<HeadBits>,
+    sim_feet: Vec<(Option<sim_core::gait::Contact>, Option<SimFootSwing>)>,
+    now_feet: Vec<Option<Contact>>,
+    now_feet_bits: Vec<Option<ContactBits>>,
+    now_swings: Vec<Option<SwingArc>>,
+    feet_epoch: u64,
+    was_feet_bits: Vec<Option<ContactBits>>,
+    was_swings_bits: Vec<Option<SwingBits>>,
+    was_foot_vels_bits: Vec<[u32; 3]>,
+    was_feet_epoch: u64,
+    seg_kind: Option<RangeUnitKind>,
+    seg_frames: Vec<sim_core::damage::Frame>,
+    current_arms_bits: Option<Box<[TransformBits; 20]>>,
+    seg_epoch: u64,
+    has_prev_arms: bool,
+    prev_arms_bits: Option<Box<[TransformBits; 20]>>,
+    prev_arms_epoch: u64,
+}
+
 #[derive(Default)]
 struct ActorFrame {
     pos: Vec3,
@@ -293,6 +453,7 @@ struct ActorFrame {
     cutter: (f32, f32),
     cutter_depth: f32,
     cutter_offset: Vec3,
+    unchanged: bool,
 }
 impl ActorFrame {
     fn transform(&self, witness: &Witness, rigs: &[Vec<LegRig>]) -> Transform {
@@ -368,12 +529,409 @@ fn foot_of(c: &sim_core::gait::Contact) -> Contact {
             * Quat::from_rotation_arc(Vec3::Y, normal),
     }
 }
+fn foot_of_leg(foot: &sim_core::gait::Foot) -> Option<Contact> {
+    let mut c = foot_of(foot.contact.as_ref()?);
+    if let Some((_, _, progress, _)) = foot.swing_state() {
+        let p = (progress.to_f64_lossy() as f32).clamp(0.0, 1.0);
+        let pitch = gait::swing_ankle_pitch(p);
+        if pitch != 0.0 {
+            c.rot = (c.rot * Quat::from_rotation_z(pitch)).normalize();
+        }
+    }
+    Some(c)
+}
 fn feet_of(u: &RangeUnit) -> Vec<Option<Contact>> {
-    u.motion
-        .feet
-        .iter()
-        .map(|f| f.contact.as_ref().map(foot_of))
-        .collect()
+    u.motion.feet.iter().map(foot_of_leg).collect()
+}
+fn swing_arc_of(foot: &sim_core::gait::Foot) -> Option<SwingArc> {
+    let (from, goal, progress, clearance) = foot.swing_state()?;
+    let f = |v: fx::Fx| v.to_f64_lossy() as f32;
+    let from_pos = Vec3::new(f(from.pos.x), f(from.pos.y), f(from.pos.z));
+    let goal_pos = Vec3::new(f(goal.pos.x), f(goal.pos.y), f(goal.pos.z));
+    let moving_recovery = foot.support.reason == sim_core::gait::SupportReason::Moving;
+    let pivot = (!moving_recovery)
+        .then(|| foot.swing_pivot())
+        .flatten()
+        .map(|(p0, q0)| (Vec3::new(f(p0.x), f(p0.y), f(p0.z)), f(q0).clamp(0.0, 1.0)));
+    Some(SwingArc {
+        from: from_pos,
+        goal: goal_pos,
+        progress: f(progress).clamp(0.0, 1.0),
+        clearance: f(clearance).max(0.0),
+        ledge_mode: !moving_recovery && foot.swing_ledge_mode().unwrap_or(false),
+        pivot,
+    })
+}
+fn swings_of(u: &RangeUnit) -> Vec<Option<SwingArc>> {
+    u.motion.feet.iter().map(swing_arc_of).collect()
+}
+fn template_rigs() -> &'static [Vec<LegRig>] {
+    static RIGS: std::sync::OnceLock<Vec<Vec<LegRig>>> = std::sync::OnceLock::new();
+    RIGS.get_or_init(|| {
+        let templates: [voxel::unit::UnitBody; RangeUnitKind::COUNT] = [
+            voxel::unit::tank(),
+            voxel::unit::strider(),
+            voxel::unit::spider(),
+            voxel::unit::artillery(),
+            voxel::unit::turret_t1(),
+            voxel::unit::turret_t2(),
+            voxel::unit::command_base(),
+            voxel::unit::artillery_t2(),
+            voxel::unit::artillery_turret_t2(),
+            voxel::unit::artillery_turret_t3(),
+            voxel::unit::nuclear_silo(),
+            voxel::unit::crawler(),
+            voxel::unit::lightning_tank(),
+            voxel::unit::eidolon_tank(),
+            voxel::unit::walker04(),
+            voxel::unit::razlom_t3(),
+            voxel::unit::greben_storage(),
+            voxel::unit::kil_factory(1),
+            voxel::unit::kil_factory(2),
+            voxel::unit::kil_factory(3),
+            voxel::unit::kil_factory(4),
+            voxel::unit::skoba(),
+            voxel::unit::commander(),
+            voxel::unit::power_plant_t1(),
+            voxel::unit::power_plant_t2(),
+            voxel::unit::power_plant_t3(),
+        ];
+        templates
+            .iter()
+            .map(|b| gait::rigs_of(b, 0.01, &render::model::segment_frames(b, 0.01)))
+            .collect()
+    })
+}
+fn ensure_rigs(rigs: &mut Vec<Vec<LegRig>>) {
+    if rigs.is_empty() {
+        rigs.extend_from_slice(template_rigs());
+    }
+}
+/// Bound single-tick (`50 ms`) visual ankle displacement on `planted -> planted`
+/// reprojections and `swing -> planted` landings so any residual simulation step
+/// never whips across the screen at unphysical speed, while leaving normal steps exact.
+fn clamp_visual_foot_step(
+    was_foot: Option<Contact>,
+    prev_swing: Option<SwingArc>,
+    now_foot: Contact,
+    cur_swing: Option<SwingArc>,
+    leg_len: f32,
+    continuous_hull: bool,
+) -> Contact {
+    if !continuous_hull {
+        return now_foot;
+    }
+    let Some(w) = was_foot else {
+        return now_foot;
+    };
+    let max_step = if cur_swing.is_some() {
+        (leg_len * 0.45).max(12.0)
+    } else if prev_swing.is_some() {
+        (leg_len * 0.40).max(10.0)
+    } else {
+        (leg_len * 0.25).max(6.0)
+    };
+    let delta = now_foot.pos - w.pos;
+    let dist_sq = delta.length_squared();
+    if dist_sq <= max_step * max_step {
+        return now_foot;
+    }
+    let u = max_step / dist_sq.sqrt();
+    Contact {
+        pos: w.pos + delta * u,
+        rot: w.rot.slerp(now_foot.rot, u),
+    }
+}
+/// Sub-tick foot contact interpolation preserving exact `20 Hz` tick endpoints
+/// (`t = 0` matches `was_foot`, `t = 1` matches `now_foot`) while evaluating
+/// `sim-core`'s exact analytic `swing_point` curve (including ledge envelopes)
+/// at `200 FPS`, smoothstep cross-fading mid-swing retargets without velocity
+/// corners, and settling touchdowns monotonically without overshoot or whip.
+/// Causal `C^1` foot position + end-velocity evaluator over one `50 ms` tick `t ∈ [0, 1]`.
+/// Preserves exact `20 Hz` endpoints (`pos(0) == w.pos`, `pos(1) == now_pos`) while matching
+/// incoming tick-boundary velocity `v0` (`pos'(0+) == v0`) and handing off exact analytical
+/// swing velocity `v1` at `t = 1` (`0` on touchdown and stance).
+fn interpolate_foot_pos_and_end_vel(
+    was_pos: Vec3,
+    was_vel: Vec3,
+    prev_swing: Option<SwingArc>,
+    now_pos: Vec3,
+    cur_swing: Option<SwingArc>,
+    t: f32,
+) -> (Vec3, Vec3) {
+    if let Some(arc) = cur_swing {
+        let prev_p = match prev_swing {
+            Some(old) if old.progress < arc.progress => old.progress.clamp(0.0, arc.progress),
+            Some(old) => match arc.pivot {
+                Some((_, q0)) if q0 < arc.progress && (arc.progress - q0) <= 0.35 => q0.max(0.0),
+                _ if arc.progress <= 0.35 && old.progress > 0.50 => 0.0,
+                _ => arc.progress.clamp(0.0, 1.0),
+            },
+            None => 0.0,
+        };
+        if arc.progress > prev_p + 1e-6 {
+            let p0_arc = gait::swing_point_pivoted(
+                arc.from,
+                arc.goal,
+                arc.clearance,
+                arc.ledge_mode,
+                arc.pivot,
+                prev_p,
+            );
+            let p1_arc = gait::swing_point_pivoted(
+                arc.from,
+                arc.goal,
+                arc.clearance,
+                arc.ledge_mode,
+                arc.pivot,
+                arc.progress,
+            );
+            let d0_arc = gait::swing_arc_tick_deriv(
+                arc.from,
+                arc.goal,
+                arc.clearance,
+                arc.ledge_mode,
+                arc.pivot,
+                prev_p,
+                arc.progress,
+                false,
+            );
+            let d1_arc = gait::swing_arc_tick_deriv(
+                arc.from,
+                arc.goal,
+                arc.clearance,
+                arc.ledge_mode,
+                arc.pivot,
+                prev_p,
+                arc.progress,
+                true,
+            );
+            let r0 = was_pos - p0_arc;
+            let r1 = now_pos - p1_arc;
+            let v0_eff = if prev_swing.is_some() { was_vel } else { Vec3::ZERO };
+            let max_m0 = (2.5 * (r1 - r0).length() + v0_eff.length() + d0_arc.length())
+                .min(12.0)
+                .max(0.05);
+            let m_r1 = if r1.length_squared() > 1e-6 {
+                (r1 - r0) * 0.25
+            } else {
+                Vec3::ZERO
+            };
+            let end_vel = d1_arc + m_r1;
+            if t <= 0.0 {
+                return (was_pos, end_vel);
+            }
+            if t >= 1.0 {
+                return (now_pos, end_vel);
+            }
+            let t = t.clamp(0.0, 1.0);
+            let q_t = prev_p + (arc.progress - prev_p) * t;
+            let p_arc = gait::swing_point_pivoted(
+                arc.from,
+                arc.goal,
+                arc.clearance,
+                arc.ledge_mode,
+                arc.pivot,
+                q_t,
+            );
+            let res = gait::hermite_residual_vec3(r0, r1, v0_eff - d0_arc, m_r1, max_m0, t);
+            return (p_arc + res, end_vel);
+        }
+        let chord = now_pos - was_pos;
+        if chord.length_squared() <= 1e-10 {
+            return (now_pos, Vec3::ZERO);
+        }
+        let v0_eff = if prev_swing.is_some() { was_vel } else { Vec3::ZERO };
+        let end_vel = chord * 0.75;
+        if t <= 0.0 {
+            return (was_pos, end_vel);
+        }
+        if t >= 1.0 {
+            return (now_pos, end_vel);
+        }
+        let t = t.clamp(0.0, 1.0);
+        let max_m0 = (1.5 * chord.length() + v0_eff.length()).min(12.0).max(0.05);
+        let res = gait::hermite_residual_vec3(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            v0_eff - chord,
+            chord * -0.25,
+            max_m0,
+            t,
+        );
+        return (was_pos.lerp(now_pos, t) + res, end_vel);
+    }
+    if let Some(old) = prev_swing {
+        let prev_p = old.progress.clamp(0.0, 1.0);
+        if prev_p < 1.0 - 1e-5 && (now_pos - old.goal).length_squared() <= 8.0 * 8.0 {
+            if t <= 0.0 {
+                return (was_pos, Vec3::ZERO);
+            }
+            if t >= 1.0 {
+                return (now_pos, Vec3::ZERO);
+            }
+            let t = t.clamp(0.0, 1.0);
+            let q_t = prev_p + (1.0 - prev_p) * t;
+            let p_arc = gait::swing_point_pivoted(
+                old.from,
+                old.goal,
+                old.clearance,
+                old.ledge_mode,
+                old.pivot,
+                q_t,
+            );
+            let p0_arc = gait::swing_point_pivoted(
+                old.from,
+                old.goal,
+                old.clearance,
+                old.ledge_mode,
+                old.pivot,
+                prev_p,
+            );
+            let d0_arc = gait::swing_arc_tick_deriv(
+                old.from,
+                old.goal,
+                old.clearance,
+                old.ledge_mode,
+                old.pivot,
+                prev_p,
+                1.0,
+                false,
+            );
+            let r0 = was_pos - p0_arc;
+            let r1 = now_pos - old.goal;
+            let max_m0 = (2.5 * (r1 - r0).length() + was_vel.length() + d0_arc.length())
+                .min(12.0)
+                .max(0.05);
+            let res = gait::hermite_residual_vec3(r0, r1, was_vel - d0_arc, Vec3::ZERO, max_m0, t);
+            let mut p = p_arc + res;
+            p.y = p.y.max(was_pos.y.min(now_pos.y));
+            return (p, Vec3::ZERO);
+        }
+    }
+    if (now_pos - was_pos).length_squared() <= 1e-10 {
+        return (now_pos, Vec3::ZERO);
+    }
+    if t <= 0.0 {
+        return (was_pos, Vec3::ZERO);
+    }
+    if t >= 1.0 {
+        return (now_pos, Vec3::ZERO);
+    }
+    let t = t.clamp(0.0, 1.0);
+    let pos = Vec3::new(
+        gait::hermite_monotone_scalar(was_pos.x, now_pos.x, was_vel.x, 0.0, t),
+        gait::hermite_monotone_scalar(was_pos.y, now_pos.y, was_vel.y, 0.0, t),
+        gait::hermite_monotone_scalar(was_pos.z, now_pos.z, was_vel.z, 0.0, t),
+    );
+    (pos, Vec3::ZERO)
+}
+
+fn interpolate_foot_contact(
+    was_foot: Option<Contact>,
+    was_vel: Vec3,
+    prev_swing: Option<SwingArc>,
+    now_foot: Contact,
+    cur_swing: Option<SwingArc>,
+    t: f32,
+) -> Contact {
+    if t >= 1.0 {
+        return now_foot;
+    }
+    let Some(w) = was_foot else {
+        return now_foot;
+    };
+    let (pos, _) =
+        interpolate_foot_pos_and_end_vel(w.pos, was_vel, prev_swing, now_foot.pos, cur_swing, t);
+    if let Some(arc) = cur_swing {
+        let prev_p = match prev_swing {
+            Some(old) if old.progress < arc.progress => old.progress.clamp(0.0, arc.progress),
+            Some(old) => match arc.pivot {
+                Some((_, q0)) if q0 < arc.progress && (arc.progress - q0) <= 0.35 => q0.max(0.0),
+                _ if arc.progress <= 0.35 && old.progress > 0.50 => 0.0,
+                _ => arc.progress.clamp(0.0, 1.0),
+            },
+            None => 0.0,
+        };
+        if arc.progress > prev_p + 1e-6 {
+            if t <= 0.0 {
+                return w;
+            }
+            let t = t.clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            let q_t = prev_p + (arc.progress - prev_p) * t;
+            let ease_0 = gait::swing_ease(prev_p);
+            let ease_1 = gait::swing_ease(arc.progress);
+            let ease_p = gait::swing_ease(q_t);
+            let u_rot = if ease_1 > ease_0 + 1e-4 {
+                ((ease_p - ease_0) / (ease_1 - ease_0)).clamp(0.0, 1.0)
+            } else {
+                s
+            };
+            let pitch_0 = prev_swing.map_or(0.0, |old| gait::swing_ankle_pitch(old.progress));
+            let pitch_1 = gait::swing_ankle_pitch(arc.progress);
+            let base_rot_0 = if pitch_0 != 0.0 {
+                w.rot * Quat::from_rotation_z(-pitch_0)
+            } else {
+                w.rot
+            };
+            let base_rot_1 = if pitch_1 != 0.0 {
+                now_foot.rot * Quat::from_rotation_z(-pitch_1)
+            } else {
+                now_foot.rot
+            };
+            let mut rot = base_rot_0.slerp(base_rot_1, u_rot);
+            let pitch_t = gait::swing_ankle_pitch(q_t);
+            if pitch_t != 0.0 {
+                rot = (rot * Quat::from_rotation_z(pitch_t)).normalize();
+            } else {
+                rot = rot.normalize();
+            }
+            return Contact { pos, rot };
+        }
+    }
+    if let Some(old) = prev_swing {
+        if contact_bits(w) == contact_bits(now_foot) {
+            return now_foot;
+        }
+        if t <= 0.0 {
+            return w;
+        }
+        let t = t.clamp(0.0, 1.0);
+        let s = t * t * (3.0 - 2.0 * t);
+        let prev_p = old.progress.clamp(0.0, 1.0);
+        let q_t = prev_p + (1.0 - prev_p) * t;
+        let ease_0 = gait::swing_ease(prev_p);
+        let ease_p = gait::swing_ease(q_t);
+        let u_rot = if ease_0 < 0.92 {
+            ((ease_p - ease_0) / (1.0 - ease_0)).clamp(0.0, 1.0)
+        } else {
+            s
+        };
+        let pitch_0 = gait::swing_ankle_pitch(prev_p);
+        let base_rot_0 = if pitch_0 != 0.0 {
+            w.rot * Quat::from_rotation_z(-pitch_0)
+        } else {
+            w.rot
+        };
+        let mut rot = base_rot_0.slerp(now_foot.rot, u_rot);
+        let pitch_t = gait::swing_ankle_pitch(q_t);
+        if pitch_t != 0.0 {
+            rot = (rot * Quat::from_rotation_z(pitch_t)).normalize();
+        } else {
+            rot = rot.normalize();
+        }
+        return Contact { pos, rot };
+    }
+    if contact_bits(w) == contact_bits(now_foot) {
+        return now_foot;
+    }
+    let s = t.clamp(0.0, 1.0);
+    let s = s * s * (3.0 - 2.0 * s);
+    Contact {
+        pos,
+        rot: w.rot.slerp(now_foot.rot, s),
+    }
 }
 /// Share of the tick elapsed on this frame; a whole tick outside realtime.
 fn fraction(scene: &Scene) -> f32 {
@@ -396,6 +954,14 @@ pub fn pose(u: &RangeUnit) -> Pose {
         phase: gait::phase_of(m.phase),
         alive: u.status.alive,
     }
+}
+#[inline]
+fn unit_drive_state(u: &RangeUnit) -> (bool, bool) {
+    let m = &u.motion;
+    (
+        m.drive.vel != fx::Fx::ZERO || m.shove != sim_core::damage::V3::ZERO,
+        m.drive.yaw_rate != 0,
+    )
 }
 pub fn visible(u: &RangeUnit, previous: Option<&Pose>, scene: &Scene) -> Pose {
     let current = pose(u);
@@ -423,24 +989,127 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
                 super::fragments::pos([f.position.x, f.position.y, f.position.z]),
             )
         }));
-    v.previous = sim
+    let actors = sim
         .units
         .iter()
-        .chain((!sim.battle_mode()).then_some(&sim.gun))
-        .map(pose)
-        .collect();
+        .chain((!sim.battle_mode()).then_some(&sim.gun));
+    let cur_poses: Vec<Pose> = actors.clone().map(pose).collect();
+    let cur_driving: Vec<(bool, bool)> = actors.map(unit_drive_state).collect();
+    v.previous_tangents.clear();
+    v.previous_tangents.reserve(cur_poses.len());
+    for (idx, &cur_p) in cur_poses.iter().enumerate() {
+        let prev_p = v.previous.get(idx).copied();
+        let prev_prev_p = v.prev_previous.get(idx).copied();
+        let (was_trans, was_turn) = v
+            .previous_driving
+            .get(idx)
+            .copied()
+            .unwrap_or((false, false));
+        let (now_trans, now_turn) = cur_driving[idx];
+        let tangent = prev_p.map_or_else(PoseTangent::default, |p0| {
+            PoseTangent::causal_split(
+                prev_prev_p.as_ref(),
+                &p0,
+                &cur_p,
+                was_trans && !now_trans,
+                was_turn && !now_turn,
+            )
+        });
+        v.previous_tangents.push(tangent);
+    }
+    v.prev_previous = std::mem::replace(&mut v.previous, cur_poses);
+    v.previous_driving = cur_driving;
     v.previous_bores = sim.units.iter().enumerate().map(|(id, unit)| {
         let p = sim.crawler_bore_position(id)?;
         let tip = unit.world_pos(voxel::unit::CRAWLER_BORE_TIP);
         Some(((tip[1] - p[1]).max(0) as f32,
             Vec3::new((p[0] - tip[0]) as f32, 0.0, (p[2] - tip[2]) as f32)))
     }).collect();
-    v.previous_feet = sim
+    if !v.previous_feet.is_empty() {
+        ensure_rigs(&mut v.rigs);
+    }
+    let next_swings: Vec<Vec<Option<SwingArc>>> = sim
         .units
         .iter()
         .chain((!sim.battle_mode()).then_some(&sim.gun))
-        .map(feet_of)
+        .map(swings_of)
         .collect();
+    let mut next_foot_vels: Vec<Vec<Vec3>> = Vec::with_capacity(next_swings.len());
+    let next_feet: Vec<Vec<Option<Contact>>> = sim
+        .units
+        .iter()
+        .chain((!sim.battle_mode()).then_some(&sim.gun))
+        .enumerate()
+        .map(|(idx, u)| {
+            let raw_feet = feet_of(u);
+            let Some(was_unit_feet) = v.previous_feet.get(idx) else {
+                next_foot_vels.push(vec![Vec3::ZERO; raw_feet.len()]);
+                return raw_feet;
+            };
+            let prev_pose_opt = v.prev_previous.get(idx).copied();
+            let cur_pose_opt = v.previous.get(idx).copied();
+            let rigs_for_kind = v.rigs.get(u.kind.index()).map(Vec::as_slice).unwrap_or(&[]);
+            let was_unit_swings = v.previous_swings.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            let was_unit_vels = v.previous_foot_vels.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            let cur_unit_swings = next_swings.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            let mut unit_end_vels = Vec::with_capacity(raw_feet.len());
+            let clamped = raw_feet
+                .into_iter()
+                .enumerate()
+                .map(|(j, opt_now)| {
+                    let Some(now_foot) = opt_now else {
+                        unit_end_vels.push(Vec3::ZERO);
+                        return None;
+                    };
+                    let leg_len = rigs_for_kind
+                        .get(j)
+                        .map_or(30.0, |rig| rig.l1 + rig.l2);
+                    let continuous_hull = match (prev_pose_opt, cur_pose_opt) {
+                        (Some(p0), Some(p1)) => {
+                            p0.alive
+                                && p1.alive
+                                && (p1.pos - p0.pos).length_squared()
+                                    <= (leg_len * 2.0).max(20.0).powi(2)
+                        }
+                        _ => false,
+                    };
+                    let was_foot = was_unit_feet.get(j).copied().flatten();
+                    let prev_swing = was_unit_swings.get(j).copied().flatten();
+                    let cur_swing = cur_unit_swings.get(j).copied().flatten();
+                    let was_vel = was_unit_vels.get(j).copied().unwrap_or(Vec3::ZERO);
+                    let clamped_now = clamp_visual_foot_step(
+                        was_foot,
+                        prev_swing,
+                        now_foot,
+                        cur_swing,
+                        leg_len,
+                        continuous_hull,
+                    );
+                    let end_vel = match was_foot {
+                        Some(w) if continuous_hull => {
+                            interpolate_foot_pos_and_end_vel(
+                                w.pos,
+                                was_vel,
+                                prev_swing,
+                                clamped_now.pos,
+                                cur_swing,
+                                1.0,
+                            )
+                            .1
+                        }
+                        _ => Vec3::ZERO,
+                    };
+                    unit_end_vels.push(end_vel);
+                    Some(clamped_now)
+                })
+                .collect();
+            next_foot_vels.push(unit_end_vels);
+            clamped
+        })
+        .collect();
+    v.previous_feet = next_feet;
+    v.previous_swings = next_swings;
+    v.previous_foot_vels = next_foot_vels;
     // An initialized clip can legitimately contain no actors. Re-enumerating
     // the whole army on every such tick makes empty camera sectors expensive.
     if v.window.is_none() && v.occupied.is_empty() {
@@ -1005,139 +1674,222 @@ pub(super) fn visible_gun_frame(scene: &Scene, visual: &Visual) -> (Quat, Vec3) 
 pub fn animate(
     scene: Res<Scene>,
     mut v: ResMut<Visual>,
-    mut query: Query<(&Witness, &mut Transform)>,
+    mut query: Query<(Ref<Witness>, &mut Transform)>,
 ) {
-    if v.rigs.is_empty() {
-        let templates: [voxel::unit::UnitBody; RangeUnitKind::COUNT] = [
-            voxel::unit::tank(),
-            voxel::unit::strider(),
-            voxel::unit::spider(),
-            voxel::unit::artillery(),
-            voxel::unit::turret_t1(),
-            voxel::unit::turret_t2(),
-            voxel::unit::command_base(),
-            voxel::unit::artillery_t2(),
-            voxel::unit::artillery_turret_t2(),
-            voxel::unit::artillery_turret_t3(),
-            voxel::unit::nuclear_silo(),
-            voxel::unit::crawler(),
-            voxel::unit::lightning_tank(),
-            voxel::unit::eidolon_tank(),
-            voxel::unit::walker04(),
-            voxel::unit::razlom_t3(),
-            voxel::unit::greben_storage(),
-            voxel::unit::kil_factory(1),
-            voxel::unit::kil_factory(2),
-            voxel::unit::kil_factory(3),
-            voxel::unit::kil_factory(4),
-            voxel::unit::skoba(),
-            voxel::unit::commander(),
-            voxel::unit::power_plant_t1(),
-            voxel::unit::power_plant_t2(),
-            voxel::unit::power_plant_t3(),
-        ];
-        v.rigs = templates.iter()
-        .map(|b| gait::rigs_of(b, 0.01, &render::model::segment_frames(b, 0.01)))
-        .collect();
-    }
+    ensure_rigs(&mut v.rigs);
+    let live_playback = scene.realtime && !scene.paused;
     let t = fraction(&scene);
+    let has_any_witness = !query.is_empty();
     let Visual {
         previous,
+        prev_previous,
+        previous_tangents,
+        previous_driving,
         previous_feet,
+        previous_swings,
+        previous_foot_vels,
         previous_bores,
         battle_heads,
         previous_arms,
         previous_siege_pitches,
         rigs,
         frame_poses,
+        pose_caches,
+        #[cfg(test)]
+        pose_rebuilds,
         cutter_clock,
         cutters,
         cutter_depths,
         cutter_offsets,
         ..
     } = &mut *v;
-    frame_poses.resize_with(scene.sim.units.len(), ActorFrame::default);
-    cutters.resize(scene.sim.units.len(), (0.0, 0.0));
-    cutter_depths.resize(scene.sim.units.len(), 0.0);
-    cutter_offsets.resize(scene.sim.units.len(), Vec3::ZERO);
+    let unit_count = scene.sim.units.len();
+    frame_poses.resize_with(unit_count, ActorFrame::default);
+    pose_caches.resize_with(unit_count, UnitPoseCache::default);
+    cutters.resize(unit_count, (0.0, 0.0));
+    cutter_depths.resize(unit_count, 0.0);
+    cutter_offsets.resize(unit_count, Vec3::ZERO);
     let clock = scene.sim.tick as f32 + t;
-    let dt = cutter_clock.filter(|(generation, previous)| *generation == scene.generation && clock >= *previous)
-        .map_or(0.0, |(_, previous)| (clock - previous) / sim_core::TICKS_PER_SECOND as f32);
+    let dt = cutter_clock
+        .filter(|(generation, previous)| *generation == scene.generation && clock >= *previous)
+        .map_or(0.0, |(_, previous)| {
+            (clock - previous) / sim_core::TICKS_PER_SECOND as f32
+        });
     *cutter_clock = Some((scene.generation, clock));
     for (i, u) in scene.sim.units.iter().enumerate() {
-        let p = visible(u, previous.get(i), &scene);
         let frame = &mut frame_poses[i];
-        frame.pos = p.pos;
-        frame.hull = render::realtime::hull_rotation(p.up, p.yaw);
-        let now = weapon_picture(u);
-        let was = battle_heads.get(i).copied().unwrap_or(now);
-        frame.turret = was.0.slerp(now.0, t);
-        frame.turret_offset = was.1.lerp(now.1, t);
-        frame.kind = u.kind.index();
-        if u.kind == RangeUnitKind::Crawler {
+        let cache = &mut pose_caches[i];
+        let kind_idx = u.kind.index();
+        let cur_pose = pose(u);
+        let cur_pose_bits = pose_bits(cur_pose);
+        let prev_pose_opt = previous.get(i).copied();
+        let prev_pose_bits = prev_pose_opt.map(pose_bits);
+        let pose_interpolating = prev_pose_opt
+            .is_some_and(|prev| prev.alive && cur_pose.alive && pose_bits(prev) != cur_pose_bits);
+        let (pose_tangents, pose_tangents_bits) = if pose_interpolating {
+            if let Some(&m0) = previous_tangents.get(i) {
+                let prev = prev_pose_opt.unwrap();
+                let prev_prev = prev_previous.get(i);
+                let (was_trans, was_turn) =
+                    previous_driving.get(i).copied().unwrap_or((false, false));
+                let (now_trans, now_turn) = unit_drive_state(u);
+                let m1 = PoseTangent::causal_split(
+                    prev_prev,
+                    &prev,
+                    &cur_pose,
+                    was_trans && !now_trans,
+                    was_turn && !now_turn,
+                );
+                (Some((m0, m1)), Some((tangent_bits(m0), tangent_bits(m1))))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let w_key = (u.kind, u.body.turret_y, u.pose, u.turret_delta, u.turret_pitch);
+        if cache.weapon_key != Some(w_key) {
+            let computed = weapon_picture(u);
+            cache.weapon_key = Some(w_key);
+            cache.now_head = computed;
+            cache.now_head_bits = Some(head_bits(computed));
+        }
+        let now = cache.now_head;
+        let now_head_bits = cache.now_head_bits.unwrap();
+        let was_opt = battle_heads.get(i).copied();
+        let was_head_bits = was_opt.map(head_bits);
+        let head_interpolating = was_head_bits.is_some_and(|w| w != now_head_bits);
+
+        let cur_pitch = u.turret_pitch;
+        let prev_pitch = if u.articulated_siege() {
+            previous_siege_pitches.get(i).copied().unwrap_or(cur_pitch)
+        } else {
+            cur_pitch
+        };
+        let pitch_interpolating = prev_pitch != cur_pitch;
+
+        let crawler_idle = if u.kind == RangeUnitKind::Crawler {
             use sim_core::blast::economy::CrawlerToolMode;
             let mode = scene.sim.crawler_tool_mode(i);
-            let (deployment, spin) = &mut cutters[i];
-            let target = if mode == Some(CrawlerToolMode::Drill) { 1.0 } else { 0.0 };
-            *deployment += (target - *deployment).clamp(-dt * 1.5, dt * 1.5);
-            if let Some(mode) = mode {
-                *spin = (*spin + dt * if mode == CrawlerToolMode::Drill { 7.0 } else { 4.5 }) % std::f32::consts::TAU;
-            }
-            frame.cutter = (*deployment, *spin);
-            let tip = u.world_pos(voxel::unit::CRAWLER_BORE_TIP);
-            let current_bore = scene.sim.crawler_bore_position(i).map(|p| (
-                (tip[1] - p[1]).max(0) as f32,
-                Vec3::new((p[0] - tip[0]) as f32, 0.0, (p[2] - tip[2]) as f32),
-            ));
-            if scene.sim.crawler_bore_cutting(i) {
-                // Terrain already reflects this tick. Follow its real front;
-                // do not cap descent to an unrelated render-time speed.
-                *deployment = 1.0;
-                frame.cutter.0 = 1.0;
-                if let Some((depth, offset)) = current_bore {
-                    let (old_depth, old_offset) = previous_bores.get(i).copied().flatten().unwrap_or((depth, offset));
-                    cutter_depths[i] = old_depth + (depth - old_depth) * t;
-                    cutter_offsets[i] = old_offset.lerp(offset, t);
-                }
-            } else {
-                let target_depth = current_bore.map_or(0.0, |b| b.0) * *deployment;
-                cutter_depths[i] += (target_depth - cutter_depths[i]).clamp(-dt * 80.0, dt * 80.0);
-                let target_offset = current_bore.map_or(Vec3::ZERO, |b| b.1) * *deployment;
-                let delta = target_offset - cutter_offsets[i];
-                cutter_offsets[i] += delta.clamp_length_max(dt * 80.0);
-            }
-            frame.cutter_depth = cutter_depths[i];
-            frame.cutter_offset = cutter_offsets[i];
-        }
-        frame.walker_segments.clear();
-        if u.articulated_siege() {
-            frame.walker_segments.push(siege_barrel_picture(u, frame.turret, frame.pos + frame.turret_offset,
-                previous_siege_pitches.get(i).copied().unwrap_or(u.turret_pitch), t));
-        }
-        if matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
-            let delta = frame.turret * now.0.inverse();
-            let actual_origin = pose(u).pos + now.1;
-            let visible_origin = frame.pos + frame.turret_offset;
-            frame.walker_segments.extend(u.seg_frames.iter().enumerate().map(|(index, f)| {
-                let mut tr = segment_picture(f);
-                if u.kind == RangeUnitKind::Walker04 && index >= 10 {
-                    tr = walker_arm_picture(u, index, frame.hull, frame.pos,
-                        previous_arms.get(i).and_then(Option::as_ref), was.0, t);
-                } else if u.kind == RangeUnitKind::Commander && (10..18).contains(&index) {
-                    tr = commander_arm_picture(u, index, frame.turret, visible_origin,
-                        previous_arms.get(i).and_then(Option::as_ref), was.0, t);
+            let cutting = scene.sim.crawler_bore_cutting(i);
+            let idle = mode.is_none()
+                && !cutting
+                && cutters[i].0 == 0.0
+                && cutter_depths[i] == 0.0
+                && cutter_offsets[i] == Vec3::ZERO;
+            if !idle {
+                let (deployment, spin) = &mut cutters[i];
+                let target = if mode == Some(CrawlerToolMode::Drill) {
+                    1.0
                 } else {
-                    tr.translation = visible_origin + delta * (tr.translation - actual_origin);
-                    tr.rotation = delta * tr.rotation;
+                    0.0
+                };
+                *deployment += (target - *deployment).clamp(-dt * 1.5, dt * 1.5);
+                if let Some(mode) = mode {
+                    *spin = (*spin
+                        + dt * if mode == CrawlerToolMode::Drill {
+                            7.0
+                        } else {
+                            4.5
+                        })
+                        % std::f32::consts::TAU;
                 }
-                tr
-            }));
-        }
-        frame.legs.clear();
-        // The range plants the feet (ADR-279); the picture interpolates
-        // their contacts between ticks and poses the links with the same
-        // two-link solve the simulation uses.
-        if !matches!(
+                let tip = u.world_pos(voxel::unit::CRAWLER_BORE_TIP);
+                let current_bore = scene.sim.crawler_bore_position(i).map(|p| {
+                    (
+                        (tip[1] - p[1]).max(0) as f32,
+                        Vec3::new((p[0] - tip[0]) as f32, 0.0, (p[2] - tip[2]) as f32),
+                    )
+                });
+                if cutting {
+                    // Terrain already reflects this tick. Follow its real front;
+                    // do not cap descent to an unrelated render-time speed.
+                    *deployment = 1.0;
+                    if let Some((depth, offset)) = current_bore {
+                        let (old_depth, old_offset) = previous_bores
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .unwrap_or((depth, offset));
+                        cutter_depths[i] = old_depth + (depth - old_depth) * t;
+                        cutter_offsets[i] = old_offset.lerp(offset, t);
+                    }
+                } else {
+                    let target_depth = current_bore.map_or(0.0, |b| b.0) * *deployment;
+                    cutter_depths[i] +=
+                        (target_depth - cutter_depths[i]).clamp(-dt * 80.0, dt * 80.0);
+                    let target_offset = current_bore.map_or(Vec3::ZERO, |b| b.1) * *deployment;
+                    let delta = target_offset - cutter_offsets[i];
+                    cutter_offsets[i] += delta.clamp_length_max(dt * 80.0);
+                }
+            }
+            idle
+        } else {
+            true
+        };
+        let crawler_cutter = [cutters[i].0.to_bits(), cutters[i].1.to_bits()];
+        let crawler_depth = cutter_depths[i].to_bits();
+        let crawler_offset = cutter_offsets[i].to_array().map(f32::to_bits);
+
+        let arms_interpolating =
+            if matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
+                if cache.seg_kind != Some(u.kind) || cache.seg_frames != u.seg_frames {
+                    cache.seg_kind = Some(u.kind);
+                    cache.seg_frames.clone_from(&u.seg_frames);
+                    let computed = ((u.kind == RangeUnitKind::Walker04 && u.seg_frames.len() >= 30)
+                        || (u.kind == RangeUnitKind::Commander && u.seg_frames.len() >= 18))
+                        .then(|| {
+                            std::array::from_fn(|k| {
+                                let idx = if u.kind == RangeUnitKind::Commander {
+                                    10 + k.min(7)
+                                } else if k < 16 {
+                                    10 + k
+                                } else {
+                                    26 + k - 16
+                                };
+                                transform_bits(segment_picture(&u.seg_frames[idx]))
+                            })
+                        });
+                    cache.current_arms_bits = computed.map(Box::new);
+                    cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
+                }
+                match previous_arms.get(i).and_then(Option::as_ref) {
+                    None => {
+                        if cache.has_prev_arms {
+                            cache.has_prev_arms = false;
+                            cache.prev_arms_epoch = cache.prev_arms_epoch.wrapping_add(1);
+                        }
+                    }
+                    Some(arr) => {
+                        let bits = arr.map(transform_bits);
+                        if !cache.has_prev_arms || cache.prev_arms_bits.as_deref() != Some(&bits) {
+                            cache.has_prev_arms = true;
+                            match cache.prev_arms_bits.as_mut() {
+                                Some(dst) => **dst = bits,
+                                None => cache.prev_arms_bits = Some(Box::new(bits)),
+                            }
+                            cache.prev_arms_epoch = cache.prev_arms_epoch.wrapping_add(1);
+                        }
+                    }
+                }
+                cache.has_prev_arms
+                    && (head_interpolating || cache.prev_arms_bits != cache.current_arms_bits)
+            } else {
+                if cache.seg_kind.is_some() {
+                    cache.seg_kind = None;
+                    cache.seg_frames.clear();
+                    cache.current_arms_bits = None;
+                    cache.seg_epoch = cache.seg_epoch.wrapping_add(1);
+                }
+                if cache.has_prev_arms {
+                    cache.has_prev_arms = false;
+                    cache.prev_arms_epoch = cache.prev_arms_epoch.wrapping_add(1);
+                }
+                false
+            };
+
+        let has_legs = !matches!(
             u.kind,
             RangeUnitKind::Tank
                 | RangeUnitKind::LightningTank
@@ -1148,28 +1900,275 @@ pub fn animate(
                 | RangeUnitKind::TurretT1
                 | RangeUnitKind::TurretT2
                 | RangeUnitKind::Base
-        ) {
-            let rigs = &rigs[u.kind.index()];
-            let rot = frame.hull;
-            for (j, rig) in rigs.iter().enumerate() {
-                let Some(now) = u
-                    .motion
-                    .feet
-                    .get(j)
-                    .and_then(|f| f.contact.as_ref())
-                    .map(foot_of)
-                else {
+        ) && !rigs[kind_idx].is_empty();
+        let feet_interpolating = if !has_legs {
+            if !cache.sim_feet.is_empty() {
+                cache.sim_feet.clear();
+                cache.now_feet.clear();
+                cache.now_feet_bits.clear();
+                cache.now_swings.clear();
+                cache.feet_epoch = cache.feet_epoch.wrapping_add(1);
+            }
+            if !cache.was_feet_bits.is_empty()
+                || !cache.was_swings_bits.is_empty()
+                || !cache.was_foot_vels_bits.is_empty()
+            {
+                cache.was_feet_bits.clear();
+                cache.was_swings_bits.clear();
+                cache.was_foot_vels_bits.clear();
+                cache.was_feet_epoch = cache.was_feet_epoch.wrapping_add(1);
+            }
+            false
+        } else {
+            let rig_count = rigs[kind_idx].len();
+            let sim_same = cache.sim_feet.len() == rig_count
+                && (0..rig_count).all(|j| {
+                    let foot = u.motion.feet.get(j);
+                    let sim_s = foot.and_then(|f| {
+                        let (a, b, c, d) = f.swing_state()?;
+                        Some((a, b, c, d, f.swing_pivot(), f.swing_ledge_mode()))
+                    });
+                    cache.sim_feet[j] == (foot.and_then(|f| f.contact), sim_s)
+                });
+            if !sim_same {
+                cache.sim_feet.clear();
+                cache.now_feet.clear();
+                cache.now_feet_bits.clear();
+                cache.now_swings.clear();
+                for j in 0..rig_count {
+                    let foot = u.motion.feet.get(j);
+                    let sim_c = foot.and_then(|f| f.contact);
+                    let sim_s = foot.and_then(|f| {
+                        let (a, b, c, d) = f.swing_state()?;
+                        Some((a, b, c, d, f.swing_pivot(), f.swing_ledge_mode()))
+                    });
+                    cache.sim_feet.push((sim_c, sim_s));
+                    let now_c = foot.and_then(foot_of_leg);
+                    cache.now_feet.push(now_c);
+                    cache.now_feet_bits.push(now_c.map(contact_bits));
+                    cache.now_swings.push(foot.and_then(swing_arc_of));
+                }
+                cache.feet_epoch = cache.feet_epoch.wrapping_add(1);
+            }
+            let was_slice = previous_feet.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let was_swing_slice = previous_swings.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let was_vel_slice = previous_foot_vels.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let was_same = cache.was_feet_bits.len() == rig_count
+                && cache.was_swings_bits.len() == rig_count
+                && cache.was_foot_vels_bits.len() == rig_count
+                && (0..rig_count).all(|j| {
+                    let vb = was_vel_slice
+                        .get(j)
+                        .copied()
+                        .unwrap_or(Vec3::ZERO)
+                        .to_array()
+                        .map(f32::to_bits);
+                    cache.was_feet_bits[j]
+                        == was_slice.get(j).copied().flatten().map(contact_bits)
+                        && cache.was_swings_bits[j]
+                            == was_swing_slice.get(j).copied().flatten().map(swing_bits)
+                        && cache.was_foot_vels_bits[j] == vb
+                });
+            if !was_same {
+                cache.was_feet_bits.clear();
+                cache.was_swings_bits.clear();
+                cache.was_foot_vels_bits.clear();
+                for j in 0..rig_count {
+                    cache
+                        .was_feet_bits
+                        .push(was_slice.get(j).copied().flatten().map(contact_bits));
+                    cache
+                        .was_swings_bits
+                        .push(was_swing_slice.get(j).copied().flatten().map(swing_bits));
+                    cache.was_foot_vels_bits.push(
+                        was_vel_slice
+                            .get(j)
+                            .copied()
+                            .unwrap_or(Vec3::ZERO)
+                            .to_array()
+                            .map(f32::to_bits),
+                    );
+                }
+                cache.was_feet_epoch = cache.was_feet_epoch.wrapping_add(1);
+            }
+            let mut interp = false;
+            for j in 0..rig_count {
+                let Some(now_b) = cache.now_feet_bits[j] else {
                     break;
                 };
-                let was = previous_feet
-                    .get(i)
-                    .and_then(|f| f.get(j))
-                    .copied()
-                    .flatten();
-                let c = match was {
-                    Some(w) if t < 1.0 => w.lerp(now, t),
-                    _ => now,
+                let Some(was_b) = cache.was_feet_bits[j] else {
+                    continue;
                 };
+                let vel_nonzero = was_vel_slice
+                    .get(j)
+                    .copied()
+                    .unwrap_or(Vec3::ZERO)
+                    .length_squared()
+                    > 1e-12;
+                if was_b != now_b
+                    || cache.now_swings[j].is_some()
+                    || cache.was_swings_bits[j].is_some()
+                    || vel_nonzero
+                {
+                    interp = true;
+                    break;
+                }
+            }
+            interp
+        };
+
+        let interpolating = pose_interpolating
+            || head_interpolating
+            || pitch_interpolating
+            || feet_interpolating
+            || arms_interpolating
+            || !crawler_idle;
+        let stamp = PoseStamp {
+            generation: scene.generation,
+            kind: u.kind,
+            prev_pose: prev_pose_bits,
+            cur_pose: cur_pose_bits,
+            pose_tangents: pose_tangents_bits,
+            was_head: was_head_bits,
+            now_head: now_head_bits,
+            prev_pitch,
+            cur_pitch,
+            fraction_bits: interpolating.then(|| t.to_bits()),
+            feet_epoch: cache.feet_epoch,
+            was_feet_epoch: cache.was_feet_epoch,
+            seg_epoch: cache.seg_epoch,
+            prev_arms_epoch: cache.prev_arms_epoch,
+            crawler_idle,
+            crawler_cutter,
+            crawler_depth,
+            crawler_offset,
+        };
+        if cache.stamp == Some(stamp) && cache.witness_synced && has_any_witness {
+            frame.unchanged = true;
+            continue;
+        }
+        frame.unchanged = false;
+        cache.stamp = Some(stamp);
+        cache.witness_synced = has_any_witness;
+        #[cfg(test)]
+        {
+            *pose_rebuilds += 1;
+        }
+
+        let unit_t = if interpolating { t } else { 1.0 };
+        let p = match (prev_pose_opt, pose_tangents) {
+            (Some(prev), Some((m0, m1))) => gait::hermite(&prev, &cur_pose, m0, m1, unit_t),
+            (Some(prev), None) => gait::lerp(&prev, &cur_pose, unit_t),
+            (None, _) => cur_pose,
+        };
+        frame.pos = p.pos;
+        frame.hull = render::realtime::hull_rotation(p.up, p.yaw);
+        let was = was_opt.unwrap_or(now);
+        if let Some(prev) = prev_pose_opt.filter(|pr| pr.alive && cur_pose.alive) {
+            let prev_hull = render::realtime::hull_rotation(prev.up, prev.yaw);
+            let cur_hull = render::realtime::hull_rotation(cur_pose.up, cur_pose.yaw);
+            let rel_rot_0 = prev_hull.inverse() * was.0;
+            let rel_rot_1 = cur_hull.inverse() * now.0;
+            let rel_off_0 = prev_hull.inverse() * was.1;
+            let rel_off_1 = cur_hull.inverse() * now.1;
+            frame.turret = (frame.hull * rel_rot_0.slerp(rel_rot_1, unit_t)).normalize();
+            frame.turret_offset = frame.hull * rel_off_0.lerp(rel_off_1, unit_t);
+        } else {
+            frame.turret = was.0.slerp(now.0, unit_t);
+            frame.turret_offset = was.1.lerp(now.1, unit_t);
+        }
+        frame.kind = kind_idx;
+        if u.kind == RangeUnitKind::Crawler {
+            frame.cutter = cutters[i];
+            frame.cutter_depth = cutter_depths[i];
+            frame.cutter_offset = cutter_offsets[i];
+        } else {
+            frame.cutter = (0.0, 0.0);
+            frame.cutter_depth = 0.0;
+            frame.cutter_offset = Vec3::ZERO;
+        }
+        frame.walker_segments.clear();
+        if u.articulated_siege() {
+            frame.walker_segments.push(siege_barrel_picture(
+                u,
+                frame.turret,
+                frame.pos + frame.turret_offset,
+                prev_pitch,
+                unit_t,
+            ));
+        }
+        if matches!(u.kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
+            let delta = frame.turret * now.0.inverse();
+            let actual_origin = cur_pose.pos + now.1;
+            let visible_origin = frame.pos + frame.turret_offset;
+            let prev_arm = previous_arms.get(i).and_then(Option::as_ref);
+            frame
+                .walker_segments
+                .extend(u.seg_frames.iter().enumerate().map(|(index, f)| {
+                    let mut tr = segment_picture(f);
+                    if u.kind == RangeUnitKind::Walker04 && index >= 10 {
+                        tr = walker_arm_picture(
+                            u, index, frame.hull, frame.pos, prev_arm, was.0, unit_t,
+                        );
+                    } else if u.kind == RangeUnitKind::Commander && (10..18).contains(&index) {
+                        tr = commander_arm_picture(
+                            u,
+                            index,
+                            frame.turret,
+                            visible_origin,
+                            prev_arm,
+                            was.0,
+                            unit_t,
+                        );
+                    } else {
+                        tr.translation = visible_origin + delta * (tr.translation - actual_origin);
+                        tr.rotation = delta * tr.rotation;
+                    }
+                    tr
+                }));
+        }
+        frame.legs.clear();
+        // The range plants the feet (ADR-279); the picture interpolates
+        // their contacts between ticks and poses the links with the same
+        // two-link solve the simulation uses.
+        if has_legs {
+            let rigs_for_kind = &rigs[kind_idx];
+            let rot = frame.hull;
+            let was_slice = previous_feet.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let was_swing_slice = previous_swings.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            let was_vel_slice = previous_foot_vels.get(i).map(Vec::as_slice).unwrap_or(&[]);
+            for (j, rig) in rigs_for_kind.iter().enumerate() {
+                let Some(raw_now_foot) = cache.now_feet[j] else {
+                    break;
+                };
+                let was_foot = was_slice.get(j).copied().flatten();
+                let prev_swing = was_swing_slice.get(j).copied().flatten();
+                let was_vel = was_vel_slice.get(j).copied().unwrap_or(Vec3::ZERO);
+                let cur_swing = cache.now_swings[j];
+                let leg_len = rig.l1 + rig.l2;
+                let continuous_hull = live_playback
+                    && prev_pose_opt.is_some_and(|prev| {
+                        prev.alive
+                            && cur_pose.alive
+                            && (cur_pose.pos - prev.pos).length_squared()
+                                <= (leg_len * 2.0).max(20.0).powi(2)
+                    });
+                let now_foot = clamp_visual_foot_step(
+                    was_foot,
+                    prev_swing,
+                    raw_now_foot,
+                    cur_swing,
+                    leg_len,
+                    continuous_hull,
+                );
+                let c = interpolate_foot_contact(
+                    was_foot,
+                    was_vel,
+                    prev_swing,
+                    now_foot,
+                    cur_swing,
+                    unit_t,
+                );
                 let mut pose = rig.solve_contact(rot.inverse() * (c.pos - p.pos), rot);
                 pose.foot.rot = rot.inverse() * c.rot;
                 frame.legs.push(pose);
@@ -1178,9 +2177,12 @@ pub fn animate(
     }
     let frames = &*frame_poses;
     let rigs = &*rigs;
-    let apply = |(w, mut transform): (&Witness, Mut<Transform>)| {
+    let apply = |(w, mut transform): (Ref<Witness>, Mut<Transform>)| {
         if let Some(frame) = frames.get(w.0) {
-            let next = frame.transform(w, rigs);
+            if frame.unchanged && !w.is_added() {
+                return;
+            }
+            let next = frame.transform(&w, rigs);
             transform.set_if_neq(next);
         }
     };
@@ -1306,14 +2308,15 @@ pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
                 old, old_crown, fraction(scene));
         }
     }
+    let gun_t = fraction(scene);
+    let gun_cur_pose = pose(u);
+    let gun_prev_pose = v.previous.last().copied();
+    let gun_live = scene.realtime && !scene.paused;
     for (i, rig) in rigs.iter().enumerate() {
-        let Some(now) = u
-            .motion
-            .feet
-            .get(i)
-            .and_then(|f| f.contact.as_ref())
-            .map(foot_of)
-        else {
+        let Some(sim_foot) = u.motion.feet.get(i) else {
+            continue;
+        };
+        let Some(raw_now) = foot_of_leg(sim_foot) else {
             continue;
         };
         let old = v
@@ -1322,7 +2325,29 @@ pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
             .and_then(|f| f.get(i))
             .copied()
             .flatten();
-        let c = old.map_or(now, |was| was.lerp(now, fraction(scene)));
+        let prev_swing = v
+            .previous_swings
+            .last()
+            .and_then(|f| f.get(i))
+            .copied()
+            .flatten();
+        let was_vel = v
+            .previous_foot_vels
+            .last()
+            .and_then(|f| f.get(i))
+            .copied()
+            .unwrap_or(Vec3::ZERO);
+        let cur_swing = swing_arc_of(sim_foot);
+        let leg_len = rig.l1 + rig.l2;
+        let continuous_hull = gun_live
+            && gun_prev_pose.is_some_and(|prev| {
+                prev.alive
+                    && gun_cur_pose.alive
+                    && (gun_cur_pose.pos - prev.pos).length_squared()
+                        <= (leg_len * 2.0).max(20.0).powi(2)
+            });
+        let now = clamp_visual_foot_step(old, prev_swing, raw_now, cur_swing, leg_len, continuous_hull);
+        let c = interpolate_foot_contact(old, was_vel, prev_swing, now, cur_swing, gun_t);
         let mut solved = rig.solve_contact(root.inverse() * (c.pos - p.pos), root);
         solved.foot.rot = root.inverse() * c.rot;
         for (seg, tr) in out.iter_mut().enumerate() {
@@ -2110,5 +3135,1444 @@ mod tests {
             root_low as i32 >= 12,
             "the root itself reaches y {root_low}"
         );
+    }
+
+    #[derive(Resource, Default)]
+    struct PoseDirtyTracker {
+        local: Vec<usize>,
+        global: Vec<usize>,
+    }
+
+    fn record_pose_dirty(
+        local: Query<&Witness, Changed<Transform>>,
+        global: Query<&Witness, Changed<GlobalTransform>>,
+        mut tracker: ResMut<PoseDirtyTracker>,
+    ) {
+        tracker.local = local.iter().map(|w| w.0).collect();
+        tracker.global = global.iter().map(|w| w.0).collect();
+    }
+
+    fn stationary_test_scene() -> Scene {
+        use fx::Fx;
+        use sim_core::damage::V3;
+
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        let mut sim = BlastRange::new(config(false, false));
+        let kinds = [
+            RangeUnitKind::Tank,
+            RangeUnitKind::Strider,
+            RangeUnitKind::Walker04,
+            RangeUnitKind::Commander,
+            RangeUnitKind::KilFactoryT1,
+            RangeUnitKind::ArtilleryTurretT3,
+        ];
+        layout.units = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| modding::range::RangeUnitDef {
+                weapon: None,
+                kind,
+                at: [160 + i as i32 * 80, 16, 280],
+                allied: true,
+            })
+            .collect();
+        sim.layout = Some(layout);
+        sim.units = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, &kind)| {
+                let at = [160 + i as i32 * 80, 16, 280];
+                let mut u = RangeUnit::of_kind(kind, at);
+                u.motion.drive.head = (i as i32 + 1) * 977;
+                u.motion.hull.up =
+                    V3::new(Fx::from_ratio(1, 20), Fx::ONE, Fx::from_ratio(-1, 25));
+                for (j, foot) in u.motion.feet.iter_mut().enumerate() {
+                    foot.contact = Some(sim_core::gait::Contact {
+                        pos: V3::new(
+                            Fx::from_int(at[0] + j as i32 * 3 - 4),
+                            Fx::from_int(16),
+                            Fx::from_int(at[2] + j as i32 * 2 - 3),
+                        ),
+                        head: u.motion.drive.head + j as i32 * 311,
+                        normal: V3::new(Fx::from_ratio(1, 16), Fx::ONE, Fx::ZERO),
+                    });
+                }
+                if kind == RangeUnitKind::ArtilleryTurretT3 {
+                    u.turret_pitch = fx::angle::FULL / 18;
+                }
+                let turret_yaw = u.motion.drive.head + fx::angle::FULL / 15;
+                u.update_pose(turret_yaw);
+                if kind == RangeUnitKind::Walker04 {
+                    u.set_arm_targets([[900, 120, 320]; 4], turret_yaw);
+                } else if kind == RangeUnitKind::Commander {
+                    u.set_arm_targets(
+                        [[720, 110, 340], [720, 110, 340], [0, 0, 0], [0; 3]],
+                        turret_yaw,
+                    );
+                }
+                u
+            })
+            .collect();
+        sim.battle =
+            sim_core::blast::battle::Battle::new(&sim.units, sim.config.unit_ablation_resistance);
+        Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: false,
+            frame: 0,
+            finish: 420,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: true,
+            notice: String::new(),
+        }
+    }
+
+    fn fresh_uncached_transforms(
+        source_scene: &Scene,
+        source_visual: &Visual,
+        specs: &[(usize, Transform, Option<usize>, bool)],
+    ) -> Vec<TransformBits> {
+        let mut fresh_scene = stationary_test_scene();
+        fresh_scene.sim.units = source_scene
+            .sim
+            .units
+            .iter()
+            .map(|u| {
+                let mut copy = RangeUnit::of_kind(u.kind, u.at);
+                copy.motion = u.motion.clone();
+                copy.pose = u.pose;
+                copy.turret_delta = u.turret_delta;
+                copy.turret_pitch = u.turret_pitch;
+                copy.seg_frames = u.seg_frames.clone();
+                copy.arm_targets = u.arm_targets;
+                copy.status = u.status;
+                copy
+            })
+            .collect();
+        fresh_scene.generation = source_scene.generation;
+        fresh_scene.paused = source_scene.paused;
+        fresh_scene.realtime = source_scene.realtime;
+        fresh_scene.acc = source_scene.acc;
+        fresh_scene.sim.tick = source_scene.sim.tick;
+
+        let fresh_visual = Visual {
+            previous: source_visual.previous.clone(),
+            prev_previous: source_visual.prev_previous.clone(),
+            previous_tangents: source_visual.previous_tangents.clone(),
+            previous_driving: source_visual.previous_driving.clone(),
+            previous_feet: source_visual.previous_feet.clone(),
+            previous_swings: source_visual.previous_swings.clone(),
+            previous_bores: source_visual.previous_bores.clone(),
+            battle_turrets: source_visual.battle_turrets.clone(),
+            battle_heads: source_visual.battle_heads.clone(),
+            previous_arms: source_visual.previous_arms.clone(),
+            previous_siege_pitches: source_visual.previous_siege_pitches.clone(),
+            rigs: source_visual.rigs.clone(),
+            ..default()
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin))
+            .insert_resource(fresh_scene)
+            .insert_resource(fresh_visual)
+            .add_systems(Update, animate);
+        let entities: Vec<_> = specs
+            .iter()
+            .map(|&(unit, local, seg, turret)| {
+                app.world_mut()
+                    .spawn((Witness(unit, local, seg, turret), Transform::default()))
+                    .id()
+            })
+            .collect();
+        app.update();
+        entities
+            .into_iter()
+            .map(|e| transform_bits(*app.world().get::<Transform>(e).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn stationary_roster_skips_pose_and_ik_with_bit_identical_transforms_and_wakes_on_changes() {
+        use fx::Fx;
+
+        let scene = stationary_test_scene();
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64; 3],
+        };
+        let mut visual = Visual::default();
+        before(&scene.sim, &mut visual, &window);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        let mut specs = Vec::new();
+        let mut entities = Vec::new();
+        for (i, unit) in scene.sim.units.iter().enumerate() {
+            for segment in [None]
+                .into_iter()
+                .chain((0..unit.body.segments.len()).map(Some))
+            {
+                for turret in [false, true] {
+                    let local = Transform::from_xyz(0.4, -0.25, 1.1)
+                        .with_rotation(Quat::from_rotation_x(0.13))
+                        .with_scale(Vec3::new(1.0, 1.5, 0.75));
+                    specs.push((i, local, segment, turret));
+                    entities.push(
+                        app.world_mut()
+                            .spawn((Witness(i, local, segment, turret), Transform::default()))
+                            .id(),
+                    );
+                }
+            }
+        }
+        app.insert_resource(scene)
+            .insert_resource(visual)
+            .init_resource::<PoseDirtyTracker>()
+            .add_systems(Update, animate)
+            .add_systems(
+                PostUpdate,
+                record_pose_dirty.after(bevy::transform::TransformSystems::Propagate),
+            );
+
+        let assert_bit_identical =
+            |app: &App, specs: &[(usize, Transform, Option<usize>, bool)], entities: &[Entity]| {
+                let s = app.world().resource::<Scene>();
+                let v = app.world().resource::<Visual>();
+                let expected = fresh_uncached_transforms(s, v, specs);
+                let actual: Vec<_> = entities
+                    .iter()
+                    .map(|&e| transform_bits(*app.world().get::<Transform>(e).unwrap()))
+                    .collect();
+                assert_eq!(actual, expected);
+            };
+
+        // Frame 1: initial placement builds all 6 ActorFrames and matches uncached transforms bit-for-bit.
+        app.update();
+        assert_eq!(app.world().resource::<Visual>().pose_rebuilds, 6);
+        assert!(app
+            .world()
+            .resource::<Visual>()
+            .frame_poses
+            .iter()
+            .all(|f| !f.unchanged));
+        assert_bit_identical(&app, &specs, &entities);
+
+        // Stationary subsequent frames across varying realtime fractions hit `unchanged` with 0 rebuilds.
+        for alpha in [0.0, 0.17, 0.37, 0.63, 0.91, 1.0] {
+            app.world_mut().resource_mut::<Scene>().acc =
+                alpha / sim_core::TICKS_PER_SECOND as f32;
+            app.world_mut().clear_trackers();
+            app.update();
+            let v = app.world().resource::<Visual>();
+            assert_eq!(v.pose_rebuilds, 6, "rebuilt stationary unit at alpha={alpha}");
+            assert!(
+                v.frame_poses.iter().all(|f| f.unchanged),
+                "expected all 6 kinds unchanged at alpha={alpha}"
+            );
+            assert!(app.world().resource::<PoseDirtyTracker>().local.is_empty());
+            assert!(app.world().resource::<PoseDirtyTracker>().global.is_empty());
+            assert_bit_identical(&app, &specs, &entities);
+        }
+
+        // Newly spawned Witness on a stationary Strider gets transformed via Added<Witness> without waking any ActorFrame.
+        {
+            let extra_local = Transform::from_xyz(1.2, 0.8, -0.5);
+            specs.push((1, extra_local, Some(0), false));
+            entities.push(
+                app.world_mut()
+                    .spawn((Witness(1, extra_local, Some(0), false), Transform::default()))
+                    .id(),
+            );
+        }
+        app.world_mut().clear_trackers();
+        app.update();
+        assert_eq!(app.world().resource::<Visual>().pose_rebuilds, 6);
+        assert!(app
+            .world()
+            .resource::<Visual>()
+            .frame_poses
+            .iter()
+            .all(|f| f.unchanged));
+        assert_eq!(app.world().resource::<PoseDirtyTracker>().local, vec![1]);
+        assert_bit_identical(&app, &specs, &entities);
+
+        // Helper: settle history so all 6 units return to stationary `unchanged == true`.
+        let settle = |app: &mut App| {
+            let w = app.world_mut();
+            w.resource_scope(|w, scene: Mut<Scene>| {
+                let mut v = w.resource_mut::<Visual>();
+                before(&scene.sim, &mut v, &window);
+            });
+            app.world_mut().resource_mut::<Scene>().acc =
+                0.25 / sim_core::TICKS_PER_SECOND as f32;
+            app.update();
+            app.world_mut().clear_trackers();
+            app.update();
+            assert!(app
+                .world()
+                .resource::<Visual>()
+                .frame_poses
+                .iter()
+                .all(|f| f.unchanged));
+        };
+
+        // 1. Move Tank (slot 0) -> only slot 0 wakes, bit-identical to uncached animate.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.acc = 0.42 / sim_core::TICKS_PER_SECOND as f32;
+            let u = &mut s.sim.units[0];
+            u.motion.pos[0] = u.motion.pos[0].add(Fx::from_int(14));
+            let head = u.motion.drive.head;
+            u.update_pose(head);
+        }
+        let prior_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        app.world_mut().clear_trackers();
+        app.update();
+        assert_eq!(
+            app.world().resource::<Visual>().pose_rebuilds,
+            prior_rebuilds + 1
+        );
+        assert!(!app.world().resource::<Visual>().frame_poses[0].unchanged);
+        assert!(app.world().resource::<Visual>().frame_poses[1..]
+            .iter()
+            .all(|f| f.unchanged));
+        assert!(app
+            .world()
+            .resource::<PoseDirtyTracker>()
+            .local
+            .iter()
+            .all(|&id| id == 0));
+        assert_bit_identical(&app, &specs, &entities);
+        settle(&mut app);
+
+        // 2. Rotate KilFactoryT1 (slot 4) -> only slot 4 wakes.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.acc = 0.35 / sim_core::TICKS_PER_SECOND as f32;
+            let u = &mut s.sim.units[4];
+            u.motion.drive.head += fx::angle::FULL / 12;
+            let head = u.motion.drive.head;
+            u.update_pose(head);
+        }
+        let prior_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        app.world_mut().clear_trackers();
+        app.update();
+        assert_eq!(
+            app.world().resource::<Visual>().pose_rebuilds,
+            prior_rebuilds + 1
+        );
+        assert!(!app.world().resource::<Visual>().frame_poses[4].unchanged);
+        assert_bit_identical(&app, &specs, &entities);
+        settle(&mut app);
+
+        // 3. Aim ArtilleryTurretT3 elevation & traverse (slot 5) -> only slot 5 wakes.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.acc = 0.58 / sim_core::TICKS_PER_SECOND as f32;
+            let u = &mut s.sim.units[5];
+            u.turret_pitch = fx::angle::FULL / 9;
+            let yaw = u.motion.drive.head + fx::angle::FULL / 6;
+            u.update_pose(yaw);
+        }
+        let prior_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        app.world_mut().clear_trackers();
+        app.update();
+        assert_eq!(
+            app.world().resource::<Visual>().pose_rebuilds,
+            prior_rebuilds + 1
+        );
+        assert!(!app.world().resource::<Visual>().frame_poses[5].unchanged);
+        assert_bit_identical(&app, &specs, &entities);
+        settle(&mut app);
+
+        // 4. Step Strider foot (slot 1) -> only slot 1 wakes.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.acc = 0.47 / sim_core::TICKS_PER_SECOND as f32;
+            let c = s.sim.units[1].motion.feet[0].contact.as_mut().unwrap();
+            c.pos.x = c.pos.x.add(Fx::from_int(5));
+            c.pos.y = c.pos.y.add(Fx::from_int(2));
+        }
+        let prior_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        app.world_mut().clear_trackers();
+        app.update();
+        assert_eq!(
+            app.world().resource::<Visual>().pose_rebuilds,
+            prior_rebuilds + 1
+        );
+        assert!(!app.world().resource::<Visual>().frame_poses[1].unchanged);
+        assert_bit_identical(&app, &specs, &entities);
+        settle(&mut app);
+
+        // 5. Aim Walker04 arms (slot 2) and Commander arms (slot 3) -> only slots 2 and 3 wake.
+        {
+            let mut s = app.world_mut().resource_mut::<Scene>();
+            s.acc = 0.66 / sim_core::TICKS_PER_SECOND as f32;
+            let yaw2 = s.sim.units[2].motion.drive.head;
+            s.sim.units[2].set_arm_targets([[980, 175, 510]; 4], yaw2);
+            let yaw3 = s.sim.units[3].motion.drive.head;
+            s.sim.units[3].set_arm_targets(
+                [[810, 165, 490], [810, 165, 490], [1, 0, 0], [0; 3]],
+                yaw3,
+            );
+        }
+        let prior_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        app.world_mut().clear_trackers();
+        app.update();
+        assert_eq!(
+            app.world().resource::<Visual>().pose_rebuilds,
+            prior_rebuilds + 2
+        );
+        assert!(!app.world().resource::<Visual>().frame_poses[2].unchanged);
+        assert!(!app.world().resource::<Visual>().frame_poses[3].unchanged);
+        assert_bit_identical(&app, &specs, &entities);
+
+        // Reset clears cached PoseStamps and rebuilds all 6 cleanly on the next frame.
+        reset(&mut app.world_mut().resource_mut::<Visual>());
+        assert_eq!(app.world().resource::<Visual>().pose_rebuilds, 0);
+        assert!(app.world().resource::<Visual>().pose_caches.is_empty());
+        app.update();
+        assert_eq!(app.world().resource::<Visual>().pose_rebuilds, 6);
+        assert_bit_identical(&app, &specs, &entities);
+    }
+
+    #[test]
+    #[ignore = "manual R&D micro-benchmark"]
+    fn bench_animate_512_stationary_vs_moving_units() {
+        use bevy::ecs::schedule::Schedule;
+        use fx::Fx;
+        use std::time::Instant;
+
+        let mut scene = stationary_test_scene();
+        scene.sim.units.clear();
+        for i in 0..512usize {
+            let kind = if i % 2 == 0 {
+                RangeUnitKind::Tank
+            } else {
+                RangeUnitKind::Strider
+            };
+            let at = [80 + (i % 32) as i32 * 30, 16, 80 + (i / 32) as i32 * 30];
+            scene.sim.units.push(RangeUnit::of_kind(kind, at));
+        }
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64; 3],
+        };
+        let mut visual = Visual::default();
+        before(&scene.sim, &mut visual, &window);
+
+        let mut world = World::new();
+        let mut witness_count = 0usize;
+        for (i, unit) in scene.sim.units.iter().enumerate() {
+            for segment in [None]
+                .into_iter()
+                .chain((0..unit.body.segments.len()).map(Some))
+            {
+                let local = Transform::from_xyz(0.3, 0.1, -0.4);
+                world.spawn((Witness(i, local, segment, segment.is_none()), Transform::default()));
+                witness_count += 1;
+            }
+        }
+        world.insert_resource(scene);
+        world.insert_resource(visual);
+        let mut schedule = Schedule::default();
+        schedule.add_systems(animate);
+
+        // Initial frame populates PoseStamps and transforms Added<Witness>.
+        schedule.run(&mut world);
+        world.clear_trackers();
+
+        // 1) Stationary 512 units across 64 varying interpolation fractions.
+        let rebuilds_before_idle = world.resource::<Visual>().pose_rebuilds;
+        let mut stationary_us = Vec::with_capacity(64);
+        for step in 0..64u32 {
+            let alpha = (step as f32 + 0.5) / 64.0;
+            world.resource_mut::<Scene>().acc = alpha / sim_core::TICKS_PER_SECOND as f32;
+            let t0 = Instant::now();
+            schedule.run(&mut world);
+            stationary_us.push(t0.elapsed().as_secs_f64() * 1e6);
+            world.clear_trackers();
+        }
+        assert_eq!(world.resource::<Visual>().pose_rebuilds, rebuilds_before_idle);
+
+        // 2) Moving 512 units (advancing pose & foot contact every step) across 64 frames.
+        let mut moving_us = Vec::with_capacity(64);
+        for step in 0..64u32 {
+            world.resource_scope(|w, mut s: Mut<Scene>| {
+                let mut v = w.resource_mut::<Visual>();
+                before(&s.sim, &mut v, &window);
+                s.sim.tick += 1;
+                s.acc = 0.45 / sim_core::TICKS_PER_SECOND as f32;
+                for u in &mut s.sim.units {
+                    u.motion.pos[0] = u.motion.pos[0].add(Fx::from_int(3));
+                    u.motion.drive.head += 64;
+                    if let Some(c) = u.motion.feet.get_mut(0).and_then(|f| f.contact.as_mut()) {
+                        c.pos.x = c.pos.x.add(Fx::from_int(2 + (step & 1) as i32));
+                    }
+                    let head = u.motion.drive.head;
+                    u.update_pose(head);
+                }
+            });
+            let t0 = Instant::now();
+            schedule.run(&mut world);
+            moving_us.push(t0.elapsed().as_secs_f64() * 1e6);
+            world.clear_trackers();
+        }
+
+        stationary_us.sort_by(f64::total_cmp);
+        moving_us.sort_by(f64::total_cmp);
+        let stat_med = stationary_us[stationary_us.len() / 2];
+        let mov_med = moving_us[moving_us.len() / 2];
+        println!(
+            "BENCH moving::animate 512 units (256 Tank + 256 Strider, {witness_count} Witness parts): stationary_median_us={stat_med:.2} moving_median_us={mov_med:.2} speedup={:.2}x",
+            mov_med / stat_med.max(0.01)
+        );
+    }
+
+    #[test]
+    fn subtick_foot_swing_arc_lifts_above_chord_and_preserves_stationary_skip() {
+        use fx::Fx;
+        use sim_core::damage::V3;
+
+        let mut scene = stationary_test_scene();
+        scene.sim.units.truncate(1);
+        scene.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Strider, [200, 16, 280]);
+        scene.sim.battle = sim_core::blast::battle::Battle::new(
+            &scene.sim.units,
+            scene.sim.config.unit_ablation_resistance,
+        );
+
+        let sim_rigs = sim_core::gait::rigs_of(&scene.sim.units[0].body);
+        assert!(!sim_rigs.is_empty());
+        let gait_cfg = sim_core::gait::Gait {
+            stride: Fx::from_int(8),
+            duty: Fx::from_ratio(1, 2),
+            lift: Fx::from_int(2),
+            offset: [0; 4],
+        };
+        let floor = |_: Fx, _: Fx| Fx::from_int(16);
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64; 3],
+        };
+
+        // Tick 0: plant all feet cleanly on flat ground at y = 16.
+        {
+            let u = &mut scene.sim.units[0];
+            u.motion.drive.head = 0;
+            u.motion.hull.up = V3::UP;
+            u.update_pose(0);
+            let root = u.pose;
+            for (j, rig) in sim_rigs.iter().enumerate() {
+                let stance_phase =
+                    gait_cfg.offset[rig.support.min(3)].wrapping_add(rig.phase_shift);
+                let stance = sim_core::gait::Stance {
+                    grounded: true,
+                    root: &root,
+                    head: 0,
+                    phase: stance_phase,
+                    lift_scale: Fx::ONE,
+                    linear: V3::ZERO,
+                    angular: 0,
+                    cycles: Fx::ZERO,
+                    gait: &gait_cfg,
+                    floor: &floor,
+                };
+                u.motion.feet[j].step(rig, &stance);
+                assert!(u.motion.feet[j].planted());
+                assert!(u.motion.feet[j].swing_state().is_none());
+            }
+        }
+
+        let swing_phase = gait_cfg.offset[sim_rigs[0].support.min(3)]
+            .wrapping_add(sim_rigs[0].phase_shift)
+            .wrapping_add(fx::angle::HALF);
+
+        // Tick 1 & 2: initiate swing on leg 0 (progress = 0.0) and step to progress = 0.25.
+        for _ in 0..2 {
+            let u = &mut scene.sim.units[0];
+            u.motion.pos[0] = u.motion.pos[0].add(Fx::ONE);
+            u.update_pose(0);
+            let root = u.pose;
+            let stance = sim_core::gait::Stance {
+                grounded: true,
+                root: &root,
+                head: 0,
+                phase: swing_phase,
+                lift_scale: Fx::ONE,
+                linear: V3::new(Fx::ONE, Fx::ZERO, Fx::ZERO),
+                angular: 0,
+                cycles: Fx::from_ratio(1, 8),
+                gait: &gait_cfg,
+                floor: &floor,
+            };
+            u.motion.feet[0].step(&sim_rigs[0], &stance);
+        }
+        assert!(scene.sim.units[0].motion.feet[0].swing_state().is_some());
+
+        // Capture tick history at progress = 0.25, then step across the apex to progress = 0.75.
+        let mut visual = Visual::default();
+        before(&scene.sim, &mut visual, &window);
+        assert!(visual.previous_swings[0][0].is_some());
+        {
+            let u = &mut scene.sim.units[0];
+            u.motion.pos[0] = u.motion.pos[0].add(Fx::from_int(2));
+            u.update_pose(0);
+            let root = u.pose;
+            let stance = sim_core::gait::Stance {
+                grounded: true,
+                root: &root,
+                head: 0,
+                phase: swing_phase,
+                lift_scale: Fx::ONE,
+                linear: V3::new(Fx::from_int(2), Fx::ZERO, Fx::ZERO),
+                angular: 0,
+                cycles: Fx::from_ratio(1, 4),
+                gait: &gait_cfg,
+                floor: &floor,
+            };
+            u.motion.feet[0].step(&sim_rigs[0], &stance);
+        }
+        assert!(scene.sim.units[0].motion.feet[0].swing_state().is_some());
+
+        let w = visual.previous_feet[0][0].unwrap();
+        let was_vel = visual.previous_foot_vels[0][0];
+        let prev_swing = visual.previous_swings[0][0];
+        let now = foot_of(&scene.sim.units[0].motion.feet[0].contact.unwrap());
+        let cur_swing = swing_arc_of(&scene.sim.units[0].motion.feet[0]);
+
+        let c0 = interpolate_foot_contact(Some(w), was_vel, prev_swing, now, cur_swing, 0.0);
+        let cmid = interpolate_foot_contact(Some(w), was_vel, prev_swing, now, cur_swing, 0.5);
+        let c1 = interpolate_foot_contact(Some(w), was_vel, prev_swing, now, cur_swing, 1.0);
+        assert_eq!(contact_bits(c0), contact_bits(w));
+        assert_eq!(contact_bits(c1), contact_bits(now));
+        let chord_mid_y = (w.pos.y + now.pos.y) * 0.5;
+        assert!(
+            cmid.pos.y > chord_mid_y + 0.25,
+            "sub-tick swing at t=0.5 must lift above linear chord: {} vs {}",
+            cmid.pos.y,
+            chord_mid_y
+        );
+
+        // Verify full ECS animate pipeline across t = 0.0, 0.5, 1.0, touchdown, and stationary skip.
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        for segment in [None]
+            .into_iter()
+            .chain((0..scene.sim.units[0].body.segments.len()).map(Some))
+        {
+            app.world_mut()
+                .spawn((Witness(0, Transform::default(), segment, false), Transform::default()));
+        }
+        app.insert_resource(scene)
+            .insert_resource(visual)
+            .add_systems(Update, animate);
+
+        let sample_ankle = |app: &mut App, alpha: f32| -> Vec3 {
+            app.world_mut().resource_mut::<Scene>().acc =
+                alpha / sim_core::TICKS_PER_SECOND as f32;
+            app.update();
+            let af = &app.world().resource::<Visual>().frame_poses[0];
+            af.pos + af.hull * af.legs[0].ankle.pos
+        };
+
+        let a0 = sample_ankle(&mut app, 0.0);
+        let amid = sample_ankle(&mut app, 0.5);
+        let a1 = sample_ankle(&mut app, 1.0);
+        assert!((a0 - w.pos).length() < 1e-3);
+        assert!((a1 - now.pos).length() < 1e-3);
+        assert!(amid.y > (a0.y + a1.y) * 0.5 + 0.25);
+
+        // Touchdown tick (0.75 -> 1.0): cushioned ease-out settle onto ground.
+        app.world_mut().resource_scope(|world, mut s: Mut<Scene>| {
+            let mut v = world.resource_mut::<Visual>();
+            before(&s.sim, &mut v, &window);
+            let u = &mut s.sim.units[0];
+            u.motion.pos[0] = u.motion.pos[0].add(Fx::ONE);
+            u.update_pose(0);
+            let root = u.pose;
+            let stance = sim_core::gait::Stance {
+                grounded: true,
+                root: &root,
+                head: 0,
+                phase: swing_phase,
+                lift_scale: Fx::ONE,
+                linear: V3::new(Fx::ONE, Fx::ZERO, Fx::ZERO),
+                angular: 0,
+                cycles: Fx::from_ratio(1, 4),
+                gait: &gait_cfg,
+                floor: &floor,
+            };
+            u.motion.feet[0].step(&sim_rigs[0], &stance);
+            assert!(u.motion.feet[0].planted());
+            assert!(u.motion.feet[0].swing_state().is_none());
+        });
+
+        let w_td = app.world().resource::<Visual>().previous_feet[0][0].unwrap();
+        let now_td =
+            foot_of(&app.world().resource::<Scene>().sim.units[0].motion.feet[0].contact.unwrap());
+        let td0 = sample_ankle(&mut app, 0.0);
+        let td_mid = sample_ankle(&mut app, 0.5);
+        let td1 = sample_ankle(&mut app, 1.0);
+        assert!((td0 - w_td.pos).length() < 1e-3);
+        assert!((td1 - now_td.pos).length() < 1e-3);
+        assert!(td_mid.y >= now_td.pos.y - 1e-4 && td_mid.y < (w_td.pos.y + now_td.pos.y) * 0.5);
+
+        // Once settled and stationary, PoseStamp skips rebuilds across all sub-tick fractions.
+        app.world_mut().resource_scope(|world, s: Mut<Scene>| {
+            let mut v = world.resource_mut::<Visual>();
+            before(&s.sim, &mut v, &window);
+            assert!(v.previous_swings[0].iter().all(Option::is_none));
+        });
+        let _ = sample_ankle(&mut app, 0.25);
+        let settled_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        for alpha in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            let _ = sample_ankle(&mut app, alpha);
+            let v = app.world().resource::<Visual>();
+            assert_eq!(v.pose_rebuilds, settled_rebuilds);
+            assert!(v.frame_poses[0].unchanged);
+        }
+    }
+
+    #[test]
+    fn hermite_curved_turn_eliminates_200fps_hull_kinks_without_overshoot_or_stationary_rebuilds() {
+        use fx::Fx;
+        use sim_core::damage::V3;
+
+        let mut scene = stationary_test_scene();
+        scene.sim.units.truncate(1);
+        scene.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Strider, [200, 16, 280]);
+        scene.sim.battle = sim_core::blast::battle::Battle::new(
+            &scene.sim.units,
+            scene.sim.config.unit_ablation_resistance,
+        );
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64; 3],
+        };
+
+        let set_arc_tick = |u: &mut RangeUnit, theta: f32, driving: bool| {
+            let x = 200.0 + 30.0 * theta.sin();
+            let z = 280.0 + 30.0 * (1.0 - theta.cos());
+            let y = 16.0 + 1.5 * theta;
+            let q = |v: f32| Fx::from_ratio((v * 1000.0).round() as i32, 1000);
+            u.motion.pos = [q(x), q(y), q(z)];
+            u.motion.drive.head =
+                ((theta / std::f32::consts::TAU) * fx::angle::FULL as f32).round() as i32;
+            u.motion.drive.vel = if driving { Fx::from_int(60) } else { Fx::ZERO };
+            u.motion.drive.yaw_rate = if driving { 1600 } else { 0 };
+            u.motion.hull.up = V3::new(q(0.04 * theta.cos()), Fx::ONE, q(0.03 * theta.sin()));
+            let head = u.motion.drive.head;
+            u.update_pose(head);
+            // Keep planted feet stable on ground so only hull motion is isolated.
+            for (j, foot) in u.motion.feet.iter_mut().enumerate() {
+                foot.contact = Some(sim_core::gait::Contact {
+                    pos: V3::new(
+                        Fx::from_int(205 + j as i32 * 4),
+                        Fx::from_int(16),
+                        Fx::from_int(278 + j as i32 * 3),
+                    ),
+                    head,
+                    normal: V3::UP,
+                });
+            }
+        };
+
+        set_arc_tick(&mut scene.sim.units[0], 0.0, true);
+        let mut visual = Visual::default();
+        before(&scene.sim, &mut visual, &window);
+        set_arc_tick(&mut scene.sim.units[0], 0.16, true);
+        before(&scene.sim, &mut visual, &window);
+        set_arc_tick(&mut scene.sim.units[0], 0.34, true);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        for segment in [None]
+            .into_iter()
+            .chain((0..scene.sim.units[0].body.segments.len()).map(Some))
+        {
+            app.world_mut()
+                .spawn((Witness(0, Transform::default(), segment, false), Transform::default()));
+        }
+        app.insert_resource(scene)
+            .insert_resource(visual)
+            .add_systems(Update, animate);
+
+        let sample_hull = |app: &mut App, alpha: f32| -> (Vec3, Quat) {
+            app.world_mut().resource_mut::<Scene>().acc =
+                alpha / sim_core::TICKS_PER_SECOND as f32;
+            app.update();
+            let af = &app.world().resource::<Visual>().frame_poses[0];
+            (af.pos, af.hull)
+        };
+
+        let dt_tick = 1.0 / sim_core::TICKS_PER_SECOND as f32;
+        let eps = 0.01_f32;
+        let p1 = app.world().resource::<Visual>().previous[0].pos;
+        let p2 = pose(&app.world().resource::<Scene>().sim.units[0]).pos;
+        let (h_2_pre, q_2_pre) = sample_hull(&mut app, 1.0 - eps);
+        let (h_2_end, q_2_end) = sample_hull(&mut app, 1.0);
+        assert!((h_2_end - p2).length() < 1e-4);
+
+        // Advance to tick 3 along the curved turn.
+        app.world_mut().resource_scope(|world, mut s: Mut<Scene>| {
+            let mut v = world.resource_mut::<Visual>();
+            before(&s.sim, &mut v, &window);
+            s.sim.tick += 1;
+            set_arc_tick(&mut s.sim.units[0], 0.54, true);
+        });
+        let p3 = pose(&app.world().resource::<Scene>().sim.units[0]).pos;
+        let (h_3_start, q_3_start) = sample_hull(&mut app, 0.0);
+        let (h_3_post, q_3_post) = sample_hull(&mut app, eps);
+        assert!((h_3_start - p2).length() < 1e-4);
+
+        let lin_v_in = (p2 - p1) / dt_tick;
+        let lin_v_out = (p3 - p2) / dt_tick;
+        let lin_kink = (lin_v_out - lin_v_in).length();
+        let herm_v_in = (h_2_end - h_2_pre) / (eps * dt_tick);
+        let herm_v_out = (h_3_post - h_3_start) / (eps * dt_tick);
+        let herm_kink = (herm_v_out - herm_v_in).length();
+        assert!(lin_kink > 20.0, "expected curved chord kink > 20 u/s, got {lin_kink}");
+        assert!(
+            herm_kink < 1.0,
+            "Hermite hull velocity kink across 50 ms tick must be ~0, got {herm_kink} vs {lin_kink}"
+        );
+        assert!(q_2_end.angle_between(q_3_start) < 1e-5);
+        let w_in = q_2_pre.angle_between(q_2_end) / (eps * dt_tick);
+        let w_out = q_3_start.angle_between(q_3_post) / (eps * dt_tick);
+        assert!((w_out - w_in).abs() < 0.5, "hull orientation rate kink: {w_in} -> {w_out}");
+
+        // Braking stop tick: drive.vel drops to 0 -> zero overshoot past stop_pos.
+        app.world_mut().resource_scope(|world, mut s: Mut<Scene>| {
+            let mut v = world.resource_mut::<Visual>();
+            before(&s.sim, &mut v, &window);
+            s.sim.tick += 1;
+            set_arc_tick(&mut s.sim.units[0], 0.60, false);
+        });
+        let stop_pos = pose(&app.world().resource::<Scene>().sim.units[0]).pos;
+        for sub in 0..=10 {
+            let (p_sub, _) = sample_hull(&mut app, sub as f32 * 0.1);
+            assert!(p_sub.x <= stop_pos.x + 1e-4, "overshot x: {} > {}", p_sub.x, stop_pos.x);
+            assert!(p_sub.y <= stop_pos.y + 1e-4, "overshot y: {} > {}", p_sub.y, stop_pos.y);
+            assert!(p_sub.z <= stop_pos.z + 1e-4, "overshot z: {} > {}", p_sub.z, stop_pos.z);
+        }
+
+        // Stationary tick after stop: 0 overshoot and 0 PoseStamp rebuilds across 200 FPS sub-frames.
+        app.world_mut().resource_scope(|world, mut s: Mut<Scene>| {
+            let mut v = world.resource_mut::<Visual>();
+            before(&s.sim, &mut v, &window);
+            s.sim.tick += 1;
+        });
+        let _ = sample_hull(&mut app, 0.0);
+        let stationary_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        for sub in 0..=10 {
+            let (p_stat, _) = sample_hull(&mut app, sub as f32 * 0.1);
+            assert!((p_stat - stop_pos).length() < 1e-5);
+            let v = app.world().resource::<Visual>();
+            assert_eq!(v.pose_rebuilds, stationary_rebuilds);
+            assert!(v.frame_poses[0].unchanged);
+        }
+
+        // 3-phase swing ankle pitch in `interpolate_foot_contact` preserves exact t=0/t=1 endpoints.
+        let w_flat = Contact {
+            pos: Vec3::ZERO,
+            rot: Quat::IDENTITY,
+        };
+        let now_p30 = Contact {
+            pos: Vec3::new(2.0, 0.6, 0.0),
+            rot: (Quat::IDENTITY * Quat::from_rotation_z(gait::swing_ankle_pitch(0.30))).normalize(),
+        };
+        let arc_early = SwingArc {
+            from: Vec3::ZERO,
+            goal: Vec3::new(6.0, 0.0, 0.0),
+            progress: 0.30,
+            clearance: 1.5,
+            ledge_mode: false,
+            pivot: None,
+        };
+        assert_eq!(
+            contact_bits(interpolate_foot_contact(
+                Some(w_flat),
+                Vec3::ZERO,
+                None,
+                now_p30,
+                Some(arc_early),
+                0.0
+            )),
+            contact_bits(w_flat)
+        );
+        assert_eq!(
+            contact_bits(interpolate_foot_contact(
+                Some(w_flat),
+                Vec3::ZERO,
+                None,
+                now_p30,
+                Some(arc_early),
+                1.0
+            )),
+            contact_bits(now_p30)
+        );
+        let c_toe_off = interpolate_foot_contact(
+            Some(w_flat),
+            Vec3::ZERO,
+            None,
+            now_p30,
+            Some(arc_early),
+            0.5,
+        );
+        assert!(
+            (c_toe_off.rot * Vec3::X).y < -0.14,
+            "expected toe-off plantarflexion at p=0.15, got {:?}",
+            c_toe_off.rot * Vec3::X
+        );
+
+        let now_p80 = Contact {
+            pos: Vec3::new(5.2, 0.2, 0.0),
+            rot: Quat::IDENTITY,
+        };
+        let arc_mid = SwingArc {
+            from: Vec3::ZERO,
+            goal: Vec3::new(6.0, 0.0, 0.0),
+            progress: 0.80,
+            clearance: 1.5,
+            ledge_mode: false,
+            pivot: None,
+        };
+        let v_p30 = interpolate_foot_pos_and_end_vel(
+            w_flat.pos,
+            Vec3::ZERO,
+            None,
+            now_p30.pos,
+            Some(arc_early),
+            1.0,
+        )
+        .1;
+        let c_toe_up = interpolate_foot_contact(
+            Some(now_p30),
+            v_p30,
+            Some(arc_early),
+            now_p80,
+            Some(arc_mid),
+            0.5,
+        );
+        assert!(
+            (c_toe_up.rot * Vec3::X).y > 0.12,
+            "expected mid-swing dorsiflexion at p=0.55, got {:?}",
+            c_toe_up.rot * Vec3::X
+        );
+    }
+
+    #[test]
+    fn subtick_swing_has_no_tick_boundary_velocity_corner() {
+        use fx::Fx;
+
+        let dt_tick = 1.0_f32 / sim_core::TICKS_PER_SECOND as f32;
+        let eps = 2e-3_f32;
+        let mk_contact = |pos: Vec3, q: Option<f32>| Contact {
+            pos,
+            rot: q
+                .map(|p| Quat::from_rotation_z(gait::swing_ankle_pitch(p)).normalize())
+                .unwrap_or(Quat::IDENTITY),
+        };
+
+        // 1. Multi-tick swing across flat ground, +6 ledge step-up, and -6 ledge step-down:
+        //    verify zero 50ms tick-boundary velocity corners (liftoff, all interior ticks,
+        //    and touchdown) and strict ledge clearance across q in [0.22, 0.78].
+        let profiles = [
+            (Vec3::new(0.0, 16.0, 0.0), Vec3::new(12.0, 16.0, 1.5), 4.0_f32, false),
+            (Vec3::new(0.0, 16.0, 0.0), Vec3::new(10.0, 22.0, 0.0), 4.0_f32, true),
+            (Vec3::new(0.0, 22.0, 0.0), Vec3::new(10.0, 16.0, 0.0), 4.0_f32, true),
+        ];
+        let ticks = 8usize;
+        for (from, goal, clearance, ledge_mode) in profiles {
+            let high_y = from.y.max(goal.y);
+            let mut max_chord_corner = 0.0_f32;
+            let mut max_analytic_corner = 0.0_f32;
+            let mut prev_end_vel = Vec3::ZERO;
+            let mut prev_tick_vel = Vec3::ZERO;
+
+            for k in 1..=ticks {
+                let q0 = (k - 1) as f32 / ticks as f32;
+                let q1 = k as f32 / ticks as f32;
+                let prev_sw = (k > 1).then_some(SwingArc {
+                    from,
+                    goal,
+                    progress: q0,
+                    clearance,
+                    ledge_mode,
+                    pivot: None,
+                });
+                let cur_sw = (k < ticks).then_some(SwingArc {
+                    from,
+                    goal,
+                    progress: q1,
+                    clearance,
+                    ledge_mode,
+                    pivot: None,
+                });
+                let w = mk_contact(
+                    gait::swing_point(from, goal, clearance, ledge_mode, q0),
+                    prev_sw.map(|s| s.progress),
+                );
+                let now = mk_contact(
+                    gait::swing_point(from, goal, clearance, ledge_mode, q1),
+                    cur_sw.map(|s| s.progress),
+                );
+
+                // Exact endpoint preservation.
+                assert_eq!(
+                    contact_bits(interpolate_foot_contact(
+                        Some(w),
+                        prev_tick_vel,
+                        prev_sw,
+                        now,
+                        cur_sw,
+                        0.0
+                    )),
+                    contact_bits(w)
+                );
+                assert_eq!(
+                    contact_bits(interpolate_foot_contact(
+                        Some(w),
+                        prev_tick_vel,
+                        prev_sw,
+                        now,
+                        cur_sw,
+                        1.0
+                    )),
+                    contact_bits(now)
+                );
+
+                // 200 FPS sub-step sampling (10 sub-frames per 50ms tick).
+                for sub in 0..=10 {
+                    let t = sub as f32 * 0.1;
+                    let c_sub =
+                        interpolate_foot_contact(Some(w), prev_tick_vel, prev_sw, now, cur_sw, t);
+                    let q_t = q0 + (q1 - q0) * t;
+                    if ledge_mode && (0.22..=0.78).contains(&q_t) {
+                        assert!(
+                            c_sub.pos.y > high_y,
+                            "200 FPS subtick dipped into ledge lip {high_y} at q_t={q_t}: y={}",
+                            c_sub.pos.y
+                        );
+                    }
+                }
+
+                let p_start =
+                    interpolate_foot_contact(Some(w), prev_tick_vel, prev_sw, now, cur_sw, 0.0).pos;
+                let p_post =
+                    interpolate_foot_contact(Some(w), prev_tick_vel, prev_sw, now, cur_sw, eps).pos;
+                let p_pre = interpolate_foot_contact(
+                    Some(w),
+                    prev_tick_vel,
+                    prev_sw,
+                    now,
+                    cur_sw,
+                    1.0 - eps,
+                )
+                .pos;
+                let p_end =
+                    interpolate_foot_contact(Some(w), prev_tick_vel, prev_sw, now, cur_sw, 1.0).pos;
+                let v_start = (p_post - p_start) / (eps * dt_tick);
+                let v_end = (p_end - p_pre) / (eps * dt_tick);
+
+                let corner = (v_start - prev_end_vel).length();
+                max_analytic_corner = max_analytic_corner.max(corner);
+                if k > 1 {
+                    let prev_q0 = (k - 2) as f32 / ticks as f32;
+                    let prev_w = gait::swing_point(from, goal, clearance, ledge_mode, prev_q0);
+                    let chord_in = (w.pos - prev_w) / dt_tick;
+                    let chord_out = (now.pos - w.pos) / dt_tick;
+                    max_chord_corner = max_chord_corner.max((chord_out - chord_in).length());
+                }
+                prev_end_vel = v_end;
+                prev_tick_vel = interpolate_foot_pos_and_end_vel(
+                    w.pos,
+                    prev_tick_vel,
+                    prev_sw,
+                    now.pos,
+                    cur_sw,
+                    1.0,
+                )
+                .1;
+            }
+            // Touchdown ends with zero velocity matching subsequent planted stance.
+            assert!(
+                prev_end_vel.length() < 0.6,
+                "non-zero touchdown velocity: {prev_end_vel:?}"
+            );
+            assert!(
+                max_chord_corner > 25.0,
+                "expected substantial polyline chord velocity corner, got {max_chord_corner}"
+            );
+            assert!(
+                max_analytic_corner < 0.6 && max_analytic_corner < max_chord_corner * 0.025,
+                "analytic sub-tick swing left a tick-boundary velocity corner: {max_analytic_corner} vs chord {max_chord_corner}"
+            );
+        }
+
+        // 2. Mid-swing retarget cross-fade (`goal` shifts at q = 0.40 -> 0.60):
+        //    verify exact t=0/t=1 endpoints, C1 velocity continuity across both
+        //    the pre-retarget and post-retarget tick boundaries, and bounded 200 FPS accel.
+        let from_a = Vec3::new(0.0, 16.0, 0.0);
+        let goal_a = Vec3::new(12.0, 16.0, 0.0);
+        let goal_b = Vec3::new(10.5, 18.5, 3.2);
+        let arc_20 = SwingArc {
+            from: from_a,
+            goal: goal_a,
+            progress: 0.20,
+            clearance: 4.0,
+            ledge_mode: false,
+            pivot: None,
+        };
+        let arc_40 = SwingArc {
+            from: from_a,
+            goal: goal_a,
+            progress: 0.40,
+            clearance: 4.0,
+            ledge_mode: false,
+            pivot: None,
+        };
+        let c_20 = mk_contact(
+            gait::swing_point(from_a, goal_a, 4.0, false, 0.20),
+            Some(0.20),
+        );
+        let c_40 = mk_contact(
+            gait::swing_point(from_a, goal_a, 4.0, false, 0.40),
+            Some(0.40),
+        );
+        let arc_60_retarget = SwingArc {
+            from: from_a,
+            goal: goal_b,
+            progress: 0.60,
+            clearance: 4.8,
+            ledge_mode: true,
+            pivot: Some((c_40.pos, 0.40)),
+        };
+        let arc_80_retarget = SwingArc {
+            from: from_a,
+            goal: goal_b,
+            progress: 0.80,
+            clearance: 4.8,
+            ledge_mode: true,
+            pivot: Some((c_40.pos, 0.40)),
+        };
+        // Simulate an exact C0-pivoted sim contact at q=0.60 and q=0.80.
+        let c_60 = mk_contact(
+            gait::swing_point_pivoted(
+                from_a,
+                goal_b,
+                4.8,
+                true,
+                Some((c_40.pos, 0.40)),
+                0.60,
+            ),
+            Some(0.60),
+        );
+        let c_80 = mk_contact(
+            gait::swing_point_pivoted(
+                from_a,
+                goal_b,
+                4.8,
+                true,
+                Some((c_40.pos, 0.40)),
+                0.80,
+            ),
+            Some(0.80),
+        );
+
+        let v_at_20 = interpolate_foot_pos_and_end_vel(
+            from_a,
+            Vec3::ZERO,
+            None,
+            c_20.pos,
+            Some(arc_20),
+            1.0,
+        )
+        .1;
+        let v_at_40 = interpolate_foot_pos_and_end_vel(
+            c_20.pos,
+            v_at_20,
+            Some(arc_20),
+            c_40.pos,
+            Some(arc_40),
+            1.0,
+        )
+        .1;
+        let v_at_60 = interpolate_foot_pos_and_end_vel(
+            c_40.pos,
+            v_at_40,
+            Some(arc_40),
+            c_60.pos,
+            Some(arc_60_retarget),
+            1.0,
+        )
+        .1;
+
+        assert_eq!(
+            contact_bits(interpolate_foot_contact(
+                Some(c_40),
+                v_at_40,
+                Some(arc_40),
+                c_60,
+                Some(arc_60_retarget),
+                0.0
+            )),
+            contact_bits(c_40)
+        );
+        assert_eq!(
+            contact_bits(interpolate_foot_contact(
+                Some(c_40),
+                v_at_40,
+                Some(arc_40),
+                c_60,
+                Some(arc_60_retarget),
+                1.0
+            )),
+            contact_bits(c_60)
+        );
+
+        let v_pre_retarget_end = (interpolate_foot_contact(
+            Some(c_20),
+            v_at_20,
+            Some(arc_20),
+            c_40,
+            Some(arc_40),
+            1.0,
+        )
+        .pos - interpolate_foot_contact(
+            Some(c_20),
+            v_at_20,
+            Some(arc_20),
+            c_40,
+            Some(arc_40),
+            1.0 - eps,
+        )
+        .pos)
+            / (eps * dt_tick);
+        let v_retarget_start = (interpolate_foot_contact(
+            Some(c_40),
+            v_at_40,
+            Some(arc_40),
+            c_60,
+            Some(arc_60_retarget),
+            eps,
+        )
+        .pos - c_40.pos)
+            / (eps * dt_tick);
+        let v_retarget_end = (c_60.pos
+            - interpolate_foot_contact(
+                Some(c_40),
+                v_at_40,
+                Some(arc_40),
+                c_60,
+                Some(arc_60_retarget),
+                1.0 - eps,
+            )
+            .pos)
+            / (eps * dt_tick);
+        let v_post_retarget_start = (interpolate_foot_contact(
+            Some(c_60),
+            v_at_60,
+            Some(arc_60_retarget),
+            c_80,
+            Some(arc_80_retarget),
+            eps,
+        )
+        .pos - c_60.pos)
+            / (eps * dt_tick);
+
+        assert!(
+            (v_retarget_start - v_pre_retarget_end).length() < 0.6,
+            "retarget entry velocity corner: {:?} vs {:?}",
+            v_pre_retarget_end,
+            v_retarget_start
+        );
+        assert!(
+            (v_post_retarget_start - v_retarget_end).length() < 0.6,
+            "retarget exit velocity corner: {:?} vs {:?}",
+            v_retarget_end,
+            v_post_retarget_start
+        );
+
+        // 2b. Held-progress swing at progress == 1.0 (e.g. riser wait / sole placement hold)
+        //     must glide smoothly along the chord without replaying the 0 -> 1 parabolic hop.
+        let arc_hold_0 = SwingArc {
+            from: Vec3::new(100.0, 16.0, 200.0),
+            goal: Vec3::new(186.0, 16.0, 200.0),
+            progress: 1.0,
+            clearance: 5.6,
+            ledge_mode: false,
+            pivot: None,
+        };
+        let arc_hold_1 = SwingArc {
+            goal: Vec3::new(192.0, 16.0, 200.0),
+            ..arc_hold_0
+        };
+        let c_hold_0 = Contact {
+            pos: Vec3::new(186.0, 16.0, 200.0),
+            rot: Quat::IDENTITY,
+        };
+        let c_hold_1 = Contact {
+            pos: Vec3::new(192.0, 16.0, 200.0),
+            rot: Quat::IDENTITY,
+        };
+        let c_hold_mid = interpolate_foot_contact(
+            Some(c_hold_0),
+            Vec3::new(6.0, 0.0, 0.0),
+            Some(arc_hold_0),
+            c_hold_1,
+            Some(arc_hold_1),
+            0.5,
+        );
+        assert!(
+            (c_hold_mid.pos.y - 16.0).abs() < 0.05,
+            "held-progress swing replayed vertical clearance hop: {:?}",
+            c_hold_mid.pos
+        );
+        assert!(
+            c_hold_mid.pos.x > 186.5 && c_hold_mid.pos.x < 191.5,
+            "held-progress swing did not glide monotonically along X: {:?}",
+            c_hold_mid.pos
+        );
+
+        // 3. Visual ankle anti-whip velocity bound across planted -> planted reprojection:
+        //    a residual 24-unit (2.4 m, > 3x max_planted_step) simulation jump is slewed
+        //    smoothly at bounded 200 FPS speed with C0 tick-boundary continuity, then settles
+        //    to exact contact and stationary PoseStamp skip.
+        let mut scene = stationary_test_scene();
+        scene.sim.units.truncate(1);
+        let mut cmd = RangeUnit::of_kind(RangeUnitKind::Commander, [200, 16, 280]);
+        for (j, foot) in cmd.motion.feet.iter_mut().enumerate() {
+            foot.contact = Some(sim_core::gait::Contact {
+                pos: sim_core::damage::V3::new(
+                    Fx::from_int(188),
+                    Fx::from_int(16),
+                    Fx::from_int(280 + if j == 0 { -4 } else { 4 }),
+                ),
+                head: 0,
+                normal: sim_core::damage::V3::UP,
+            });
+        }
+        cmd.update_pose(0);
+        scene.sim.units[0] = cmd;
+        scene.sim.battle = sim_core::blast::battle::Battle::new(
+            &scene.sim.units,
+            scene.sim.config.unit_ablation_resistance,
+        );
+        let window = TerrainWindow {
+            origin: [0; 3],
+            dims: [64; 3],
+        };
+        let mut visual = Visual::default();
+        before(&scene.sim, &mut visual, &window);
+        before(&scene.sim, &mut visual, &window);
+        // Inject a synthetic 24-unit planted reprojection jump on leg 0 (188 -> 212).
+        let target_x = {
+            let c = scene.sim.units[0].motion.feet[0].contact.as_mut().unwrap();
+            c.pos.x = c.pos.x.add(Fx::from_int(24));
+            c.pos.x.to_f64_lossy() as f32
+        };
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        for segment in [None]
+            .into_iter()
+            .chain((0..scene.sim.units[0].body.segments.len()).map(Some))
+        {
+            app.world_mut()
+                .spawn((Witness(0, Transform::default(), segment, false), Transform::default()));
+        }
+        app.insert_resource(scene)
+            .insert_resource(visual)
+            .add_systems(Update, animate);
+
+        let rig_len = {
+            let rigs = template_rigs();
+            let r = &rigs[RangeUnitKind::Commander.index()][0];
+            r.l1 + r.l2
+        };
+        let max_planted_step = (rig_len * 0.25).max(6.0);
+        let mut prev_ankle: Option<Vec3> = None;
+        for tick in 0..10 {
+            if tick > 0 {
+                app.world_mut().resource_scope(|world, mut s: Mut<Scene>| {
+                    let mut v = world.resource_mut::<Visual>();
+                    before(&s.sim, &mut v, &window);
+                    s.sim.tick += 1;
+                });
+            }
+            for sub in 0..=10 {
+                if tick > 0 && sub == 0 {
+                    // Verify exact C0 continuity between t=1.0 of previous tick and t=0.0 of new tick.
+                    app.world_mut().resource_mut::<Scene>().acc = 0.0;
+                    app.update();
+                    let af = &app.world().resource::<Visual>().frame_poses[0];
+                    let a0 = af.pos + af.hull * af.legs[0].ankle.pos;
+                    assert!(
+                        (a0 - prev_ankle.unwrap()).length() < 1e-3,
+                        "tick-boundary jump during anti-whip slew: {:?} -> {:?}",
+                        prev_ankle.unwrap(),
+                        a0
+                    );
+                    continue;
+                }
+                app.world_mut().resource_mut::<Scene>().acc =
+                    (sub as f32 * 0.1) / sim_core::TICKS_PER_SECOND as f32;
+                app.update();
+                let af = &app.world().resource::<Visual>().frame_poses[0];
+                let ankle = af.pos + af.hull * af.legs[0].ankle.pos;
+                if let Some(pa) = prev_ankle {
+                    let sub_step = (ankle - pa).length();
+                    assert!(
+                        sub_step <= max_planted_step * 0.12 + 0.05,
+                        "visual ankle whipped {sub_step} units in 5ms (cap ~ {})",
+                        max_planted_step * 0.1
+                    );
+                }
+                prev_ankle = Some(ankle);
+            }
+        }
+        assert!(
+            (prev_ankle.unwrap().x - target_x).abs() < 0.5,
+            "anti-whip slew did not converge to target: {:?} vs {target_x}",
+            prev_ankle
+        );
+        // Once converged, stationary PoseStamp skip engages again.
+        app.world_mut().resource_scope(|world, mut s: Mut<Scene>| {
+            let mut v = world.resource_mut::<Visual>();
+            before(&s.sim, &mut v, &window);
+            s.sim.tick += 1;
+        });
+        app.world_mut().resource_mut::<Scene>().acc = 0.25 / sim_core::TICKS_PER_SECOND as f32;
+        app.update();
+        let settled_rebuilds = app.world().resource::<Visual>().pose_rebuilds;
+        app.world_mut().resource_mut::<Scene>().acc = 0.75 / sim_core::TICKS_PER_SECOND as f32;
+        app.update();
+        assert_eq!(app.world().resource::<Visual>().pose_rebuilds, settled_rebuilds);
+        assert!(app.world().resource::<Visual>().frame_poses[0].unchanged);
     }
 }

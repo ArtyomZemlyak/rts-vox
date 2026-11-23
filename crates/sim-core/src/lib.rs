@@ -31,6 +31,7 @@ mod shot_probe;
 #[cfg(test)]
 mod task_trace;
 pub mod turret;
+pub mod walking_ml;
 
 use drive::{Drive, Limits, NO_WAY};
 use fx::angle;

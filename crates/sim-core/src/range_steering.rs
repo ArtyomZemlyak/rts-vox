@@ -100,6 +100,43 @@ mod tests {
     }
 
     #[test]
+    fn curvature_regulation_preserves_straight_speed_and_caps_tight_bends() {
+        let top = Fx::from_int(84);
+        let turn_per_tick = 160 * angle::FULL / (360 * 20);
+        assert_eq!(
+            regulated_turn_speed([Fx::from_int(24), Fx::ZERO], 0, turn_per_tick, 20, 24, top),
+            top
+        );
+        let tight = regulated_turn_speed(
+            [Fx::from_int(10), Fx::from_int(14)],
+            0,
+            turn_per_tick,
+            20,
+            24,
+            top,
+        );
+        assert!(tight < top && tight >= top.mul(Fx::from_ratio(35, 100)));
+        let gentle_fillet = fillet_exit_speed(
+            30 * angle::FULL / 360,
+            24,
+            turn_per_tick,
+            20,
+            top,
+            Fx::from_ratio(25, 100),
+        );
+        let sharp_fillet = fillet_exit_speed(
+            90 * angle::FULL / 360,
+            12,
+            turn_per_tick,
+            20,
+            top,
+            Fx::from_ratio(25, 100),
+        );
+        assert_eq!(gentle_fillet, top);
+        assert!(sharp_fillet < gentle_fillet && sharp_fillet >= top.mul(Fx::from_ratio(25, 100)));
+    }
+
+    #[test]
     fn open_corners_finish_sooner_without_raising_speed_or_stopping_to_turn() {
         let w = world();
         for (kind, body) in [
@@ -542,6 +579,188 @@ mod tests {
             assert!(finish(&mut m, &w, &body).0 < finish(&mut old, &w, &body).0);
         }
     }
+
+    #[test]
+    fn walkers_keep_moving_turns_on_continuous_slopes_and_light_rubble() {
+        struct ObliqueRamp;
+        impl voxel::Generator for ObliqueRamp {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                let rise = ((x as i32 - 200).max(0) / 5 + (z as i32 - 140).max(0) / 6).clamp(0, 12);
+                u16::from((y as i32) < 16 + rise) * 2
+            }
+        }
+        let w = World::new(640, 192, 640, 100000, Box::new(ObliqueRamp));
+        w.prepare_navigation([4, 5]);
+        let mut rubble = nav::vehicle::Rubble::new();
+        for (kind, body) in [
+            (RangeUnitKind::Strider, voxel::unit::strider()),
+            (RangeUnitKind::Spider, voxel::unit::spider()),
+            (RangeUnitKind::Commander, voxel::unit::commander()),
+        ] {
+            let mut m = motion(kind, &body, vec![[300, 180], [300, 460]]);
+            m.pos[0] = Fx::from_int(280);
+            m.drive.vel = Fx::from_int(15);
+            assert!(
+                m.moving_steering(&w, &body, &[], &rubble, 0, Fx::ONE)
+                    .is_some(),
+                "{kind:?} refused sloped rounded steering"
+            );
+            rubble.insert([292, 192], 22);
+            assert!(
+                m.moving_steering(&w, &body, &[], &rubble, 0, Fx::ONE)
+                    .is_some(),
+                "{kind:?} refused walkable rubble rounded steering"
+            );
+            rubble.insert([292, 192], 140);
+            assert!(
+                m.moving_steering(&w, &body, &[], &rubble, 0, Fx::ONE)
+                    .is_none(),
+                "{kind:?} accepted impassable rubble wall"
+            );
+            rubble.remove(&[292, 192]);
+        }
+    }
+}
+
+/// Verify that every mixed 8x8 tile in `[lo_tile..hi_tile]` continues both its
+/// low and high floor into at least one 8-connected prepared neighbour tile,
+/// admitting continuous ridges/ramps while rejecting isolated sub-tile spikes or pits.
+pub(super) fn continuous_prepared_slope(
+    world: &World,
+    lo_tile: [u32; 2],
+    hi_tile: [u32; 2],
+    fell: [voxel::store::Mat; 2],
+) -> Option<u16> {
+    let mut min_floor = u16::MAX;
+    let tx_limit = world.nx.div_ceil(8);
+    let tz_limit = world.nz.div_ceil(8);
+    for tz in lo_tile[1]..hi_tile[1] {
+        for tx in lo_tile[0]..hi_tile[0] {
+            let [low, high] = world.prepared_floor_tile(tx, tz, fell)?;
+            min_floor = min_floor.min(low);
+            if low != high {
+                let mut low_continued = false;
+                let mut high_continued = false;
+                for dz in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        if dx == 0 && dz == 0 {
+                            continue;
+                        }
+                        let nx = tx as i32 + dx;
+                        let nz = tz as i32 + dz;
+                        if nx >= 0
+                            && nz >= 0
+                            && (nx as u32) < tx_limit
+                            && (nz as u32) < tz_limit
+                        {
+                            let [n_low, n_high] =
+                                world.prepared_floor_tile(nx as u32, nz as u32, fell)?;
+                            low_continued |= n_low <= low;
+                            high_continued |= n_high >= high;
+                        }
+                    }
+                }
+                if !low_continued || !high_continued {
+                    return None;
+                }
+            }
+        }
+    }
+    (min_floor < u16::MAX).then_some(min_floor)
+}
+
+/// Bounded multi-pose `Probe` clearance check along a walker's rounded turn arc
+/// or straight shortcut chord when a distant boulder/wall invalidates the conservative AABB.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn walker_corridor_poses_clear(
+    world: &World,
+    yielding: &[voxel::store::Mat],
+    rubble: &nav::vehicle::Rubble,
+    shape: nav::vehicle::Shape,
+    from: [Fx; 2],
+    end: [Fx; 2],
+    corner: Option<[Fx; 2]>,
+    start_head: i32,
+    end_head: i32,
+    steps: i32,
+) -> bool {
+    let n = steps.max(2);
+    let mut probe = nav::vehicle::Probe::with_yield(world, yielding).with_rubble(rubble);
+    let head_diff = angle::diff(end_head, start_head);
+    let mut prev: Option<([Fx; 2], nav::vehicle::Pose)> = None;
+    for k in 0..=n {
+        let t = Fx::from_ratio(k, n);
+        let pt = if let Some(c) = corner {
+            let omt = Fx::ONE.sub(t);
+            let w0 = omt.mul(omt);
+            let w1 = Fx::from_int(2).mul(omt).mul(t);
+            let w2 = t.mul(t);
+            [0, 1].map(|a| from[a].mul(w0).add(c[a].mul(w1)).add(end[a].mul(w2)))
+        } else {
+            [0, 1].map(|a| from[a].add(end[a].sub(from[a]).mul(t)))
+        };
+        let head = if k == 0 {
+            start_head
+        } else if (corner.is_none() && shape.wide_high_belly()) || k == n {
+            end_head
+        } else {
+            angle::norm(
+                start_head
+                    .wrapping_add(((i128::from(head_diff) * i128::from(t.raw())) >> 32) as i32),
+            )
+        };
+        let pose = probe.pose_crush_flag(pt, head, shape);
+        if pose.blocked != 0 || pose.tilt || (k > 0 && pose.steep) {
+            return false;
+        }
+        if let Some((prev_pt, prev_pose)) = prev {
+            if !TransitionProof::geometry(
+                prev_pt,
+                pt,
+                prev_pose,
+                pose,
+                shape,
+                TransitionPolicy::motor(shape, prev_pose.steep, k == 1),
+            )
+            .accepted()
+            {
+                return false;
+            }
+        }
+        prev = Some((pt, pose));
+    }
+    if corner.is_some() {
+        let half = Fx::from_ratio(1, 2);
+        let mid = [0, 1].map(|a| from[a].add(end[a]).mul(half));
+        let p0 = probe.pose_crush_flag(from, end_head, shape);
+        let pm = probe.pose_crush_flag(mid, end_head, shape);
+        let pe = probe.pose_crush_flag(end, end_head, shape);
+        if pm.blocked != 0
+            || pm.tilt
+            || pm.steep
+            || !TransitionProof::geometry(
+                from,
+                mid,
+                p0,
+                pm,
+                shape,
+                TransitionPolicy::motor(shape, p0.steep, true),
+            )
+            .accepted()
+            || !TransitionProof::geometry(
+                mid,
+                end,
+                pm,
+                pe,
+                shape,
+                TransitionPolicy::motor(shape, pm.steep, false),
+            )
+            .accepted()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// A rounded waypoint has a verified continuation. Allow a short distance
@@ -563,6 +782,69 @@ pub(super) fn braking_distance(
             .max(Fx::from_int(p[1]).sub(position[1]).abs());
         next.min(preview.add(Fx::from_int(8)))
     })
+}
+
+/// Inscribed quadratic-Bezier fillet speed ceiling (`sqrt`-free `Fx`):
+/// `v_max = omega_max * d_c * cos^2(bend / 2) / sin(bend / 2)`.
+pub(super) fn fillet_exit_speed(
+    bend: i32,
+    lookahead_units: i32,
+    turn_per_tick: i32,
+    ticks_per_sec: i32,
+    speed: Fx,
+    min_floor: Fx,
+) -> Fx {
+    const TAU: Fx = Fx::from_ratio(710, 113);
+    if speed <= Fx::ZERO || lookahead_units <= 0 {
+        return speed.max(Fx::ZERO);
+    }
+    let half_bend = bend.abs().min(angle::HALF - 2) / 2;
+    let s = angle::sin(half_bend);
+    if s <= Fx::from_ratio(1, 64) {
+        return speed;
+    }
+    let c = angle::cos(half_bend).max(Fx::ZERO);
+    let omega_max = Fx::from_ratio(
+        turn_per_tick.max(1).saturating_mul(ticks_per_sec.max(1)),
+        angle::FULL,
+    )
+    .mul(TAU);
+    let dc = Fx::from_int(lookahead_units);
+    let v_curv = omega_max.mul(dc).mul(c).mul(c).div(s);
+    v_curv.min(speed).max(speed.mul(min_floor))
+}
+
+/// Regulated Pure-Pursuit squared-chord curvature speed ceiling (`sqrt`-free `Fx`):
+/// `kappa = 2 * |e_y| / L_d^2` -> `v_curv = omega_max * L_d^2 / (2 * |e_y|)`.
+pub(super) fn regulated_turn_speed(
+    aim: [Fx; 2],
+    head: i32,
+    turn_per_tick: i32,
+    ticks_per_sec: i32,
+    lookahead_units: i32,
+    speed: Fx,
+) -> Fx {
+    const TAU: Fx = Fx::from_ratio(710, 113);
+    if speed <= Fx::ZERO {
+        return Fx::ZERO;
+    }
+    let (hc, hs) = (angle::cos(head), angle::sin(head));
+    let ey = aim[1].mul(hc).sub(aim[0].mul(hs)).abs();
+    if ey <= Fx::from_ratio(1, 16) {
+        return speed;
+    }
+    let min_l = Fx::from_int((lookahead_units / 2).max(6));
+    let ld_sq = aim[0]
+        .mul(aim[0])
+        .add(aim[1].mul(aim[1]))
+        .max(min_l.mul(min_l));
+    let omega_max = Fx::from_ratio(
+        turn_per_tick.max(1).saturating_mul(ticks_per_sec.max(1)),
+        angle::FULL,
+    )
+    .mul(TAU);
+    let v_curv = omega_max.mul(ld_sq).div(ey.mul(Fx::from_int(2)));
+    v_curv.min(speed).max(speed.mul(Fx::from_ratio(35, 100)))
 }
 
 /// Conservative capsule around a preview leg. Only a neighbour close to
@@ -651,7 +933,11 @@ impl Motion {
         {
             return None;
         }
-        let forward = [angle::cos(self.drive.head), angle::sin(self.drive.head)];
+        let forward = if self.leg_side_guard {
+            [angle::cos(straight_way), angle::sin(straight_way)]
+        } else {
+            [angle::cos(self.drive.head), angle::sin(self.drive.head)]
+        };
         let dot = |a: [Fx; 2], b: [Fx; 2]| a[0].mul(b[0]).add(a[1].mul(b[1]));
         let mut aim = corner;
         let mut passed = false;
@@ -683,7 +969,11 @@ impl Motion {
             straight_way
         };
         let alignment = if rounded || passed {
-            angle::cos(angle::diff(way, self.drive.head))
+            if self.leg_side_guard {
+                angle::cos(angle::diff(way, straight_way))
+            } else {
+                angle::cos(angle::diff(way, self.drive.head))
+            }
         } else {
             straight_alignment
         };
@@ -728,37 +1018,75 @@ impl Motion {
         {
             return None;
         }
-        // A uniform non-yielding floor proves support and hard clearance
-        // through the entire turn. Crushable trees do not require a pivot;
-        // the normal live pose still prices/cuts vegetation on every step.
+        // Crushable trees do not require a pivot; the normal live pose still
+        // prices/cuts vegetation on every step.
         if (0..2).any(|a| lo[a] < 0 || hi[a] >= [world.nx, world.nz][a] as i32) {
             return None;
         }
-        // A uniform tile may lie 10 cm above its neighbour. A mixed tile
-        // still forces the exact route because it may contain an obstacle.
-        let mut floor: Option<[u16; 2]> = None;
-        for z in lo[1] as u32 / 8..=hi[1] as u32 / 8 {
-            for x in lo[0] as u32 / 8..=hi[0] as u32 / 8 {
-                let [low, high] =
-                    world.prepared_floor_tile(x, z, self.navigation.fell.materials)?;
-                let [min, max] = floor.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]);
-                if low != high || max.saturating_sub(min) > 1 {
+        if self.rigs.is_empty() {
+            // A uniform tile may lie 10 cm above its neighbour. A mixed tile
+            // still forces the exact route for tracked vehicles.
+            let mut floor: Option<[u16; 2]> = None;
+            for z in lo[1] as u32 / 8..=hi[1] as u32 / 8 {
+                for x in lo[0] as u32 / 8..=hi[0] as u32 / 8 {
+                    let [low, high] =
+                        world.prepared_floor_tile(x, z, self.navigation.fell.materials)?;
+                    let [min, max] = floor.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]);
+                    if low != high || max.saturating_sub(min) > 1 {
+                        return None;
+                    }
+                    floor = Some([min, max]);
+                }
+            }
+            if rubble.touches(lo, hi) {
+                return None;
+            }
+        } else {
+            let lo_tile = [lo[0] as u32 / 8, lo[1] as u32 / 8];
+            let hi_tile = [hi[0] as u32 / 8 + 1, hi[1] as u32 / 8 + 1];
+            let local_grade = self.coarse_local_grade || !self.rigs.is_empty();
+            let tiles_clear = !rubble.touches(lo, hi)
+                && world.prepared_floor_passage(
+                    lo_tile,
+                    hi_tile,
+                    self.navigation.fell.materials,
+                    local_grade,
+                    shape.step,
+                ) == Some(true)
+                && continuous_prepared_slope(
+                    world,
+                    lo_tile,
+                    hi_tile,
+                    self.navigation.fell.materials,
+                )
+                .is_some();
+            if !tiles_clear {
+                if !walker_corridor_poses_clear(
+                    world,
+                    &self.yielding,
+                    rubble,
+                    shape,
+                    p,
+                    end,
+                    rounded.then_some(corner),
+                    self.drive.head,
+                    way,
+                    4,
+                ) {
                     return None;
                 }
-                floor = Some([min, max]);
             }
-        }
-        if rubble.touches(lo, hi) {
-            return None;
         }
         let own = Obstacle::of(self, body);
         let radius = |half: [Fx; 2]| half[0].mul(half[0]).add(half[1].mul(half[1])).sqrt();
-        let own_radius = radius(own.half).add(Fx::from_int(self.navigation.plan_margin));
         if others.iter().any(|o| {
             if !o.overlaps_height(own.pos[1], own.height) {
                 return false;
             }
-            let broad_radius = o.half[0].add(o.half[1]);
+            let own_eff = own.effective_half(o);
+            let o_eff = o.effective_half(&own);
+            let own_radius = radius(own_eff).add(Fx::from_int(self.navigation.plan_margin));
+            let broad_radius = o_eff[0].add(o_eff[1]);
             if !(0..2).all(|a| {
                 let center = o.pos[a * 2];
                 center.add(broad_radius) >= Fx::from_int(lo[a])
@@ -768,14 +1096,16 @@ impl Motion {
             }
             let center = [o.pos[0], o.pos[2]];
             let basis = [angle::cos(o.head), angle::sin(o.head)];
+            let mut o_box = *o;
+            o_box.half = o_eff;
             let mut circle = None;
             let mut near = |a, b| {
                 // A moving neighbour may turn during this preview. Keep its
                 // swept circle; the tighter rectangle proves static clearance.
-                if !o.moving && !near_preview_box(o, basis, a, b, own_radius) {
+                if !o.moving && !near_preview_box(&o_box, basis, a, b, own_radius) {
                     return false;
                 }
-                let clearance = *circle.get_or_insert_with(|| own_radius.add(radius(o.half)));
+                let clearance = *circle.get_or_insert_with(|| own_radius.add(radius(o_eff)));
                 near_preview_leg(center, a, b, clearance)
             };
             near(p, end)

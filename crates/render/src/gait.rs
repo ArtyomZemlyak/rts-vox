@@ -142,10 +142,24 @@ pub fn rigs_of(b: &UnitBody, per_mm: f32, frames: &[SegFrame]) -> Vec<LegRig> {
         .zip(&spaces)
         .map(|(l,space): (&Leg,&sim_core::gait::LegRig)| {
             let (hip, knee, ankle) = (at(l.hip), at(l.knee), at(l.ankle));
-            // Use the physical rig's complete authored pole. A second,
-            // horizontally flattened pole flips the raised knee branch.
-            let bend = Vec3::new(space.bend.x.to_f64_lossy() as f32,
-                space.bend.y.to_f64_lossy() as f32,space.bend.z.to_f64_lossy() as f32);
+            // Use the physical rig's complete authored pole orthogonalized to
+            // `rest_axis` so minimal-arc parallel transport preserves unit norm
+            // across full 360° crab-walk / torso-yaw orbits.
+            let rest_axis = Vec3::new(
+                space.rest_axis.x.to_f64_lossy() as f32,
+                space.rest_axis.y.to_f64_lossy() as f32,
+                space.rest_axis.z.to_f64_lossy() as f32,
+            )
+            .try_normalize()
+            .unwrap_or_else(|| (ankle - hip).try_normalize().unwrap_or(Vec3::NEG_Y));
+            let raw_bend = Vec3::new(
+                space.bend.x.to_f64_lossy() as f32,
+                space.bend.y.to_f64_lossy() as f32,
+                space.bend.z.to_f64_lossy() as f32,
+            );
+            let bend = (raw_bend - rest_axis * raw_bend.dot(rest_axis))
+                .try_normalize()
+                .unwrap_or_else(|| raw_bend.try_normalize().unwrap_or(Vec3::X));
             let seg = |i: u8| {
                 frames.get(i as usize).copied().unwrap_or(SegFrame {
                     pos: Vec3::ZERO,
@@ -163,8 +177,7 @@ pub fn rigs_of(b: &UnitBody, per_mm: f32, frames: &[SegFrame]) -> Vec<LegRig> {
                 l1: (knee - hip).length().max(1e-3),
                 l2: (ankle - knee).length().max(1e-3),
                 bend,
-                rest_axis: Vec3::new(space.rest_axis.x.to_f64_lossy() as f32,
-                    space.rest_axis.y.to_f64_lossy() as f32,space.rest_axis.z.to_f64_lossy() as f32),
+                rest_axis,
                 thigh_rest: seg(l.thigh),
                 shin_rest: seg(l.shin),
                 thigh: l.thigh as usize,
@@ -330,7 +343,8 @@ impl FootPlant {
             let eased = q * q * (3.0 - 2.0 * q);
             let mut v = self.from.lerp(self.goal, eased);
             let credit=(self.from.pos.y-self.goal.pos.y).max(0.0)*0.5;
-            v.pos.y += (q * std::f32::consts::PI).sin() * (self.clearance-credit).max(0.0);
+            let arc = 16.0 * q * q * (1.0 - q) * (1.0 - q);
+            v.pos.y += arc * (self.clearance-credit).max(0.0);
             v
         } else {
             if self.swing {
@@ -346,6 +360,12 @@ impl FootPlant {
             target=rig.sole.contact(s.base+s.rot*safe,yaw+rig.foot_head,s.floor);
             target.pos.y=target.pos.y.max(height);
             if !swing {self.anchor=Some(target);}
+        }
+        if swing {
+            let pitch = swing_ankle_pitch(self.progress);
+            if pitch != 0.0 {
+                target.rot = (target.rot * Quat::from_rotation_z(pitch)).normalize();
+            }
         }
         self.swing = swing;
         self.base = s.base;
@@ -406,20 +426,68 @@ impl LegRig {
         self.solve_contact(self.lane_target(target),hull)
     }
 
+    /// Smooth `C^1` rational Soft-IK knee distance over `[max(0.90 * R_max, rest_len) .. 0.990 * R_max]`.
+    /// Preserves the authored rest knee (`dist <= |ankle - hip|`) while keeping an ~16-degree
+    /// athletic knee reserve at full stride to eliminate two-link knee pops.
+    #[inline]
+    pub fn soft_knee_dist(&self, dist: f32) -> f32 {
+        let max_len = self.l1 + self.l2;
+        let (soft_frac, cap_frac, max_cap_frac) = if self.foot_head != 0.0 {
+            (0.940, 0.996, 0.997)
+        } else {
+            (0.900, 0.990, 0.994)
+        };
+        let base_soft = max_len * soft_frac;
+        if dist <= base_soft {
+            return dist;
+        }
+        let rest_sq = (self.ankle - self.hip).length_squared();
+        if dist * dist <= rest_sq {
+            return dist;
+        }
+        let rest_len = rest_sq.sqrt();
+        let r_cap = (max_len * cap_frac).max((rest_len + max_len * 0.008).min(max_len * max_cap_frac));
+        let r_soft = base_soft.max(rest_len).min(r_cap);
+        let delta_max = r_cap - r_soft;
+        if delta_max <= 1e-3 || dist <= r_soft {
+            return dist.min(r_cap);
+        }
+        let x = dist - r_soft;
+        r_soft + (delta_max * x) / (delta_max + x)
+    }
+
     pub fn solve_contact(&self, target: Vec3, hull: Quat) -> LegPose {
         let d = target - self.hip;
-        let dist = d.length().clamp(
-            (self.l1 - self.l2).abs().max(1e-3),
-            (self.l1 + self.l2) * 0.999,
-        );
-        let u = d.try_normalize().unwrap_or(Vec3::NEG_Y);
-        let a = (self.l1 * self.l1 - self.l2 * self.l2 + dist * dist) / (2.0 * dist);
+        let len = d.length();
+        let min_len = (self.l1 - self.l2).abs().max(1e-3);
+        let max_len = self.l1 + self.l2;
+        let hard_cap = max_len * 0.999;
+        let ankle_margin = (4.0 / 5000.0_f32).min(max_len * (1.0 / 2000.0));
+        let r_ankle = (hard_cap - ankle_margin).max(min_len);
+        let dist = soft_ik_distance(len, min_len, r_ankle, hard_cap);
+        let dist_k = self.soft_knee_dist(len.max(min_len)).max(min_len);
+        let u = if len > 1e-3 { d / len } else { Vec3::NEG_Y };
+        let a = (self.l1 * self.l1 - self.l2 * self.l2 + dist_k * dist_k) / (2.0 * dist_k);
         let h = (self.l1 * self.l1 - a * a).max(0.0).sqrt();
-        let k=1.0+self.rest_axis.dot(u);
-        let pole=if k>1.0/64.0 {self.bend-(self.rest_axis+u)*(self.bend.dot(u)/k)}else{self.bend};
+        let r = self.rest_axis.try_normalize().unwrap_or(Vec3::NEG_Y);
+        let b_perp = (self.bend - r * self.bend.dot(r))
+            .try_normalize()
+            .unwrap_or_else(|| self.bend.try_normalize().unwrap_or(Vec3::X));
+        let k = 1.0 + r.dot(u);
+        let pole = if k > 1.0 / 64.0 {
+            b_perp - (r + u) * (b_perp.dot(u) / k)
+        } else {
+            let sum = r + u;
+            let sum_sq = sum.length_squared();
+            if sum_sq > 1e-8 {
+                b_perp - sum * (2.0 * b_perp.dot(sum) / sum_sq)
+            } else {
+                b_perp
+            }
+        };
         let n = (pole - u * pole.dot(u))
             .try_normalize()
-            .unwrap_or(Vec3::Y);
+            .unwrap_or(b_perp);
         let knee = self.hip + u * a + n * h;
         let ankle = self.hip + u * dist;
         let turn = |rest: &SegFrame, from: Vec3, to: Vec3, at: Vec3| -> SegFrame {
@@ -519,6 +587,469 @@ pub fn lerp(prev: &Pose, cur: &Pose, t: f32) -> Pose {
         phase: (prev.phase + dphase * t).rem_euclid(1.0),
         alive: true,
     }
+}
+
+/// Closed-form `C^1` rational Soft-IK distance cushion over `[r_s, r_cap)`:
+/// identity on `[min_len, r_s]` (`d_eff(r_s) = r_s`, `d_eff'(r_s) = 1`) and
+/// strictly bounded `< r_cap` above `r_s` (`1` division, zero `exp`/`sqrt`).
+#[inline]
+pub fn soft_ik_distance(d: f32, min_len: f32, r_s: f32, r_cap: f32) -> f32 {
+    let d = d.max(min_len);
+    if d <= r_s {
+        return d;
+    }
+    let delta_max = r_cap - r_s;
+    if delta_max <= 1e-6 {
+        return d.min(r_cap);
+    }
+    let x = d - r_s;
+    r_s + (delta_max * x) / (delta_max + x)
+}
+
+/// Quintic-blended horizontal swing progression `s(q)` in `[0, 1]` matching
+/// `sim_core::gait::Foot::swing_curve` (`s(0) = 0, s(1) = 1, s'(0) = 0, s'(1) = 0`).
+#[inline]
+pub fn swing_ease(q: f32) -> f32 {
+    const LEAD: f32 = 0.06; // 3 / 50
+    const SPAN: f32 = 0.94; // 47 / 50
+    if q <= 0.0 {
+        return 0.0;
+    }
+    if q >= 1.0 {
+        return 1.0;
+    }
+    let sm = if q <= 0.5 {
+        q * q * (3.0 - 2.0 * q)
+    } else {
+        let om = 1.0 - q;
+        1.0 - om * om * (3.0 - 2.0 * om)
+    };
+    let q5 = if q <= LEAD {
+        0.0
+    } else {
+        let u = ((q - LEAD) / SPAN).min(1.0);
+        if u <= 0.5 {
+            let u3 = u * u * u;
+            u3 * (10.0 + u * (u * 6.0 - 15.0))
+        } else {
+            let om = 1.0 - u;
+            let om3 = om * om * om;
+            1.0 - om3 * (10.0 + om * (om * 6.0 - 15.0))
+        }
+    };
+    (sm * 0.25 + q5 * 0.75).clamp(0.0, 1.0)
+}
+
+/// Asymmetric early-lift vertical bell `b(q)` in `[0, 1]` peaking at `1.0` at
+/// `q = 0.46` (`23 / 50`) with zero slope at liftoff (`q = 0`), apex, and touchdown (`q = 1`).
+#[inline]
+pub fn swing_arc(q: f32) -> f32 {
+    const APEX: f32 = 0.46; // 23 / 50
+    if q <= 0.0 || q >= 1.0 {
+        return 0.0;
+    }
+    if (q - APEX).abs() <= 1e-7 {
+        return 1.0;
+    }
+    if q < APEX {
+        let u = (q / APEX).min(1.0);
+        u * u * (3.0 - 2.0 * u)
+    } else {
+        let u = ((q - APEX) / (1.0 - APEX)).min(1.0);
+        let om = 1.0 - u;
+        om * om * (1.0 + 2.0 * u)
+    }
+}
+
+/// Pure kinematic swing curve `(horizontal_ease, vertical_bell)` at `q` ∈ `[0, 1]`.
+#[inline]
+pub fn swing_curve(q: f32) -> (f32, f32) {
+    (swing_ease(q), swing_arc(q))
+}
+
+/// Ledge-safe `C^1` vertical swing envelope `y(q)` on `[0, 1]` matching `sim-core`'s
+/// `eval_swing_y_mode`: exact endpoints (`y(0) = from_y`, `y(1) = goal_y`), zero vertical
+/// slope at both endpoints, smoothstep ascent `[0.0, 0.20]` / descent `[0.80, 1.0]`,
+/// and bounded clearance bell strictly above `from_y.max(goal_y)` across `[0.22, 0.78]`
+/// when `ledge_mode` is latched at liftoff.
+#[inline]
+pub fn swing_y(from_y: f32, goal_y: f32, clearance: f32, ledge_mode: bool, q: f32) -> f32 {
+    if q <= 0.0 {
+        return from_y;
+    }
+    if q >= 1.0 {
+        return goal_y;
+    }
+    let eased = swing_ease(q);
+    let bell = swing_arc(q);
+    let credit = (from_y - goal_y).max(0.0) * 0.5;
+    let dy = goal_y - from_y;
+    let eff_clr = (clearance - credit).max(0.0);
+    let chord_y = from_y + dy * eased + bell * eff_clr;
+    if clearance <= 0.0 || !ledge_mode {
+        return chord_y;
+    }
+    if goal_y >= from_y {
+        let rise = goal_y - from_y;
+        let r_up = if q >= 0.20 {
+            1.0
+        } else {
+            let u = q / 0.20;
+            u * u * (3.0 - 2.0 * u)
+        };
+        let base_y = from_y + rise * r_up;
+        let min_crown = (clearance * 0.25).max(0.25);
+        let crown = (clearance - rise * 0.5).max(min_crown).min(clearance);
+        base_y + bell * crown
+    } else {
+        let drop = from_y - goal_y;
+        let r_dn = if q <= 0.80 {
+            1.0
+        } else {
+            let u = (q - 0.80) / 0.20;
+            let om = 1.0 - u;
+            om * om * (1.0 + 2.0 * u)
+        };
+        let base_y = goal_y + drop * r_dn;
+        let min_crown = (clearance * 0.25).min(4.0).max(0.25);
+        let crown = (clearance - drop).max(min_crown).min(clearance);
+        base_y + bell * crown
+    }
+}
+
+/// Pure analytic 3D swing arc evaluation matching `sim-core`'s `Foot::swing_position`.
+#[inline]
+pub fn swing_point(from: Vec3, goal: Vec3, clearance: f32, ledge_mode: bool, q: f32) -> Vec3 {
+    swing_point_pivoted(from, goal, clearance, ledge_mode, None, q)
+}
+
+/// Exact 3D swing arc evaluation including mid-swing `pivot: Option<(p0, q0)>`
+/// continuity matching `sim_core::gait::Foot::swing_position` (`< 2 mm` across `[0, 1]`).
+#[inline]
+pub fn swing_point_pivoted(
+    from: Vec3,
+    goal: Vec3,
+    clearance: f32,
+    ledge_mode: bool,
+    pivot: Option<(Vec3, f32)>,
+    q: f32,
+) -> Vec3 {
+    let base_y = swing_y(from.y, goal.y, clearance, ledge_mode, q);
+    if let Some((p0, q0)) = pivot {
+        if q <= q0 {
+            return p0;
+        }
+        if q >= 1.0 {
+            return goal;
+        }
+        let e0 = swing_ease(q0);
+        let denom_e = 1.0 - e0;
+        let u_e = if denom_e <= 1e-3 {
+            1.0
+        } else {
+            ((swing_ease(q) - e0) / denom_e).clamp(0.0, 1.0)
+        };
+        let x = p0.x + (goal.x - p0.x) * u_e;
+        let z = p0.z + (goal.z - p0.z) * u_e;
+        let denom_q = 1.0 - q0;
+        let u_q = if denom_q <= 1e-3 {
+            1.0
+        } else {
+            ((q - q0) / denom_q).clamp(0.0, 1.0)
+        };
+        let om = 1.0 - u_q;
+        let decay = om * om * (1.0 + 2.0 * u_q);
+        let ref_y0 = swing_y(from.y, goal.y, clearance, ledge_mode, q0);
+        return Vec3::new(x, base_y + (p0.y - ref_y0) * decay, z);
+    }
+    let eased = swing_ease(q);
+    Vec3::new(
+        from.x + (goal.x - from.x) * eased,
+        base_y,
+        from.z + (goal.z - from.z) * eased,
+    )
+}
+
+/// Derivative `d(swing_point_pivoted)/dt` with respect to normalized tick fraction `t ∈ [0, 1]`
+/// over progress interval `[q0, q1]` (`q(t) = q0 + (q1 - q0) * t`), evaluated at `t = 0` or `t = 1`.
+#[inline]
+pub fn swing_arc_tick_deriv(
+    from: Vec3,
+    goal: Vec3,
+    clearance: f32,
+    ledge_mode: bool,
+    pivot: Option<(Vec3, f32)>,
+    q0: f32,
+    q1: f32,
+    at_end: bool,
+) -> Vec3 {
+    let dq = q1 - q0;
+    if dq <= 1e-5 {
+        return Vec3::ZERO;
+    }
+    let eps = (dq * 0.02).clamp(1e-4, 2e-3);
+    if at_end {
+        let qa = (q1 - eps).max(q0);
+        let span = (q1 - qa).max(1e-6);
+        let p1 = swing_point_pivoted(from, goal, clearance, ledge_mode, pivot, q1);
+        let pa = swing_point_pivoted(from, goal, clearance, ledge_mode, pivot, qa);
+        (p1 - pa) * (dq / span)
+    } else {
+        let qb = (q0 + eps).min(q1);
+        let span = (qb - q0).max(1e-6);
+        let pb = swing_point_pivoted(from, goal, clearance, ledge_mode, pivot, qb);
+        let p0 = swing_point_pivoted(from, goal, clearance, ledge_mode, pivot, q0);
+        (pb - p0) * (dq / span)
+    }
+}
+
+/// Evaluate cubic Hermite residual `R(t)` on `[0, 1]` with bounded initial tangent `m0`
+/// so tick-boundary velocity handover `P'(0+) = v0` never overshoots.
+#[inline]
+pub fn hermite_residual_vec3(r0: Vec3, r1: Vec3, raw_m0: Vec3, m1: Vec3, max_m0: f32, t: f32) -> Vec3 {
+    let m0 = raw_m0.clamp_length_max(max_m0);
+    let om = 1.0 - t;
+    let h00 = om * om * (1.0 + 2.0 * t);
+    let h10 = t * om * om;
+    let h01 = t * t * (3.0 - 2.0 * t);
+    let h11 = t * t * (t - 1.0);
+    r0 * h00 + m0 * h10 + r1 * h01 + m1 * h11
+}
+
+/// Natural 3-phase airborne ankle pitch (radians around the foot's local `+Z`
+/// lateral axis: negative = plantarflexion toe-off, positive = dorsiflexion
+/// toe-up clearance), `C^1`-continuous on `[0, 1]` with zero value and zero
+/// slope at liftoff (`p = 0`), phase handoffs (`p = 0.30`, `p = 0.80`), and
+/// touchdown (`p = 1.0`).
+#[inline]
+pub fn swing_ankle_pitch(progress: f32) -> f32 {
+    use std::f32::consts::PI;
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.0 || p >= 0.80 {
+        0.0
+    } else if p < 0.30 {
+        let s = (PI * (p / 0.30)).sin();
+        -10.0_f32.to_radians() * s * s
+    } else {
+        let s = (PI * ((p - 0.30) / 0.50)).sin();
+        8.0_f32.to_radians() * s * s
+    }
+}
+
+/// Per-tick derivatives of [`Pose`] (`d(pos)/dtick`, `d(yaw)/dtick`, `d(up)/dtick`)
+/// used by monotone-clamped `C^1` cubic Hermite hull interpolation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PoseTangent {
+    pub vel: Vec3,
+    pub yaw_rate: f32,
+    pub up_rate: Vec3,
+}
+
+impl PoseTangent {
+    #[inline]
+    fn causal_step(d0: f32, d1: f32, gain: f32) -> f32 {
+        if d1.abs() <= 1e-6 {
+            0.0
+        } else if d0 * d1 > 0.0 {
+            let raw = d1 + gain * (d1 - d0);
+            let cap = 2.0 * d1.abs();
+            if d1 > 0.0 {
+                raw.clamp(0.0, cap)
+            } else {
+                raw.clamp(-cap, 0.0)
+            }
+        } else {
+            d1
+        }
+    }
+
+    /// Causal tick-end tangent at `cur` computed from `(prev_prev, prev, cur)`.
+    /// Storing this tangent into the next tick's left endpoint `m_0` makes left
+    /// and right derivatives identical across tick boundaries (`0.0` `20 Hz` kink),
+    /// while zeroing horizontal/yaw tangents on the exact tick a unit finishes braking.
+    pub fn causal_split(
+        prev_prev: Option<&Pose>,
+        prev: &Pose,
+        cur: &Pose,
+        just_stopped_linear: bool,
+        just_stopped_turn: bool,
+    ) -> Self {
+        if !prev.alive || !cur.alive {
+            return Self::default();
+        }
+        let d1 = cur.pos - prev.pos;
+        let dyaw1 = angle_diff(cur.yaw, prev.yaw);
+        let dup1 = cur.up - prev.up;
+        if let Some(pm1) = prev_prev.filter(|p| p.alive) {
+            let d0 = prev.pos - pm1.pos;
+            let dyaw0 = angle_diff(prev.yaw, pm1.yaw);
+            let dup0 = prev.up - pm1.up;
+            Self {
+                vel: Vec3::new(
+                    if just_stopped_linear {
+                        0.0
+                    } else {
+                        Self::causal_step(d0.x, d1.x, 0.5)
+                    },
+                    Self::causal_step(d0.y, d1.y, 0.25),
+                    if just_stopped_linear {
+                        0.0
+                    } else {
+                        Self::causal_step(d0.z, d1.z, 0.5)
+                    },
+                ),
+                yaw_rate: if just_stopped_turn {
+                    0.0
+                } else {
+                    Self::causal_step(dyaw0, dyaw1, 0.5)
+                },
+                up_rate: Vec3::new(
+                    Self::causal_step(dup0.x, dup1.x, 0.25),
+                    Self::causal_step(dup0.y, dup1.y, 0.25),
+                    Self::causal_step(dup0.z, dup1.z, 0.25),
+                ),
+            }
+        } else {
+            Self {
+                vel: Vec3::new(
+                    if just_stopped_linear { 0.0 } else { d1.x },
+                    d1.y,
+                    if just_stopped_linear { 0.0 } else { d1.z },
+                ),
+                yaw_rate: if just_stopped_turn { 0.0 } else { dyaw1 },
+                up_rate: dup1,
+            }
+        }
+    }
+}
+
+/// Fritsch-Carlson (1980) monotone tangent clamp on one scalar channel.
+/// Guarantees zero overshoot on stops/reversals (`|delta| <= 1e-6 => (0, 0)`)
+/// and leaves smooth monotonic curve tangents (`alpha^2 + beta^2 <= 9`) intact.
+#[inline]
+pub fn fritsch_carlson_tangents(delta: f32, m0: f32, m1: f32) -> (f32, f32) {
+    if delta.abs() <= 1e-6 {
+        return (0.0, 0.0);
+    }
+    let mut a0 = if m0 * delta <= 0.0 { 0.0 } else { m0 };
+    let mut a1 = if m1 * delta <= 0.0 { 0.0 } else { m1 };
+    let alpha = a0 / delta;
+    let beta = a1 / delta;
+    let r2 = alpha * alpha + beta * beta;
+    if r2 > 9.0 {
+        let tau = 3.0 / r2.sqrt();
+        a0 *= tau;
+        a1 *= tau;
+    }
+    (a0, a1)
+}
+
+/// Evaluate monotone-clamped `C^1` cubic Hermite in offset Horner form.
+#[inline]
+pub fn hermite_monotone_scalar(v0: f32, v1: f32, m0: f32, m1: f32, t: f32) -> f32 {
+    if t <= 0.0 {
+        return v0;
+    }
+    if t >= 1.0 {
+        return v1;
+    }
+    let delta = v1 - v0;
+    if delta.abs() <= 1e-6 {
+        return v0 + delta * t;
+    }
+    let (m0, m1) = fritsch_carlson_tangents(delta, m0, m1);
+    let c2 = 3.0 * delta - 2.0 * m0 - m1;
+    let c3 = m0 + m1 - 2.0 * delta;
+    v0 + t * (m0 + t * (c2 + t * c3))
+}
+
+/// `C^1` monotone-clamped cubic Hermite pose interpolation on `t` ∈ `[0, 1]`.
+/// Preserves exact tick endpoints (`t = 0 -> prev`, `t = 1 -> cur`), eliminates
+/// `20 Hz` chord velocity kinks on turns and slopes, and guarantees zero overshoot
+/// when stopping (`prev == cur => cur`).
+pub fn hermite(prev: &Pose, cur: &Pose, m0: PoseTangent, m1: PoseTangent, t: f32) -> Pose {
+    if !prev.alive || !cur.alive {
+        return *cur;
+    }
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return *prev;
+    }
+    if t >= 1.0 {
+        return *cur;
+    }
+    let dphase = (cur.phase - prev.phase + 0.5).rem_euclid(1.0) - 0.5;
+    let dyaw = angle_diff(cur.yaw, prev.yaw);
+    let pos = Vec3::new(
+        hermite_monotone_scalar(prev.pos.x, cur.pos.x, m0.vel.x, m1.vel.x, t),
+        hermite_monotone_scalar(prev.pos.y, cur.pos.y, m0.vel.y, m1.vel.y, t),
+        hermite_monotone_scalar(prev.pos.z, cur.pos.z, m0.vel.z, m1.vel.z, t),
+    );
+    let yaw = prev.yaw + hermite_monotone_scalar(0.0, dyaw, m0.yaw_rate, m1.yaw_rate, t);
+    let up = if prev.up == cur.up {
+        cur.up
+    } else {
+        Vec3::new(
+            hermite_monotone_scalar(prev.up.x, cur.up.x, m0.up_rate.x, m1.up_rate.x, t),
+            hermite_monotone_scalar(prev.up.y, cur.up.y, m0.up_rate.y, m1.up_rate.y, t),
+            hermite_monotone_scalar(prev.up.z, cur.up.z, m0.up_rate.z, m1.up_rate.z, t),
+        )
+        .try_normalize()
+        .unwrap_or(cur.up)
+    };
+    Pose {
+        pos,
+        yaw,
+        up,
+        phase: (prev.phase + dphase * t).rem_euclid(1.0),
+        alive: true,
+    }
+}
+
+/// Smooth `C^1` spherical cubic quadrangle (`Squad`) interpolation on `SO(3)`
+/// across `(q_prev, q0, q1, q_next)` with stationary short-circuit (`q0 == q1 => q1`).
+pub fn squad_quat(q_prev: Quat, q0: Quat, q1: Quat, q_next: Quat, t: f32) -> Quat {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return q0;
+    }
+    if t >= 1.0 {
+        return q1;
+    }
+    let hemi = |ref_q: Quat, q: Quat| if ref_q.dot(q) < 0.0 { -q } else { q };
+    let q0 = q0.normalize();
+    let q1 = hemi(q0, q1.normalize());
+    if q0.dot(q1) > 0.999_999 {
+        return q1;
+    }
+    let qp = hemi(q0, q_prev.normalize());
+    let qn = hemi(q1, q_next.normalize());
+    let quat_log = |q: Quat| -> Vec3 {
+        let v = Vec3::new(q.x, q.y, q.z);
+        let sin_a = v.length();
+        if sin_a <= 1e-6 {
+            v
+        } else {
+            let a = sin_a.atan2(q.w.max(-1.0).min(1.0));
+            v * (a / sin_a)
+        }
+    };
+    let quat_exp = |v: Vec3| -> Quat {
+        let a = v.length();
+        if a <= 1e-6 {
+            Quat::from_xyzw(v.x, v.y, v.z, 1.0).normalize()
+        } else {
+            let s = a.sin() / a;
+            Quat::from_xyzw(v.x * s, v.y * s, v.z * s, a.cos()).normalize()
+        }
+    };
+    let s0 = (q0 * quat_exp(-0.25 * (quat_log(q0.inverse() * qp) + quat_log(q0.inverse() * q1))))
+        .normalize();
+    let s1 = (q1 * quat_exp(-0.25 * (quat_log(q1.inverse() * q0) + quat_log(q1.inverse() * qn))))
+        .normalize();
+    let a = q0.slerp(q1, t);
+    let b = hemi(a, s0.slerp(s1, t));
+    a.slerp(b, 2.0 * t * (1.0 - t)).normalize()
 }
 
 /// Фаза шага из двоичной фазы симуляции — доли цикла.
@@ -979,10 +1510,23 @@ mod tests {
         let mut r = rig();
         r.l1 = 2.0;
         r.l2 = 1.0;
-        for target in [r.hip, r.hip + Vec3::X * 0.01, r.hip + Vec3::X * 30.0] {
+        let max_len = r.l1 + r.l2;
+        for (idx, target) in [r.hip, r.hip + Vec3::X * 0.01, r.hip + Vec3::X * 30.0]
+            .into_iter()
+            .enumerate()
+        {
             let p = r.solve(target, Quat::IDENTITY);
             assert!((p.knee.pos.distance(r.hip) - r.l1).abs() < 1e-4);
-            assert!((p.ankle.pos.distance(p.knee.pos) - r.l2).abs() < 1e-4);
+            if idx < 2 {
+                assert!((p.ankle.pos.distance(p.knee.pos) - r.l2).abs() < 1e-4);
+            } else {
+                // Soft-IK cushions the knee inside `0.992 * max_len` while clamping
+                // the ankle inside `max_len`, never stretching links to `30.0`.
+                let reach = p.ankle.pos.distance(r.hip);
+                assert!(reach <= max_len && reach > max_len * 0.99);
+                let shin_span = p.ankle.pos.distance(p.knee.pos);
+                assert!(shin_span >= r.l2 - 1e-4 && shin_span <= r.l2 + max_len * 0.08);
+            }
             assert!(p.thigh.rot.is_finite() && p.shin.rot.is_finite());
         }
     }
@@ -1136,5 +1680,350 @@ mod tests {
             ..Pose::default()
         };
         assert_eq!(lerp(&dead, &cur, 0.5), cur);
+    }
+
+    #[test]
+    fn monotone_hermite_pose_eliminates_curve_velocity_kinks_without_stop_overshoot() {
+        let arc_pose = |step: usize, a: f32, y: f32| Pose {
+            pos: Vec3::new(25.0 * a.sin(), y, 25.0 * (1.0 - a.cos())),
+            yaw: -a,
+            up: Vec3::new(0.04 * a.cos(), 1.0, 0.03 * a.sin()).normalize(),
+            phase: (step as f32 * 0.18).rem_euclid(1.0),
+            alive: true,
+        };
+        let pts = [
+            arc_pose(0, 0.15, 16.0),
+            arc_pose(1, 0.35, 16.4),
+            arc_pose(2, 0.55, 17.0),
+            arc_pose(3, 0.75, 17.7),
+            arc_pose(4, 0.95, 18.4),
+        ];
+        let mut tangents = [PoseTangent::default(); 5];
+        for k in 1..pts.len() {
+            let pp = (k >= 2).then(|| &pts[k - 2]);
+            tangents[k] = PoseTangent::causal_split(pp, &pts[k - 1], &pts[k], false, false);
+        }
+
+        let dt_tick = 0.05_f32;
+        let eps = 1e-3_f32;
+        let mut max_lerp_kink = 0.0_f32;
+        let mut max_hermite_kink = 0.0_f32;
+        for k in 2..(pts.len() - 1) {
+            let l_in = (lerp(&pts[k - 1], &pts[k], 1.0).pos
+                - lerp(&pts[k - 1], &pts[k], 1.0 - eps).pos)
+                / (eps * dt_tick);
+            let l_out = (lerp(&pts[k], &pts[k + 1], eps).pos
+                - lerp(&pts[k], &pts[k + 1], 0.0).pos)
+                / (eps * dt_tick);
+            max_lerp_kink = max_lerp_kink.max((l_out - l_in).length());
+
+            assert_eq!(
+                hermite(&pts[k], &pts[k + 1], tangents[k], tangents[k + 1], 0.0),
+                pts[k]
+            );
+            assert_eq!(
+                hermite(&pts[k], &pts[k + 1], tangents[k], tangents[k + 1], 1.0),
+                pts[k + 1]
+            );
+            let h_in = (hermite(&pts[k - 1], &pts[k], tangents[k - 1], tangents[k], 1.0).pos
+                - hermite(
+                    &pts[k - 1],
+                    &pts[k],
+                    tangents[k - 1],
+                    tangents[k],
+                    1.0 - eps,
+                )
+                .pos)
+                / (eps * dt_tick);
+            let h_out = (hermite(&pts[k], &pts[k + 1], tangents[k], tangents[k + 1], eps).pos
+                - hermite(&pts[k], &pts[k + 1], tangents[k], tangents[k + 1], 0.0).pos)
+                / (eps * dt_tick);
+            max_hermite_kink = max_hermite_kink.max((h_out - h_in).length());
+        }
+        assert!(
+            max_lerp_kink > 15.0,
+            "expected substantial chord kink on curved turn, got {max_lerp_kink}"
+        );
+        assert!(
+            max_hermite_kink < 0.25,
+            "C1 Hermite left a velocity kink across tick boundary: {max_hermite_kink}"
+        );
+
+        // Hard braking tick into stationary tick must produce zero overshoot.
+        let stop_pose = Pose {
+            pos: pts[4].pos + Vec3::new(0.8, 0.2, 0.6),
+            yaw: pts[4].yaw - 0.05,
+            up: pts[4].up,
+            phase: 0.92,
+            alive: true,
+        };
+        let m_stop = PoseTangent::causal_split(Some(&pts[3]), &pts[4], &stop_pose, true, true);
+        for s in 0..=100 {
+            let t = s as f32 / 100.0;
+            let p_brake = hermite(&pts[4], &stop_pose, tangents[4], m_stop, t);
+            assert!(p_brake.pos.x <= stop_pose.pos.x + 1e-5);
+            assert!(p_brake.pos.y <= stop_pose.pos.y + 1e-5);
+            assert!(p_brake.pos.z <= stop_pose.pos.z + 1e-5);
+            assert!(p_brake.yaw >= stop_pose.yaw - 1e-5);
+            // Stationary follow-up tick even if incoming m0 were non-zero: zero overshoot.
+            let p_stat = hermite(&stop_pose, &stop_pose, tangents[4], PoseTangent::default(), t);
+            assert_eq!(p_stat, stop_pose);
+        }
+
+        // SO(3) Squad helper preserves endpoints and stationary identity.
+        let q0 = Quat::from_rotation_y(0.2);
+        let q1 = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(0.1);
+        let q2 = Quat::from_rotation_y(0.8) * Quat::from_rotation_x(0.15);
+        let q3 = Quat::from_rotation_y(1.0) * Quat::from_rotation_x(0.12);
+        assert_eq!(squad_quat(q0, q1, q2, q3, 0.0), q1);
+        assert_eq!(squad_quat(q0, q1, q2, q3, 1.0), q2);
+        assert_eq!(squad_quat(q1, q1, q1, q1, 0.5), q1);
+        assert!((squad_quat(q0, q1, q2, q3, 0.5).length() - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn visual_soft_ik_has_continuous_bounded_knee_derivative_and_three_phase_ankle_pitch() {
+        for body in [voxel::unit::commander(), voxel::unit::walker04()] {
+            let rigs = rigs_of(&body, 0.01, &crate::model::segment_frames(&body, 0.01));
+            let rig = &rigs[0];
+            let max_len = rig.l1 + rig.l2;
+            let mut angles_deg = Vec::with_capacity(201);
+            for i in 0..=200 {
+                let ratio = 0.85 + (i as f32) * 0.001; // 0.85 ..= 1.05
+                let target = rig.hip + Vec3::NEG_Y * (ratio * max_len);
+                let pose = rig.solve_contact(target, Quat::IDENTITY);
+                let thigh_dir = (pose.knee.pos - rig.hip).normalize();
+                let bend_deg = thigh_dir.angle_between(Vec3::NEG_Y).to_degrees();
+                assert!(
+                    bend_deg > 4.0,
+                    "Soft-IK must retain cushioned knee bend past full reach, got {bend_deg}"
+                );
+                angles_deg.push(bend_deg);
+            }
+            let mut prev_slope: Option<f32> = None;
+            for w in angles_deg.windows(2) {
+                let slope = (w[1] - w[0]) / 0.001; // deg per unit (d / R_max)
+                assert!(
+                    slope <= 1e-3 && slope.abs() < 160.0,
+                    "unbounded or non-monotone Soft-IK knee derivative: {slope}"
+                );
+                if let Some(ps) = prev_slope {
+                    assert!(
+                        (slope - ps).abs() < 5.0,
+                        "C0 knee derivative jump in Soft-IK: {ps} -> {slope}"
+                    );
+                }
+                prev_slope = Some(slope);
+            }
+        }
+
+        // 3-phase swing ankle pitch boundary, peak, and C1 continuity checks.
+        assert_eq!(swing_ankle_pitch(0.0), 0.0);
+        assert!(swing_ankle_pitch(0.30).abs() < 1e-6);
+        assert_eq!(swing_ankle_pitch(0.80), 0.0);
+        assert_eq!(swing_ankle_pitch(1.0), 0.0);
+        assert!((swing_ankle_pitch(0.15) - (-10.0_f32.to_radians())).abs() < 1e-5);
+        assert!((swing_ankle_pitch(0.55) - 8.0_f32.to_radians()).abs() < 1e-5);
+        for i in 0..200 {
+            let p0 = i as f32 / 200.0;
+            let p1 = (i + 1) as f32 / 200.0;
+            let dp_deg = (swing_ankle_pitch(p1) - swing_ankle_pitch(p0))
+                .to_degrees()
+                .abs();
+            assert!(dp_deg < 1.0, "ankle pitch step spike {dp_deg} deg at p={p0}");
+        }
+    }
+
+    #[test]
+    fn swing_point_f32_matches_fx_arc_including_ledge_envelope() {
+        use fx::Fx;
+        use sim_core::damage::V3;
+        let (zero, one) = (Fx::ZERO, Fx::ONE);
+
+        let fx_eval_swing_y = |y0: Fx, y1: Fx, clearance: Fx, ledge_mode: bool, q: Fx| -> Fx {
+            if q <= zero {
+                return y0;
+            }
+            if q >= one {
+                return y1;
+            }
+            let (eased, bell) = sim_core::gait::Foot::swing_curve(q);
+            let credit = y0.sub(y1).max(zero).mul(Fx::from_ratio(1, 2));
+            let dy = y1.sub(y0);
+            let eff_clr = clearance.sub(credit).max(zero);
+            let chord_y = y0.add(dy.mul(eased)).add(bell.mul(eff_clr));
+            if clearance <= zero || !ledge_mode {
+                return chord_y;
+            }
+            let q_lo = Fx::from_ratio(1, 5);
+            let q_hi = Fx::from_ratio(4, 5);
+            if y1 >= y0 {
+                let rise = y1.sub(y0);
+                let r_up = if q >= q_lo {
+                    one
+                } else {
+                    let u = q.div(q_lo);
+                    u.mul(u).mul(Fx::from_int(3).sub(u.mul(Fx::from_int(2))))
+                };
+                let base_y = y0.add(rise.mul(r_up));
+                let min_crown = clearance.mul(Fx::from_ratio(1, 4)).max(Fx::from_ratio(1, 4));
+                let crown = clearance
+                    .sub(rise.mul(Fx::from_ratio(1, 2)))
+                    .max(min_crown)
+                    .min(clearance);
+                base_y.add(bell.mul(crown))
+            } else {
+                let drop = y0.sub(y1);
+                let r_dn = if q <= q_hi {
+                    one
+                } else {
+                    let u = q.sub(q_hi).div(one.sub(q_hi));
+                    let om = one.sub(u);
+                    om.mul(om).mul(one.add(u.mul(Fx::from_int(2))))
+                };
+                let base_y = y1.add(drop.mul(r_dn));
+                let min_crown = clearance
+                    .mul(Fx::from_ratio(1, 4))
+                    .min(Fx::from_int(4))
+                    .max(Fx::from_ratio(1, 4));
+                let crown = clearance.sub(drop).max(min_crown).min(clearance);
+                base_y.add(bell.mul(crown))
+            }
+        };
+
+        let to_fx = |v: f32| Fx::from_ratio((v * 1000.0).round() as i32, 1000);
+        let to_v3 = |v: Vec3| V3::new(to_fx(v.x), to_fx(v.y), to_fx(v.z));
+        let from_v3 = |v: V3| {
+            Vec3::new(
+                v.x.to_f64_lossy() as f32,
+                v.y.to_f64_lossy() as f32,
+                v.z.to_f64_lossy() as f32,
+            )
+        };
+        let world_mm = voxel::unit::WORLD_MM as f32;
+
+        let cases = [
+            // Flat walk
+            (
+                Vec3::new(10.0, 16.0, -4.0),
+                Vec3::new(22.0, 16.0, 2.0),
+                4.0_f32,
+                false,
+                false,
+            ),
+            // +6 ledge step-up
+            (
+                Vec3::new(10.0, 16.0, 1.5),
+                Vec3::new(20.0, 22.0, -1.5),
+                4.0_f32,
+                true,
+                true,
+            ),
+            // -6 ledge step-down
+            (
+                Vec3::new(10.0, 22.0, -2.0),
+                Vec3::new(20.0, 16.0, 2.0),
+                4.0_f32,
+                true,
+                true,
+            ),
+            // Intermediate transition slope
+            (
+                Vec3::new(4.0, 10.0, 0.0),
+                Vec3::new(12.0, 11.75, 1.0),
+                3.0_f32,
+                false,
+                false,
+            ),
+        ];
+
+        for (from, goal, clearance, ledge_mode, check_ledge_window) in cases {
+            assert_eq!(swing_point(from, goal, clearance, ledge_mode, 0.0), from);
+            assert_eq!(swing_point(from, goal, clearance, ledge_mode, 1.0), goal);
+
+            // C1 zero vertical & horizontal slope at q = 0 and q = 1.
+            let eps = 1e-4_f32;
+            let p_lo = swing_point(from, goal, clearance, ledge_mode, eps);
+            let p_hi = swing_point(from, goal, clearance, ledge_mode, 1.0 - eps);
+            let slope_y0 = (p_lo.y - from.y) / eps;
+            let slope_y1 = (goal.y - p_hi.y) / eps;
+            assert!(
+                slope_y0.abs() < 0.05 && slope_y1.abs() < 0.05,
+                "non-zero endpoint vertical slope: y'(0)={slope_y0}, y'(1)={slope_y1}"
+            );
+            assert!(
+                ((p_lo.x - from.x) / eps).abs() < 0.05 && ((goal.x - p_hi.x) / eps).abs() < 0.05,
+                "non-zero endpoint horizontal slope"
+            );
+
+            let fx_from = to_v3(from);
+            let fx_goal = to_v3(goal);
+            let fx_clr = to_fx(clearance);
+            let high_y = from.y.max(goal.y);
+
+            for step in 0..=200 {
+                let q = step as f32 / 200.0;
+                let q_fx = Fx::from_ratio(step, 200);
+                let (ease_fx, _) = sim_core::gait::Foot::swing_curve(q_fx);
+                let fx_pos = V3::new(
+                    fx_from.x.add(fx_goal.x.sub(fx_from.x).mul(ease_fx)),
+                    fx_eval_swing_y(fx_from.y, fx_goal.y, fx_clr, ledge_mode, q_fx),
+                    fx_from.z.add(fx_goal.z.sub(fx_from.z).mul(ease_fx)),
+                );
+                let got = swing_point(from, goal, clearance, ledge_mode, q);
+                let err_mm = (got - from_v3(fx_pos)).length() * world_mm;
+                assert!(
+                    err_mm < 2.0,
+                    "swing_point diverged from Fx at q={q}: err_mm={err_mm} ({got:?} vs {:?})",
+                    from_v3(fx_pos)
+                );
+                if check_ledge_window && (0.22..=0.78).contains(&q) {
+                    assert!(
+                        got.y > high_y,
+                        "ledge swing dipped at or below deck lip {high_y} at q={q}: y={}",
+                        got.y
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crab_walk_torso_yaw_keeps_knee_pole_continuous() {
+        let mut misaligned = rig();
+        // Deliberately skew bend slightly toward rest_axis; orthogonalization in
+        // `solve_contact` must prevent the 180-degree pole collapse/flip as the
+        // torso yaws 360 degrees over a planted crab-walk foot.
+        misaligned.bend = (Vec3::new(-1.0, -0.8, -0.3)).normalize();
+        let bodies = [voxel::unit::commander(), voxel::unit::walker04()];
+        let mut test_rigs = vec![misaligned];
+        for b in &bodies {
+            test_rigs.extend(rigs_of(b, 0.01, &crate::model::segment_frames(b, 0.01)));
+        }
+        for r in &test_rigs {
+            let max_len = r.l1 + r.l2;
+            let foot_world = Vec3::new(r.hip.x + max_len * 0.35, r.ankle.y, r.hip.z + max_len * 0.25);
+            let mut prev_knee_world: Option<Vec3> = None;
+            let mut first_knee_world: Option<Vec3> = None;
+            for deg in 0..=360 {
+                let yaw = (deg as f32).to_radians();
+                let hull = Quat::from_rotation_y(yaw);
+                let local_target = hull.inverse() * foot_world;
+                let pose = r.solve_contact(local_target, hull);
+                let knee_world = hull * pose.knee.pos;
+                assert!(knee_world.is_finite());
+                if let Some(prev) = prev_knee_world {
+                    let step = (knee_world - prev).length();
+                    assert!(
+                        step < max_len * 0.06,
+                        "knee pole flipped during crab-walk torso yaw at {deg} deg: step={step} (max_len={max_len})"
+                    );
+                } else {
+                    first_knee_world = Some(knee_world);
+                }
+                prev_knee_world = Some(knee_world);
+            }
+            assert!((prev_knee_world.unwrap() - first_knee_world.unwrap()).length() < 1e-3);
+        }
     }
 }

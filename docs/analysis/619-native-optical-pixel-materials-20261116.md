@@ -50,7 +50,7 @@ once with quantised cool facets and amber edges. Category/tier glyphs use a
 
 fixed4x4 native mark pool. They follow the semantic amber/cyan/lavender/red
 
-system and the mode matrix in docs/ui-style-system.md.
+system and the mode matrix in docs/16-ui.md.
 
 
 

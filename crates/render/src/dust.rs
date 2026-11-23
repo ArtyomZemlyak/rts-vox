@@ -1,4 +1,4 @@
-//! Пыль, дым и искры: частицы рендера (ADR-235).
+//! Пыль, дым и искры: мягкие анизотропные гауссовы сплаты рендера (`unsynced`).
 //!
 //! **Это декорация.** Клуб пыли ничего не весит, ни во что не попадает
 //! и в состояние симуляции не входит: он читает событие или движение
@@ -6,28 +6,20 @@
 //! рендерный режим). Границу слоёв это не задевает — рендер по-прежнему
 //! только читает.
 //!
-//! Зачем они нужны. Камера стратегии стоит высоко, и с неё машина —
-//! это пятно в несколько пикселей. Пятно не показывает ни движения,
-//! ни боя. Пыль за колонной, дым над подбитой машиной и искры от луча
-//! видны с любой высоты и говорят, где идёт бой, раньше, чем глаз
-//! найдёт сами машины.
-//!
-//! Устройство то же, что у вспышек боя (ADR-200): возраст в кадрах,
-//! лестница материалов по возрасту, а числа — в [`crate::look`].
-//! Материал общий у всех, кто на него ссылается, поэтому «стареет»
-//! не материал, а ссылка: клуб переходит с одной ступени лестницы
-//! на другую.
-//!
-//! Форма — шар малого разбиения для пыли и дыма, кубик для искры.
-//! Своего шейдера у частиц нет намеренно (`CLAUDE.md`, шейдеры
-//! самодостаточны): шар со смешиванием по прозрачности идёт через
-//! тот же материал, что и всё остальное, и это важнее мягкого края.
-//! Пыль и дым при этом **без освещения** (`ladder`): у освещённого
-//! шара есть тёмная сторона, а у пыли её нет.
+//! Вместо 20-треугольных икосфер и ступенчатой лестницы материалов частицы
+//! собираются в два общих буфера 4-вершинных / 2-треугольных гауссовых
+//! сплатов ([`crate::splat`]), растянутых вдоль проекции скорости `vel` на
+//! картинную плоскость камеры, с непрерывным затуханием прозрачности и
+//! свечения без переключения материалов по кадрам.
 
+use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::Mat3;
 use bevy::prelude::*;
+use bevy::shader::Shader;
 
+use crate::geom::MeshBuf;
 use crate::look;
+use crate::splat::{self, SplatMaterial, SplatPlugin};
 
 /// Что за частица. Различаются не только цветом: пыль оседает,
 /// дым поднимается, искра летит по параболе и гаснет.
@@ -67,101 +59,77 @@ pub struct Smoker {
     pub seed: u32,
 }
 
-/// Общие меши и лестницы материалов.
+#[derive(Component)]
+struct DustLayer(bool);
+
+/// Общие меши батчей гауссовых сплатов и линейные цвета активного направления.
 #[derive(Resource)]
 pub struct DustArt {
-    ball: Handle<Mesh>,
-    chip: Handle<Mesh>,
-    dust: Vec<Handle<StandardMaterial>>,
-    smoke: Vec<Handle<StandardMaterial>>,
-    spark: Vec<Handle<StandardMaterial>>,
+    blend_mesh: Handle<Mesh>,
+    add_mesh: Handle<Mesh>,
+    dust_linear: [f32; 4],
+    dust_alpha: f32,
+    smoke_linear: [f32; 4],
+    smoke_alpha: f32,
 }
 
-/// Частицы: ресурс с мешами и система старения.
+/// Фасад пакетных выбросов частиц (`unsynced`).
+pub struct Dust;
+
+impl Dust {
+    /// Выброс мягких анизотропных сплатов пыли и искр вокруг воронки радиуса `r`.
+    pub fn burst(commands: &mut Commands, art: &DustArt, at: Vec3, r: f32, key: (i32, i32, i32)) {
+        blast_dust(commands, art, at, r, key);
+    }
+}
+
+/// Частицы: батчи гауссовых сплатов и система старения.
 pub struct DustPlugin;
 
 impl Plugin for DustPlugin {
     fn build(&self, app: &mut App) {
+        if app.world().contains_resource::<Assets<Shader>>() {
+            if !app.is_plugin_added::<SplatPlugin>() {
+                app.add_plugins(SplatPlugin);
+            }
+        } else {
+            app.init_resource::<Assets<Mesh>>()
+                .init_resource::<Assets<SplatMaterial>>();
+        }
         app.add_systems(Startup, setup).add_systems(Update, age);
     }
-}
-
-/// Лестница материалов клуба: цвет один, прозрачность спадает
-/// по возрасту. Смешивание по прозрачности, а не сложением: пыль
-/// заслоняет то, что за ней, — в этом её смысл.
-///
-/// **Без освещения.** Клуб — шар, а пыль — не шар: у освещённого
-/// шара есть тёмная сторона, и на контровом солнце диорамы камера
-/// видела только её — поле боя накрывала чёрная туча. Настоящая
-/// пыль против света светится, а не чернеет: она рассеивает свет
-/// вперёд. Плоский цвет ближе к этому, чем затенённый шар.
-fn ladder(
-    m: &mut Assets<StandardMaterial>,
-    srgb: [f32; 3],
-    alpha: f32,
-    steps: usize,
-) -> Vec<Handle<StandardMaterial>> {
-    (0..steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32;
-            // Держится, потом уходит: линейное угасание делает клуб
-            // прозрачным уже в середине жизни, и роста не видно.
-            let a = alpha * (1.0 - t * t);
-            m.add(StandardMaterial {
-                base_color: Color::srgba(srgb[0], srgb[1], srgb[2], a),
-                perceptual_roughness: 1.0,
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                ..default()
-            })
-        })
-        .collect()
-}
-
-/// Искра светится сама, и её видно сквозь всё: сложение, не смешивание.
-fn glow_ladder(
-    m: &mut Assets<StandardMaterial>,
-    hot: [f32; 3],
-    steps: usize,
-) -> Vec<Handle<StandardMaterial>> {
-    (0..steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32;
-            let k = (1.0 - t) * (1.0 - t);
-            m.add(StandardMaterial {
-                base_color: Color::LinearRgba(LinearRgba::new(
-                    hot[0] * k,
-                    hot[1] * k,
-                    hot[2] * k,
-                    1.0,
-                )),
-                alpha_mode: AlphaMode::Add,
-                unlit: true,
-                ..default()
-            })
-        })
-        .collect()
 }
 
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<SplatMaterial>>,
 ) {
     let d = look::dust();
+    let blend_mesh = meshes.add(splat::splat_mesh(MeshBuf::default()));
+    let add_mesh = meshes.add(splat::splat_mesh(MeshBuf::default()));
+    let blend_mat = materials.add(SplatMaterial::blend(LinearRgba::WHITE));
+    let add_mat = materials.add(SplatMaterial::additive(LinearRgba::WHITE, 0.30));
+
+    for (additive, handle, mat) in [(false, blend_mesh.clone(), blend_mat), (true, add_mesh.clone(), add_mat)] {
+        commands.spawn((
+            Mesh3d(handle),
+            MeshMaterial3d(mat),
+            Transform::IDENTITY,
+            NoFrustumCulling,
+            DustLayer(additive),
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+        ));
+    }
+
     commands.insert_resource(DustArt {
-        // Шар самого грубого разбиения: клуб пыли размером в несколько
-        // пикселей не оправдывает ни одного лишнего треугольника.
-        ball: meshes.add(Sphere::new(1.0).mesh().ico(1).expect("шар пыли")),
-        chip: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-        dust: ladder(&mut materials, d.dust_srgb, d.dust_alpha, look::PUFF_STEPS),
-        smoke: ladder(
-            &mut materials,
-            d.smoke_srgb,
-            d.smoke_alpha,
-            look::PUFF_STEPS,
-        ),
-        spark: glow_ladder(&mut materials, look::SPARK_GLOW, look::PUFF_STEPS),
+        blend_mesh,
+        add_mesh,
+        dust_linear: look::to_linear(d.dust_srgb),
+        dust_alpha: d.dust_alpha,
+        smoke_linear: look::to_linear(d.smoke_srgb),
+        smoke_alpha: d.smoke_alpha,
     });
 }
 
@@ -194,7 +162,7 @@ fn signed(h: u32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub fn puff(
     commands: &mut Commands,
-    art: &DustArt,
+    _art: &DustArt,
     kind: PuffKind,
     at: Vec3,
     vel: Vec3,
@@ -202,14 +170,7 @@ pub fn puff(
     size1: f32,
     life: u32,
 ) {
-    let (mesh, mat) = match kind {
-        PuffKind::Dust => (art.ball.clone(), art.dust[0].clone()),
-        PuffKind::Smoke => (art.ball.clone(), art.smoke[0].clone()),
-        PuffKind::Spark => (art.chip.clone(), art.spark[0].clone()),
-    };
     commands.spawn((
-        Mesh3d(mesh),
-        MeshMaterial3d(mat),
         Transform::from_translation(at).with_scale(Vec3::splat(size0.max(0.01))),
         Puff {
             kind,
@@ -280,7 +241,7 @@ pub fn blast_dust(commands: &mut Commands, art: &DustArt, at: Vec3, r: f32, key:
     sparks(commands, art, at, r.sqrt().max(1.0), key, d.blast_sparks);
 }
 
-/// Искры из точки: `n` кубиков разлетаются веером и падают.
+/// Искры из точки: `n` анизотропных сплатов разлетаются веером и падают.
 pub fn sparks(
     commands: &mut Commands,
     art: &DustArt,
@@ -320,21 +281,36 @@ pub fn wreck_smoke(commands: &mut Commands, at: Vec3, key: (i32, i32, i32)) {
     });
 }
 
-/// Старение: клубы растут, плывут и гаснут; источники дыма выпускают
-/// клубы; отжившее убирается.
+fn puff_stretch(kind: PuffKind) -> (f32, f32) {
+    match kind {
+        PuffKind::Dust => (3.2, 2.4),
+        PuffKind::Smoke => (2.4, 2.0),
+        PuffKind::Spark => (2.8, 5.5),
+    }
+}
+
+/// Старение: клубы растут, плывут и плавно гаснут в общих буферах
+/// анизотропных гауссовых сплатов; источники дыма выпускают клубы;
+/// отжившее убирается.
 fn age(
     mut commands: Commands,
     art: Res<DustArt>,
-    mut puffs: Query<(
-        Entity,
-        &mut Puff,
-        &mut Transform,
-        &mut MeshMaterial3d<StandardMaterial>,
-    )>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    cameras: Query<&Transform, (With<Camera3d>, Without<Puff>)>,
+    mut puffs: Query<(Entity, &mut Puff, &mut Transform)>,
+    mut layers: Query<(&DustLayer, &mut Visibility)>,
     mut smokers: Query<(Entity, &mut Smoker)>,
 ) {
     let d = look::dust();
-    for (e, mut p, mut tr, mut mat) in puffs.iter_mut() {
+    let camera_pos = cameras
+        .iter()
+        .next()
+        .map_or(Vec3::new(0.0, 120.0, 180.0), |t| t.translation);
+
+    let mut blend_items: Vec<(Vec3, Vec3, f32, f32, f32, [f32; 4])> = Vec::new();
+    let mut add_buf = MeshBuf::default();
+
+    for (e, mut p, mut tr) in puffs.iter_mut() {
         if p.age >= p.life {
             commands.entity(e).despawn();
             continue;
@@ -342,36 +318,110 @@ fn age(
         let t = p.age as f32 / p.life as f32;
         // Рост по корню: клуб раздувается сразу и потом только плывёт.
         let k = t.sqrt();
-        tr.scale = Vec3::splat((p.size0 + (p.size1 - p.size0) * k).max(0.01));
-        let v = p.vel;
-        tr.translation += v;
+        let radius = (p.size0 + (p.size1 - p.size0) * k).max(0.01);
+        let vel_now = p.vel;
+        tr.translation += vel_now;
+
+        let (stretch_scale, max_aspect) = puff_stretch(p.kind);
+        let basis = splat::project_anisotropic_basis(
+            tr.translation,
+            vel_now,
+            camera_pos,
+            radius,
+            stretch_scale,
+            max_aspect,
+        );
+        tr.scale = Vec3::new(basis.semi_major, basis.semi_minor, radius);
+        tr.rotation = Quat::from_mat3(&Mat3::from_cols(basis.major, basis.minor, basis.view));
+
         match p.kind {
             PuffKind::Dust => {
-                // Пыль тормозится воздухом и оседает.
                 p.vel *= d.dust_drag;
                 p.vel.y -= d.dust_settle * p.size1;
+                let a = art.dust_alpha * (1.0 - t * t);
+                blend_items.push((
+                    tr.translation,
+                    vel_now,
+                    radius,
+                    stretch_scale,
+                    max_aspect,
+                    [art.dust_linear[0], art.dust_linear[1], art.dust_linear[2], a],
+                ));
             }
             PuffKind::Smoke => {
                 p.vel *= d.smoke_drag;
                 p.vel.y += d.smoke_lift * p.size1;
+                let a = art.smoke_alpha * (1.0 - t * t);
+                blend_items.push((
+                    tr.translation,
+                    vel_now,
+                    radius,
+                    stretch_scale,
+                    max_aspect,
+                    [art.smoke_linear[0], art.smoke_linear[1], art.smoke_linear[2], a],
+                ));
             }
             PuffKind::Spark => {
                 p.vel.y -= d.spark_g * p.size0.max(0.05);
-                let h = hash(p.age as i32, e.index_u32() as i32, 0, 0x9);
-                tr.rotation *=
-                    Quat::from_euler(EulerRot::XYZ, 0.3 * signed(h), 0.2, 0.3 * signed(h >> 5));
+                let fade = (1.0 - t) * (1.0 - t);
+                splat::emit_anisotropic_splat(
+                    &mut add_buf,
+                    tr.translation,
+                    vel_now,
+                    camera_pos,
+                    radius,
+                    stretch_scale,
+                    max_aspect,
+                    [
+                        look::SPARK_GLOW[0] * fade,
+                        look::SPARK_GLOW[1] * fade,
+                        look::SPARK_GLOW[2] * fade,
+                        1.0,
+                    ],
+                );
             }
         }
-        let steps = match p.kind {
-            PuffKind::Dust => &art.dust,
-            PuffKind::Smoke => &art.smoke,
-            PuffKind::Spark => &art.spark,
-        };
-        let i = ((t * steps.len() as f32) as usize).min(steps.len() - 1);
-        if mat.0 != steps[i] {
-            mat.0 = steps[i].clone();
-        }
         p.age += 1;
+    }
+
+    blend_items.sort_by(|a, b| {
+        camera_pos
+            .distance_squared(b.0)
+            .total_cmp(&camera_pos.distance_squared(a.0))
+    });
+    let mut blend_buf = MeshBuf::default();
+    for (pos, vel, radius, stretch_scale, max_aspect, color) in blend_items {
+        splat::emit_anisotropic_splat(
+            &mut blend_buf,
+            pos,
+            vel,
+            camera_pos,
+            radius,
+            stretch_scale,
+            max_aspect,
+            color,
+        );
+    }
+
+    let has_blend = !blend_buf.is_empty();
+    let has_add = !add_buf.is_empty();
+    if has_blend {
+        if let Some(mut asset) = meshes.get_mut(&art.blend_mesh) {
+            *asset = splat::splat_mesh(blend_buf);
+        }
+    }
+    if has_add {
+        if let Some(mut asset) = meshes.get_mut(&art.add_mesh) {
+            *asset = splat::splat_mesh(add_buf);
+        }
+    }
+    for (layer, mut vis) in &mut layers {
+        let active = if layer.0 { has_add } else { has_blend };
+        *vis = if active {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
     }
 
     for (e, mut s) in smokers.iter_mut() {
@@ -402,5 +452,73 @@ fn age(
         );
         s.left -= 1;
         s.wait = d.smoke_every;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dust_plugin_batches_four_vertex_velocity_stretched_splats_and_retires_cleanly() {
+        let mut app = App::new();
+        app.add_plugins(DustPlugin);
+        app.world_mut()
+            .spawn((Camera3d::default(), Transform::from_xyz(0.0, 50.0, 120.0)));
+        app.update();
+
+        app.world_mut().resource_scope(|world, art: Mut<DustArt>| {
+            let mut commands = world.commands();
+            Dust::burst(&mut commands, &art, Vec3::new(0.0, 4.0, 0.0), 8.0, (1, 2, 3));
+            track_dust(
+                &mut commands,
+                &art,
+                Vec3::new(10.0, 2.0, 0.0),
+                Vec3::X,
+                12.0,
+                7,
+            );
+        });
+        app.world_mut().flush();
+        app.update();
+
+        let d = look::dust();
+        let expected_blend = d.blast_puffs + 1;
+        let expected_sparks = d.blast_sparks;
+
+        let art = app.world().resource::<DustArt>();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let blend = meshes.get(&art.blend_mesh).expect("blend splat mesh");
+        let add = meshes.get(&art.add_mesh).expect("additive spark splat mesh");
+        assert_eq!(blend.count_vertices(), expected_blend * 4);
+        assert_eq!(
+            blend.indices().map(|i| i.len()),
+            Some(expected_blend * 6)
+        );
+        assert_eq!(add.count_vertices(), expected_sparks * 4);
+        assert_eq!(
+            add.indices().map(|i| i.len()),
+            Some(expected_sparks * 6)
+        );
+
+        let mut stretched = false;
+        let mut q = app.world_mut().query::<(&Puff, &Transform)>();
+        for (p, tr) in q.iter(app.world()) {
+            if p.kind == PuffKind::Spark {
+                stretched |= tr.scale.x > tr.scale.y;
+            }
+        }
+        assert!(stretched, "ballistic spark splats were not stretched along velocity");
+
+        for _ in 0..(d.dust_frames * 2 + 4) {
+            app.update();
+        }
+        assert_eq!(
+            app.world_mut().query::<&Puff>().iter(app.world()).count(),
+            0
+        );
+        for (_, vis) in app.world_mut().query::<(&DustLayer, &Visibility)>().iter(app.world()) {
+            assert_eq!(*vis, Visibility::Hidden);
+        }
     }
 }

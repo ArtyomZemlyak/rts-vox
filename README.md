@@ -16,7 +16,7 @@ RTS, где **всё состоит из вокселей материалов**
 
 Для сборки требуется Rust 1.95 или новее (минимальная версия закреплённого
 Bevy 0.19.1). Для короткого цикла есть отдельный профиль `sim-test` и
-[проверки без графики](docs/testing-fast.md). Итоговые бенчмарки и FPS проверяются
+[проверки без графики](docs/17-testing.md). Итоговые бенчмарки и FPS проверяются
 в `release`; результаты быстрой сборки не подменяют эти замеры.
 
 Разрабатывается соло с Claude Code, поэтому вся архитектура подчинена одному
@@ -435,8 +435,8 @@ grep -rn '\[QUESTION' docs/
 ## Канон
 
 Вход в документацию — [docs/README.md](docs/README.md).
-Текущая очередь оптимизации — [единый план316](docs/analysis/316-optimization-delivery-plan.md),
-свежие измерения и архитектурный разбор — [аудит427](docs/analysis/427-engine-performance-review.md).
+Текущая очередь оптимизации — [единый план 316](docs/analysis/316-optimization-delivery-plan.md),
+свежие измерения и архитектурный разбор — [аудит 427](docs/analysis/427-engine-performance-review.md).
 
 | | |
 |---|---|
@@ -455,8 +455,12 @@ grep -rn '\[QUESTION' docs/
 | [13-gpu.md](docs/13-gpu.md) | Слой видеокарты: портируемое подмножество, сверка, бюджет обращения |
 | [14-demo-scenes.md](docs/14-demo-scenes.md) | Сцены техно-демки: восемь штук, у каждой порог |
 | [15-explosions-and-fields.md](docs/15-explosions-and-fields.md) | Взрывы, разрушающая волна и локальный GPU-газ |
+| [16-ui.md](docs/16-ui.md) | Интерфейс, оптические/пиксельные острова, 2×-иконки и анимация |
+| [17-testing.md](docs/17-testing.md) | Быстрые проверки без GPU (`test-fast.py`), походка и стенды |
 
 ## Анализ
+
+Полный каталог всех `690+` номерных отчётов (`01`–`703`) — в [docs/analysis/README.md](docs/analysis/README.md).
 
 | | |
 |---|---|
@@ -489,17 +493,16 @@ grep -rn '\[QUESTION' docs/
 | [18-storage-bench.md](docs/analysis/18-storage-bench.md) | Хранение чанка: три раскладки, копия в память игрока |
 | [19-remaining-bench.md](docs/analysis/19-remaining-bench.md) | Щиты, энергия, горячие чанки, пустоты, память игрока |
 | [20-measurement-machine.md](docs/analysis/20-measurement-machine.md) | Машина замеров, время сборки и правила замера |
-| [21-render-bench.md](docs/analysis/21-render-bench.md) | Рендер: марш по пирамиде занятости, итерации на кадр |
+| [21-render-bench.md](docs/analysis/21-render-bench.md) | Рендер: марш по пирамиде занятости, итерации на кадр, затенение против солнца |
 | [23-cut-shape.md](docs/analysis/23-cut-shape.md) | Форма забоя: осевой против рваного, квады и видеопамять |
 | [25-march-ms.md](docs/analysis/25-march-ms.md) | Марш луча в миллисекундах: бюджет кадра и память против мешей |
 | [22-gpu-batching.md](docs/analysis/22-gpu-batching.md) | Видеокарта: цена обращения, слияние операций, расчёт пачкой |
-| [21-render-bench.md](docs/analysis/21-render-bench.md) | Рендер: марш по пирамиде занятости, затенение против солнца |
 
 Запустить любой:
 
 ```
 cargo run --release -p nav  --bin bench_eikonal
-cargo run --release -p mesh --bin bench_mesh
+cargo run --release -p meshing --bin bench_mesh
 cargo test  --release
 ```
 
@@ -526,6 +529,8 @@ RTS нашего масштаба, всерьёз рассматривавшая
 См. [docs/01-concept.md](docs/01-concept.md), раздел «Риски»,
 [docs/analysis/02-research-notes.md](docs/analysis/02-research-notes.md), раздел 1,
 и [docs/analysis/05-mining-and-terrain.md](docs/analysis/05-mining-and-terrain.md).
+
+## Инженерные фикстуры и сценарии проверки (`sim-cli` и `scripts/play-*.ps1`)
 
 Материальные попадания работают и в общей игре: танк использует
 кинетический снаряд 6 кг / 600 м/с, шагоход — направленное оружие.

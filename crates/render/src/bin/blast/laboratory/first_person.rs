@@ -323,7 +323,7 @@ pub fn build_ui(commands: &mut Commands, camera: Entity, font: &TextFont) {
             .with_children(|p|{p.spawn((Readout,Text::new(""),font.clone(),TextColor(theme::TEXT)));});
         p.spawn((Node {position_type:PositionType::Absolute,left:px(24),bottom:px(22),
             padding:UiRect::all(px(12)),border_radius:BorderRadius::all(px(6)),..default()},BackgroundColor(theme::PANEL)))
-            .with_children(|p|{p.spawn((Text::new("1 Копатель   2 Материал   3 Вода   4 Огонь   5 Лазер\n6 Пулемёт   7 Фугасная пушка   8 Бронебойная пушка\nWASD · Space / Ctrl ↑↓ · Shift быстрее · Alt точно · ПКМ точный обзор\nЛКМ воздействие · Колесо дальность · Q/E кисть · R точка/поверхность · P пауза · Tab меню"),font.clone(),TextColor(theme::MUTED)));});
+            .with_children(|p|{p.spawn((Text::new("1 Копатель   2 Материал   3 Вода   4 Огонь   5 Лазер\n6 Пулемёт   7 Фугасная пушка   8 Бронебойная пушка\nWASD · Space / Ctrl выс. · Shift быстрее · Alt точно · ПКМ точный обзор\nЛКМ воздействие · Колесо дальность · Q/E кисть · R точка/поверхность · P пауза · Tab меню"),font.clone(),TextColor(theme::MUTED)));});
     });
 }
 pub fn draw(

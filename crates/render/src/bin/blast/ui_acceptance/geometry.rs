@@ -28,7 +28,7 @@ fn show(r:Option<(Vec2,Vec2)>)->String{r.map_or_else(||"None".into(),|(p,s)|form
 pub(super) fn sample(clock:f64,scene:&Scene,edit:&Workshop,panel:&panel::Panel,menu:&frontend::Menu,scale:&UiScale,
     windows:&Query<&Window>,nodes:&Nodes,ancestors:&Query<(&Node,Option<&ChildOf>)>,spatial:&spatial_ui::State,motion:&ui_motion::Registry)->(String,Option<String>) {
     let mut queue=None;let mut mini=None;let mut catalog=None;let mut stop=None;let mut deck=None;let mut notice=None;let mut min_font=f32::INFINITY;let mut docks=Vec::new();let mut min_menu=f32::INFINITY;let mut menu_control=None;
-    let mut toggle_rect=None;let mut recipe_rects=Vec::new();
+    let toggle_rect:Option<(Vec2,Vec2)>=None;let recipe_rects:Vec<(Vec2,Vec2)>=Vec::new();
     for (_,n,c,g,parent,lab_root,text,font,briefing,root,m,cat,q,part,(action,dock,menu_ink,front)) in nodes.iter(){
         if !visible(n,parent,ancestors){continue;}let r=rect(c,g);
         if dock.is_some(){if let Some(r)=r{docks.push(r);}}
@@ -36,8 +36,6 @@ pub(super) fn sample(clock:f64,scene:&Scene,edit:&Workshop,panel:&panel::Panel,m
         if m{mini=r;}if cat{catalog=r;}if q{queue=r;}
         if briefing{notice=r;}
         if matches!(part,Some(spatial_ui::Part::Deck)){deck=r;}
-        if matches!(part,Some(spatial_ui::Part::CatalogToggle)){toggle_rect=r;}
-        if matches!(part,Some(spatial_ui::Part::Recipe(_))){if let Some(r)=r{recipe_rects.push(r);}}
         if part.is_none()&&matches!(action,Some(panel::Action::Stop)){stop=r;}
         if menu_ink{if let Some(f)=font{if let FontSize::Px(value)=f.font_size{min_menu=min_menu.min(value*scale.0);}}}
         if text.is_some() {
@@ -48,7 +46,7 @@ pub(super) fn sample(clock:f64,scene:&Scene,edit:&Workshop,panel:&panel::Panel,m
     }
     let lab_overlaps=docks.iter().enumerate().map(|(i,a)|docks.iter().skip(i+1).filter(|b|intersects(*a,**b)).count()).sum::<usize>();
     let orders:usize=scene.sim.production_lines().into_iter().map(|id|scene.sim.production_queue(id).map_or(0,|q|q.len())).sum();
-    let overlaps=deck.map_or(0,|d|spatial.audit_obstacles().iter().filter(|o|intersects(d,**o)).count());
+    let overlaps=deck.map_or(0,|d|[mini,catalog,stop,queue].into_iter().flatten().chain(spatial.audit_obstacles().iter().copied()).filter(|o|intersects(d,*o)).count());
     let recipe_overlaps=recipe_rects.iter().map(|r|spatial.audit_obstacles().iter().filter(|o|intersects(*r,**o)).count()).sum::<usize>();
     let notice_overlap=notice.zip(deck).is_some_and(|(n,d)|intersects(n,d));
     let viewport=windows.single().map_or(Vec2::new(1920.,1080.),|w|w.size()/scale.0);

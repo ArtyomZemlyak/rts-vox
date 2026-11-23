@@ -16,8 +16,14 @@ const DEATH_LIGHTS: usize = 8;
 const KINETIC_PARTICLES: usize = 28;
 const TRACER_CAP: usize = 512;
 const TRACER_LIFE: f32 = 0.11;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LayerKind {
+    Hot,
+    Smoke,
+    Splat,
+}
 #[derive(Component)]
-pub(super) struct Layer(bool);
+pub(super) struct Layer(pub(super) LayerKind);
 #[derive(Component)]
 pub(super) struct DeathLight(usize);
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,6 +85,7 @@ pub struct Effects {
     last_kinetic_shell: Option<Vec3>,
     fire: Option<Handle<Mesh>>,
     smoke: Option<Handle<Mesh>>,
+    splat: Option<Handle<Mesh>>,
     serial: u32,
     last_frame: Option<(
         f32,
@@ -179,6 +186,7 @@ impl Effects {
     pub(super) fn restore_replay(&mut self, mut restored: Self) {
         restored.fire = self.fire.take();
         restored.smoke = self.smoke.take();
+        restored.splat = self.splat.take();
         restored.last_frame = None;
         *self = restored;
     }
@@ -1369,6 +1377,7 @@ pub fn draw(
     mut fx: ResMut<Effects>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut splat_materials: Option<ResMut<Assets<render::splat::SplatMaterial>>>,
     camera: Query<(&Transform, &Camera, &Projection), With<Camera3d>>,
     panel: Option<Res<panel::Panel>>,
     lab: Option<Res<laboratory::Laboratory>>,
@@ -1404,12 +1413,17 @@ pub fn draw(
                 cull_mode: None,
                 ..default()
             });
+            let kind = if smoke {
+                LayerKind::Smoke
+            } else {
+                LayerKind::Hot
+            };
             commands.spawn((
                 Mesh3d(handle.clone()),
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
                 NoFrustumCulling,
-                Layer(smoke),
+                Layer(kind),
                 Visibility::Hidden,
                 bevy::light::NotShadowCaster,
             ));
@@ -1418,6 +1432,25 @@ pub fn draw(
             } else {
                 fx.fire = Some(handle);
             }
+        }
+    }
+    if fx.splat.is_none() {
+        if let Some(splat_materials) = splat_materials.as_mut() {
+            let handle = meshes.add(render::splat::splat_mesh(MeshBuf::default()));
+            let material = splat_materials.add(render::splat::SplatMaterial::additive(
+                LinearRgba::WHITE,
+                0.35,
+            ));
+            commands.spawn((
+                Mesh3d(handle.clone()),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                NoFrustumCulling,
+                Layer(LayerKind::Splat),
+                Visibility::Hidden,
+                bevy::light::NotShadowCaster,
+            ));
+            fx.splat = Some(handle);
         }
     }
     let now = (scene.sim.tick as f32
@@ -1468,7 +1501,9 @@ pub fn draw(
         .iter()
         .next()
         .map_or(Vec3::ZERO, |(t, _, _)| t.translation);
+    // Additive Gaussian splats are commutative; skip CPU depth-sorting for them.
     let mut particles = Vec::with_capacity(fx.particles.len());
+    let mut unsorted_splats = Vec::new();
     for p in &fx.particles {
         let age = (now - p.born).max(0.0);
         let t = age / p.life;
@@ -1488,9 +1523,14 @@ pub fn draw(
             } else {
                 wobble
             };
-        particles.push((p, at, t));
+        if !p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)) {
+            unsorted_splats.push((p, at, t));
+        } else {
+            particles.push((p, at, t));
+        }
     }
     sort_particles(&mut particles, eye);
+    particles.extend(unsorted_splats);
     // Use exactly the interpolated transforms already applied to visible meshes,
     // including solved legs. Current simulation poses can lead the picture by a tick.
     let mut poses = std::collections::BTreeMap::new();
@@ -1504,6 +1544,7 @@ pub fn draw(
             sim: &scene.sim,
             effects: &fx,
             particles: &particles,
+            eye,
             now,
             fraction: if scene.realtime {
                 (scene.acc * sim_core::TICKS_PER_SECOND as f32).clamp(0.0, 1.0)
@@ -1529,14 +1570,15 @@ pub fn draw(
         bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
     );
     for (layer, mut visible) in &mut layers {
-        *visible = if if layer.0 {
-            prepared.smoke.is_none()
-        } else {
-            prepared.hot.is_none()
-        } {
-            Visibility::Hidden
-        } else {
+        let present = match layer.0 {
+            LayerKind::Hot => prepared.hot.is_some(),
+            LayerKind::Smoke => prepared.smoke.is_some(),
+            LayerKind::Splat => prepared.splat.is_some(),
+        };
+        *visible = if present {
             Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
     }
     if let Some(mesh) = prepared.hot {
@@ -1546,6 +1588,11 @@ pub fn draw(
     }
     if let Some(mesh) = prepared.smoke {
         if let Some(mut asset) = fx.smoke.as_ref().and_then(|h| meshes.get_mut(h)) {
+            *asset = laboratory::section_effect_mesh(mesh, section);
+        }
+    }
+    if let Some(mesh) = prepared.splat {
+        if let Some(mut asset) = fx.splat.as_ref().and_then(|h| meshes.get_mut(h)) {
             *asset = laboratory::section_effect_mesh(mesh, section);
         }
     }

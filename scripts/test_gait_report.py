@@ -66,6 +66,27 @@ class ReportTests(unittest.TestCase):
             row=sample(0,planted);row.update(ready=1,support_mask=mask,support_samples=9,support_state=state)
             with self.assertRaises(ValueError):self.trace([row])
 
+    def test_hildebrand_footfall_chart_is_emitted_in_svg_and_html(self):
+        rows = []
+        for tick, (p0, r0, p1, r1) in enumerate([(1, 1, 0, 0), (1, 0, 1, 1), (0, 0, 1, 1)]):
+            a = sample(tick, p0, x=10 * tick)
+            a.update(leg=0, ready=r0, support_mask=511 if r0 else 0, support_samples=9,
+                     support_state="Ready" if r0 else "Pending")
+            b = sample(tick, p1, x=20 * tick)
+            b.update(leg=1, ready=r1, support_mask=511 if r1 else 0, support_samples=9,
+                     support_state="Ready" if r1 else "Pending")
+            rows.extend([a, b])
+        data = self.trace(rows)
+        svg = report.svg_sheet(data)
+        self.assertIn('class="hildebrand"', svg)
+        self.assertIn("L0", svg)
+        self.assertIn("L1", svg)
+        self.assertIn("#48d7a5", svg)
+        self.assertIn("#5bc0de", svg)
+        view = report.make_html(data, report.metrics(data))
+        self.assertIn('id="hildebrand"', view)
+        self.assertIn("drawHildebrand", view)
+
 
 if __name__ == "__main__":
     unittest.main()

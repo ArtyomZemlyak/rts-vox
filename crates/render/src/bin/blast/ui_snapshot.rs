@@ -19,9 +19,56 @@ pub(super) struct UiSnapshot {
     pub electric_support: Vec<u32>,
     pub energy_total: (u64, u64),
     pub matter_total: Option<(u64, u64)>,
+    pub matter_rate_per_sec: Option<i64>,
+    pub(super) matter_rate_state: Option<(u64, u32, u64, f64)>,
     pub energy_local: Vec<Option<(u64, u64)>>,
     pub(super) energy_key: Option<(u64, u32, usize)>,
     pub unfinished: Vec<bool>,
+}
+
+const DISPLAY_MASS_UNIT: f64 = 100_000.0;
+const MATTER_RATE_TAU_SECS: f64 = 2.0;
+
+pub(super) fn update_matter_rate(
+    state: &mut Option<(u64, u32, u64, f64)>,
+    generation: u64,
+    tick: u32,
+    paused: bool,
+    matter_total: Option<(u64, u64)>,
+) -> Option<i64> {
+    let Some((held, _)) = matter_total else {
+        *state = None;
+        return None;
+    };
+    match *state {
+        None => {
+            *state = Some((generation, tick, held, 0.0));
+            Some(0)
+        }
+        Some((prev_gen, prev_tick, _, _)) if prev_gen != generation || tick < prev_tick => {
+            *state = Some((generation, tick, held, 0.0));
+            Some(0)
+        }
+        Some((_, prev_tick, prev_held, ema)) if tick > prev_tick => {
+            let tps = (sim_core::TICKS_PER_SECOND as f64).max(1.0);
+            let dt_sec = f64::from(tick - prev_tick) / tps;
+            let delta_display = (held as i128 - prev_held as i128) as f64 / DISPLAY_MASS_UNIT;
+            let inst_rate = delta_display / dt_sec;
+            let alpha = 1.0 - (-dt_sec / MATTER_RATE_TAU_SECS).exp();
+            let mut next_ema = ema + alpha * (inst_rate - ema);
+            if next_ema.abs() < 0.05 {
+                next_ema = 0.0;
+            }
+            *state = Some((generation, tick, held, next_ema));
+            Some(next_ema.round() as i64)
+        }
+        Some((_, prev_tick, prev_held, ema)) => {
+            if paused && held != prev_held {
+                *state = Some((generation, prev_tick, held, ema));
+            }
+            Some(ema.round() as i64)
+        }
+    }
 }
 
 pub(super) fn publish(
@@ -80,6 +127,14 @@ pub(super) fn publish(
     output.step_us = scene.step_us;
     output.notice.clone_from(&scene.notice);
     output.matter_total = scene.sim.side_store(true);
+    let matter_total = output.matter_total;
+    output.matter_rate_per_sec = update_matter_rate(
+        &mut output.matter_rate_state,
+        scene.generation,
+        scene.sim.tick,
+        scene.paused,
+        matter_total,
+    );
     let energy_key = (scene.generation, scene.sim.tick, scene.sim.units.len());
     // Rendering can run ten times per simulation tick. The graph depends on
     // simulation state, so reuse it between ticks while still reflecting
@@ -139,4 +194,49 @@ pub(super) fn publish(
     output
         .electric_support
         .extend((0..scene.sim.units.len()).map(|i| scene.sim.electric_support_count(i)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matter_rate_ema_tracks_inflow_drain_and_resets_across_generations() {
+        let mut state = None;
+        assert_eq!(update_matter_rate(&mut state, 1, 0, false, None), None);
+        assert!(state.is_none());
+
+        let tps = sim_core::TICKS_PER_SECOND as u32;
+        assert_eq!(
+            update_matter_rate(&mut state, 1, 0, false, Some((10_000_000, 50_000_000))),
+            Some(0)
+        );
+        // Same simulation tick across multiple render frames keeps the smoothed rate unchanged.
+        assert_eq!(
+            update_matter_rate(&mut state, 1, 0, false, Some((10_000_000, 50_000_000))),
+            Some(0)
+        );
+
+        // Steady +24/s inflow (+2_400_000 raw mass per second) converges toward +24.
+        let mut held = 10_000_000u64;
+        let mut rate = Some(0);
+        for sec in 1..=10 {
+            held += 2_400_000;
+            rate = update_matter_rate(&mut state, 1, sec * tps, false, Some((held, 50_000_000)));
+        }
+        assert_eq!(rate, Some(24));
+
+        // Steady -12/s drain (-1_200_000 raw mass per second) converges toward -12.
+        for sec in 11..=24 {
+            held -= 1_200_000;
+            rate = update_matter_rate(&mut state, 1, sec * tps, false, Some((held, 50_000_000)));
+        }
+        assert_eq!(rate, Some(-12));
+
+        // Generation reset or tick rewind zeroes the rate immediately.
+        assert_eq!(
+            update_matter_rate(&mut state, 2, 0, false, Some((5_000_000, 50_000_000))),
+            Some(0)
+        );
+    }
 }

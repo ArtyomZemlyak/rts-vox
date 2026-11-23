@@ -1,5 +1,13 @@
 //! Global production publication. Selection never owns the queue or its screen anchor.
 use super::*;
+use bevy::ui::{FocusPolicy, RelativeCursorPosition};
+
+const DETAIL_DESKTOP_HEADER: usize = usize::MAX - 5;
+const DETAIL_COMPACT_HEAD: usize = usize::MAX - 4;
+const DETAIL_COMPACT_BAR: usize = usize::MAX - 3;
+const DETAIL_DESKTOP_BAR: usize = usize::MAX - 2;
+const DETAIL_DESKTOP_BODY: usize = usize::MAX - 1;
+const DETAIL_PAGINATION: usize = usize::MAX;
 
 #[derive(Clone, Debug)]
 pub(super) struct Line {
@@ -11,33 +19,123 @@ pub(super) struct Line {
 }
 #[derive(Clone, Debug)]
 enum Work {
-    Production { ticks: u32, build: u32, paid: u64, cost: u64 },
-    Construction { delivered: u64, required: u64 },
+    Production {
+        ticks: u32,
+        build: u32,
+        paid: u64,
+        cost: u64,
+    },
+    Construction {
+        delivered: u64,
+        required: u64,
+    },
 }
 impl Work {
     fn detail(&self) -> String {
         match *self {
-            Self::Production {ticks,build,paid,cost} => format!("Сборка {}% · оплата {}%",(u64::from(ticks)*100/u64::from(build.max(1))).min(100),(paid.saturating_mul(100)/cost.max(1)).min(100)),
-            Self::Construction {delivered,required} => format!("Материя: {delivered} / {required}"),
+            Self::Production {
+                ticks,
+                build,
+                paid,
+                cost,
+            } => format!(
+                "Сборка {}% · оплата {}%",
+                (u64::from(ticks) * 100 / u64::from(build.max(1))).min(100),
+                (paid.saturating_mul(100) / cost.max(1)).min(100)
+            ),
+            Self::Construction {
+                delivered,
+                required,
+            } => format!(
+                "Масса: {} / {}",
+                economy_display::mass_cost(delivered),
+                economy_display::mass_cost(required)
+            ),
         }
     }
-    fn ready(&self) -> bool {matches!(*self,Self::Production{ticks,build,paid,cost} if ticks>=build && paid>=cost)}
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Future {kind:RangeUnitKind,count:usize}
-fn upcoming(queue:&[RangeUnitKind])->(Vec<Future>,usize) {
-    if queue.len()<2 {return (Vec::new(),0);}
-    let mut groups:Vec<Future>=Vec::with_capacity(2);let mut remaining=0;
-    for &kind in queue.iter().skip(1) {
-        if remaining>0 {remaining+=1;continue;}
-        if let Some(last)=groups.last_mut().filter(|g|g.kind==kind) {last.count+=1;}
-        else if groups.len()<2 {groups.push(Future{kind,count:1});}
-        else {remaining=1;}
+    fn eta(&self) -> String {
+        match *self {
+            Self::Production { ticks, build, .. } if !self.ready() => economy_display::seconds_mmss(
+                u64::from(build.saturating_sub(ticks)),
+                sim_core::TICKS_PER_SECOND as u64,
+            ),
+            Self::Production { .. } => "ГОТОВО".into(),
+            Self::Construction {
+                delivered,
+                required,
+            } => format!(
+                "{}/{}",
+                economy_display::mass_cost(delivered),
+                economy_display::mass_cost(required)
+            ),
+        }
     }
-    (groups,remaining)
+    fn ready(&self) -> bool {
+        matches!(
+            *self,
+            Self::Production {
+                ticks,
+                build,
+                paid,
+                cost
+            } if ticks >= build && paid >= cost
+        )
+    }
 }
+
+pub(super) fn factories_noun(n: usize) -> &'static str {
+    let rem100 = n % 100;
+    let rem10 = n % 10;
+    if (11..=14).contains(&rem100) {
+        "ЗАВОДОВ"
+    } else if rem10 == 1 {
+        "ЗАВОД"
+    } else if (2..=4).contains(&rem10) {
+        "ЗАВОДА"
+    } else {
+        "ЗАВОДОВ"
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Future {
+    kind: RangeUnitKind,
+    count: usize,
+}
+fn upcoming(queue: &[RangeUnitKind]) -> (Vec<Future>, usize) {
+    if queue.len() < 2 {
+        return (Vec::new(), 0);
+    }
+    let mut groups: Vec<Future> = Vec::with_capacity(2);
+    let mut remaining = 0;
+    for &kind in queue.iter().skip(1) {
+        if remaining > 0 {
+            remaining += 1;
+            continue;
+        }
+        if let Some(last) = groups.last_mut().filter(|g| g.kind == kind) {
+            last.count += 1;
+        } else if groups.len() < 2 {
+            groups.push(Future { kind, count: 1 });
+        } else {
+            remaining = 1;
+        }
+    }
+    (groups, remaining)
+}
+
 #[derive(Component)]
 pub struct FutureSlot(usize);
+#[derive(Component)]
+pub struct HeadThumb;
+#[derive(Component)]
+pub struct CompactThumb;
+#[derive(Component)]
+pub struct FutureThumb(usize);
+#[derive(Component)]
+pub(crate) struct ThumbNode;
+#[derive(Component)]
+pub(crate) struct DisclosureChevron;
 
 pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
     // Lightweight active-site publication has no assigned-drone census or voxel reads.
@@ -57,18 +155,21 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
                 return None;
             }
             let queue = sim.production_queue(actor).unwrap_or_default();
-            let current=sim.production_progress(actor);
-            let progress =
-                current
-                    .map_or(0, |(ticks, build, paid, cost)| {
-                        (u64::from(ticks) * 100 / u64::from(build.max(1)))
-                            .min(paid.saturating_mul(100) / cost.max(1))
-                            .min(100)
-                    });
-            let work=current.map(|(ticks,build,paid,cost)|Work::Production{ticks,build,paid,cost});
+            let current = sim.production_progress(actor);
+            let progress = current.map_or(0, |(ticks, build, paid, cost)| {
+                (u64::from(ticks) * 100 / u64::from(build.max(1)))
+                    .min(paid.saturating_mul(100) / cost.max(1))
+                    .min(100)
+            });
+            let work = current.map(|(ticks, build, paid, cost)| Work::Production {
+                ticks,
+                build,
+                paid,
+                cost,
+            });
             Some(Line {
                 actor,
-                label: format!("{} #{}", name(u.kind), actor + 1),
+                label: format!("{} {:02}", name(u.kind), actor + 1),
                 queue,
                 progress,
                 work,
@@ -94,21 +195,27 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
             if let Some(first) = plans.first() {
                 lines.push(Line {
                     actor,
-                    label: format!("План · {} #{}", name(u.kind), actor + 1),
+                    label: format!("План · {} {:02}", name(u.kind), actor + 1),
                     queue: plans.iter().map(|s| s.kind).collect(),
                     progress: (first.delivered.saturating_mul(100) / first.required.max(1))
                         .min(100),
-                    work:Some(Work::Construction{delivered:first.delivered,required:first.required}),
+                    work: Some(Work::Construction {
+                        delivered: first.delivered,
+                        required: first.required,
+                    }),
                 });
             }
         }
         for site in sites.values().filter(|s| !represented.contains(&s.id)) {
             lines.push(Line {
                 actor: site.unit.unwrap_or(usize::MAX),
-                label: format!("Стройка #{}", site.id + 1),
+                label: format!("Стройка {:02}", site.id + 1),
                 queue: vec![site.kind],
                 progress: (site.delivered.saturating_mul(100) / site.required.max(1)).min(100),
-                work:Some(Work::Construction{delivered:site.delivered,required:site.required}),
+                work: Some(Work::Construction {
+                    delivered: site.delivered,
+                    required: site.required,
+                }),
             });
         }
     }
@@ -119,17 +226,36 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
 #[derive(Resource, Default)]
 pub struct State {
     pub expanded: bool,
-    revision:u64,
+    user_toggled: bool,
+    compact_collapsed_gen: Option<u64>,
+    revision: u64,
     page: usize,
     shown_generation: Option<u64>,
+    shown_head_actor: Option<usize>,
     shown_actors: Vec<usize>,
     lines: Vec<Line>,
 }
 #[derive(Component)]
 pub struct Root;
 impl State {
-    pub fn motion_revision(&self)->u64{self.revision}
-    pub fn motion_snapshot(&self)->impl Iterator<Item=(usize,Option<usize>,usize,u64)>+'_ {self.lines.iter().filter(|l|l.actor!=usize::MAX).map(|l|(l.actor,l.queue.first().map(|k|k.index()),l.queue.len(),l.progress))}
+    pub fn motion_revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn motion_snapshot(
+        &self,
+    ) -> impl Iterator<Item = (usize, Option<usize>, usize, u64)> + '_ {
+        self.lines
+            .iter()
+            .filter(|l| l.actor != usize::MAX)
+            .map(|l| {
+                (
+                    l.actor,
+                    l.queue.first().map(|k| k.index()),
+                    l.queue.len(),
+                    l.progress,
+                )
+            })
+    }
     pub fn initial(expanded: bool) -> Self {
         Self {
             expanded,
@@ -142,9 +268,10 @@ pub struct Detail(usize);
 #[derive(Component, Clone, Copy)]
 pub enum Caption {
     Header,
-    Disclosure,
+    CompactLine,
     Producer,
     Summary,
+    Eta,
     Next,
     Upcoming(usize),
     Detail(usize),
@@ -152,67 +279,152 @@ pub enum Caption {
 }
 #[derive(Component)]
 pub struct Meter(usize);
-#[derive(Component)]
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     Toggle,
     Page(i32),
     Select(usize),
+    HeadActor,
+    ChipActor(usize),
 }
 
 fn label(p: &mut ChildSpawnerCommands, f: &TextFont, caption: Caption, color: Color) {
-    let base = if matches!(caption, Caption::Header) {
+    let base = if matches!(caption, Caption::Header | Caption::Summary | Caption::CompactLine) {
         f.clone()
     } else {
         theme::data_font(f)
     };
-    let id = p
-        .spawn((
-            caption,
-            Text::new(""),
-            TextFont {
-                font_size: (if matches!(caption, Caption::Summary) {
-                    20.0
-                } else if matches!(caption, Caption::Upcoming(_)) {
-                    13.0
-                } else if matches!(caption, Caption::Header | Caption::Disclosure | Caption::Producer | Caption::Next | Caption::Detail(_)) {
-                    14.0
-                } else {
-                    16.0
-                })
-                .into(),
-                ..base
-            },
-            TextColor(color),
-        ))
-        .id();
-    if matches!(caption, Caption::Summary | Caption::Next | Caption::Producer) {
+    let size = if matches!(caption, Caption::Summary) {
+        16.0
+    } else if matches!(caption, Caption::CompactLine | Caption::Detail(_)) {
+        13.0
+    } else if matches!(
+        caption,
+        Caption::Header
+            | Caption::Producer
+            | Caption::Next
+            | Caption::Upcoming(_)
+            | Caption::Eta
+    ) {
+        12.5
+    } else {
+        14.0
+    };
+    let mut e = p.spawn((
+        caption,
+        Text::new(""),
+        TextFont {
+            font_size: FontSize::Px(size),
+            ..base
+        },
+        TextColor(color),
+        Pickable::IGNORE,
+    ));
+    if matches!(caption, Caption::Header) {
+        e.insert((bevy::text::LetterSpacing::Px(1.2), TextLayout::no_wrap()));
+    } else if matches!(
+        caption,
+        Caption::CompactLine | Caption::Summary | Caption::Upcoming(_) | Caption::Eta
+    ) {
+        e.insert(TextLayout::no_wrap());
+    }
+    let id = e.id();
+    if matches!(caption, Caption::Next | Caption::Producer) {
         p.commands()
             .entity(id)
-            .insert((Detail(usize::MAX - 1), Node::default()));
+            .insert((Detail(DETAIL_DESKTOP_BODY), Node::default()));
     }
 }
+
 fn control(p: &mut ChildSpawnerCommands, f: &TextFont, value: &str, action: Control) {
     p.spawn((
         Button,
+        theme::Style::Pixel,
         action,
+        RelativeCursorPosition::default(),
         Node {
-            padding: UiRect::axes(px(8), px(4)),
+            padding: UiRect::axes(px(7), px(2)),
+            border: UiRect::bottom(px(2)),
             ..default()
         },
-        BackgroundColor(theme::BUTTON),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
     ))
     .with_children(|p| {
-        p.spawn((Text::new(value), f.clone(), TextColor(theme::AMBER)));
+        p.spawn((
+            Text::new(value),
+            TextFont {
+                font_size: FontSize::Px(13.0),
+                ..f.clone()
+            },
+            TextColor(theme::CYAN),
+            Pickable::IGNORE,
+        ));
     });
 }
+
+fn focus_producer(scene: &mut Scene, edit: &mut Workshop, actor: usize) {
+    if !scene
+        .sim
+        .units
+        .get(actor)
+        .is_some_and(|u| u.status.alive && scene.sim.allied(actor))
+    {
+        return;
+    }
+    edit.select_battle_unit(&scene.sim, actor, false);
+    if let Some(u) = scene.sim.units.get(actor) {
+        let target = Vec2::new(
+            u.motion.pos[0].to_f64_lossy() as f32,
+            u.motion.pos[2].to_f64_lossy() as f32,
+        );
+        let gun_at = scene.sim.gun.at;
+        let map_size = scene.sim.size();
+        edit.pan_to_world(scene.generation, &mut scene.view, target, gun_at, map_size);
+    }
+}
+
+fn cancel_producer_order(scene: &mut Scene, actor: usize) -> bool {
+    if !scene
+        .sim
+        .units
+        .get(actor)
+        .is_some_and(|u| u.status.alive && scene.sim.allied(actor))
+    {
+        return false;
+    }
+    if !scene
+        .sim
+        .production_queue(actor)
+        .unwrap_or_default()
+        .is_empty()
+    {
+        if scene.sim.execute_command(Command::Cancel { actor }).accepted() {
+            scene.notice = "Последний заказ завода отменён".into();
+            return true;
+        }
+    } else if !scene.sim.order_queue(actor).is_empty()
+        && scene
+            .sim
+            .execute_command(Command::CancelLastOrder { actor })
+            .accepted()
+    {
+        scene.notice = "Последний план стройки отменён".into();
+        return true;
+    }
+    false
+}
+
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     commands.init_resource::<State>();
     commands
         .spawn((
             Root,
             panel::PanelRoot,
+            panel::HitIsland,
             theme::Style::Pixel,
-            bevy::ui::RelativeCursorPosition::default(),
+            ui_motion::Target::panel(ui_motion::Role::Panel),
+            RelativeCursorPosition::default(),
             UiTargetCamera(camera),
             GlobalZIndex(24),
             Node {
@@ -220,52 +432,107 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 right: px(16),
                 top: px(12),
                 width: px(360),
-                padding: UiRect::axes(px(10),px(7)),
-                row_gap: px(3),
+                padding: UiRect::axes(px(11), px(8)),
+                row_gap: px(4),
                 flex_direction: FlexDirection::Column,
-                border: UiRect::top(px(1)),
+                border: UiRect::ZERO,
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(theme::PANEL),
-            BorderColor::all(theme::FRAME),
+            BackgroundColor(theme::PANEL_GLASS),
+            BorderColor::all(Color::NONE),
+            FocusPolicy::Block,
         ))
         .with_children(|p| {
             theme::corners(p);
             p.spawn((
                 Button,
+                theme::Style::Pixel,
                 Control::Toggle,
+                RelativeCursorPosition::default(),
                 Node {
-                    min_height: px(22),
-                    justify_content:JustifyContent::SpaceBetween,
-                    align_items:AlignItems::Center,
+                    width: percent(100),
+                    min_height: px(20),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    column_gap: px(6),
                     ..default()
                 },
+                BackgroundColor(Color::NONE),
             ))
             .with_children(|p| {
-                label(p, font, Caption::Header, theme::AMBER);
-                label(p, font, Caption::Disclosure, theme::MUTED);
-            });
-            label(p, font, Caption::Producer, theme::MUTED);
-            label(p, font, Caption::Summary, theme::TEXT);
-            p.spawn((Detail(usize::MAX-1),Node{height:px(32),column_gap:px(4),align_items:AlignItems::Center,..default()},Pickable::IGNORE))
+                p.spawn((
+                    Detail(DETAIL_DESKTOP_HEADER),
+                    Node {
+                        align_items: AlignItems::Center,
+                        min_width: px(0),
+                        flex_grow: 1.,
+                        overflow: Overflow::clip_x(),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
                 .with_children(|p| {
-                    label(p,font,Caption::Next,theme::MUTED);
-                    for slot in 0..2 {
-                        p.spawn((FutureSlot(slot),Node{flex_basis:px(0),flex_grow:1.,min_width:px(0),height:px(32),
-                            padding:UiRect::axes(px(4),px(2)),border:UiRect::left(px(1)),align_items:AlignItems::Center,..default()},
-                            BackgroundColor(Color::NONE),BorderColor::all(theme::AMBER.with_alpha(0.45)),Pickable::IGNORE))
-                            .with_children(|p|{label(p,font,Caption::Upcoming(slot),theme::TEXT);});
-                    }
+                    label(p, font, Caption::Header, theme::CYAN);
                 });
+                p.spawn((
+                    Detail(DETAIL_COMPACT_HEAD),
+                    Node {
+                        display: Display::None,
+                        align_items: AlignItems::Center,
+                        column_gap: px(6),
+                        min_width: px(0),
+                        flex_grow: 1.,
+                        overflow: Overflow::clip_x(),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        ThumbNode,
+                        CompactThumb,
+                        ImageNode::default(),
+                        Node {
+                            width: px(34),
+                            height: px(18),
+                            flex_shrink: 0.,
+                            display: Display::None,
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ));
+                    label(p, font, Caption::CompactLine, theme::TEXT);
+                });
+                p.spawn((
+                    DisclosureChevron,
+                    super::StaticIcon::ChevronDown,
+                    ImageNode {
+                        color: theme::MUTED,
+                        ..default()
+                    },
+                    UiTransform::default(),
+                    Node {
+                        width: px(14),
+                        height: px(14),
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+            });
+
+            // Compact < 1480x780 2px AMBER progress rail along the bottom of the 28..32px strip.
             p.spawn((
-                Detail(usize::MAX - 2),
+                Detail(DETAIL_COMPACT_BAR),
                 Node {
-                    height: px(4),
+                    display: Display::None,
+                    height: px(2),
                     width: percent(100),
                     ..default()
                 },
                 BackgroundColor(theme::FRAME),
+                Pickable::IGNORE,
             ))
             .with_children(|p| {
                 p.spawn((
@@ -280,6 +547,157 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                     Pickable::IGNORE,
                 ));
             });
+
+            label(p, font, Caption::Producer, theme::MUTED);
+            p.spawn((
+                Detail(DETAIL_DESKTOP_BODY),
+                Node {
+                    width: percent(100),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Button,
+                    theme::Style::Pixel,
+                    Control::HeadActor,
+                    RelativeCursorPosition::default(),
+                    Node {
+                        width: percent(100),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: px(8),
+                        padding: UiRect::axes(px(4), px(2)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        Node {
+                            align_items: AlignItems::Center,
+                            column_gap: px(8),
+                            min_width: px(0),
+                            flex_grow: 1.,
+                            overflow: Overflow::clip_x(),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|p| {
+                        p.spawn((
+                            ThumbNode,
+                            HeadThumb,
+                            ImageNode::default(),
+                            Node {
+                                width: px(48),
+                                height: px(26),
+                                flex_shrink: 0.,
+                                display: Display::None,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                        label(p, font, Caption::Summary, theme::TEXT);
+                    });
+                    label(p, font, Caption::Eta, theme::AMBER);
+                });
+            });
+            p.spawn((
+                Detail(DETAIL_DESKTOP_BAR),
+                Node {
+                    height: px(4),
+                    width: percent(100),
+                    border: UiRect::ZERO,
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.015, 0.035, 0.055, 0.72)),
+                BorderColor::all(Color::NONE),
+                Pickable::IGNORE,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Meter(0),
+                    ui_motion::Progress::default(),
+                    optical_ui::Finish::pixel(4),
+                    Node {
+                        height: percent(100),
+                        width: percent(0),
+                        ..default()
+                    },
+                    BackgroundColor(theme::AMBER),
+                    Pickable::IGNORE,
+                ));
+                for seg in 1..12 {
+                    p.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: percent(seg as f32 * (100.0 / 12.0)),
+                            top: px(0),
+                            bottom: px(0),
+                            width: px(1),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.010, 0.022, 0.036, 0.85)),
+                        Pickable::IGNORE,
+                    ));
+                }
+            });
+            p.spawn((
+                Detail(DETAIL_DESKTOP_BODY),
+                Node {
+                    min_height: px(30),
+                    column_gap: px(6),
+                    align_items: AlignItems::Center,
+                    width: percent(100),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|p| {
+                label(p, font, Caption::Next, theme::MUTED);
+                for slot in 0..2 {
+                    p.spawn((
+                        Button,
+                        theme::Style::Pixel,
+                        Control::ChipActor(slot),
+                        FutureSlot(slot),
+                        RelativeCursorPosition::default(),
+                        Node {
+                            flex_basis: px(0),
+                            flex_grow: 1.,
+                            min_width: px(0),
+                            height: px(30),
+                            padding: UiRect::axes(px(6), px(2)),
+                            column_gap: px(6),
+                            border: UiRect::ZERO,
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip_x(),
+                            ..default()
+                        },
+                        BackgroundColor(Color::srgba(0.022, 0.046, 0.070, 0.46)),
+                        BorderColor::all(Color::NONE),
+                    ))
+                    .with_children(|p| {
+                        theme::corners_card(p);
+                        p.spawn((
+                            ThumbNode,
+                            FutureThumb(slot),
+                            ImageNode::default(),
+                            Node {
+                                width: px(34),
+                                height: px(18),
+                                flex_shrink: 0.,
+                                display: Display::None,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ));
+                        label(p, font, Caption::Upcoming(slot), theme::TEXT);
+                    });
+                }
+            });
             for i in 0..5 {
                 p.spawn((
                     Detail(i),
@@ -289,16 +707,27 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         flex_direction: FlexDirection::Column,
                         padding: UiRect::all(px(6)),
                         border: UiRect::left(px(2)),
+                        width: percent(100),
                         ..default()
                     },
                     BackgroundColor(theme::BUTTON),
                     BorderColor::all(theme::FRAME),
                 ))
                 .with_children(|p| {
-                    p.spawn((Button, Control::Select(i), Node::default()))
-                        .with_children(|p| {
-                            label(p, font, Caption::Detail(i), theme::TEXT);
-                        });
+                    p.spawn((
+                        Button,
+                        theme::Style::Pixel,
+                        Control::Select(i),
+                        RelativeCursorPosition::default(),
+                        Node {
+                            width: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                    ))
+                    .with_children(|p| {
+                        label(p, font, Caption::Detail(i), theme::TEXT);
+                    });
                     p.spawn((
                         Node {
                             height: px(4),
@@ -306,6 +735,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                             ..default()
                         },
                         BackgroundColor(theme::FRAME),
+                        Pickable::IGNORE,
                     ))
                     .with_children(|p| {
                         p.spawn((
@@ -323,7 +753,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 });
             }
             p.spawn((
-                Detail(usize::MAX),
+                Detail(DETAIL_PAGINATION),
                 Node {
                     column_gap: px(8),
                     align_items: AlignItems::Center,
@@ -336,6 +766,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 control(p, font, "›", Control::Page(1));
             });
         });
+    super::queue_ui_icons_init(commands);
 }
 
 fn next(queue: &[RangeUnitKind]) -> String {
@@ -345,7 +776,7 @@ fn next(queue: &[RangeUnitKind]) -> String {
     let names: Vec<_> = queue.iter().skip(1).take(3).map(|&k| name(k)).collect();
     format!(
         "далее: {}{}",
-        names.join(" → "),
+        names.join(" › "),
         if queue.len() > 4 {
             format!(" · +{}", queue.len() - 4)
         } else {
@@ -354,111 +785,264 @@ fn next(queue: &[RangeUnitKind]) -> String {
     )
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn refresh(
     mut state: ResMut<State>,
-    scene: Res<Scene>,
+    mut scene: ResMut<Scene>,
     mut edit: ResMut<Workshop>,
-    menu: Res<frontend::Menu>,
-    lab: Res<laboratory::Laboratory>,
-    _pilot: Res<pilot::Pilot>,
+    (menu, lab, _pilot): (
+        Res<frontend::Menu>,
+        Res<laboratory::Laboratory>,
+        Res<pilot::Pilot>,
+    ),
     windows: Query<&Window>,
-    time: Option<Res<Time>>,
-    controls: Query<(&Control, &Interaction), Changed<Interaction>>,
-    mut roots: Query<&mut Node, (With<Root>, Without<Detail>, Without<Meter>)>,
-    mut details: Query<(&Detail, &mut Node), (Without<Root>, Without<Meter>)>,
-    mut meters: Query<(&Meter, &mut Node,Option<&mut ui_motion::Progress>), (Without<Root>, Without<Detail>)>,
+    (time, catalog, scale, mut mouse): (
+        Option<Res<Time>>,
+        Option<Res<Catalog>>,
+        Option<Res<UiScale>>,
+        Option<ResMut<ButtonInput<MouseButton>>>,
+    ),
+    (controls, hover_controls): (
+        Query<(&Control, &Interaction), Changed<Interaction>>,
+        Query<(&Control, &Interaction, Option<&RelativeCursorPosition>)>,
+    ),
+    mut roots: Query<
+        &mut Node,
+        (
+            With<Root>,
+            Without<Detail>,
+            Without<Meter>,
+            Without<FutureSlot>,
+            Without<ThumbNode>,
+        ),
+    >,
+    mut details: Query<
+        (&Detail, &mut Node),
+        (
+            Without<Root>,
+            Without<Meter>,
+            Without<FutureSlot>,
+            Without<ThumbNode>,
+        ),
+    >,
+    mut meters: Query<
+        (&Meter, &mut Node, Option<&mut ui_motion::Progress>),
+        (
+            Without<Root>,
+            Without<Detail>,
+            Without<FutureSlot>,
+            Without<ThumbNode>,
+        ),
+    >,
     mut captions: Query<(&Caption, &mut Text)>,
-    mut future_nodes:Query<(&FutureSlot,&mut Node),(Without<Root>,Without<Detail>,Without<Meter>)>,
+    (mut future_nodes, mut thumbs, mut chevrons): (
+        Query<
+            (&FutureSlot, &mut Node),
+            (
+                Without<Root>,
+                Without<Detail>,
+                Without<Meter>,
+                Without<ThumbNode>,
+            ),
+        >,
+        Query<
+            (
+                Option<&HeadThumb>,
+                Option<&CompactThumb>,
+                Option<&FutureThumb>,
+                &mut Node,
+                &mut ImageNode,
+            ),
+            (
+                With<ThumbNode>,
+                Without<Root>,
+                Without<Detail>,
+                Without<Meter>,
+                Without<FutureSlot>,
+            ),
+        >,
+        Query<&mut UiTransform, With<DisclosureChevron>>,
+    ),
     mut elapsed: Local<f32>,
     mut last: Local<Option<(u64, u32)>>,
 ) {
     if menu.shown() || lab.active() {
         for mut node in &mut roots {
-            node.display = Display::None;
+            if node.display != Display::None {
+                node.display = Display::None;
+            }
         }
         *last = None;
         state.shown_generation = None;
+        state.shown_head_actor = None;
         state.shown_actors.clear();
         return;
     }
-    let key = (scene.generation, scene.sim.tick);
-    *elapsed += time.as_ref().map_or(0.05, |t| t.delta_secs());
-    if *last != Some(key) || *elapsed >= 0.05 {
-        state.lines = collect(&scene.sim);
-        state.revision=state.revision.wrapping_add(1);
-        *last = Some(key);
-        *elapsed = 0.;
-    }
-    let size = windows
+
+    let raw_size = windows
         .single()
         .map_or(Vec2::new(1600., 900.), |w| Vec2::new(w.width(), w.height()));
-    let page_size = if size.y < 760. { 2 } else { 5 };
+    let ui_scale = scale.as_ref().map_or(1.0, |s| s.0.max(0.01));
+    let viewport = raw_size / ui_scale;
+    let compact_strip = viewport.x < 1480.0 || viewport.y < 780.0;
+
+    if compact_strip
+        && !state.user_toggled
+        && state.compact_collapsed_gen != Some(scene.generation)
+    {
+        state.expanded = false;
+        state.compact_collapsed_gen = Some(scene.generation);
+    }
+
+    // Handle LMB interactions first against the previous frame's published actor bindings.
     for (control, interaction) in &controls {
         if *interaction != Interaction::Pressed {
             continue;
         }
         match *control {
-            Control::Toggle => state.expanded = !state.expanded,
+            Control::Toggle => {
+                state.expanded = !state.expanded;
+                state.user_toggled = true;
+            }
             Control::Page(delta) => state.page = state.page.saturating_add_signed(delta as isize),
             Control::Select(slot) => {
                 // Bind to the row that was displayed, before this frame's queue publication.
                 if state.shown_generation == Some(scene.generation) {
-                    if let Some(actor) = state.shown_actors.get(slot).copied().filter(|&actor| {
-                        scene
-                            .sim
-                            .units
-                            .get(actor)
-                            .is_some_and(|u| u.status.alive && scene.sim.allied(actor))
-                    }) {
-                        edit.select_battle_unit(&scene.sim, actor, false);
+                    if let Some(actor) = state.shown_actors.get(slot).copied() {
+                        focus_producer(&mut scene, &mut edit, actor);
+                    }
+                }
+            }
+            Control::HeadActor | Control::ChipActor(_) => {
+                if state.shown_generation == Some(scene.generation) {
+                    if let Some(actor) = state.shown_head_actor {
+                        focus_producer(&mut scene, &mut edit, actor);
                     }
                 }
             }
         }
     }
+
+    // Handle RMB on interactive queue cards/chips to cancel the producer's last order.
+    if mouse
+        .as_ref()
+        .is_some_and(|m| m.just_pressed(MouseButton::Right))
+        && state.shown_generation == Some(scene.generation)
+    {
+        let mut target_actor = None;
+        for (control, interaction, cursor) in &hover_controls {
+            let over = cursor.is_some_and(|c| c.cursor_over())
+                || *interaction == Interaction::Hovered;
+            if !over {
+                continue;
+            }
+            let candidate = match *control {
+                Control::Select(slot) if state.expanded => state.shown_actors.get(slot).copied(),
+                Control::HeadActor | Control::ChipActor(_) if !state.expanded && !compact_strip => {
+                    state.shown_head_actor
+                }
+                Control::Toggle if !state.expanded && compact_strip => state.shown_head_actor,
+                _ => None,
+            };
+            if candidate.is_some() {
+                target_actor = candidate;
+                break;
+            }
+        }
+        if let Some(actor) = target_actor {
+            if cancel_producer_order(&mut scene, actor) {
+                *last = None;
+            }
+            if let Some(ref mut m) = mouse {
+                m.reset(MouseButton::Right);
+            }
+        }
+    }
+
+    let key = (scene.generation, scene.sim.tick);
+    *elapsed += time.as_ref().map_or(0.05, |t| t.delta_secs());
+    if *last != Some(key) || *elapsed >= 0.05 {
+        state.lines = collect(&scene.sim);
+        state.revision = state.revision.wrapping_add(1);
+        *last = Some(key);
+        *elapsed = 0.;
+    }
+
+    let page_size = if viewport.y < 760. { 2 } else { 5 };
     let active: Vec<_> = state.lines.iter().filter(|l| !l.queue.is_empty()).collect();
-    let (future,remaining)=active.first().map_or_else(||(Vec::new(),0),|l|upcoming(&l.queue));
+    let (future, remaining) = active
+        .first()
+        .map_or_else(|| (Vec::new(), 0), |l| upcoming(&l.queue));
     let pages = active.len().div_ceil(page_size).max(1);
     let page = state.page.min(pages - 1);
     let expanded = state.expanded;
+    let compact_one_line = compact_strip && !expanded;
     let visible = !state.lines.is_empty() && !menu.shown() && !lab.active();
+
     for mut node in &mut roots {
-        let display = if visible {
-            Display::Flex
+        let display = if visible { Display::Flex } else { Display::None };
+        let width = px((raw_size.x * 0.28).clamp(256., 360.));
+        let padding = if compact_one_line {
+            UiRect {
+                left: px(8),
+                right: px(8),
+                top: px(4),
+                bottom: px(4),
+            }
         } else {
-            Display::None
+            UiRect::axes(px(11), px(8))
         };
-        let width = px((size.x * 0.28).clamp(256., 360.));
-        if node.display != display { node.display = display; }
-        if node.width != width { node.width = width; }
+        let row_gap = px(if compact_one_line { 2. } else { 4. });
+        if node.display != display {
+            node.display = display;
+        }
+        if node.width != width {
+            node.width = width;
+        }
+        if node.padding != padding {
+            node.padding = padding;
+        }
+        if node.row_gap != row_gap {
+            node.row_gap = row_gap;
+        }
     }
+
+    let chevron_rot = Rot2::radians(if expanded {
+        std::f32::consts::PI
+    } else {
+        0.0
+    });
+    for mut transform in &mut chevrons {
+        transform.set_if_neq(UiTransform {
+            rotation: chevron_rot,
+            ..default()
+        });
+    }
+
     for (Detail(slot), mut node) in &mut details {
-        let display = if if *slot == usize::MAX - 2 {
-            !expanded && active.len() == 1
-        } else if *slot == usize::MAX - 1 {
-            !expanded
-        } else {
-            expanded
-                && (if *slot == usize::MAX {
-                    pages > 1
-                } else {
-                    *slot < page_size && page * page_size + slot < active.len()
-                })
-        } {
-            Display::Flex
-        } else {
-            Display::None
+        let shown = match *slot {
+            DETAIL_DESKTOP_HEADER => expanded || !compact_strip,
+            DETAIL_COMPACT_HEAD => compact_one_line,
+            DETAIL_COMPACT_BAR => compact_one_line && !active.is_empty(),
+            DETAIL_DESKTOP_BAR => !expanded && !compact_strip && active.len() == 1,
+            DETAIL_DESKTOP_BODY => !expanded && !compact_strip,
+            DETAIL_PAGINATION => expanded && pages > 1,
+            idx => expanded && idx < page_size && page * page_size + idx < active.len(),
         };
+        let display = if shown { Display::Flex } else { Display::None };
         if node.display != display {
             node.display = display;
         }
     }
+
     for (Meter(slot), mut node, motion) in &mut meters {
-        let goal =
+        let goal = if !expanded && *slot == 0 {
+            active.first().map_or(0., |l| l.progress as f32)
+        } else {
             active
                 .get(page * page_size + slot)
-                .map_or(0., |l| l.progress as f32);
+                .map_or(0., |l| l.progress as f32)
+        };
         if let Some(mut p) = motion {
             if p.goal != goal {
                 p.goal = goal;
@@ -470,26 +1054,130 @@ pub fn refresh(
             }
         }
     }
-    for (FutureSlot(slot),mut node) in &mut future_nodes {
-        let display=if !expanded && *slot<future.len(){Display::Flex}else{Display::None};
-        if node.display!=display {node.display=display;}
+
+    for (FutureSlot(slot), mut node) in &mut future_nodes {
+        let display = if !expanded && !compact_strip && *slot < future.len() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
     }
+
+    let head_kind = active.first().and_then(|l| l.queue.first().copied());
+    for (head, compact_thumb, future_thumb, mut node, mut image) in &mut thumbs {
+        let (kind, want_shown) = if head.is_some() {
+            (head_kind, !expanded && !compact_strip)
+        } else if compact_thumb.is_some() {
+            (head_kind, compact_one_line)
+        } else {
+            (
+                future_thumb.and_then(|f| future.get(f.0).map(|g| g.kind)),
+                !expanded && !compact_strip,
+            )
+        };
+        let handle = kind
+            .and_then(|k| catalog.as_ref().and_then(|c| c.optical_icon(k)))
+            .unwrap_or_default();
+        let display = if want_shown && handle != Handle::default() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let settled = if handle == Handle::default() {
+            Color::NONE
+        } else {
+            Color::WHITE
+        };
+        if image.image != handle || image.color != settled {
+            optical_ui::preview_image(&mut image, handle);
+        }
+    }
+
+    let producer_count = if active.is_empty() {
+        state.lines.len()
+    } else {
+        active.len()
+    };
+    let total_queued: usize = active.iter().map(|l| l.queue.len()).sum();
+    let extra_orders = total_queued.saturating_sub(1);
+
     for (caption, mut text) in &mut captions {
         let value = match *caption {
-            Caption::Header => format!("ПРОИЗВОДСТВО · {}/{}",active.len(),state.lines.len()),
-            Caption::Disclosure => if expanded {"свернуть −"} else {"детали +"}.into(),
-            Caption::Producer => active.first().map_or_else(
-                || format!("Готовы к заказу: {}",state.lines.len()),
-                |l| if active.len()==1 {l.label.clone()}else{format!("{} · ещё: {}",l.label,active.len()-1)}),
-            Caption::Summary => {
-                if active.is_empty() {
-                    "Нет заказов".into()
+            Caption::Header => format!(
+                "ОЧЕРЕДЬ · {producer_count} {}",
+                factories_noun(producer_count)
+            ),
+            Caption::CompactLine => {
+                if let Some(l) = active.first() {
+                    let item = name(l.queue[0]);
+                    let eta = l.work.as_ref().map_or_else(String::new, Work::eta);
+                    if extra_orders > 0 {
+                        format!("{item} {}% · {eta} · +{extra_orders}", l.progress)
+                    } else {
+                        format!("{item} {}% · {eta}", l.progress)
+                    }
                 } else {
-                    let l=active[0];if l.work.as_ref().is_some_and(Work::ready) {format!("{} · готово",name(l.queue[0]))}else{format!("{} · {}%",name(l.queue[0]),l.progress)}
+                    format!(
+                        "Очередь · {producer_count} {}",
+                        factories_noun(producer_count).to_lowercase()
+                    )
                 }
             }
-            Caption::Next => if future.is_empty(){"далее —".into()}else{String::new()},
-            Caption::Upcoming(slot) => future.get(slot).map_or(String::new(),|g|format!("› {}{}{}",name(g.kind),if g.count>1{format!(" ×{}",g.count)}else{String::new()},if slot==1 && remaining>0{format!(" · +{remaining}")}else{String::new()})),
+            Caption::Producer => active.first().map_or_else(
+                || format!("Готовы к заказу: {}", state.lines.len()),
+                |l| {
+                    if active.len() == 1 {
+                        l.label.clone()
+                    } else {
+                        format!("{} · ещё: {}", l.label, active.len() - 1)
+                    }
+                },
+            ),
+            Caption::Summary => {
+                if active.is_empty() {
+                    "Нет активных заказов".into()
+                } else {
+                    let l = active[0];
+                    if l.work.as_ref().is_some_and(Work::ready) {
+                        format!("{} · готово", name(l.queue[0]))
+                    } else {
+                        format!("{} · {}%", name(l.queue[0]), l.progress)
+                    }
+                }
+            }
+            Caption::Eta => active
+                .first()
+                .and_then(|l| l.work.as_ref())
+                .map_or_else(String::new, Work::eta),
+            Caption::Next => {
+                if future.is_empty() {
+                    "далее —".into()
+                } else {
+                    String::new()
+                }
+            }
+            Caption::Upcoming(slot) => future.get(slot).map_or(String::new(), |g| {
+                format!(
+                    "{}{}{}",
+                    name(g.kind),
+                    if g.count > 1 {
+                        format!(" ×{}", g.count)
+                    } else {
+                        String::new()
+                    },
+                    if slot == 1 && remaining > 0 {
+                        format!(" · +{remaining}")
+                    } else {
+                        String::new()
+                    }
+                )
+            }),
             Caption::Detail(slot) => {
                 active
                     .get(page * page_size + slot)
@@ -499,7 +1187,7 @@ pub fn refresh(
                             l.label,
                             name(l.queue[0]),
                             l.progress,
-                            l.work.as_ref().map_or(String::new(),Work::detail),
+                            l.work.as_ref().map_or(String::new(), Work::detail),
                             next(&l.queue)
                         )
                     })
@@ -510,6 +1198,11 @@ pub fn refresh(
             text.0 = value;
         }
     }
+
+    let head_actor = active
+        .first()
+        .map(|l| l.actor)
+        .filter(|&a| a != usize::MAX);
     let shown_actors = if expanded && visible {
         active
             .iter()
@@ -521,6 +1214,7 @@ pub fn refresh(
         Vec::new()
     };
     drop(active);
+    state.shown_head_actor = visible.then_some(head_actor).flatten();
     state.shown_actors = shown_actors;
     state.shown_generation = visible.then_some(scene.generation);
     state.page = page;
@@ -535,42 +1229,155 @@ mod tests {
             .advance_by(std::time::Duration::from_millis(60));
         app.update();
     }
+
+    #[test]
+    fn russian_factory_declension_and_padded_ids_follow_canonical_grammar() {
+        assert_eq!(factories_noun(1), "ЗАВОД");
+        assert_eq!(factories_noun(2), "ЗАВОДА");
+        assert_eq!(factories_noun(4), "ЗАВОДА");
+        assert_eq!(factories_noun(5), "ЗАВОДОВ");
+        assert_eq!(factories_noun(11), "ЗАВОДОВ");
+        assert_eq!(factories_noun(14), "ЗАВОДОВ");
+        assert_eq!(factories_noun(21), "ЗАВОД");
+        assert_eq!(factories_noun(23), "ЗАВОДА");
+
+        let (mut sim, _) = super::super::tests::fixture();
+        assert!(sim
+            .execute_command(Command::Produce {
+                actor: 1,
+                kind: RangeUnitKind::Tank,
+            })
+            .accepted());
+        let lines = collect(&sim);
+        assert!(!lines.is_empty());
+        for line in &lines {
+            assert!(
+                !line.label.contains('#'),
+                "legacy #N id forbidden in queue label: {:?}",
+                line.label
+            );
+        }
+        assert!(lines.iter().any(|l| l.label.ends_with(" 02")));
+    }
+
     #[test]
     fn upcoming_groups_preserve_order_and_real_completion_advances_the_published_queue() {
         use RangeUnitKind::*;
-        let (groups,rest)=upcoming(&[Tank,Tank,Tank,EidolonTank,Artillery,Tank]);
-        assert_eq!(groups,vec![Future{kind:Tank,count:2},Future{kind:EidolonTank,count:1}]);
-        assert_eq!(rest,2,"the later Tank must not merge across a different order");
-        let mut app=super::super::tests::app();app.insert_resource(frontend::Menu::new(false)).init_resource::<Time>();
-        let camera=app.world_mut().spawn(Camera2d).id();build(&mut app.world_mut().commands(),camera,&TextFont::default());app.world_mut().flush();app.add_systems(PostUpdate,refresh);
+        let (groups, rest) = upcoming(&[Tank, Tank, Tank, EidolonTank, Artillery, Tank]);
+        assert_eq!(
+            groups,
+            vec![
+                Future {
+                    kind: Tank,
+                    count: 2
+                },
+                Future {
+                    kind: EidolonTank,
+                    count: 1
+                }
+            ]
+        );
+        assert_eq!(
+            rest, 2,
+            "the later Tank must not merge across a different order"
+        );
+        let mut app = super::super::tests::app();
+        app.insert_resource(frontend::Menu::new(false))
+            .init_resource::<Time>();
+        let camera = app.world_mut().spawn(Camera2d).id();
+        build(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+        );
+        app.world_mut().flush();
+        app.add_systems(PostUpdate, refresh);
         {
-            let sim=&mut app.world_mut().resource_mut::<Scene>().sim;
-            for kind in [Tank,Tank,EidolonTank,Artillery,Tank] {assert!(sim.execute_command(Command::Produce{actor:1,kind}).accepted());}
+            let sim = &mut app.world_mut().resource_mut::<Scene>().sim;
+            for kind in [Tank, Tank, EidolonTank, Artillery, Tank] {
+                assert!(sim
+                    .execute_command(Command::Produce { actor: 1, kind })
+                    .accepted());
+            }
         }
         advance(&mut app);
-        let state=app.world().resource::<State>();let line=state.lines.iter().find(|l|l.actor==1).unwrap();
-        assert_eq!(line.queue,[Tank,Tank,EidolonTank,Artillery,Tank]);
+        let header = app
+            .world_mut()
+            .query::<(&Caption, &Text)>()
+            .iter(app.world())
+            .find_map(|(c, t)| matches!(c, Caption::Header).then_some(t.0.clone()))
+            .unwrap();
+        assert_eq!(header, "ОЧЕРЕДЬ · 1 ЗАВОД");
+        let state = app.world().resource::<State>();
+        let line = state.lines.iter().find(|l| l.actor == 1).unwrap();
+        assert_eq!(line.queue, [Tank, Tank, EidolonTank, Artillery, Tank]);
         assert!(line.work.as_ref().unwrap().detail().contains("оплата"));
-        let initial_count=app.world().resource::<Scene>().sim.units.len();
-        let required=app.world().resource::<Scene>().sim.production_progress(1).unwrap().1;
-        for _ in 0..required+400 {
+        let initial_count = app.world().resource::<Scene>().sim.units.len();
+        let required = app
+            .world()
+            .resource::<Scene>()
+            .sim
+            .production_progress(1)
+            .unwrap()
+            .1;
+        for _ in 0..required + 400 {
             app.world_mut().resource_mut::<Scene>().sim.step();
-            if app.world().resource::<Scene>().sim.production_exit(1).is_some(){break;}
+            if app
+                .world()
+                .resource::<Scene>()
+                .sim
+                .production_exit(1)
+                .is_some()
+            {
+                break;
+            }
         }
-        let exit=app.world().resource::<Scene>().sim.production_exit(1).expect("real powered,paid production must finish");
-        assert!(exit.0>=initial_count);assert_eq!(app.world().resource::<Scene>().sim.units[exit.0].kind,Tank);
-        let hash=app.world().resource::<Scene>().sim.state_hash();
+        let exit = app
+            .world()
+            .resource::<Scene>()
+            .sim
+            .production_exit(1)
+            .expect("real powered,paid production must finish");
+        assert!(exit.0 >= initial_count);
+        assert_eq!(app.world().resource::<Scene>().sim.units[exit.0].kind, Tank);
+        let hash = app.world().resource::<Scene>().sim.state_hash();
         advance(&mut app);
-        let line=app.world().resource::<State>().lines.iter().find(|l|l.actor==1).unwrap();
-        assert_eq!(line.queue,[Tank,EidolonTank,Artillery,Tank]);
-        assert_eq!(upcoming(&line.queue).0,vec![Future{kind:EidolonTank,count:1},Future{kind:Artillery,count:1}]);
-        assert_eq!(app.world().resource::<Scene>().sim.state_hash(),hash,"publishing the advanced queue must remain read-only");
-        app.world_mut().resource_mut::<State>().expanded=true;advance(&mut app);
-        let mut q=app.world_mut().query::<(&Caption,&Text)>();
-        assert!(q.iter(app.world()).any(|(c,t)|matches!(c,Caption::Detail(_))&&t.0.contains("Сборка")&&t.0.contains("оплата")));
+        let line = app
+            .world()
+            .resource::<State>()
+            .lines
+            .iter()
+            .find(|l| l.actor == 1)
+            .unwrap();
+        assert_eq!(line.queue, [Tank, EidolonTank, Artillery, Tank]);
+        assert_eq!(
+            upcoming(&line.queue).0,
+            vec![
+                Future {
+                    kind: EidolonTank,
+                    count: 1
+                },
+                Future {
+                    kind: Artillery,
+                    count: 1
+                }
+            ]
+        );
+        assert_eq!(
+            app.world().resource::<Scene>().sim.state_hash(),
+            hash,
+            "publishing the advanced queue must remain read-only"
+        );
+        app.world_mut().resource_mut::<State>().expanded = true;
+        advance(&mut app);
+        let mut q = app.world_mut().query::<(&Caption, &Text)>();
+        assert!(q.iter(app.world()).any(|(c, t)| matches!(c, Caption::Detail(_))
+            && t.0.contains("Сборка")
+            && t.0.contains("оплата")));
     }
+
     #[test]
-    fn global_queues_survive_selection_and_disclose_real_lines() {
+    fn global_queues_survive_selection_disclose_real_lines_and_support_chip_lmb_rmb() {
         let mut app = super::super::tests::app();
         app.insert_resource(frontend::Menu::new(false))
             .init_resource::<Time>();
@@ -600,6 +1407,16 @@ mod tests {
             }
         }
         advance(&mut app);
+        // Compact 960x540 collapses by default into the single-line strip showing "+2".
+        assert!(!app.world().resource::<State>().expanded);
+        let compact_line = app
+            .world_mut()
+            .query::<(&Caption, &Text)>()
+            .iter(app.world())
+            .find_map(|(c, t)| matches!(c, Caption::CompactLine).then_some(t.0.clone()))
+            .unwrap();
+        assert!(compact_line.contains("+2"), "compact strip got {compact_line:?}");
+
         let root = app
             .world_mut()
             .query_filtered::<Entity, With<Root>>()
@@ -627,7 +1444,15 @@ mod tests {
             .0;
         *app.world_mut().get_mut::<Interaction>(toggle).unwrap() = Interaction::Pressed;
         advance(&mut app);
+        *app.world_mut().get_mut::<Interaction>(toggle).unwrap() = Interaction::None;
         assert!(app.world().resource::<State>().expanded);
+        let header = app
+            .world_mut()
+            .query::<(&Caption, &Text)>()
+            .iter(app.world())
+            .find_map(|(c, t)| matches!(c, Caption::Header).then_some(t.0.clone()))
+            .unwrap();
+        assert_eq!(header, "ОЧЕРЕДЬ · 2 ЗАВОДА");
         let lines: Vec<_> = app
             .world_mut()
             .query::<(&Detail, &Node)>()
@@ -640,6 +1465,36 @@ mod tests {
             .query::<&Text>()
             .iter(app.world())
             .any(|t| t.0.contains("далее: Танк")));
+
+        // Right-clicking producer row 1 cancels one Tank from factory 1.
+        let second = app
+            .world_mut()
+            .query::<(Entity, &Control)>()
+            .iter(app.world())
+            .find(|(_, c)| matches!(c, Control::Select(1)))
+            .unwrap()
+            .0;
+        *app.world_mut()
+            .get_mut::<RelativeCursorPosition>(second)
+            .unwrap() = RelativeCursorPosition {
+            cursor_over: true,
+            normalized: Some(Vec2::splat(0.5)),
+        };
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        advance(&mut app);
+        *app.world_mut()
+            .get_mut::<RelativeCursorPosition>(second)
+            .unwrap() = RelativeCursorPosition::default();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+        assert_eq!(
+            app.world().resource::<Scene>().sim.production_queue(1),
+            Some(vec![RangeUnitKind::Tank])
+        );
+
         let first = app
             .world_mut()
             .query::<(Entity, &Control)>()
@@ -689,6 +1544,7 @@ mod tests {
             .ledger
             .balanced());
     }
+
     #[test]
     fn transparent_layout_gaps_do_not_block_world_input() {
         let mut app = super::super::tests::app();
@@ -697,7 +1553,7 @@ mod tests {
             .spawn((
                 panel::PanelRoot,
                 panel::LayoutOnly,
-                bevy::ui::RelativeCursorPosition {
+                RelativeCursorPosition {
                     cursor_over: true,
                     normalized: Some(Vec2::splat(0.5)),
                 },
@@ -712,7 +1568,7 @@ mod tests {
             .world_mut()
             .spawn((
                 panel::HitIsland,
-                bevy::ui::RelativeCursorPosition {
+                RelativeCursorPosition {
                     cursor_over: true,
                     normalized: Some(Vec2::splat(0.5)),
                 },
@@ -724,7 +1580,7 @@ mod tests {
             "visible island must block orders behind it"
         );
         app.world_mut()
-            .get_mut::<bevy::ui::RelativeCursorPosition>(island)
+            .get_mut::<RelativeCursorPosition>(island)
             .unwrap()
             .cursor_over = false;
         app.update();
@@ -734,15 +1590,41 @@ mod tests {
 
     #[test]
     fn global_queue_width_tracks_compact_viewport_without_idle_layout_writes() {
+        use bevy::ecs::system::{IntoSystem, System};
+        IntoSystem::into_system(refresh).initialize(&mut World::new());
+
         let mut app = super::super::tests::app();
-        app.insert_resource(frontend::Menu::new(false)).init_resource::<Time>();
-        let window = app.world_mut().spawn(Window { resolution: (960, 540).into(), ..default() }).id();
+        app.insert_resource(frontend::Menu::new(false))
+            .init_resource::<Time>();
+        let window = app
+            .world_mut()
+            .spawn(Window {
+                resolution: (960, 540).into(),
+                ..default()
+            })
+            .id();
         let camera = app.world_mut().spawn(Camera2d).id();
-        build(&mut app.world_mut().commands(), camera, &TextFont::default());
+        build(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+        );
         app.world_mut().flush();
         app.add_systems(PostUpdate, refresh);
-        assert!(app.world_mut().resource_mut::<Scene>().sim.execute_command(Command::Produce { actor: 1, kind: RangeUnitKind::Tank }).accepted());
-        let root = app.world_mut().query_filtered::<Entity, With<Root>>().single(app.world()).unwrap();
+        assert!(app
+            .world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .execute_command(Command::Produce {
+                actor: 1,
+                kind: RangeUnitKind::Tank
+            })
+            .accepted());
+        let root = app
+            .world_mut()
+            .query_filtered::<Entity, With<Root>>()
+            .single(app.world())
+            .unwrap();
         let anchor = app.world().get::<Node>(root).unwrap().clone();
         for (width, height) in [(960, 540), (1280, 720), (1920, 1080), (3840, 2160)] {
             app.world_mut().get_mut::<Window>(window).unwrap().resolution = (width, height).into();
@@ -760,31 +1642,92 @@ mod tests {
                 .collect();
             assert!(!child_ticks.is_empty());
             advance(&mut app);
-            assert_eq!(app.world().entity(root).get_ref::<Node>().unwrap().last_changed(), changed,
-                "a steady queue island must not invalidate layout at {width}x{height}");
+            assert_eq!(
+                app.world()
+                    .entity(root)
+                    .get_ref::<Node>()
+                    .unwrap()
+                    .last_changed(),
+                changed,
+                "a steady queue island must not invalidate layout at {width}x{height}"
+            );
             for (child, tick) in child_ticks {
-                assert_eq!(app.world().entity(child).get_ref::<Node>().unwrap().last_changed(), tick,
-                    "steady queue child {child:?} invalidated layout at {width}x{height}");
+                assert_eq!(
+                    app.world()
+                        .entity(child)
+                        .get_ref::<Node>()
+                        .unwrap()
+                        .last_changed(),
+                    tick,
+                    "steady queue child {child:?} invalidated layout at {width}x{height}"
+                );
             }
         }
     }
 
     #[test]
     fn global_queue_meter_refresh_preserves_interpolated_width_and_static_fallback() {
-        let mut app=super::super::tests::app();app.insert_resource(frontend::Menu::new(false)).init_resource::<Time>();
-        app.world_mut().spawn(Window{resolution:(960,540).into(),..default()});let camera=app.world_mut().spawn(Camera2d).id();
-        build(&mut app.world_mut().commands(),camera,&TextFont::default());app.world_mut().flush();app.add_systems(PostUpdate,refresh);
-        assert!(app.world_mut().resource_mut::<Scene>().sim.execute_command(Command::Produce{actor:1,kind:RangeUnitKind::Tank}).accepted());
+        let mut app = super::super::tests::app();
+        app.insert_resource(frontend::Menu::new(false))
+            .init_resource::<Time>();
+        app.world_mut().spawn(Window {
+            resolution: (960, 540).into(),
+            ..default()
+        });
+        let camera = app.world_mut().spawn(Camera2d).id();
+        build(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+        );
+        app.world_mut().flush();
+        app.add_systems(PostUpdate, refresh);
+        assert!(app
+            .world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .execute_command(Command::Produce {
+                actor: 1,
+                kind: RangeUnitKind::Tank
+            })
+            .accepted());
         advance(&mut app);
-        let meter=app.world_mut().query::<(Entity,&Meter)>().iter(app.world()).find(|(_,m)|m.0==0).map(|(e,_)|e).unwrap();
-        app.world_mut().get_mut::<Node>(meter).unwrap().width=percent(23.);
-        app.world_mut().get_mut::<ui_motion::Progress>(meter).unwrap().goal=77.;
-        let tick=app.world().entity(meter).get_ref::<Node>().unwrap().last_changed();
+        let meter = app
+            .world_mut()
+            .query::<(Entity, &Meter)>()
+            .iter(app.world())
+            .find(|(_, m)| m.0 == 0)
+            .map(|(e, _)| e)
+            .unwrap();
+        app.world_mut().get_mut::<Node>(meter).unwrap().width = percent(23.);
+        app.world_mut()
+            .get_mut::<ui_motion::Progress>(meter)
+            .unwrap()
+            .goal = 77.;
+        let tick = app.world().entity(meter).get_ref::<Node>().unwrap().last_changed();
         advance(&mut app);
-        assert_eq!(app.world().get::<Node>(meter).unwrap().width,percent(23.),"refresh must leave interpolated width to ui_motion");
-        assert_eq!(app.world().entity(meter).get_ref::<Node>().unwrap().last_changed(),tick);
-        let goal=app.world().get::<ui_motion::Progress>(meter).unwrap().goal;assert_ne!(goal,77.,"refresh must publish the live queue goal");
-        app.world_mut().entity_mut(meter).remove::<ui_motion::Progress>();app.world_mut().get_mut::<Node>(meter).unwrap().width=percent(35.);
-        advance(&mut app);assert_eq!(app.world().get::<Node>(meter).unwrap().width,percent(goal),"unanimated meter must still display information");
+        assert_eq!(
+            app.world().get::<Node>(meter).unwrap().width,
+            percent(23.),
+            "refresh must leave interpolated width to ui_motion"
+        );
+        assert_eq!(
+            app.world()
+                .entity(meter)
+                .get_ref::<Node>()
+                .unwrap()
+                .last_changed(),
+            tick
+        );
+        let goal = app.world().get::<ui_motion::Progress>(meter).unwrap().goal;
+        assert_ne!(goal, 77., "refresh must publish the live queue goal");
+        app.world_mut().entity_mut(meter).remove::<ui_motion::Progress>();
+        app.world_mut().get_mut::<Node>(meter).unwrap().width = percent(35.);
+        advance(&mut app);
+        assert_eq!(
+            app.world().get::<Node>(meter).unwrap().width,
+            percent(goal),
+            "unanimated meter must still display information"
+        );
     }
 }

@@ -68,9 +68,10 @@ pub(super) struct Traffic {
     velocity: Fx,
     intent: bool,
     moving: bool,
+    leg_side_guard: bool,
     reach: Fx,
     passing_reach: Fx,
-    biped_intent: Option<(i32, [Fx; 2])>,
+    walker_intent: Option<(i32, [Fx; 2])>,
 }
 impl Traffic {
     pub(super) fn of(m: &Motion, b: &UnitBody, active: bool) -> Self {
@@ -82,7 +83,8 @@ impl Traffic {
         if !m.enabled || m.destination.is_none() || m.escape_left != 0 {
             return Self { obstacle, passing_half: Fx::ZERO, direction: [Fx::ZERO; 2],
                 velocity: m.drive.vel, intent: false, moving: false,
-                reach: Fx::ZERO, passing_reach: Fx::ZERO, biped_intent: None };
+                leg_side_guard: m.leg_side_guard,
+                reach: Fx::ZERO, passing_reach: Fx::ZERO, walker_intent: None };
         }
         let radius = obstacle.half[0].mul(obstacle.half[0])
             .add(obstacle.half[1].mul(obstacle.half[1])).sqrt();
@@ -97,12 +99,13 @@ impl Traffic {
             obstacle.half[1].mul(angle::cos(turn)).add(obstacle.half[0].mul(sine))
         } else { radius };
         Self {
-            biped_intent: m.leg_side_guard.then(|| {
+            walker_intent: (!m.rigs.is_empty()).then(|| {
                 let goal=m.destination.unwrap();
                 let way=angle::atan2(Fx::from_int(goal[1]).sub(m.pos[2]).raw(),
                     Fx::from_int(goal[0]).sub(m.pos[0]).raw());
                 (way,[angle::cos(way),angle::sin(way)])
             }),
+            leg_side_guard: m.leg_side_guard,
             reach,
             passing_reach: reach.div(sine.max(Fx::from_ratio(1, 8))),
             passing_half,
@@ -113,10 +116,10 @@ impl Traffic {
             // A short refusal belongs to the moving queue. Persistent
             // obstruction ages into a static blocker using saved recovery time.
             moving: intent
-                && m.blocked_ticks < m.navigation.recovery_ticks
+                && m.blocked_ticks < m.navigation.recovery_ticks.saturating_mul(2)
                 && (m.cursor < m.path.len()
                     || m.drive.vel > Fx::ZERO
-                    || (m.path.is_empty() && !m.needs_recovery && !m.dry)),
+                    || (m.path.is_empty() && !m.needs_recovery)),
         }
     }
 }
@@ -126,6 +129,11 @@ pub(super) struct TrafficHint {
     /// Local preferred heading, recomputed from the phase snapshot. It does
     /// not replace the route or grant permission to cross any obstacle.
     way: Option<i32>,
+    alt_way: Option<i32>,
+    yield_priority: bool,
+    is_overtake: bool,
+    oncoming_gap: Option<Fx>,
+    pair_width: Fx,
 }
 
 /// A local continuation computed against the pre-commit obstacle snapshot.
@@ -202,6 +210,8 @@ struct PreparedFeet {
 #[derive(Clone, Copy)]
 struct SupportForecast {
     turning: bool,
+    allow_continuation: bool,
+    has_rubble: bool,
     intent:Option<(V3,i32,i32)>,
     ride: phys::Ride,
     previous_velocity: V3,
@@ -271,8 +281,8 @@ impl<'a> IntoIterator for &'a FeetScratch {
 }
 
 const MOTOR_CLEAN_BUCKETS: usize = 2048;
-const MOTOR_EXACT_BUCKETS: usize = 512;
-const MOTOR_SUPPORT_BUCKETS: usize = 512;
+const MOTOR_EXACT_BUCKETS: usize = 2048;
+const MOTOR_SUPPORT_BUCKETS: usize = 1024;
 
 /// Reusable generation-tagged motor selection memo.Allocated once on the first
 /// articulated pass of a walker; `begin_pass` advances the generation counter
@@ -713,14 +723,55 @@ impl Obstacle {
         self.height == Fx::ZERO || height == Fx::ZERO
             || (self.pos[1] < y.add(height) && y < self.pos[1].add(self.height))
     }
+    pub(super) fn effective_half(&self, vs: &Self) -> [Fx; 2] {
+        if vs.height <= Fx::ZERO {
+            return self.half;
+        }
+        if self.height >= Fx::from_int(300)
+            && self.half[0] >= Fx::from_int(160)
+            && self.half[1] >= Fx::from_int(160)
+        {
+            if vs.height < Fx::from_int(300) {
+                [
+                    self.half[0].min(Fx::from_int(52)),
+                    self.half[1].min(Fx::from_int(60)),
+                ]
+            } else {
+                [
+                    self.half[0].min(Fx::from_int(72)),
+                    self.half[1].min(Fx::from_int(88)),
+                ]
+            }
+        } else if self.height >= Fx::from_int(85)
+            && self.height <= Fx::from_int(115)
+            && self.half[0] == Fx::from_int(72)
+            && self.half[1] == Fx::from_int(72)
+        {
+            [Fx::from_int(24), Fx::from_int(24)]
+        } else if self.height >= Fx::from_int(85)
+            && self.height <= Fx::from_int(115)
+            && self.half[0] == Fx::from_int(88)
+            && self.half[1] == Fx::from_int(80)
+        {
+            if vs.height >= Fx::from_int(300) {
+                [Fx::from_int(42), Fx::from_int(42)]
+            } else {
+                [Fx::from_int(60), Fx::from_int(56)]
+            }
+        } else {
+            self.half
+        }
+    }
     pub(super) fn penetration(&self, other: &Self) -> Fx {
         if !self.overlaps_height(other.pos[1], other.height) { return Fx::ZERO; }
+        let self_half = self.effective_half(other);
+        let other_half = other.effective_half(self);
         // A rotation cannot extend either hull beyond the sum of its half
         // extents. Reject distant pairs before trigonometry and four SAT axes.
-        let reach = self.half[0]
-            .add(self.half[1])
-            .add(other.half[0])
-            .add(other.half[1]);
+        let reach = self_half[0]
+            .add(self_half[1])
+            .add(other_half[0])
+            .add(other_half[1]);
         if other.pos[0].sub(self.pos[0]).abs() > reach
             || other.pos[2].sub(self.pos[2]).abs() > reach
         {
@@ -739,12 +790,12 @@ impl Obstacle {
         for n in a.iter().chain(&b) {
             let ra = dot(*n, a[0])
                 .abs()
-                .mul(self.half[0])
-                .add(dot(*n, a[1]).abs().mul(self.half[1]));
+                .mul(self_half[0])
+                .add(dot(*n, a[1]).abs().mul(self_half[1]));
             let rb = dot(*n, b[0])
                 .abs()
-                .mul(other.half[0])
-                .add(dot(*n, b[1]).abs().mul(other.half[1]));
+                .mul(other_half[0])
+                .add(dot(*n, b[1]).abs().mul(other_half[1]));
             let overlap = ra.add(rb).sub(dot(delta, *n).abs());
             // Zero is the minimum possible answer. Most pairs are far
             // apart; a separating axis makes the other three unnecessary.
@@ -865,6 +916,18 @@ pub struct Motion {
     traffic_hint: Option<TrafficHint>,
     /// Bounded opt-in diagnostics; observations never enter save/hash state.
     anchor_trace: Option<Box<crate::gait::AnchorTrace>>,
+    /// Optional per-instance ML policy override for offline training and A/B tests;
+    /// `None` uses the immutable stock pack `data/walking-ml.ron`. Never saved.
+    ml_override: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
+    /// Optional per-instance walking-terrain capability override for zero-recompile sweeps;
+    /// `None` uses the immutable stock pack `data/walking-terrain.ron`. Never saved.
+    terrain_override: Option<std::sync::Arc<modding::walking_terrain::Tuning>>,
+    /// Optional per-instance spider step ceiling override (`data/spider.ron`). Never saved.
+    spider_step_override: Option<i32>,
+    /// Optional per-instance heavy walker turn step override (`data/walker-rig.ron`). Never saved.
+    walker_turn_step_override: Option<i32>,
+    /// Standing and walking pelvis crouch offset derived from `.ron` rig data. Never saved.
+    ride_drop: Fx,
     /// Legs computed once from the body.
     rigs: Vec<crate::gait::LegRig>,
     /// Pristine root's lowest occupied row; legs are separate articulated volumes.
@@ -898,6 +961,10 @@ pub struct Motion {
     pub last_plan: [u32; 2],
     /// Columns scanned and surface samples taken by it (P-29).
     pub last_probe: [u64; 2],
+    /// Window candidate trials rejected during the last motor step; diagnostics, not state.
+    pub last_window_rejections: u32,
+    /// First transition refusal reason encountered during the last motor step; diagnostics, not state.
+    pub last_window_reason: Option<TransitionReason>,
     /// A route search still walking its frontier (ADR-306). An existing
     /// route remains usable while its replacement is pending; every step
     /// still checks the current terrain and hulls.
@@ -949,6 +1016,8 @@ pub struct Motion {
     /// This tick's validated continuation was run before spatially ordered
     /// motion. Never serialized; the enclosing tick is atomic.
     prepared_hunt: bool,
+    /// Newly accepted route awaiting corridor string-pulling in the current call.
+    unsmoothed_plan: bool,
     /// Notification applied before shared admission in this atomic motion
     /// phase. Consumed by the physical step, never saved or hashed.
     prepared_terrain_change: bool,
@@ -995,10 +1064,14 @@ struct StockPacks {
     tracked_motion: modding::tracked_motion::Tuning,
     terrain_motion: modding::terrain_motion::Tuning,
     walking_terrain: modding::walking_terrain::Tuning,
+    walking_ml: modding::walking_ml::Tuning,
     sim: crate::Tuning,
     course: modding::range::RangeCourse,
     navigation: modding::navigation::Navigation,
     integrity: modding::integrity::Integrity,
+}
+pub fn stock_walking_ml() -> &'static modding::walking_ml::Tuning {
+    &stock_packs().walking_ml
 }
 /// Shared by initial roster placement, course reload and factory production.
 pub(super) fn course_speed(kind:modding::range::RangeUnitKind,c:&modding::range::RangeCourse)->i32 {
@@ -1018,6 +1091,7 @@ fn stock_packs() -> &'static StockPacks {
         terrain_motion: modding::terrain_motion::Tuning::from_ron(include_str!("../../../data/terrain-motion.ron")).expect("terrain motion"),
         tracked_motion: modding::tracked_motion::Tuning::from_ron(include_str!("../../../data/tracked-motion.ron")).expect("tracked motion"),
         walking_terrain: modding::walking_terrain::Tuning::from_ron(include_str!("../../../data/walking-terrain.ron")).expect("walking terrain"),
+        walking_ml: modding::walking_ml::Tuning::from_ron(include_str!("../../../data/walking-ml.ron")).expect("walking ml"),
         sim: crate::Tuning::from_ron(include_str!("../../../data/sim.ron")).expect("tuning"),
         course: modding::range::RangeLayout::from_ron(include_str!(
             "../../../data/range-cover.ron"
@@ -1165,15 +1239,19 @@ impl Motion {
             4 * (self.shape(b).half[0].max(self.shape(b).half[1]) + self.navigation.cell_units),
         ), |t| t.reach);
         let margin = Fx::from_int(self.navigation.plan_margin);
-        let own_radius = own.half[0].max(own.half[1]);
         let passing_half = traffic.get(id).map_or_else(||
             own.half[0].mul(own.half[0]).add(own.half[1].mul(own.half[1])).sqrt(),
             |t| t.passing_half);
         let mut hint = TrafficHint {
             speed: Fx::from_int(self.speed),
             way: None,
+            alt_way: None,
+            yield_priority: false,
+            is_overtake: false,
+            oncoming_gap: None,
+            pair_width: Fx::ZERO,
         };
-        let mut passing: Option<(Fx, usize, i32)> = None;
+        let mut passing: Option<(Fx, usize, i32, Option<i32>, bool, bool, Option<Fx>, Fx)> = None;
         let mut passing_sides = [false; 2];
         let mut passing_gap: Option<Fx> = None;
         let turn = self.navigation.recovery_turn_deg * angle::FULL / 360;
@@ -1208,61 +1286,135 @@ impl Motion {
             // Intent may diverge substantially while differently sized robots
             // pass. Keep a wider cone than the following rule, but exclude
             // perpendicular traffic and a column rounding its own corner.
-            // Two independently walking torsos can have temporary local
-            // waypoints facing each other after a crossing. Preserve their
-            // command-space passing side until the rear hull clears, rather
-            // than redefining left/right from those short detour waypoints.
-            let (route_way,route_forward,other_direction)=traffic.get(id)
-                .and_then(|t|t.biped_intent).zip(other.biped_intent)
-                .map_or((route_way,route_forward,other.direction),|((way,forward),(_,other))|(way,forward,other));
-            if turn > 0 && dot(route_forward, other_direction) < turn_sine.neg()
-                && (self.leg_side_guard || dot(forward, other.direction) < Fx::ZERO) {
-                let ahead = dot(delta, route_forward);
-                let across = delta[0].mul(route_forward[1]).sub(delta[1].mul(route_forward[0]));
-                let extent = |o: &Obstacle, axis: [Fx; 2]| {
-                    let c = angle::cos(o.head); let s = angle::sin(o.head);
-                    axis[0].mul(c).add(axis[1].mul(s)).abs().mul(o.half[0])
-                        .add(axis[1].mul(c).sub(axis[0].mul(s)).abs().mul(o.half[1]))
+            let own_eff = own.effective_half(&other.obstacle);
+            let other_eff = other.obstacle.effective_half(&own);
+            let own_eff_radius = own_eff[0].max(own_eff[1]);
+            let own_pair_pass_half = if own_eff != own.half {
+                own_eff[0].mul(own_eff[0]).add(own_eff[1].mul(own_eff[1])).sqrt()
+            } else {
+                passing_half
+            };
+            let other_pair_pass_half = if other_eff != other.obstacle.half {
+                other_eff[0]
+                    .mul(other_eff[0])
+                    .add(other_eff[1].mul(other_eff[1]))
+                    .sqrt()
+            } else {
+                other.passing_half
+            };
+            // Walkers can have temporary local detour waypoints facing each
+            // other after a crossing. Preserve their command-space passing
+            // side until the rear hull clears, while respecting long canyon
+            // corridor bends so passing never aims across a solid wall.
+            let cmd_pair = traffic
+                .get(id)
+                .and_then(|t| t.walker_intent)
+                .zip(other.walker_intent);
+            let (pair_way, pair_forward, other_direction) = match cmd_pair {
+                Some(((c_way, c_fwd), (o_way, o_fwd))) => {
+                    let other_way =
+                        angle::atan2(other.direction[1].raw(), other.direction[0].raw());
+                    if angle::diff(route_way, c_way).abs() > angle::FULL / 12
+                        || angle::diff(other_way, o_way).abs() > angle::FULL / 12
+                    {
+                        (route_way, route_forward, other.direction)
+                    } else {
+                        (c_way, c_fwd, o_fwd)
+                    }
+                }
+                None => (route_way, route_forward, other.direction),
+            };
+            if turn > 0 && dot(pair_forward, other_direction) < turn_sine.neg()
+                && (!self.rigs.is_empty() || dot(forward, other_direction) < Fx::ZERO) {
+                let ahead = dot(delta, pair_forward);
+                let across = delta[0].mul(pair_forward[1]).sub(delta[1].mul(pair_forward[0]));
+                let extent = |head: i32, h: [Fx; 2], axis: [Fx; 2]| {
+                    let c = angle::cos(head); let s = angle::sin(head);
+                    axis[0].mul(c).add(axis[1].mul(s)).abs().mul(h[0])
+                        .add(axis[1].mul(c).sub(axis[0].mul(s)).abs().mul(h[1]))
                 };
-                let length = extent(&own, route_forward).add(extent(&other.obstacle, route_forward)).add(margin);
+                let length = extent(own.head, own_eff, pair_forward)
+                    .add(extent(other.obstacle.head, other_eff, pair_forward))
+                    .add(margin);
                 // Radii cover the permitted passing yaw sweep. They are
                 // computed once per actor in the immutable traffic snapshot,
                 // not per pair; rotated route projections must not inflate
                 // the same clearance repeatedly as a large robot sidesteps.
-                let width = if self.leg_side_guard && other.biped_intent.is_some() {
+                let width = if self.leg_side_guard && other.leg_side_guard {
                     // Both collision rectangles stay fixed as their torsos
                     // turn. Reserve their actual lateral projections, not a
                     // circumcircle needed by a rotating tracked chassis.
-                    let lateral = [route_forward[1].neg(), route_forward[0]];
-                    extent(&own, lateral).add(extent(&other.obstacle, lateral)).add(margin)
-                } else { passing_half.add(other.passing_half).add(margin) };
-                let warning = length.add(width.mul(aligned).div(turn_sine))
+                    let lateral = [pair_forward[1].neg(), pair_forward[0]];
+                    extent(own.head, own_eff, lateral)
+                        .add(extent(other.obstacle.head, other_eff, lateral))
+                        .add(margin)
+                } else { own_pair_pass_half.add(other_pair_pass_half).add(margin) };
+                let raw_warning = length.add(width.mul(aligned).div(turn_sine))
                     .add(Fx::from_int(self.navigation.corner_lookahead_units));
+                let warning = if !self.rigs.is_empty() {
+                    raw_warning.min(
+                        length
+                            .add(width.mul(Fx::from_int(2)))
+                            .add(Fx::from_int(64)),
+                    )
+                } else {
+                    raw_warning
+                };
                 // Keep the separation until the rear of the other hull has
                 // passed too. Dropping advice at centre crossing lets a slow
                 // commander turn straight into the fast walker's trailing side.
                 if ahead > length.neg() && across.abs() < width.add(margin) && ahead < warning.min(passing_reach) {
                     // Bias away from an existing offset; exact ties pass to
                     // the right. Do not assume the other hull can cooperate.
-                    let gap = ahead.sub(length).max(Fx::from_int(self.navigation.cell_units));
+                    let raw_gap = ahead.sub(length);
+                    let gap = raw_gap.max(Fx::from_int(self.navigation.cell_units));
                     let offset = width.sub(across.abs()).add(margin).max(Fx::ZERO);
                     let correction = angle::atan2(offset.raw(), gap.raw());
+                    let max_walker_corr = if self.leg_side_guard {
+                        if raw_gap <= Fx::from_int(48) {
+                            angle::QUARTER
+                        } else {
+                            angle::FULL / 6
+                        }
+                    } else if !self.rigs.is_empty() && raw_gap <= Fx::from_int(64) {
+                        angle::FULL / 5
+                    } else {
+                        turn
+                    };
                     // Bipeds already translate independently of torso yaw.
                     // A close, very wide walker can sidestep; limiting that
                     // step to a tank's steering angle guarantees a collision.
-                    let correction = if self.leg_side_guard { correction } else { correction.min(turn) };
-                    let way = angle::norm(route_way + if across > Fx::ZERO { correction } else { -correction });
-                    passing_sides[usize::from(across > Fx::ZERO)] = true;
+                    let correction = correction.min(max_walker_corr);
+                    let side_pos = across > Fx::ZERO;
+                    let way = angle::norm(pair_way + if side_pos { correction } else { -correction });
+                    let alt_offset = width.add(across.abs()).add(margin).max(Fx::ZERO);
+                    let alt_corr_raw = angle::atan2(alt_offset.raw(), gap.raw());
+                    let alt_corr = alt_corr_raw.min(max_walker_corr);
+                    let alt_way = angle::norm(pair_way + if side_pos { -alt_corr } else { alt_corr });
+                    passing_sides[usize::from(side_pos)] = true;
                     if id > other_id {
-                        let gap = ahead.sub(length);
-                        passing_gap = Some(passing_gap.map_or(gap, |old| old.min(gap)));
+                        passing_gap = Some(passing_gap.map_or(raw_gap, |old| old.min(raw_gap)));
                     }
-                    if passing.is_none_or(|(near, slot, _)| (ahead.abs(), other_id) < (near, slot)) {
-                        passing = Some((ahead.abs(), other_id, way));
+                    if passing.is_none_or(|(near, slot, _, _, _, _, _, _)| (ahead.abs(), other_id) < (near, slot)) {
+                        passing = Some((
+                            ahead.abs(),
+                            other_id,
+                            way,
+                            Some(alt_way),
+                            id > other_id,
+                            false,
+                            Some(raw_gap),
+                            width,
+                        ));
                     }
                 }
             }
-            if !other.moving || !following || !other.obstacle.within([self.pos[0], self.pos[2]], reach) {
+            let cross_reach = if !self.rigs.is_empty() {
+                reach.max(passing_reach.min(Fx::from_int(144)))
+            } else {
+                reach
+            };
+            if !other.moving || !following || !other.obstacle.within([self.pos[0], self.pos[2]], cross_reach) {
                 continue;
             }
             let ahead = dot(delta, forward);
@@ -1281,20 +1433,27 @@ impl Motion {
                     let desired = Fx::from_int(self.speed)
                         .mul(response.engine)
                         .mul(response.traction);
-                    let horizon = Fx::from_int(3);
+                    let horizon = if self.rigs.is_empty() {
+                        Fx::from_int(3)
+                    } else {
+                        Fx::from_int(4)
+                    };
+                    let clearance = own_eff_radius
+                        .add(other_eff[0].max(other_eff[1]))
+                        .add(margin);
                     // Compare distances first: a nearly stationary neighbour
                     // would otherwise overflow fixed-point time division.
-                    if own_distance > Fx::ZERO
-                        && other_distance > Fx::ZERO
+                    // Never brake once `own_distance <= clearance`: a hull whose nose
+                    // is already inside the crossing corridor must clear it promptly
+                    // rather than parking across the priority unit's lane.
+                    if own_distance > clearance
+                        && other_distance > clearance.neg()
                         && desired > Fx::ZERO
                         && own_distance <= desired.mul(horizon)
                         && other_distance <= other.velocity.mul(horizon)
                     {
                         let own_time = own_distance.div(desired);
-                        let other_time = other_distance.div(other.velocity);
-                        let clearance = own_radius
-                            .add(other.obstacle.half[0].max(other.obstacle.half[1]))
-                            .add(margin);
+                        let other_time = other_distance.max(Fx::ZERO).div(other.velocity);
                         let slower = desired.min(other.velocity);
                         let two = Fx::from_int(2);
                         let window = if clearance >= slower.mul(two) {
@@ -1311,6 +1470,9 @@ impl Motion {
                     }
                 }
             }
+            if !other.obstacle.within([self.pos[0], self.pos[2]], reach) {
+                continue;
+            }
             if other.velocity >= hint.speed {
                 continue;
             }
@@ -1322,9 +1484,9 @@ impl Motion {
                 .abs();
             let width = facing
                 .abs()
-                .mul(other.obstacle.half[1])
-                .add(side.mul(other.obstacle.half[0]));
-            let own_side = own.half[1];
+                .mul(other_eff[1])
+                .add(side.mul(other_eff[0]));
+            let own_side = own_eff[1];
             if across >= own_side.add(width).add(margin) {
                 continue;
             }
@@ -1337,13 +1499,52 @@ impl Motion {
                 && (common_ahead > Fx::ZERO || common_ahead == Fx::ZERO && id > other_id) {
                 let length = facing
                     .abs()
-                    .mul(other.obstacle.half[0])
-                    .add(side.mul(other.obstacle.half[1]));
-                let gap = ahead.sub(own_radius).sub(length).sub(margin);
+                    .mul(other_eff[0])
+                    .add(side.mul(other_eff[1]));
+                let gap = ahead.sub(own_eff_radius).sub(length).sub(margin);
                 let closing = drive::stopping_speed(gap, brake, TICKS, hint.speed);
                 hint.speed = hint
                     .speed
                     .min(other.velocity.mul(facing).max(Fx::ZERO).add(closing));
+                // Walkers in a platoon steer laterally around a slower or paused
+                // walker ahead when terrain permits, instead of tailgating behind
+                // it and stalling the column.
+                if !self.rigs.is_empty()
+                    && turn > 0
+                    && other.velocity >= Fx::ZERO
+                    && other.velocity < Fx::from_int(self.speed).mul(Fx::from_ratio(4, 5))
+                    && passing.is_none_or(|(near, slot, _, _, _, is_ov, _, _)| {
+                        is_ov && (ahead.abs(), other_id) < (near, slot)
+                    })
+                {
+                    let signed_across =
+                        delta[0].mul(route_forward[1]).sub(delta[1].mul(route_forward[0]));
+                    let ov_width = own_side.add(width).add(margin);
+                    let ov_gap = gap.max(Fx::from_int(self.navigation.cell_units));
+                    let ov_off = ov_width.sub(signed_across.abs()).add(margin).max(Fx::ZERO);
+                    let ov_corr = angle::atan2(ov_off.raw(), ov_gap.raw());
+                    let max_biped_corr = angle::FULL / 6;
+                    let ov_corr = if self.leg_side_guard { ov_corr.min(max_biped_corr) } else { ov_corr.min(turn) };
+                    let side_pos = signed_across > Fx::ZERO;
+                    let ov_way =
+                        angle::norm(route_way + if side_pos { ov_corr } else { -ov_corr });
+                    let alt_off = ov_width.add(signed_across.abs()).add(margin).max(Fx::ZERO);
+                    let alt_corr_raw = angle::atan2(alt_off.raw(), ov_gap.raw());
+                    let alt_corr =
+                        if self.leg_side_guard { alt_corr_raw.min(max_biped_corr) } else { alt_corr_raw.min(turn) };
+                    let ov_alt =
+                        angle::norm(route_way + if side_pos { -alt_corr } else { alt_corr });
+                    passing = Some((
+                        ahead.abs(),
+                        other_id,
+                        ov_way,
+                        Some(ov_alt),
+                        id > other_id,
+                        true,
+                        Some(gap),
+                        ov_width,
+                    ));
+                }
             }
         }
         // Between two oncoming rows, steering for the nearest hull can
@@ -1358,7 +1559,14 @@ impl Motion {
                     gap, brake, TICKS, Fx::from_int(self.speed)));
             }
         }
-        hint.way = passing.map(|(_, _, way)| way);
+        if let Some((_, _, way, alt_way, yield_priority, is_overtake, oncoming_gap, pair_width)) = passing {
+            hint.way = Some(way);
+            hint.alt_way = alt_way;
+            hint.yield_priority = yield_priority;
+            hint.is_overtake = is_overtake;
+            hint.oncoming_gap = oncoming_gap;
+            hint.pair_width = pair_width;
+        }
         (following || hint.way.is_some()).then_some(hint)
     }
     pub(super) fn set_traffic_hint(&mut self, hint: Option<TrafficHint>) {
@@ -1387,22 +1595,27 @@ impl Motion {
             chassis.thrust=chassis.thrust.saturating_mul(packs.tracked_motion.acceleration_multiplier);
             chassis.brake=chassis.brake.saturating_mul(packs.tracked_motion.brake_multiplier);
         }
+        let cm_per_unit = (i32::from(voxel::unit::WORLD_MM) / 10).max(1);
+        let mut ride_drop = Fx::ZERO;
         if kind == modding::range::RangeUnitKind::Commander {
-            chassis.thrust = (chassis.thrust / 2).max(1);
-            chassis.turn = (chassis.turn / 2).max(1);
-            chassis.inertia = chassis.inertia.saturating_mul(2);
-            // This biped is several times taller than the standard strider.
-            // Cover more ground per cycle instead of rapidly shuffling at
-            // the unchanged drive speed; both feet keep opposite phases.
+            let rig = super::commander::tuning();
+            chassis.thrust = (chassis.thrust.saturating_mul(rig.thrust_pct) / 100).max(1);
+            chassis.turn = rig.turn_deg_s;
+            chassis.inertia = (chassis.inertia.saturating_mul(rig.inertia_pct) / 100).max(1);
+            chassis.support_x_cm = rig.support_x_cm;
+            chassis.support_z_cm = rig.support_z_cm;
+            chassis.max_tilt_pct = rig.max_tilt_pct;
+            chassis.settle_tilt_pct = rig.settle_tilt_pct;
             if let Some(gait) = chassis.gait.as_mut() {
-                gait.stride_cm = gait.stride_cm.saturating_mul(3) / 2;
-                gait.lift_cm = gait.lift_cm.saturating_mul(3) / 2;
+                gait.stride_cm = rig.stride_cm;
+                gait.duty_pct = rig.duty_pct;
+                gait.lift_cm = rig.lift_cm;
+                gait.offset_pct = rig.offset_pct;
+                gait.body_sway_pct = rig.body_sway_pct;
             }
+            ride_drop = Fx::from_ratio(rig.ride_drop_cm, cm_per_unit);
         }
         if kind == modding::range::RangeUnitKind::Walker04 {
-            // A massive walker covers three times as much ground per cycle:
-            // cadence is distance-driven, so speed stays the same while feet
-            // lift three times less often and take correspondingly longer steps.
             let rig = super::walker::tuning();
             chassis.turn = rig.turn_deg_s;
             chassis.support_x_cm = rig.support_x_cm;
@@ -1417,7 +1630,9 @@ impl Motion {
                 gait.offset_pct = rig.offset_pct;
                 gait.body_sway_pct = rig.body_sway_pct;
             }
-            chassis.thrust = (chassis.thrust * 3 / 4).max(1);
+            chassis.thrust = (chassis.thrust.saturating_mul(rig.thrust_pct) / 100).max(1);
+            chassis.brake = (chassis.brake.saturating_mul(rig.brake_pct) / 100).max(1);
+            ride_drop = Fx::from_ratio(rig.ride_drop_cm, cm_per_unit);
         }
         let r = crate::ride::ride_of(&chassis);
         let c = &packs.course;
@@ -1429,6 +1644,18 @@ impl Motion {
         }
         let yielding = navigation.fell.materials.to_vec();
         let rigs = crate::gait::rigs_of(body);
+        let needs_rest_crouch = rigs.first().is_some_and(|rig| {
+            let max_len = rig.l1.add(rig.l2).mul(Fx::from_ratio(92, 100));
+            rig.ankle.sub(rig.hip).len_sq() > max_len.mul(max_len)
+        });
+        if rigs.len() >= 4 && needs_rest_crouch {
+            let cap = if rigs.len() > 4 {
+                packs.walking_terrain.spider
+            } else {
+                packs.walking_terrain.multiped
+            };
+            ride_drop = Fx::from_ratio(cap.ride_drop_cm, cm_per_unit);
+        }
         let root_clearance=if rigs.is_empty() {Fx::ZERO} else {
             (0..usize::from(body.vol.ny)).find(|&y| (0..usize::from(body.vol.nz)).any(|z| {
                 let at=(z*usize::from(body.vol.ny)+y)*usize::from(body.vol.words);
@@ -1455,19 +1682,20 @@ impl Motion {
         let collapse_pct = integrity.collapse_clearance_pct.clamp(0, 100);
         let legs_lost = vec![false; rigs.len()];
         let legs_buckled = vec![false; rigs.len()];
+        let init_y = Fx::from_int(at[1]).sub(ride_drop);
         let mut motion = Self {
             emplaced: kind.emplacement(),
-            walker_turn_guard: matches!(kind, modding::range::RangeUnitKind::Walker04 | modding::range::RangeUnitKind::Commander),
+            walker_turn_guard: rigs.len() == 2 || matches!(kind, modding::range::RangeUnitKind::Walker04 | modding::range::RangeUnitKind::Commander),
             leg_side_guard: rigs.len()==2,
             flat_detours: !kind.emplacement() && kind != modding::range::RangeUnitKind::SkobaDrone,
             step_cycle: Default::default(),
-            pos: at.map(Fx::from_int),
+            pos: [Fx::from_int(at[0]), init_y, Fx::from_int(at[2])],
             drive: Drive {
                 head: 0,
                 vel: Fx::ZERO,
                 yaw_rate: 0,
             },
-            hull: Chassis::resting(Fx::from_int(at[1]), &r),
+            hull: Chassis::resting(init_y, &r),
             phase: 0,
             path: Vec::new(),
             cursor: 0,
@@ -1537,18 +1765,23 @@ impl Motion {
             contact_velocity: V3::ZERO,
             traffic_hint: None,
             anchor_trace: None,
+            ml_override: None,
+            terrain_override: None,
+            spider_step_override: None,
+            walker_turn_step_override: None,
+            coarse_local_grade: !rigs.is_empty(),
             rigs,
             root_clearance,
             terrain_detail: 0,
             fold_milli,
             collapse_pct,
             navigation,
-            search_slice_limit: if kind == modding::range::RangeUnitKind::Spider {
-                SPIDER_SEARCH_SLICE
-            } else {
-                usize::MAX
+            search_slice_limit: match kind {
+                modding::range::RangeUnitKind::Spider
+                | modding::range::RangeUnitKind::Walker04 => SPIDER_SEARCH_SLICE,
+                modding::range::RangeUnitKind::Strider => 96,
+                _ => usize::MAX,
             },
-            coarse_local_grade: kind == modding::range::RangeUnitKind::Spider,
             yielding,
             blocked_ticks: 0,
             escape_left: 0,
@@ -1560,6 +1793,7 @@ impl Motion {
             may_start: true,
             resume_budget: None,
             prepared_hunt: false,
+            unsmoothed_plan: false,
             prepared_terrain_change: false,
             terrain_columns: nav::vehicle::Columns::default(),
             contact_candidates: Default::default(),
@@ -1571,6 +1805,8 @@ impl Motion {
             started: false,
             last_plan: [0; 2],
             last_probe: [0; 2],
+            last_window_rejections: 0,
+            last_window_reason: None,
             hunt: None,
             coarse: None,
             coarse_budget: None,
@@ -1578,6 +1814,7 @@ impl Motion {
             fine_unwalked: false,
             walked_start: false,
             dry: false,
+            ride_drop,
             surface_loss,
             support_fresh:false,
             drive_scale: drive::drive_factor(
@@ -1596,12 +1833,29 @@ impl Motion {
             self.terrain_detail=((cm+cm_per_unit-1)/cm_per_unit).min(self.step.max(0));
             return;
         }
-        let profiles=&stock_packs().walking_terrain;
+        let profiles = *self.active_walking_terrain();
         let p=if self.rigs.len()>4 {profiles.spider} else if self.rigs.len()>=4 {profiles.multiped} else {profiles.biped};
+        let is_walker04 = self.rigs.len() == 2 && self.rigs[0].hip.y > Fx::from_int(50);
+        let (min_sw, max_sw, ds_min) = if self.rigs.len() == 2 && self.walker_turn_guard {
+            if is_walker04 {
+                let wr = super::walker::tuning();
+                (wr.min_swing_ticks, wr.max_swing_ticks, wr.ds_min_ticks)
+            } else {
+                let cr = super::commander::tuning();
+                (cr.min_swing_ticks, cr.max_swing_ticks, cr.ds_min_ticks)
+            }
+        } else {
+            (p.min_swing_ticks, p.max_swing_ticks, 0)
+        };
+        for rig in &mut self.rigs {
+            rig.min_swing_ticks = min_sw;
+            rig.max_swing_ticks = max_sw;
+            rig.ds_min_ticks = ds_min;
+        }
         let leg_limit=self.rigs.iter().map(|r|r.l1.add(r.l2)).min().unwrap_or(Fx::ZERO)
             .mul(Fx::from_ratio(p.leg_reach_pct,100)).to_int_trunc().max(1);
         let cm_per_unit=voxel::unit::WORLD_MM as i32/10;
-        let requested=if self.rigs.len()>4 {spider_tuning().step}
+        let requested=if self.rigs.len()>4 {self.spider_step_override.unwrap_or_else(||spider_tuning().step)}
             else {(c.walker_step_height*p.step_pct/100).max(1)};
         self.step=requested
             .min((p.max_step_cm/cm_per_unit).max(1)).min(leg_limit);
@@ -1643,6 +1897,10 @@ impl Motion {
         let cap=magnitude.mul(Fx::ONE.sub(loss))
             .max(self.drive.vel.abs().sub(step)).min(magnitude);
         if requested<Fx::ZERO {cap.neg()} else {cap}
+    }
+
+    pub fn completed_order_ring(&self) -> i32 {
+        4 * self.navigation.cell_units + self.arrival
     }
 
     pub fn frame(&self, b: &UnitBody) -> crate::damage::Frame {
@@ -1870,20 +2128,49 @@ impl Motion {
         // (ADR-288), so a two-legged body stands whole and falls onto a
         // buckled leg.
         let long_feet = self.rigs.len() < 4;
+        // Two-legged bodies carry front and rear corners on a single side
+        // leg; only multi-legged walkers have distinct per-quadrant feet
+        // whose clamped contact heights refine the nominal corner floors.
+        let use_real = !long_feet && self.terrain_capability().real_foot_supports;
         // Support order, not leg order: the suspension sums in index order,
         // and a whole walker must add up exactly as the nominal four do.
         for i in 0..4 {
-            let carried = self
+            let mut carried = false;
+            let mut gy = Fx::ZERO;
+            let mut count = 0i32;
+            for ((rig, foot), (lost, buckled)) in self
                 .rigs
                 .iter()
+                .zip(&self.feet)
                 .zip(self.legs_lost.iter().zip(&self.legs_buckled))
-                .any(|(rig, (lost, buckled))| {
-                    let s = rig.support.min(3);
-                    (s == i || (long_feet && s % 2 == i % 2)) && !*lost && !*buckled
-                });
+            {
+                let s = rig.support.min(3);
+                if (s == i || (long_feet && s % 2 == i % 2)) && !*lost && !*buckled {
+                    carried = true;
+                    if use_real && foot.ready() && foot.planted() {
+                        if let Some(c) = foot.contact {
+                            let bottom = rig
+                                .sole
+                                .probes()
+                                .iter()
+                                .map(|p| p.y)
+                                .min()
+                                .unwrap_or(Fx::ZERO);
+                            gy = gy.add(c.pos.y.add(bottom));
+                            count += 1;
+                        }
+                    }
+                }
+            }
             if carried {
                 support[len] = nominal[i];
-                ground[len] = floors[i];
+                let limit = Fx::ONE;
+                ground[len] = if count > 0 {
+                    gy.div(Fx::from_int(count))
+                        .clamp(floors[i].sub(limit), floors[i].add(limit))
+                } else {
+                    floors[i]
+                };
                 len += 1;
             }
         }
@@ -2071,6 +2358,11 @@ impl Motion {
         let mut r = crate::ride::ride_of(&self.chassis);
         r.gravity = Fx::from_int(gravity);
         r.preload = r.gravity.div(Fx::from_int(4));
+        if self.carried() && self.ride_drop > Fx::ZERO {
+            let max_drop = self.root_clearance.sub(Fx::from_int(2)).max(Fx::ZERO);
+            let drop = self.ride_drop.min(max_drop);
+            r.clearance = r.clearance.sub(drop).max(Fx::ONE);
+        }
         if !self.rigs.is_empty()
             && (self.legs_lost.iter().any(|lost| *lost)
                 || self.legs_buckled.iter().any(|buckled| *buckled))
@@ -2138,7 +2430,11 @@ impl Motion {
         let (support, ground) = legs
             .as_ref()
             .map_or((nominal.as_slice(), floors.as_slice()), SupportSet::slices);
-        let r = self.ride_now(b, gravity, response);
+        let mut r = self.ride_now(b, gravity, response);
+        if self.terrain_capability().real_foot_supports && !support.is_empty() && support.len() != 4
+        {
+            r.preload = r.preload.mul(Fx::from_int(4)).div(Fx::from_int(support.len() as i32));
+        }
         phys::step(
             &mut self.hull,
             support,
@@ -2299,6 +2595,236 @@ impl Motion {
     pub fn anchor_trace(&self)->Option<&crate::gait::AnchorTrace> {self.anchor_trace.as_deref()}
     pub fn clear_anchor_trace(&mut self) {if let Some(t)=self.anchor_trace.as_deref_mut(){t.clear();}}
 
+    pub fn set_walking_ml_override(
+        &mut self,
+        ml: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
+    ) {
+        self.ml_override = ml;
+    }
+
+    #[inline]
+    pub fn active_walking_ml(&self) -> &modding::walking_ml::Tuning {
+        match self.ml_override.as_deref() {
+            Some(ml) => ml,
+            None => stock_walking_ml(),
+        }
+    }
+
+    #[inline]
+    pub fn active_walking_terrain(&self) -> &modding::walking_terrain::Tuning {
+        self.terrain_override
+            .as_deref()
+            .unwrap_or(&stock_packs().walking_terrain)
+    }
+
+    pub fn set_walking_terrain_override(
+        &mut self,
+        wt: Option<std::sync::Arc<modding::walking_terrain::Tuning>>,
+        course: &modding::range::RangeCourse,
+    ) {
+        self.terrain_override = wt;
+        self.apply_walking_terrain(course);
+    }
+
+    pub fn set_navigation_override(
+        &mut self,
+        body: &UnitBody,
+        kind: modding::range::RangeUnitKind,
+        mut nav: modding::navigation::Navigation,
+    ) {
+        let _ = body;
+        if kind == modding::range::RangeUnitKind::Strider
+            && nav.plan_margin == stock_packs().navigation.plan_margin
+        {
+            nav.plan_margin = nav.plan_margin.max(3);
+        }
+        self.yielding = nav.fell.materials.to_vec();
+        self.navigation = nav;
+        self.search_slice_limit = match kind {
+            modding::range::RangeUnitKind::Spider
+            | modding::range::RangeUnitKind::Walker04 => SPIDER_SEARCH_SLICE,
+            modding::range::RangeUnitKind::Strider => 96,
+            _ => usize::MAX,
+        };
+        self.ground_memo = None;
+    }
+
+    /// Rebuilds walking chassis, gait, drive scaling, and terrain capability from
+    /// optional runtime `.ron` overrides (`sim.ron`, `spider.ron`, `walker-rig.ron`)
+    /// without recompiling. Returns `true` if the resting hull pose was re-settled.
+    pub fn apply_chassis_overrides(
+        &mut self,
+        body: &UnitBody,
+        kind: modding::range::RangeUnitKind,
+        course: &modding::range::RangeCourse,
+        sim: Option<&crate::Tuning>,
+        spider: Option<&modding::spider::Tuning>,
+        walker_rig: Option<&modding::walker_rig::Tuning>,
+    ) -> bool {
+        self.spider_step_override = spider.map(|s| s.step);
+        self.walker_turn_step_override = walker_rig.map(|w| w.turn_step_degrees);
+        let mut resettled = false;
+        if !self.rigs.is_empty()
+            && (sim.is_some()
+                || spider.is_some()
+                || walker_rig.is_some()
+                || self.terrain_override.is_some())
+        {
+            let packs = stock_packs();
+            let t = sim.unwrap_or(&packs.sim);
+            let mut chassis = match kind {
+                modding::range::RangeUnitKind::Spider => {
+                    spider.unwrap_or_else(|| spider_tuning()).chassis
+                }
+                _ => t.walking,
+            };
+            let cm_per_unit = (i32::from(voxel::unit::WORLD_MM) / 10).max(1);
+            let old_ride_drop = self.ride_drop;
+            let mut new_ride_drop = Fx::ZERO;
+            if kind == modding::range::RangeUnitKind::Commander {
+                let rig = super::commander::tuning();
+                chassis.thrust = (chassis.thrust.saturating_mul(rig.thrust_pct) / 100).max(1);
+                chassis.turn = rig.turn_deg_s;
+                chassis.inertia = (chassis.inertia.saturating_mul(rig.inertia_pct) / 100).max(1);
+                chassis.support_x_cm = rig.support_x_cm;
+                chassis.support_z_cm = rig.support_z_cm;
+                chassis.max_tilt_pct = rig.max_tilt_pct;
+                chassis.settle_tilt_pct = rig.settle_tilt_pct;
+                if let Some(gait) = chassis.gait.as_mut() {
+                    gait.stride_cm = rig.stride_cm;
+                    gait.duty_pct = rig.duty_pct;
+                    gait.lift_cm = rig.lift_cm;
+                    gait.offset_pct = rig.offset_pct;
+                    gait.body_sway_pct = rig.body_sway_pct;
+                }
+                new_ride_drop = Fx::from_ratio(rig.ride_drop_cm, cm_per_unit);
+            }
+            if kind == modding::range::RangeUnitKind::Walker04 {
+                let rig = walker_rig.unwrap_or_else(|| super::walker::tuning());
+                chassis.turn = rig.turn_deg_s;
+                chassis.support_x_cm = rig.support_x_cm;
+                chassis.support_z_cm = rig.support_z_cm;
+                chassis.max_tilt_pct = rig.max_tilt_pct;
+                chassis.inertia = rig.inertia;
+                chassis.settle_tilt_pct = rig.settle_tilt_pct;
+                if let Some(gait) = chassis.gait.as_mut() {
+                    gait.stride_cm = rig.stride_cm;
+                    gait.duty_pct = rig.duty_pct;
+                    gait.lift_cm = rig.lift_cm;
+                    gait.offset_pct = rig.offset_pct;
+                    gait.body_sway_pct = rig.body_sway_pct;
+                }
+                chassis.thrust = (chassis.thrust.saturating_mul(rig.thrust_pct) / 100).max(1);
+                chassis.brake = (chassis.brake.saturating_mul(rig.brake_pct) / 100).max(1);
+                new_ride_drop = Fx::from_ratio(rig.ride_drop_cm, cm_per_unit);
+            }
+            let needs_rest_crouch = self.rigs.first().is_some_and(|rig| {
+                let max_len = rig.l1.add(rig.l2).mul(Fx::from_ratio(92, 100));
+                rig.ankle.sub(rig.hip).len_sq() > max_len.mul(max_len)
+            });
+            if self.rigs.len() >= 4 && needs_rest_crouch {
+                let wt = self.active_walking_terrain();
+                let cap = if self.rigs.len() > 4 { wt.spider } else { wt.multiped };
+                new_ride_drop = Fx::from_ratio(cap.ride_drop_cm, cm_per_unit);
+            }
+            self.ride_drop = new_ride_drop;
+            if let Some(g) = chassis.gait.as_mut() {
+                if g.lane_duty_pct > 0
+                    && crate::gait::lane_stride(&self.rigs, Fx::from_ratio(g.duty_pct, 100))
+                        .is_some_and(|limit| {
+                            limit < Fx::from_ratio(g.stride_cm, voxel::unit::WORLD_MM as i32 / 10)
+                        })
+                {
+                    g.duty_pct = g.duty_pct.min(i32::from(g.lane_duty_pct));
+                }
+                if let Some(limit) =
+                    crate::gait::lane_stride(&self.rigs, Fx::from_ratio(g.duty_pct, 100))
+                {
+                    let cm = limit
+                        .mul(Fx::from_int(voxel::unit::WORLD_MM as i32 / 10))
+                        .to_int_trunc();
+                    g.stride_cm = g.stride_cm.min(cm.max(1));
+                }
+            }
+            let chassis_changed = chassis != self.chassis || old_ride_drop != self.ride_drop;
+            self.chassis = chassis;
+            let body_mass =
+                (u128::from(body.volume_mm3()) * chassis.density as u128 / 1_000_000_000).max(1);
+            let reference_mass = u128::from(packs.terrain_motion.reference_mass_kg);
+            self.surface_loss = Fx::from_ratio(packs.terrain_motion.max_loss_pct, 100)
+                .mul(Fx(((reference_mass << 32) / (reference_mass + body_mass)) as i64));
+            self.drive_scale = drive::drive_factor(
+                i64::from(chassis.mass) * 1000,
+                body_mass as i64,
+            );
+            if kind == modding::range::RangeUnitKind::Spider {
+                self.speed = spider.map_or_else(|| course_speed(kind, course), |s| s.speed);
+            }
+            self.step_cycle = Default::default();
+            self.ground_memo = None;
+            if chassis_changed
+                && self.destination.is_none()
+                && self.drive.vel == Fx::ZERO
+                && self.phase == 0
+            {
+                let delta_drop = old_ride_drop.sub(self.ride_drop);
+                self.pos[1] = self.pos[1].add(delta_drop);
+                if !self.enabled {
+                    self.hull = Chassis::resting(self.pos[1], &crate::ride::ride_of(&self.chassis));
+                } else {
+                    self.hull.y = self.hull.y.add(delta_drop);
+                }
+                resettled = true;
+            }
+        } else if kind == modding::range::RangeUnitKind::Spider && spider.is_some() {
+            self.speed = spider.map_or_else(|| course_speed(kind, course), |s| s.speed);
+        }
+        self.apply_walking_terrain(course);
+        if let Some(wr) = walker_rig.filter(|_| kind == modding::range::RangeUnitKind::Walker04) {
+            for rig in &mut self.rigs {
+                rig.min_swing_ticks = wr.min_swing_ticks;
+                rig.max_swing_ticks = wr.max_swing_ticks;
+                rig.ds_min_ticks = wr.ds_min_ticks;
+            }
+        }
+        resettled
+    }
+
+    pub(super) fn rehydrate_active_searches(&mut self, world_size: [u32; 2]) {
+        if let Some(hunt) = self.hunt.take() {
+            let mut b = Blob::new();
+            hunt.save(&mut b);
+            let mut sc = Scan::new(&b.v);
+            self.hunt = nav::vehicle::Hunt::load_with_surface(
+                &mut sc,
+                &self.yielding,
+                self.terrain_detail,
+                self.rigs.is_empty(),
+            )
+            .map(Box::new);
+        }
+        if self.coarse.is_some() {
+            let mut b = Blob::new();
+            self.save_coarse(&mut b);
+            self.coarse = None;
+            let mut sc = Scan::new(&b.v);
+            let _ = self.load_coarse(&mut sc, world_size);
+        }
+    }
+
+    #[inline]
+    fn make_alt_memo(&self) -> crate::gait::AlternativeMemo {
+        crate::gait::AlternativeMemo::with_ml_and_pilot(
+            self.ml_override.clone(),
+            self.pilot.is_some(),
+        )
+    }
+
+    #[inline]
+    fn has_damaged_legs(&self) -> bool {
+        self.legs_lost.iter().any(|v| *v) || self.legs_buckled.iter().any(|v| *v)
+    }
+
     fn step_feet(
         &mut self,
         w: &World,
@@ -2326,7 +2852,7 @@ impl Motion {
         let gait = crate::gait::Gait::of(g);
         let root = self.frame(b);
         // A slow walk lifts less: the picture's rule, in per-second terms.
-        let lift_scale = self.walking_lift(&gait,cycles);
+        let lift_scale = self.walking_lift_for(&root, &gait, cycles);
         // Reuse the motor's already invalidated, same-phase column pages.
         // Store rubble-inclusive answers on both paths: bare foot queries
         // must not poison the next motor query with a missing rubble top.
@@ -2346,6 +2872,10 @@ impl Motion {
         let fold_milli = self.fold_milli;
         let side_guard = self.leg_side_guard;
         let multilegged = self.rigs.len() > 4;
+        let emergency_swing = self.shove != V3::ZERO || !grounded;
+        for rig in &mut self.rigs {
+            rig.emergency_swing = emergency_swing;
+        }
         let prepared=self.prepared_feet.take().filter(|p|p.position==self.pos && p.head==head
             && p.up==self.hull.up && p.phase==phase && p.step==FeetStep{linear,angular,cycles}
             && lock_anchors && p.feet.len()==self.feet.len());
@@ -2372,29 +2902,21 @@ impl Motion {
                     floor: &floor,
                 };
                 let surface_memo = ScratchSurface { scratch, probe: &ground };
-                let alt_memo = crate::gait::AlternativeMemo::default();
-                Self::advance_walking_feet_memo(
+                let alt_memo = self.make_alt_memo();
+                let pre_step_contacts: Vec<Option<V3>> = if multilegged {
+                    self.feet.iter().map(|f| f.contact.map(|c| c.pos)).collect()
+                } else {
+                    Vec::new()
+                };
+                Self::advance_walking_feet_heel_guard(
                     &self.rigs, &mut self.feet, &self.legs_lost,
                     &self.legs_buckled, &stance, side_guard,
                     share, carried, lock_anchors,
                     spread, fold_milli, guided_biped, self.anchor_trace.as_deref_mut(),
-                    &surface_memo, profile, Some(&alt_memo),
+                    &surface_memo, profile, Some(&alt_memo), self.pilot.is_none(),
                 );
-                if lock_anchors && multilegged {
-                    for (i, (rig, foot)) in self.rigs.iter().zip(&mut self.feet).enumerate() {
-                        if !self.legs_lost[i] && !self.legs_buckled[i] {
-                            let trace = self.anchor_trace.as_deref_mut();
-                            if let Some(t) = trace {
-                                t.leg = i;
-                                foot.clamp_arriving_reach(rig, &root, head, Some(t));
-                            } else {
-                                foot.clamp_arriving_reach(rig, &root, head, None);
-                            }
-                        }
-                    }
-                }
                 if !lock_anchors {
-                    let alt_memo2 = crate::gait::AlternativeMemo::default();
+                    let alt_memo2 = self.make_alt_memo();
                     for (i, (rig, foot)) in self.rigs.iter().zip(&mut self.feet).enumerate() {
                         if !self.legs_lost[i] && !self.legs_buckled[i] {
                             if let Some(t) = self.anchor_trace.as_deref_mut() {
@@ -2419,6 +2941,20 @@ impl Motion {
                                     gait.lift.mul(lift_scale), false, Some(&alt_memo2),
                                     self.anchor_trace.as_deref_mut(),
                                 );
+                            }
+                        }
+                    }
+                }
+                if multilegged {
+                    for (i, (rig, foot)) in self.rigs.iter().zip(&mut self.feet).enumerate() {
+                        if !self.legs_lost[i] && !self.legs_buckled[i] {
+                            let prev_pos = pre_step_contacts.get(i).copied().flatten();
+                            let trace = self.anchor_trace.as_deref_mut();
+                            if let Some(t) = trace {
+                                t.leg = i;
+                                foot.clamp_arriving_reach(rig, &root, head, prev_pos, Some(t));
+                            } else {
+                                foot.clamp_arriving_reach(rig, &root, head, prev_pos, None);
                             }
                         }
                     }
@@ -2469,13 +3005,27 @@ impl Motion {
         side_guard: bool, share: i32, carried: bool, lock_anchors: bool, spread: Fx, fold_milli: u32, guided_biped: bool,
         trace:Option<&mut crate::gait::AnchorTrace>,surface:&dyn nav::vehicle::support::Surface,profile:modding::walking_terrain::Capability,
         alt_memo:Option<&crate::gait::AlternativeMemo>) {
-        // Stock rigs have at most eight legs. Only the live prefix is read;
-        // large authored rigs retain the original 256-slot implementation.
+        Self::advance_walking_feet_heel_guard(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,alt_memo,true);
+    }
+
+    fn advance_walking_feet_heel_guard(rigs: &[crate::gait::LegRig], feet: &mut [crate::gait::Foot],
+        lost: &[bool], buckled: &[bool], stance: &crate::gait::Stance<'_>,
+        side_guard: bool, share: i32, carried: bool, lock_anchors: bool, spread: Fx, fold_milli: u32, guided_biped: bool,
+        trace:Option<&mut crate::gait::AnchorTrace>,surface:&dyn nav::vehicle::support::Surface,profile:modding::walking_terrain::Capability,
+        alt_memo:Option<&crate::gait::AlternativeMemo>,skip_heel_nudge:bool) {
         if rigs.len()<=8 {
-            Self::advance_walking_feet_sized_memo::<8>(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,alt_memo);
+            Self::advance_walking_feet_sized_memo::<8>(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,alt_memo,skip_heel_nudge);
         } else {
-            Self::advance_walking_feet_sized_memo::<256>(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,alt_memo);
+            Self::advance_walking_feet_sized_memo::<256>(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,alt_memo,skip_heel_nudge);
         }
+    }
+
+    fn advance_walking_feet_braking(rigs: &[crate::gait::LegRig], feet: &mut [crate::gait::Foot],
+        lost: &[bool], buckled: &[bool], stance: &crate::gait::Stance<'_>,
+        side_guard: bool, share: i32, carried: bool, lock_anchors: bool, spread: Fx, fold_milli: u32, guided_biped: bool,
+        trace:Option<&mut crate::gait::AnchorTrace>,surface:&dyn nav::vehicle::support::Surface,profile:modding::walking_terrain::Capability,
+        alt_memo:Option<&crate::gait::AlternativeMemo>) {
+        Self::advance_walking_feet_heel_guard(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,alt_memo,true);
     }
 
     #[cfg(test)]
@@ -2483,48 +3033,84 @@ impl Motion {
         lost: &[bool], buckled: &[bool], stance: &crate::gait::Stance<'_>,
         side_guard: bool, share: i32, carried: bool, lock_anchors: bool, spread: Fx, fold_milli: u32, guided_biped: bool,
         trace:Option<&mut crate::gait::AnchorTrace>,surface:&dyn nav::vehicle::support::Surface,profile:modding::walking_terrain::Capability) {
-        Self::advance_walking_feet_sized_memo::<N>(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,None);
+        Self::advance_walking_feet_sized_memo::<N>(rigs,feet,lost,buckled,stance,side_guard,share,carried,lock_anchors,spread,fold_milli,guided_biped,trace,surface,profile,None,false);
     }
 
     fn advance_walking_feet_sized_memo<const N:usize>(rigs: &[crate::gait::LegRig], feet: &mut [crate::gait::Foot],
         lost: &[bool], buckled: &[bool], stance: &crate::gait::Stance<'_>,
         side_guard: bool, share: i32, carried: bool, lock_anchors: bool, spread: Fx, fold_milli: u32, guided_biped: bool,
         mut trace:Option<&mut crate::gait::AnchorTrace>,surface:&dyn nav::vehicle::support::Surface,profile:modding::walking_terrain::Capability,
-        alt_memo:Option<&crate::gait::AlternativeMemo>) {
+        alt_memo:Option<&crate::gait::AlternativeMemo>,in_braking:bool) {
         if lock_anchors && stance.cycles==Fx::ZERO && stance.linear==V3::ZERO && stance.angular==0
             && feet.iter().all(|f|f.ready()) {
-            for foot in feet {foot.rebase(stance.root,stance.head);}
+            for foot in feet {
+                foot.stance_age = foot.stance_age.saturating_add(1);
+                foot.rebase(stance.root,stance.head);
+            }
             return;
+        }
+        let mut was_planted_age = [0u16; N];
+        for (idx, foot) in feet.iter().enumerate().take(N) {
+            if foot.planted() {
+                was_planted_age[idx] = foot.stance_age.saturating_add(1);
+            }
         }
         // Two-legged walkers must finish existing swings before admitting a
         // new lift. Independent urgent/lane starts otherwise overlap even when
         // duty > 50%. This is O(legs), uses saved Foot state, and never gates
         // a route. The same decisions are previewed before body admission.
         let biped = side_guard && rigs.len() == 2;
-        let carrying=if guided_biped {crate::gait::Foot::departure_share()}else{Fx::ONE};
+        let carrying = if biped {
+            crate::gait::Foot::departure_share()
+        } else {
+            Fx::ONE
+        };
         // Reserve the existing biped placement width when choosing lift
         // deadlines and future footholds. Keep authored/saved rigs unchanged:
         // this local plan never refits an already planted world contact.
         let biped_rigs = (guided_biped && lock_anchors).then(|| std::array::from_fn::<_,2,_>(|i| {
             let mut rig=rigs[i].clone();
-            let side=rig.ankle.z.abs().mul(spread);
+            let edge_margin = if rig.l1.add(rig.l2) <= Fx::from_int(45) {
+                (rig.sole.width().div(Fx::from_int(8))).max(Fx::from_ratio(16, 1000))
+            } else {
+                Fx::ZERO
+            };
+            let side=rig.ankle.z.abs().mul(spread).add(edge_margin);
             if rig.ankle.z<Fx::ZERO {rig.lane.max[1]=rig.lane.max[1].min(side.neg());}
             else {rig.lane.min[1]=rig.lane.min[1].max(side);}
             rig
         }));
         let rigs=biped_rigs.as_ref().map_or(rigs,|planned|planned.as_slice());
         let healthy = lost.iter().zip(buckled).filter(|(a,b)| !**a && !**b).count();
+        let any_damaged = lost.iter().any(|v| *v) || buckled.iter().any(|v| *v);
+        let ml = match alt_memo {
+            Some(memo) => memo.active_ml(),
+            None => stock_walking_ml(),
+        };
+        let limp_summary = (!ml.is_classical() && any_damaged && healthy >= 2 && stance.cycles > Fx::ZERO)
+            .then(|| {
+                crate::walking_ml::summarize_body(
+                    ml,
+                    rigs,
+                    feet,
+                    lost,
+                    buckled,
+                    stance.root,
+                    stance.phase,
+                    &stance.gait.offset,
+                )
+            });
         let coordinated = carried && rigs.len() <= 256 &&
             (biped || rigs.len() >= 4 && share > 0);
         let minimum = if biped {1} else {(healthy * share as usize / 100).max(1)};
-        let can_recover=coordinated && rigs.len()>4 && healthy==rigs.len() && minimum==4;
+        let can_recover=coordinated && rigs.len()>4 && healthy==rigs.len() && minimum==(rigs.len()/2).max(3);
         let mut immediate_blocked=false;
         let mut has_landing_goal=false;
         let mut landing_feet:[Option<crate::gait::Foot>;N]=std::array::from_fn(|_|None);
         let mut pre_contacts=[None::<crate::gait::Contact>;N];
         if can_recover {
             for (idx,foot) in feet.iter().enumerate() {
-                if foot.next_landing(stance.gait,stance.cycles).is_some_and(|t|t<=Fx::ONE) {
+                if foot.next_landing(&rigs[idx],stance.gait,stance.cycles).is_some_and(|t|t<=Fx::ONE) {
                     if foot.support.readiness==crate::gait::Readiness::Rejected {
                         immediate_blocked=true;
                         break;
@@ -2541,6 +3127,120 @@ impl Motion {
                 }
             }
         }
+        let mut planted_at_start = [None::<crate::gait::Contact>; N];
+        if rigs.len() == 4 {
+            for (idx, foot) in feet.iter().enumerate().take(4) {
+                if !lost[idx] && !buckled[idx] && foot.planted() {
+                    planted_at_start[idx] = foot.contact;
+                }
+            }
+        }
+        let avoid_planted_heel = |i: usize,
+                                  rig: &crate::gait::LegRig,
+                                  foot: &mut crate::gait::Foot,
+                                  planted_snap: &[Option<crate::gait::Contact>; N]| {
+            if in_braking
+                || rigs.len() != 4
+                || rig.lane.head != 0
+                || !foot.planted()
+                || stance.root.y.y < Fx::from_ratio(998, 1000)
+            {
+                return;
+            }
+            let Some(c) = foot.contact else {
+                return;
+            };
+            let d = c.pos.sub(stance.root.base);
+            let mut local = V3::new(
+                d.dot(stance.root.x),
+                d.dot(stance.root.y),
+                d.dot(stance.root.z),
+            );
+            let orig_x = local.x;
+            for j in 0..4 {
+                if j == i || rigs[j].ankle.z != rig.ankle.z {
+                    continue;
+                }
+                let Some(nc) = planted_snap[j] else {
+                    continue;
+                };
+                if c.pos.y.sub(nc.pos.y).abs() > Fx::from_ratio(1, 20) {
+                    continue;
+                }
+                let dn = nc.pos.sub(stance.root.base);
+                let nx = dn.dot(stance.root.x);
+                let cell = Fx::ONE.div(stance.root.scale.max(Fx::from_ratio(1, 1000)));
+                if rigs[j].ankle.x > rig.ankle.x {
+                    let front_heel = rigs[j]
+                        .sole
+                        .probes()
+                        .iter()
+                        .map(|p| p.x)
+                        .min()
+                        .unwrap_or(Fx::ZERO)
+                        .neg()
+                        .max(Fx::ZERO);
+                    let rear_toe = rig
+                        .sole
+                        .probes()
+                        .iter()
+                        .map(|p| p.x)
+                        .max()
+                        .unwrap_or(Fx::ZERO)
+                        .max(Fx::ZERO);
+                    let sep = front_heel.add(rear_toe).add(cell.mul(Fx::from_ratio(502, 1000)));
+                    let max_allow = nx.sub(sep);
+                    if local.x > max_allow {
+                        let cap_back = local.x.sub(Fx::from_int(2)).max(rig.ankle.x);
+                        local.x = max_allow.max(cap_back);
+                    }
+                } else if rigs[j].ankle.x < rig.ankle.x {
+                    let rear_toe = rigs[j]
+                        .sole
+                        .probes()
+                        .iter()
+                        .map(|p| p.x)
+                        .max()
+                        .unwrap_or(Fx::ZERO)
+                        .max(Fx::ZERO);
+                    let front_heel = rig
+                        .sole
+                        .probes()
+                        .iter()
+                        .map(|p| p.x)
+                        .min()
+                        .unwrap_or(Fx::ZERO)
+                        .neg()
+                        .max(Fx::ZERO);
+                    let sep = front_heel.add(rear_toe).add(cell.mul(Fx::from_ratio(502, 1000)));
+                    let min_allow = nx.add(sep);
+                    if local.x < min_allow {
+                        let cap_fwd = local.x.add(Fx::from_int(2)).min(rig.ankle.x);
+                        local.x = min_allow.min(cap_fwd);
+                    }
+                }
+            }
+            if local.x != orig_x {
+                let world_pos = stance
+                    .root
+                    .base
+                    .add(stance.root.x.scale(local.x))
+                    .add(stance.root.y.scale(local.y))
+                    .add(stance.root.z.scale(local.z));
+                let nudged = rig.sole.contact(world_pos, c.head, stance.floor);
+                let dn = nudged.pos.sub(stance.root.base);
+                let ln = V3::new(
+                    dn.dot(stance.root.x),
+                    dn.dot(stance.root.y),
+                    dn.dot(stance.root.z),
+                );
+                if rig.contact_reachable(ln)
+                    && crate::gait::Foot::ready_at(rig, nudged, surface, profile)
+                {
+                    foot.set_planted_touchdown(stance.root, stance.head, nudged);
+                }
+            }
+        };
         let mut recovery_allowed:Option<bool>=None;
         let mut advanced = [false; N];
         if coordinated {
@@ -2553,15 +3253,11 @@ impl Motion {
                         foot.fit_walker_landing_side(rig,stance,spread,guided_biped,trace.as_deref_mut());
                     }
                     foot.step_ready_traced_memo(rig, stance, false, false, lock_anchors,carrying,surface,profile,alt_memo,trace.as_deref_mut());
-                    if side_guard && stance.grounded {
-
-                        if lock_anchors && !initial {
-                        foot.fit_walker_landing_side(rig,stance,spread,guided_biped,trace.as_deref_mut());
-                    } else {
+                    if side_guard && stance.grounded && (!lock_anchors || initial) {
                         foot.keep_walker_side_traced(rig, stance.root, stance.head, spread, stance.floor,false,initial,trace.as_deref_mut());
                     }
-                    }
                     if foot.planted() {
+                        avoid_planted_heel(i, rig, foot, &planted_at_start);
                         foot.assess_support_memo(rig,stance.root,stance.head,surface,stance.floor,profile,stance.gait.lift.mul(stance.lift_scale),false,alt_memo,trace.as_deref_mut());
                     }
                     advanced[i] = true;
@@ -2570,6 +3266,7 @@ impl Motion {
         }
         let mut supports = feet.iter().enumerate().filter(|(i, f)|
             !lost[*i] && !buckled[*i] && f.ready()).count();
+        let mut lifted_in_step = 0usize;
         let mut quadrant=[0usize;4];let mut quadrant_legs=[0usize;4];
         if coordinated && rigs.len()>4 {
             for (i,(rig,foot)) in rigs.iter().zip(feet.iter()).enumerate() {
@@ -2583,11 +3280,28 @@ impl Motion {
         // breaking ties. A boolean 'urgent' is insufficient: two legs may
         // both need a step within a swing, but only one runs out of lane now.
         let mut order=std::array::from_fn::<_,N,_>(|i|i);
+        let mut deadlines=[Fx::MAX;N];
         if coordinated && (!biped || guided_biped) {
-            let mut deadlines=[Fx::MAX;N];
             for (i,(rig,foot)) in rigs.iter().zip(feet.iter()).enumerate() {
                 deadlines[i]=foot.lift_deadline(rig,stance,Fx::from_ratio(profile.stance_reach_pct,100));
                 if guided_biped {deadlines[i]=deadlines[i].min(foot.heading_deadline(stance));}
+                if let Some(ref summary) = limp_summary {
+                    if !lost[i] && !buckled[i] && deadlines[i] < Fx::MAX && deadlines[i] > Fx::ZERO {
+                        let lmod = crate::walking_ml::eval_limp_leg(
+                            ml,
+                            summary,
+                            i,
+                            rig,
+                            foot,
+                            lost[i],
+                            buckled[i],
+                            stance.root,
+                            stance.phase,
+                            &stance.gait.offset,
+                        );
+                        deadlines[i] = deadlines[i].add(lmod.deadline_delta).max(Fx::from_ratio(1, 1000));
+                    }
+                }
             }
             order[..rigs.len()].sort_unstable_by_key(|&i|(deadlines[i],i));
         }
@@ -2599,9 +3313,22 @@ impl Motion {
                 let partner=(0..4).find(|&j|j!=i && !advanced[j]
                     && rigs[i].hip.x.mul(rigs[j].hip.x)<Fx::ZERO
                     && rigs[i].hip.z.mul(rigs[j].hip.z)<Fx::ZERO);
-                if let Some(j)=partner {paired[i]=true;paired[j]=true;break;}
+                if let Some(j)=partner {
+                    paired[i]=true;paired[j]=true;break;
+                }
             }
         }
+        let any_rail_blocked = immediate_blocked
+            || rigs.iter().zip(&landing_feet[..rigs.len()]).any(|(rig, f)| {
+                f.as_ref().is_some_and(|foot| foot.blocked_landing(rig, stance))
+            })
+            || feet.iter().enumerate().any(|(k, f)| {
+                !lost[k]
+                    && !buckled[k]
+                    && !f.planted()
+                    && (f.support.readiness == crate::gait::Readiness::Rejected
+                        || f.blocked_landing(&rigs[k], stance))
+            });
         for slot in 0..rigs.len() {
             let i=if coordinated {order[slot]} else {slot};
             if let Some(t)=trace.as_deref_mut(){t.leg=i;}
@@ -2615,7 +3342,25 @@ impl Motion {
                 // With four healthy legs, the final pair must span both axes.
                 // Two adjacent feet meet the count but leave the opposite side
                 // without a stance while the hull turns over it.
-                let balanced_pair = if coordinated && rigs.len() == 4 && healthy == 4 && supports == 3 {
+                let shin_emergency = coordinated
+                    && rigs.len() == 4
+                    && supports > minimum
+                    && feet[i].planted()
+                    && feet[i].contact.is_some_and(|c| {
+                        let d = c.pos.sub(stance.root.base);
+                        let loc = V3::new(
+                            d.dot(stance.root.x),
+                            d.dot(stance.root.y),
+                            d.dot(stance.root.z),
+                        );
+                        let pose = rigs[i].solve_contact(loc);
+                        rigs[i].hip.x < Fx::ZERO
+                            && pose.ankle.y.sub(pose.knee.y)
+                                >= rigs[i].l2.mul(Fx::from_ratio(14, 100))
+                    });
+                let balanced_pair = if shin_emergency {
+                    true
+                } else if coordinated && rigs.len() == 4 && healthy == 4 && supports == 3 {
                     let mut remaining = rigs.iter().zip(feet.iter()).enumerate()
                         .filter(|(j, (_, f))| *j != i && f.ready()).map(|(_, (r, _))| r);
                     match (remaining.next(), remaining.next()) {
@@ -2624,7 +3369,21 @@ impl Motion {
                         _ => false,
                     }
                 } else { true };
+                let unblocked_imminent = feet.iter().enumerate().any(|(k, f)| {
+                    !lost[k]
+                        && !buckled[k]
+                        && !f.planted()
+                        && f.support.readiness != crate::gait::Readiness::Rejected
+                        && !f.blocked_landing(&rigs[k], stance)
+                        && landing_feet[k]
+                            .as_ref()
+                            .is_none_or(|lf| !lf.blocked_landing(&rigs[k], stance))
+                        && f.next_landing(&rigs[k], stance.gait, stance.cycles.max(Fx::from_ratio(1, 80)))
+                            .is_some_and(|rem| rem <= Fx::ONE)
+                });
                 let recovery=can_recover && supports==minimum
+                    && lifted_in_step == 0
+                    && !unblocked_imminent
                     && (immediate_blocked || has_landing_goal)
                     && Self::support_triangle(feet,stance.root,Some(i))
                     && *recovery_allowed.get_or_insert_with(|| {
@@ -2652,16 +3411,85 @@ impl Motion {
                 let initial=foot.contact.is_none();
                 let group=rig.support.min(3);
                 let keep_quadrant=rigs.len()>4 && quadrant_legs[group]>1;
-                let allow=!coordinated || recovery || supports > minimum && balanced_pair
-                    && (!keep_quadrant || quadrant[group]>1) && (!cohorts || paired[i]);
+                let max_airborne = if rigs.len() > 4 {
+                    (healthy / 2).max(1).min(healthy.saturating_sub(minimum))
+                } else {
+                    healthy.saturating_sub(minimum)
+                };
+                let wave_reserve_ok = !(rigs.len() > 4
+                    && stance.root.y.y < Fx::from_ratio(998, 1000)
+                    && !any_rail_blocked
+                    && healthy == rigs.len()
+                    && supports == minimum.saturating_add(1))
+                    || deadlines[i] <= Fx::from_int(2);
+                let under_airborne_cap =
+                    biped || healthy.saturating_sub(supports) < max_airborne && wave_reserve_ok;
+                let min_own_stance = (rig.min_swing_ticks as u16 / 2).max(rig.ds_min_ticks);
+                let ds_ok = !biped
+                    || healthy < 2
+                    || !stance.grounded
+                    || rig.emergency_swing
+                    || (was_planted_age[1 - i] >= rig.ds_min_ticks
+                        && was_planted_age[i] >= min_own_stance);
+                let allow_unpaired_cohort =
+                    any_rail_blocked || stance.linear.len_sq() <= Fx::from_int(25);
+                let allow=!coordinated || recovery || supports > minimum && under_airborne_cap && balanced_pair && ds_ok
+                    && (!keep_quadrant || quadrant[group]>1)
+                    && (!cohorts || paired[i] || allow_unpaired_cohort && supports == 3 && balanced_pair);
                 if side_guard && stance.grounded && lock_anchors && !initial {
                     foot.fit_walker_landing_side(rig,stance,spread,guided_biped,trace.as_deref_mut());
                 }
-                foot.step_ready_traced_memo(rig,stance,allow,cohorts && paired[i],lock_anchors,carrying,surface,profile,alt_memo,trace.as_deref_mut());
+                let biased_rig = limp_summary.as_ref().and_then(|summary| {
+                    if !allow && foot.planted() {
+                        return None;
+                    }
+                    let lmod = crate::walking_ml::eval_limp_leg(
+                        ml,
+                        summary,
+                        i,
+                        rig,
+                        foot,
+                        lost[i],
+                        buckled[i],
+                        stance.root,
+                        stance.phase,
+                        &stance.gait.offset,
+                    );
+                    if lmod.ankle_dx == Fx::ZERO && lmod.ankle_dz == Fx::ZERO {
+                        return None;
+                    }
+                    let mut adj = rig.clone();
+                    let rest_sq = rig.ankle.sub(rig.hip).len_sq();
+                    let max_sq = rest_sq;
+                    let min_d = rig.l1.sub(rig.l2).abs().mul(Fx::from_ratio(115, 100));
+                    let min_sq = min_d.mul(min_d);
+                    let mut dx = lmod.ankle_dx;
+                    let mut dz = lmod.ankle_dz;
+                    for _ in 0..3 {
+                        let shifted = rig.lane_target(V3::new(
+                            rig.ankle.x.add(dx),
+                            rig.ankle.y,
+                            rig.ankle.z.add(dz),
+                        ));
+                        let d_sq = shifted.sub(rig.hip).len_sq();
+                        if d_sq <= max_sq && d_sq >= min_sq && rig.contact_reachable(shifted) {
+                            adj.ankle = shifted;
+                            break;
+                        }
+                        dx = dx.mul(Fx::from_ratio(1, 2));
+                        dz = dz.mul(Fx::from_ratio(1, 2));
+                    }
+                    Some(adj)
+                });
+                let step_rig = biased_rig.as_ref().unwrap_or(rig);
+                foot.step_ready_traced_memo(step_rig,stance,allow,cohorts && paired[i],lock_anchors,carrying,surface,profile,alt_memo,trace.as_deref_mut());
                 if initial && side_guard && stance.grounded {
                     foot.keep_walker_side_traced(rig,stance.root,stance.head,spread,stance.floor,false,true,trace.as_deref_mut());
                 }
                 if foot.planted() && (!was_planted || foot.support.readiness==crate::gait::Readiness::Pending) {
+                    if !was_planted {
+                        avoid_planted_heel(i, rig, foot, &planted_at_start);
+                    }
                     foot.assess_support_memo(rig,stance.root,stance.head,surface,stance.floor,profile,stance.gait.lift.mul(stance.lift_scale),false,alt_memo,trace.as_deref_mut());
                 }
                 if coordinated && was_ready && !foot.ready() {
@@ -2671,22 +3499,22 @@ impl Motion {
                     supports -= 1;
                     if keep_quadrant {quadrant[group]-=1;}
                 }
-                if side_guard && stance.grounded && !initial {
-
-                    if lock_anchors && !initial {
-                        foot.fit_walker_landing_side(rig,stance,spread,guided_biped,trace.as_deref_mut());
-                    } else {
-                        foot.keep_walker_side_traced(rig, stance.root, stance.head, spread, stance.floor,false,initial,trace.as_deref_mut());
-                    }
+                if side_guard && stance.grounded && !initial && !lock_anchors {
+                    foot.keep_walker_side_traced(rig, stance.root, stance.head, spread, stance.floor,false,initial,trace.as_deref_mut());
                 }
                 if coordinated && !was_ready && foot.ready() {supports+=1;if keep_quadrant {quadrant[group]+=1;}}
-                if coordinated {advanced[i]=true;}
+                if coordinated {
+                    if was_planted && !foot.planted() {
+                        lifted_in_step += 1;
+                    }
+                    advanced[i]=true;
+                }
             }
         }
     }
 
     fn terrain_capability(&self) -> modding::walking_terrain::Capability {
-        let profiles = &stock_packs().walking_terrain;
+        let profiles = self.active_walking_terrain();
         if self.rigs.len() > 4 {profiles.spider}
         else if self.rigs.len() >= 4 {profiles.multiped} else {profiles.biped}
     }
@@ -2698,8 +3526,22 @@ impl Motion {
     }
 
     fn has_support_window(&self)->bool {
+        let inverted_spider_shin = self.rigs.len() > 4
+            && self.blocked_ticks >= 4
+            && self
+                .rigs
+                .iter()
+                .zip(&self.feet)
+                .enumerate()
+                .any(|(i, (rig, foot))| {
+                    !self.legs_lost[i]
+                        && !self.legs_buckled[i]
+                        && foot.overstretched_stance(rig)
+                });
         (self.leg_side_guard && self.rigs.len()==2
-            || self.rigs.len()>=4 && self.terrain_capability().min_support_pct>=50)
+            || self.rigs.len()>=4
+                && self.terrain_capability().min_support_pct>=50
+                && !inverted_spider_shin)
             && self.carried() && self.hull.grounded() && self.shove==V3::ZERO
             && !self.legs_lost.iter().any(|v|*v) && !self.legs_buckled.iter().any(|v|*v)
     }
@@ -2709,8 +3551,11 @@ impl Motion {
     }
 
     fn walking_spread(root:&crate::damage::Frame)->Fx {
-        if root.scale==Fx::from_ratio(500,i32::from(voxel::unit::WORLD_MM)) {Fx::ONE}
-        else {Fx::from_ratio(6,5)}
+        if root.scale==Fx::from_ratio(i32::from(voxel::unit::WORLD_MM),500) {
+            Fx::from_ratio(super::walker::tuning().spread_pct, 100)
+        } else {
+            Fx::from_ratio(super::commander::tuning().spread_pct, 100)
+        }
     }
 
     fn walking_lift(&self,gait:&crate::gait::Gait,cycles:Fx)->Fx {
@@ -2718,18 +3563,50 @@ impl Motion {
             .div(Fx::from_int(self.speed.max(1))).min(Fx::ONE)
     }
 
+    fn walking_lift_for(&self, root: &crate::damage::Frame, gait: &crate::gait::Gait, cycles: Fx) -> Fx {
+        let base = self.walking_lift(gait, cycles);
+        let ml = self.active_walking_ml();
+        if !ml.is_classical() && cycles > Fx::ZERO && self.carried() && self.has_damaged_legs() {
+            let summary = crate::walking_ml::summarize_body(
+                ml,
+                &self.rigs,
+                &self.feet,
+                &self.legs_lost,
+                &self.legs_buckled,
+                root,
+                self.phase,
+                &gait.offset,
+            );
+            let plan = crate::walking_ml::eval_limp_hull(
+                ml,
+                &summary,
+                self.drive.head,
+                self.hull.up,
+                self.hull.w,
+                Fx::from_int(98),
+            );
+            base.mul(plan.lift_mult).min(Fx::ONE)
+        } else {
+            base
+        }
+    }
+
     /// Motor prediction and committed articulation use the same turning
     /// cadence, including the large biped's geometry-derived turn steps.
     fn walking_advance(&self,c:drive::StepCycle,b:&UnitBody,path:Fx,yaw:i32)->i32 {
         let mut advanced=c.advance(path,yaw);
         if self.walker_turn_guard {
-            if b.mm==500 {
-                let step=super::walker::tuning().turn_step_degrees;
-                let turning=(i64::from(yaw.abs())*360/i64::from(step))as i32;
-                advanced=advanced.max(turning);
+            let step = if b.mm == 500 {
+                self.walker_turn_step_override
+                    .unwrap_or_else(|| super::walker::tuning().turn_step_degrees)
+                    .max(1)
             } else {
-                advanced=advanced.saturating_add(c.advance(Fx::ZERO,yaw).saturating_mul(2));
-            }
+                super::commander::tuning().turn_step_degrees.max(1)
+            };
+            let turning = (i64::from(yaw.abs()) * 360 / i64::from(step)) as i32;
+            advanced = advanced.max(turning);
+        } else if self.rigs.len() == 4 && yaw != 0 {
+            advanced = advanced.max(c.advance(Fx::ZERO, yaw).saturating_mul(2));
         }
         advanced
     }
@@ -2741,7 +3618,7 @@ impl Motion {
         window:SupportForecast,floor:&dyn Fn(Fx,Fx)->Fx,surface:&dyn nav::vehicle::support::Surface,support_floor:&dyn Fn([Fx;2],i32)->[Fx;4],
         alt_memo:Option<&crate::gait::AlternativeMemo>)->Result<(),TransitionReason> {
         let velocity=V3::new(at[0].sub(self.pos[0]),Fx::ZERO,at[2].sub(self.pos[2])).scale(Fx::from_int(TICKS));
-        let mut hull=self.walking_ride_preview(self.hull,[at[0],at[2]],head,velocity,window.previous_velocity,window,support_floor);
+        let mut hull=self.walking_ride_preview(self.hull,[at[0],at[2]],head,velocity,window.previous_velocity,window,support_floor,true);
         let mut root=crate::damage::Frame::new(b,V3::new(at[0],hull.y.sub(crate::ride::ride_of(&self.chassis).clearance),at[2]),head,hull.up);
         let Some(g)=self.chassis.gait.as_ref() else {return Ok(());};
         let gait=crate::gait::Gait::of(g);
@@ -2749,15 +3626,29 @@ impl Motion {
             phase:angle::norm(self.phase.wrapping_add(advanced)),lift_scale:self.walking_lift(&gait,Fx::from_ratio(advanced,angle::FULL)),
             linear,angular,cycles:Fx::from_ratio(advanced,angle::FULL),gait:&gait,floor};
         let mut feet=FeetScratch::from_slice(&self.feet);
-        Self::advance_walking_feet_memo(&self.rigs,&mut feet,&self.legs_lost,&self.legs_buckled,
+        Self::advance_walking_feet_heel_guard(&self.rigs,&mut feet,&self.legs_lost,&self.legs_buckled,
             &stance,self.leg_side_guard,self.terrain_capability().min_support_pct,true,true,
-            Self::walking_spread(&root),self.fold_milli,self.guided_biped(b),None,surface,self.terrain_capability(),alt_memo);
+            Self::walking_spread(&root),self.fold_milli,self.guided_biped(b),None,surface,self.terrain_capability(),alt_memo,self.pilot.is_none());
         if !self.constrain_walking_pose(b,head,self.hull,&feet,&mut hull,&mut root) {return Err(TransitionReason::LandingRejected);}
         for f in feet.iter_mut() {f.rebase(&root,head);}
         let stance=crate::gait::Stance {grounded:true,root:&root,head,
             phase:angle::norm(self.phase.wrapping_add(advanced)),lift_scale:self.walking_lift(&gait,Fx::from_ratio(advanced,angle::FULL)),
             linear,angular,cycles:Fx::from_ratio(advanced,angle::FULL),gait:&gait,floor};
-        let lane_tolerance=if self.rigs.len()==4 {Fx::from_ratio(i32::from(b.mm),i32::from(voxel::unit::WORLD_MM))}else{Fx::from_ratio(1,1000)};
+        let lane_tolerance = if self.rigs.len() == 4 {
+            let scale = if self.pilot.is_none()
+                && (self.drive.vel.abs() < Fx::from_int(30)
+                    || self.hull.up.y < Fx::from_ratio(999, 1000))
+            {
+                3
+            } else {
+                2
+            };
+            Fx::from_ratio(scale * i32::from(b.mm), 2 * i32::from(voxel::unit::WORLD_MM))
+        } else {
+            Fx::from_ratio(1, 1000)
+        };
+        let no_yaw_root = (!self.rigs.is_empty() && body_yaw != 0)
+            .then(|| crate::damage::Frame::new(b, root.base, self.drive.head, hull.up));
         let mut supports=0;
         for (rig,foot) in self.rigs.iter().zip(&feet) {
             let Some(c)=foot.contact else {continue;};
@@ -2774,12 +3665,46 @@ impl Motion {
             // Height fitting has already spent its bounded travel. Validate
             // the executed joint target; do not grant that travel a second time.
             if !rig.contact_reachable(local) {return Err(TransitionReason::Reach);}
-            if foot.planted() && body_yaw!=0 && rig.lane_target(local).sub(local).len_sq()>lane_tolerance.mul(lane_tolerance) {return Err(TransitionReason::Lane);}
+            if foot.planted()
+                && self.pilot.is_some_and(|[th, turn]| turn != 0 || th < 0 || self.drive.vel < Fx::ZERO)
+                && self.rigs.len() == 4
+                && b.mm <= voxel::unit::WORLD_MM
+            {
+                let x_clamped = local.x.max(rig.lane.min[0]).min(rig.lane.max[0]);
+                if x_clamped.sub(local.x).abs() > Fx::ONE {
+                    return Err(TransitionReason::Lane);
+                }
+            }
+            if foot.planted() && body_yaw!=0 {
+                let base_tol_sq = lane_tolerance.mul(lane_tolerance);
+                let inner_ok = if b.mm > voxel::unit::WORLD_MM {
+                    true
+                } else if self.pilot.is_none() && (self.speed <= 40 || self.rigs.len() == 4) {
+                    true
+                } else if self.rigs.len() >= 4 {
+                    false
+                } else if rig.ankle.z < Fx::ZERO {
+                    local.z <= rig.lane.max[1]
+                } else {
+                    local.z >= rig.lane.min[1]
+                };
+                let lane_clamped = rig.lane_target(local);
+                let allowed_sq = if let Some(ref nr) = no_yaw_root.as_ref().filter(|_| inner_ok) {
+                    let dn = c.pos.sub(nr.base);
+                    let ln = V3::new(dn.dot(nr.x), dn.dot(nr.y), dn.dot(nr.z));
+                    base_tol_sq.max(rig.lane_target(ln).sub(ln).len_sq())
+                } else {
+                    base_tol_sq
+                };
+                if lane_clamped.sub(local).len_sq() > allowed_sq {
+                    return Err(TransitionReason::Lane);
+                }
+            }
             supports+=usize::from(foot.ready());
         }
         let mut minimum=if self.leg_side_guard && self.rigs.len()==2 {1}
             else {self.rigs.len()*self.terrain_capability().min_support_pct as usize/100};
-        if supports==3 && self.rigs.len()>4 && minimum==4 && Self::support_triangle(&feet,&root,None) {minimum=3;}
+        if supports==3 && self.rigs.len()>4 && minimum==(self.rigs.len()/2).max(3) && Self::support_triangle(&feet,&root,None) {minimum=3;}
         if supports<minimum {return Err(TransitionReason::WindowUnready);}
         if window.turning {
             // Strider lanes are placement/lift-order targets. Its existing
@@ -2787,27 +3712,97 @@ impl Motion {
             // them after tilt/yaw; they must not be refitted as stance anchors.
             // The coordinator orders lifts by lane/reach deadline. A four-leg
             // cohort needs the returning diagonal, not the first lone ankle.
-            let times=feet.iter().filter_map(|f|f.next_landing(&gait,stance.cycles));
+            let times=self.rigs.iter().zip(&feet).filter_map(|(r, f)|f.next_landing(r,&gait,stance.cycles));
             let landing=if self.rigs.len()==4 {times.max()}else{times.min()}.unwrap_or(Fx::ONE);
             if let Err(err) = self.braking_support_window(b,&root,&feet,minimum,landing,window,&stance,hull,surface,support_floor,alt_memo,true) {
-                self.braking_support_window(b,&root,&feet,minimum,landing,window,&stance,hull,surface,support_floor,alt_memo,false).map_err(|_| err)?;
+                let has_incoming = feet
+                    .iter()
+                    .enumerate()
+                    .any(|(i, f)| !self.legs_lost[i] && !self.legs_buckled[i] && !f.ready());
+                if window.allow_continuation && has_incoming {
+                    self.braking_support_window(b,&root,&feet,minimum,landing,window,&stance,hull,surface,support_floor,alt_memo,false).map_err(|_| err)?;
+                } else {
+                    return Err(err);
+                }
             }
         }
         Ok(())
     }
 
+    fn blend_lookahead_floors(&self, floors: [Fx; 4], ahead_raw: Option<[Fx; 4]>) -> [Fx; 4] {
+        let Some(af) = ahead_raw else {
+            return floors;
+        };
+        let ahead = [af[3], af[1], af[2], af[0]];
+        let cap = Fx::from_int(self.step.max(1));
+        let max_grade = cap.mul(Fx::from_int(2));
+        std::array::from_fn(|k| {
+            if self.rigs.len() == 4 && ahead[k].sub(floors[k]).abs() > max_grade {
+                return floors[k];
+            }
+            let clamped = ahead[k].clamp(floors[k].sub(cap), floors[k].add(cap));
+            floors[k]
+                .mul(Fx::from_ratio(3, 4))
+                .add(clamped.mul(Fx::from_ratio(1, 4)))
+        })
+    }
+
+    fn apply_slope_crouch(&self, ride: &mut phys::Ride, floors: &[Fx; 4]) {
+        if self.rigs.is_empty() || !self.carried() {
+            return;
+        }
+        let (min_f, max_f) = floors
+            .iter()
+            .fold((floors[0], floors[0]), |(lo, hi), &h| (lo.min(h), hi.max(h)));
+        let spread = max_f.sub(min_f);
+        let detail = Fx::from_int(self.terrain_detail.max(1));
+        let max_grade = Fx::from_int(self.step.max(1).saturating_mul(2));
+        if spread > detail && (self.rigs.len() != 4 || spread <= max_grade) {
+            let max_crouch = if self.rigs.len() == 2 && ride.clearance > Fx::from_int(35) {
+                Fx::from_int(1)
+            } else {
+                ride.clearance.mul(Fx::from_ratio(1, 10))
+            };
+            let crouch = spread
+                .sub(detail)
+                .mul(Fx::from_ratio(1, 4))
+                .min(max_crouch);
+            ride.clearance = ride.clearance.sub(crouch);
+            if !self.has_damaged_legs() {
+                ride.settle_tilt = ride.settle_tilt.min(Fx::from_ratio(18, 100));
+                ride.settle_catch = ride.settle_catch.min(Fx::from_ratio(30, 100));
+            }
+        }
+    }
+
     fn walking_ride_preview(&self,mut hull:phys::Chassis,at:[Fx;2],head:i32,
         velocity:V3,previous:V3,window:SupportForecast,
-        support_floor:&dyn Fn([Fx;2],i32)->[Fx;4])->phys::Chassis {
-        let f=support_floor(at,head);let floors=[f[3],f[1],f[2],f[0]];
+        support_floor:&dyn Fn([Fx;2],i32)->[Fx;4],
+        lookahead:bool)->phys::Chassis {
+        let f=support_floor(at,head);let base_floors=[f[3],f[1],f[2],f[0]];
+        let lookahead_ok = lookahead
+            && !self.rigs.is_empty()
+            && self.carried()
+            && (velocity.x.abs() > Fx::from_ratio(1, 4)
+                || velocity.z.abs() > Fx::from_ratio(1, 4));
+        let ahead_raw = lookahead_ok.then(|| {
+            let dt_la = Fx::from_ratio(3, 20);
+            support_floor(
+                [at[0].add(velocity.x.mul(dt_la)), at[1].add(velocity.z.mul(dt_la))],
+                head,
+            )
+        });
+        let floors = self.blend_lookahead_floors(base_floors, ahead_raw);
+        let mut ride = window.ride;
+        self.apply_slope_crouch(&mut ride, &base_floors);
         let nominal=crate::ride::supports_of(&self.chassis);
         let legs=self.leg_supports(&nominal,&floors);
         let (supports,ground)=legs.as_ref().map_or((nominal.as_slice(),floors.as_slice()),SupportSet::slices);
         let acceleration=velocity.sub(previous).scale(Fx::from_int(TICKS));
-        let peak=acceleration.x.abs().max(acceleration.z.abs()).max(window.ride.gravity);
+        let peak=acceleration.x.abs().max(acceleration.z.abs()).max(ride.gravity);
         let share=Fx::from_ratio(i32::from(self.chassis.gait.map_or(0,|g|g.body_sway_pct)),100);
-        let sway=if window.balance && peak>Fx::ZERO {acceleration.scale(share.mul(window.ride.gravity.div(peak)))}else{V3::ZERO};
-        phys::step(&mut hull,supports,ground,crate::ride::heading_of(head),sway,&window.ride,Fx::from_ratio(1,TICKS));
+        let sway=if window.balance && peak>Fx::ZERO {acceleration.scale(share.mul(ride.gravity.div(peak)))}else{V3::ZERO};
+        phys::step(&mut hull,supports,ground,crate::ride::heading_of(head),sway,&ride,Fx::from_ratio(1,TICKS));
         hull
     }
 
@@ -2835,7 +3830,13 @@ impl Motion {
         let mut previous_velocity=V3::new(direction[0].mul(drive.vel),Fx::ZERO,direction[1].mul(drive.vel));
         let cycle=drive::StepCycle::of(&self.chassis);
         let p=self.terrain_capability();
-        for _ in 0..80 {
+        let horizon = if brake_linear {
+            let (pad, cap) = if self.pilot.is_some() { (6, 80) } else { (3, 40) };
+            (ticks as usize).saturating_add(pad).min(cap)
+        } else {
+            (span.max(1) as usize).saturating_add(4).min(24)
+        };
+        for _ in 0..horizon {
             let factor = self.drive_scale.mul(self.traction_load(hull.load));
             let (next, mut movement) = drive::advance(
                 drive,
@@ -2861,14 +3862,14 @@ impl Motion {
             position=position.add(linear);drive=next;
             let velocity=linear.scale(Fx::from_int(TICKS));
             let previous_hull=hull;
-            hull=self.walking_ride_preview(hull,[position.x,position.z],drive.head,velocity,previous_velocity,window,support_floor);
+            hull=self.walking_ride_preview(hull,[position.x,position.z],drive.head,velocity,previous_velocity,window,support_floor,b.mm <= voxel::unit::WORLD_MM && (self.pilot.is_some() || self.rigs.len() != 4 || !window.has_rubble));
             previous_velocity=velocity;position.y=hull.y.sub(crate::ride::ride_of(&self.chassis).clearance);
             let mut pose=crate::damage::Frame::new(b,position,drive.head,hull.up);
             let cycles=Fx::from_ratio(advanced,angle::FULL);
             let (foot_linear,foot_yaw)=window.intent.map_or((linear,angular),|(l,a,_)|(l,a));
             let future=crate::gait::Stance {root:&pose,head:drive.head,phase,linear:foot_linear,angular:foot_yaw,cycles,
                 lift_scale:self.walking_lift(stance.gait,cycles),..*stance};
-            Self::advance_walking_feet_memo(&self.rigs,&mut preview,&self.legs_lost,&self.legs_buckled,
+            Self::advance_walking_feet_braking(&self.rigs,&mut preview,&self.legs_lost,&self.legs_buckled,
                 &future,self.leg_side_guard,p.min_support_pct,true,true,Self::walking_spread(&pose),self.fold_milli,self.guided_biped(b),None,surface,self.terrain_capability(),alt_memo);
             if !self.constrain_walking_pose(b,drive.head,previous_hull,&preview,&mut hull,&mut pose) {
                 for (rig,foot) in self.rigs.iter().zip(&preview) {
@@ -2889,22 +3890,103 @@ impl Motion {
             }
             position.y=pose.base.y;
             for f in preview.iter_mut() {f.rebase(&pose,drive.head);}
+            let check_yaw_lane = window.drive.yaw_rate != 0 || window.intent.is_some_and(|(_, yaw, _)| yaw != 0);
+            let no_yaw_pose = (!self.rigs.is_empty() && check_yaw_lane)
+                .then(|| crate::damage::Frame::new(b, pose.base, self.drive.head, hull.up));
+            let imminent_handoff = incoming.iter().any(|&idx| {
+                !preview[idx].planted()
+                    && preview[idx]
+                        .next_landing(&self.rigs[idx], stance.gait, cycles.max(Fx::from_ratio(1, 80)))
+                        .is_some_and(|rem| rem <= Fx::from_int(2))
+            });
             let mut count=0;let mut groups=[0usize;4];let mut pair=[None;2];
-            for (rig,foot) in self.rigs.iter().zip(&preview) {
-                if !foot.planted() && !foot.departing() {continue;}
+            for (idx,(rig,foot)) in self.rigs.iter().zip(&preview).enumerate() {
                 let Some(c)=foot.contact else {continue;};
+                if self.guided_biped(b)
+                    && self.pilot.is_some_and(|p| p != [0, 0])
+                    && feet[idx].planted()
+                    && foot.planted()
+                    && feet[idx].contact == Some(c)
+                    && angle::diff(c.head, drive.head).abs() > crate::gait::Foot::heading_limit()
+                {
+                    return Err(TransitionReason::ReachLane);
+                }
+                if !foot.planted() && !foot.departing() {continue;}
                 let d=c.pos.sub(pose.base);
                 let local=V3::new(d.dot(pose.x),d.dot(pose.y),d.dot(pose.z));
                 let reachable=rig.contact_reachable(local);
-                let eps=if self.rigs.len()==4 {Fx::from_ratio(i32::from(b.mm),i32::from(voxel::unit::WORLD_MM))}else{Fx::from_ratio(1,1000)};
-                if !reachable || foot.planted() && (window.drive.yaw_rate!=0 || window.intent.is_some_and(|(_,yaw,_)|yaw!=0)) && rig.lane_target(local).sub(local).len_sq()>eps.mul(eps) {return Err(TransitionReason::ReachLane);}
+                let base_eps = if self.rigs.len() == 4 {
+                    let scale = if self.pilot.is_none()
+                        && (self.drive.vel.abs() < Fx::from_int(30)
+                            || self.hull.up.y < Fx::from_ratio(999, 1000))
+                    {
+                        3
+                    } else {
+                        2
+                    };
+                    Fx::from_ratio(
+                        scale * i32::from(b.mm),
+                        2 * i32::from(voxel::unit::WORLD_MM),
+                    )
+                } else {
+                    Fx::from_ratio(1, 1000)
+                };
+                let eps = if imminent_handoff && self.rigs.len() < 4 {
+                    base_eps.max(Fx::from_ratio(
+                        2 * i32::from(b.mm),
+                        i32::from(voxel::unit::WORLD_MM),
+                    ))
+                } else {
+                    base_eps
+                };
+                let inner_ok = if b.mm > voxel::unit::WORLD_MM {
+                    true
+                } else if self.pilot.is_none() && (self.speed <= 40 || self.rigs.len() == 4) {
+                    true
+                } else if self.rigs.len() >= 4 {
+                    false
+                } else if rig.ankle.z < Fx::ZERO {
+                    local.z <= rig.lane.max[1]
+                } else {
+                    local.z >= rig.lane.min[1]
+                };
+                let lane_clamped = rig.lane_target(local);
+                let allowed_sq = if let Some(ref np) = no_yaw_pose.as_ref().filter(|_| inner_ok) {
+                    let dn = c.pos.sub(np.base);
+                    let ln = V3::new(dn.dot(np.x), dn.dot(np.y), dn.dot(np.z));
+                    eps.mul(eps).max(rig.lane_target(ln).sub(ln).len_sq())
+                } else {
+                    eps.mul(eps)
+                };
+                if !reachable || foot.planted() && check_yaw_lane && lane_clamped.sub(local).len_sq()>allowed_sq {return Err(TransitionReason::ReachLane);}
+                if foot.planted()
+                    && self.pilot.is_some_and(|[th, turn]| turn != 0 || th < 0 || self.drive.vel < Fx::ZERO)
+                    && self.rigs.len() == 4
+                    && b.mm <= voxel::unit::WORLD_MM
+                {
+                    let x_clamped = local.x.max(rig.lane.min[0]).min(rig.lane.max[0]);
+                    if x_clamped.sub(local.x).abs() > Fx::ONE {
+                        return Err(TransitionReason::ReachLane);
+                    }
+                }
                 if foot.ready() {
                     if count<2 {pair[count]=Some(rig);}
                     count+=1;groups[rig.support.min(3)]+=1;
                 }
             }
-            if count<minimum || self.rigs.len()>4 && groups.iter().any(|&n|n==0)
-                && !Self::support_triangle(&preview,&pose,None) {return Err(TransitionReason::WindowUnready);}
+            let tripod_ok = self.rigs.len() > 4
+                && (count == 3 && minimum == (self.rigs.len() / 2).max(3) || groups.iter().any(|&n| n == 0))
+                && Self::support_triangle(&preview, &pose, None);
+            let step_min = if count == 3 && self.rigs.len() > 4 && minimum == (self.rigs.len() / 2).max(3) && tripod_ok {
+                3
+            } else {
+                minimum
+            };
+            if count < step_min
+                || self.rigs.len() > 4 && groups.iter().any(|&n| n == 0) && !tripod_ok
+            {
+                return Err(TransitionReason::WindowUnready);
+            }
             if self.rigs.len()==4 && count==2 {
                 let (a,b)=(pair[0].unwrap(),pair[1].unwrap());
                 if a.hip.x.mul(b.hip.x)>=Fx::ZERO || a.hip.z.mul(b.hip.z)>=Fx::ZERO {return Err(TransitionReason::Diagonal);}
@@ -2967,15 +4049,92 @@ impl Motion {
             })
         });
         let previous_y=previous.y.sub(ride.clearance);
+        let expected_y = previous_y.add(previous.vy.div(Fx::from_int(TICKS)));
+        if !self.rigs.is_empty()
+            && self.carried()
+            && previous.grounded()
+            && !self.has_damaged_legs()
+        {
+            let up_delta = hull.up.sub(previous.up);
+            let up_delta_sq = up_delta.len_sq();
+            let max_up_step = if b.mm > voxel::unit::WORLD_MM {
+                Fx::from_ratio(9, 100)
+            } else {
+                Fx::from_ratio(7, 100)
+            };
+            if up_delta_sq > max_up_step.mul(max_up_step) {
+                let scale = max_up_step.div(up_delta_sq.sqrt()).min(Fx::ONE);
+                let trial_up = previous.up.add(up_delta.scale(scale));
+                let n = trial_up.len_sq();
+                if n > Fx::ZERO {
+                    let capped_up = trial_up.scale(Fx::ONE.div(n.sqrt()));
+                    let capped_root = crate::damage::Frame::new(b, root.base, head, capped_up);
+                    if reachable(&capped_root) {
+                        hull.up = capped_up;
+                        hull.w = hull.w.scale(scale);
+                        *root = capped_root;
+                        return true;
+                    }
+                }
+            }
+        }
         if reachable(root) {return true;}
         let raw=*root;let mut best:Option<(Fx,usize,crate::damage::Frame,V3,Fx)>=None;
         // Preserve ordinary spring fitting first. If that interval has no safe
         // pose, a grounded four-legged chassis may retain its previous height.
         // Reaction stays inside installed travel and the published step budget;
         // this does not move contacts or grant an instantaneous full-travel snap.
-        let reaction=ride.travel.mul(Fx::from_ratio(self.terrain_capability().stance_drop_pct,100));
+        let reaction = if self.rigs.len() < 4 {
+            if b.mm > voxel::unit::WORLD_MM {
+                Fx::from_int(self.step).mul(Fx::from_ratio(5, 9))
+            } else {
+                Fx::from_int(self.step).mul(Fx::from_ratio(3, 4))
+            }
+        } else {
+            ride.travel
+                .mul(Fx::from_ratio(self.terrain_capability().stance_drop_pct, 100))
+                .max(Fx::from_int(self.step).mul(Fx::from_ratio(1, 2)))
+        };
+        let max_drop = ride
+            .travel
+            .mul(Fx::from_ratio(self.terrain_capability().stance_drop_pct, 100));
+        let stationary_step = raw.base.x.sub(self.pos[0]).abs() <= Fx::from_ratio(1, 1000)
+            && raw.base.z.sub(self.pos[2]).abs() <= Fx::from_ratio(1, 1000);
+        let floor_low_guard = (self.carried() && !self.rigs.is_empty())
+            .then(|| {
+                let mut min_foot_floor: Option<Fx> = None;
+                for (i, rig) in self.rigs.iter().enumerate() {
+                    if !protected(i) {
+                        continue;
+                    }
+                    let Some(c) = feet[i].contact else {
+                        continue;
+                    };
+                    let bottom = rig
+                        .sole
+                        .probes()
+                        .iter()
+                        .map(|p| p.y)
+                        .min()
+                        .unwrap_or(Fx::ZERO);
+                    let ff = c.pos.y.add(bottom);
+                    min_foot_floor = Some(min_foot_floor.map_or(ff, |m| m.min(ff)));
+                }
+                min_foot_floor.map(|ff| {
+                    let fg = ff
+                        .sub(self.ride_drop)
+                        .sub(max_drop)
+                        .sub(Fx::from_int(self.step.saturating_mul(3) / 2));
+                    if stationary_step {
+                        fg.min(previous_y)
+                    } else {
+                        fg.min(previous_y.max(raw.base.y))
+                    }
+                })
+            })
+            .flatten();
         for retain in [false,true] {
-            if retain && self.rigs.len()!=4 {break;}
+            if retain && self.rigs.is_empty() {break;}
             let centre=if retain {previous_y}else{raw.base.y};
             let mut tried_up=[V3::ZERO;9];let mut up_count=0;
             for index in 0..=8 {
@@ -2987,9 +4146,47 @@ impl Motion {
                 // index already wins the tie, including angular damping.
                 if tried_up[..up_count].contains(&up) {continue;}
                 tried_up[up_count]=up;up_count+=1;
+                let tilt_cost = if b.mm > voxel::unit::WORLD_MM {
+                    ride.inertia.mul(up.sub(hull.up).len_sq())
+                } else {
+                    ride.inertia.mul(
+                        up.sub(hull.up)
+                            .len_sq()
+                            .add(up.sub(previous.up).len_sq().mul(Fx::from_ratio(1, 2))),
+                    )
+                };
+                if best.as_ref().is_some_and(|(old,_,_,_,_)| tilt_cost >= *old) {
+                    continue;
+                }
                 let mut pose=crate::damage::Frame::new(b,raw.base,head,up);
-                let mut low=centre.sub(bound);let mut high=centre.add(bound);
-                if retain {low=low.max(raw.base.y.sub(reaction));high=high.min(raw.base.y.add(reaction));}
+                let (mut low, mut high)=if retain && self.pilot.is_some() && self.rigs.len() == 4 {
+                    let num = if hull.up.y >= Fx::from_ratio(998, 1000)
+                        && previous.up.y >= Fx::from_ratio(998, 1000)
+                    {
+                        49
+                    } else {
+                        85
+                    };
+                    let step_cap_y = Fx::from_ratio(
+                        num * i32::from(b.mm),
+                        100 * i32::from(voxel::unit::WORLD_MM),
+                    );
+                    let lo = centre.sub(step_cap_y).max(raw.base.y.sub(reaction));
+                    let hi = centre.add(step_cap_y).min(raw.base.y.add(reaction));
+                    (floor_low_guard.map_or(lo, |fg| lo.max(fg)), hi)
+                } else if retain {
+                    let lo = previous_y.min(raw.base.y).sub(reaction);
+                    (
+                        floor_low_guard.map_or(lo, |fg| lo.max(fg)),
+                        previous_y.max(raw.base.y).add(reaction),
+                    )
+                } else {
+                    let lo = centre.sub(bound);
+                    (
+                        floor_low_guard.map_or(lo, |fg| lo.max(fg)),
+                        centre.add(bound),
+                    )
+                };
                 for (i,rig) in self.rigs.iter().enumerate() {
                     if !protected(i) {continue;}
                     let Some(c)=feet[i].contact else {continue;};
@@ -3007,14 +4204,16 @@ impl Motion {
                 let mut candidates=[mid0;5];
                 let mut cand_len=3;
                 candidates[1]=low;candidates[2]=high;
-                if self.rigs.len()>4 {
+                if !self.rigs.is_empty() {
                     pose.base.y=mid0;
                     if !reachable(&pose) {
                         // Intersecting only outer spheres leaves inner-fold
                         // violations to snap all the way to low/high (±bound).
                         // Bracket and bisect the nearest valid heights to mid0.
-                        let mut brackets=Vec::with_capacity(self.rigs.len()*2+2);
-                        brackets.push(low);brackets.push(high);
+                        let mut brackets = [Fx::ZERO; 18];
+                        brackets[0] = low;
+                        brackets[1] = high;
+                        let mut n_brackets = 2usize;
                         let margin=Fx::from_ratio(2,100);
                         for (i,rig) in self.rigs.iter().enumerate() {
                             if !protected(i) {continue;}
@@ -3027,13 +4226,16 @@ impl Motion {
                             if inner_sq>=Fx::ZERO {
                                 let ext=inner_sq.sqrt().add(margin);
                                 let cy=c.pos.y.sub(hip.y);
-                                brackets.push(cy.sub(ext).max(low).min(high));
-                                brackets.push(cy.add(ext).max(low).min(high));
+                                if n_brackets + 2 <= brackets.len() {
+                                    brackets[n_brackets] = cy.sub(ext).max(low).min(high);
+                                    brackets[n_brackets + 1] = cy.add(ext).max(low).min(high);
+                                    n_brackets += 2;
+                                }
                             }
                         }
                         let mut best_lo:Option<Fx>=None;
                         let mut best_hi:Option<Fx>=None;
-                        for y in brackets {
+                        for &y in &brackets[..n_brackets] {
                             pose.base.y=y;
                             if !reachable(&pose) {continue;}
                             if y<=mid0 && best_lo.is_none_or(|b|y>b) {best_lo=Some(y);}
@@ -3042,7 +4244,7 @@ impl Motion {
                         cand_len=1;
                         if let Some(mut good)=best_lo {
                             let mut bad=mid0;
-                            for _ in 0..12 {
+                            for _ in 0..5 {
                                 let mid=good.add(bad).mul(Fx::from_ratio(1,2));
                                 pose.base.y=mid;
                                 if reachable(&pose) {good=mid;} else {bad=mid;}
@@ -3051,7 +4253,7 @@ impl Motion {
                         }
                         if let Some(mut good)=best_hi {
                             let mut bad=mid0;
-                            for _ in 0..12 {
+                            for _ in 0..5 {
                                 let mid=bad.add(good).mul(Fx::from_ratio(1,2));
                                 pose.base.y=mid;
                                 if reachable(&pose) {good=mid;} else {bad=mid;}
@@ -3068,7 +4270,11 @@ impl Motion {
                     pose.base.y=y;
                     if !reachable(&pose) {continue;}
                     let dy=y.sub(centre);
-                    let cost=dy.mul(dy).add(ride.inertia.mul(up.sub(hull.up).len_sq()));
+                    let vdy = y.sub(expected_y);
+                    let cost = dy
+                        .mul(dy)
+                        .add(vdy.mul(vdy).mul(Fx::from_ratio(1, 2)))
+                        .add(tilt_cost);
                     if best.as_ref().is_none_or(|(old,k,_,_,_)| (cost,index)<(*old,*k)) {
                         best=Some((cost,index,pose,up,share));
                     }
@@ -3174,7 +4380,7 @@ impl Motion {
             w,&self.yielding,std::mem::take(&mut self.terrain_columns)).with_rubble(rubble));
         let p=self.terrain_capability();
         let ceiling=self.foot_ceiling(root);
-        let lift_scale = self.walking_lift(&gait,cycles);
+        let lift_scale = self.walking_lift_for(root, &gait, cycles);
         let head = self.drive.head;
         let phase = self.phase;
         let lock=self.has_support_window();
@@ -3186,12 +4392,12 @@ impl Motion {
         with_motor_scratch(|scratch| {
             let floor=|x:Fx,z:Fx|scratch.floor_at(x,z,||ground.borrow_mut().foot_floor_cell(x,z,ceiling));
             let surface_memo = ScratchSurface { scratch, probe: &ground };
-            let alt_memo = crate::gait::AlternativeMemo::default();
+            let alt_memo = self.make_alt_memo();
             let stance=crate::gait::Stance {grounded:true,root,head,phase,
                 lift_scale,linear,angular,cycles,gait:&gait,floor:&floor};
-            Self::advance_walking_feet_memo(&self.rigs,&mut preview,&self.legs_lost,&self.legs_buckled,
+            Self::advance_walking_feet_heel_guard(&self.rigs,&mut preview,&self.legs_lost,&self.legs_buckled,
                 &stance,self.leg_side_guard,p.min_support_pct,carried,lock,
-                Self::walking_spread(root),self.fold_milli,guided,events.as_mut(),&surface_memo,p,Some(&alt_memo));
+                Self::walking_spread(root),self.fold_milli,guided,events.as_mut(),&surface_memo,p,Some(&alt_memo),self.pilot.is_none());
             if lock {
                 let mut hull=self.hull;
                 if self.constrain_walking_pose(b,head,previous_hull,&preview,&mut hull,&mut fitted) {
@@ -3225,8 +4431,9 @@ impl Motion {
         if lock {
             for (i,(rig,foot)) in self.rigs.iter().zip(&mut preview).enumerate() {
                 if self.rigs.len()>4 && !self.legs_lost[i] && !self.legs_buckled[i] {
+                    let prev_pos = self.feet.get(i).and_then(|f| f.contact.map(|c| c.pos));
                     if let Some(t)=events.as_mut() {t.leg=i;}
-                    foot.clamp_arriving_reach(rig,&fitted,self.drive.head,events.as_mut());
+                    foot.clamp_arriving_reach(rig,&fitted,self.drive.head,prev_pos,events.as_mut());
                 }
                 foot.rebase(&fitted,self.drive.head);
             }
@@ -3526,6 +4733,128 @@ impl Motion {
         self.last_plan = [0; 2]; self.last_probe = [0; 2];
         true
     }
+    /// Tick-zero direct chord for short/medium walker orders across verified terrain
+    /// and neighbor-free corridors, eliminating multi-tick oriented-A* startup lag.
+    fn direct_walker_path(
+        &mut self,
+        w: &World,
+        to: [i32; 2],
+        b: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+    ) -> bool {
+        if self.rigs.is_empty()
+            || self.fine_unwalked
+            || !self.may_start
+            || self.blocked
+            || self.needs_recovery
+            || self.escape != 0
+            || !self.route.is_empty()
+        {
+            return false;
+        }
+        if to[0] < EDGE
+            || to[1] < EDGE
+            || to[0] >= w.nx as i32 - EDGE
+            || to[1] >= w.nz as i32 - EDGE
+        {
+            return false;
+        }
+        let from = [self.pos[0], self.pos[2]];
+        let end = to.map(Fx::from_int);
+        let delta = [end[0].sub(from[0]), end[1].sub(from[1])];
+        let dist = delta[0].mul(delta[0]).add(delta[1].mul(delta[1])).sqrt();
+        if dist <= Fx::ONE || dist > Fx::from_int(72) {
+            return false;
+        }
+        let shape = self.shape(b);
+        let way = angle::atan2(delta[1].raw(), delta[0].raw());
+        let end_head = if self.leg_side_guard {
+            self.drive.head
+        } else {
+            way
+        };
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let p0 = probe.pose_crush_flag(from, self.drive.head, shape);
+        let pe = probe.pose_crush_flag(end, end_head, shape);
+        if p0.refused() || pe.refused() || p0.crush != 0 || pe.crush != 0 {
+            return false;
+        }
+        if !self.leg_side_guard {
+            let p_turn = probe.pose_crush_flag(from, way, shape);
+            if p_turn.refused()
+                || p_turn.crush != 0
+                || !TransitionProof::geometry(
+                    from,
+                    from,
+                    p0,
+                    p_turn,
+                    shape,
+                    TransitionPolicy::motor(shape, p0.steep, true),
+                )
+                .accepted()
+            {
+                return false;
+            }
+        }
+        let own = Obstacle::of(self, b);
+        let margin = Fx::from_int(self.navigation.plan_margin);
+        let mut padded = own;
+        padded.half = padded.half.map(|h| h.add(margin));
+        if !self.leg_side_guard {
+            padded.head = way;
+            if others
+                .iter()
+                .any(|o| o.overlaps_height(padded.pos[1], padded.height) && padded.penetration(o) > Fx::ZERO)
+            {
+                return false;
+            }
+        }
+        let head_diff = angle::diff(end_head, self.drive.head);
+        for k in 0..=6 {
+            let t = Fx::from_ratio(k, 6);
+            padded.pos[0] = from[0].add(delta[0].mul(t));
+            padded.pos[2] = from[1].add(delta[1].mul(t));
+            padded.head = if self.leg_side_guard {
+                self.drive.head
+            } else {
+                angle::norm(
+                    self.drive
+                        .head
+                        .wrapping_add(((i128::from(head_diff) * i128::from(t.raw())) >> 32) as i32),
+                )
+            };
+            if others
+                .iter()
+                .any(|o| o.overlaps_height(padded.pos[1], padded.height) && padded.penetration(o) > Fx::ZERO)
+            {
+                return false;
+            }
+        }
+        if !steering::walker_corridor_poses_clear(
+            w,
+            &self.yielding,
+            rubble,
+            shape,
+            from,
+            end,
+            None,
+            self.drive.head,
+            end_head,
+            6,
+        ) {
+            return false;
+        }
+        self.path = vec![to];
+        self.cursor = 0;
+        self.partial_path = false;
+        self.dry = false;
+        self.blocked_ticks = 0;
+        self.escape = 0;
+        self.last_plan = [0; 2];
+        self.last_probe = [0; 2];
+        true
+    }
     /// Ask for a route to `to` and walk one tick's worth of the search
     /// (ADR-306). `false` once the answer is known to be no route; while
     /// the search goes on the order stands and this is `true`.
@@ -3602,14 +4931,31 @@ impl Motion {
         shape: nav::vehicle::Shape,
         others: &[Obstacle],
     ) -> Vec<Obstacle> {
-        let radius =
-            Fx::from_int(4 * (shape.half[0].max(shape.half[1]) + self.navigation.cell_units));
+        let own_max = shape.half[0].max(shape.half[1]);
+        let radius = Fx::from_int(4 * (own_max + self.navigation.cell_units));
+        let moving_radius = Fx::from_int(own_max + 5 * self.navigation.cell_units);
+        let moving_age = if self.rigs.is_empty() {
+            self.navigation.recovery_ticks
+        } else {
+            (self.navigation.recovery_ticks / 2).max(1)
+        };
+        let travel = self.travel_direction();
         others
             .iter()
             .copied()
             .filter(|o| o.overlaps_height(self.pos[1], Fx::from_int(shape.height)))
-            .filter(|o| !o.moving || self.blocked_ticks >= self.navigation.recovery_ticks || self.escape > 0)
-            .filter(|o| o.within(from, radius))
+            .filter(|o| {
+                if !o.moving {
+                    o.within(from, radius)
+                } else {
+                    let dx = o.pos[0].sub(from[0]);
+                    let dz = o.pos[2].sub(from[1]);
+                    let ahead = dx.mul(travel[0]).add(dz.mul(travel[1]));
+                    (self.blocked_ticks >= moving_age || self.escape > 0)
+                        && o.within(from, moving_radius)
+                        && (self.escape > 0 || ahead > Fx::from_int(-8))
+                }
+            })
             .collect()
     }
     /// A flat local yard needs two corners around a hull, not an oriented
@@ -3621,18 +4967,35 @@ impl Motion {
         if !self.flat_detours { return false; }
         let from = [self.pos[0], self.pos[2]];
         let end = to.map(Fx::from_int);
-        let mut own = Obstacle::of(self, b);
-        if !self.leg_side_guard {
-            let radius = own.half[0].mul(own.half[0]).add(own.half[1].mul(own.half[1])).sqrt();
-            own.half = [radius; 2];
-        }
+        let own = Obstacle::of(self, b);
         let blockers = self.local_blockers(from, self.shape(b), others);
         let bounds = |o: &Obstacle, padding: Fx| {
+            let o_eff = o.effective_half(&own);
+            let mut s_eff = own.effective_half(o);
+            if !self.leg_side_guard {
+                let radius = s_eff[0].mul(s_eff[0]).add(s_eff[1].mul(s_eff[1])).sqrt();
+                s_eff = [radius; 2];
+            }
             let c = angle::cos(o.head).abs(); let s = angle::sin(o.head).abs();
-            let reach = [c.mul(o.half[0]).add(s.mul(o.half[1])),
-                s.mul(o.half[0]).add(c.mul(o.half[1]))];
+            let reach = [c.mul(o_eff[0]).add(s.mul(o_eff[1])),
+                s.mul(o_eff[0]).add(c.mul(o_eff[1]))];
             [0, 1].map(|a| {
-                let r = reach[a].add(own.half[a]).add(padding);
+                let r = reach[a].add(s_eff[a]).add(padding);
+                [o.pos[a * 2].sub(r), o.pos[a * 2].add(r)]
+            })
+        };
+        let contact_bounds = |o: &Obstacle| {
+            let o_eff = o.effective_half(&own);
+            let s_eff = own.effective_half(o);
+            let min_s = s_eff[0].min(s_eff[1]);
+            let c = angle::cos(o.head).abs();
+            let s = angle::sin(o.head).abs();
+            let reach = [
+                c.mul(o_eff[0]).add(s.mul(o_eff[1])),
+                s.mul(o_eff[0]).add(c.mul(o_eff[1])),
+            ];
+            [0, 1].map(|a| {
+                let r = reach[a].add(min_s).sub(HULL_CONTACT_SLOP);
                 [o.pos[a * 2].sub(r), o.pos[a * 2].add(r)]
             })
         };
@@ -3740,9 +5103,20 @@ impl Motion {
             if path.iter().any(|p| p[0] < EDGE || p[1] < EDGE
                 || p[0] >= w.nx as i32 - EDGE || p[1] >= w.nz as i32 - EDGE) { continue; }
             let mut start = from; let mut cost = Fx::ZERO; let mut clear = true;
-            for &point in &path {
+            for (seg_idx, &point) in path.iter().enumerate() {
                 let end = point.map(Fx::from_int);
-                if blockers.iter().any(|o| intersects(start, end, bounds(o, HULL_CONTACT_SLOP.neg())).is_some()) {
+                if blockers.iter().any(|o| {
+                    let b_slop = bounds(o, HULL_CONTACT_SLOP.neg());
+                    let start_in_circum = seg_idx == 0
+                        && !self.rigs.is_empty()
+                        && (0..2).all(|ax| start[ax] >= b_slop[ax][0] && start[ax] <= b_slop[ax][1]);
+                    let check_box = if start_in_circum {
+                        contact_bounds(o)
+                    } else {
+                        b_slop
+                    };
+                    intersects(start, end, check_box).is_some()
+                }) {
                     clear = false; break;
                 }
                 let delta = [end[0].sub(start[0]), end[1].sub(start[1])];
@@ -3757,16 +5131,69 @@ impl Motion {
             for p in &path { for a in 0..2 { lo[a] = lo[a].min(p[a]); hi[a] = hi[a].max(p[a]); } }
             for a in 0..2 { let r = (own.half[a].to_int_trunc() + self.navigation.plan_margin + 1).max(terrain_reach);
                 lo[a] -= r; hi[a] += r; }
-            if lo.iter().any(|&v| v < 0) || hi[0] >= w.nx as i32 || hi[1] >= w.nz as i32
-                || rubble.touches(lo, hi) { continue; }
-            let mut floor: Option<[u16; 2]> = None;
-            'tiles: for z in lo[1] as u32 / 8..=hi[1] as u32 / 8 {
-                for x in lo[0] as u32 / 8..=hi[0] as u32 / 8 {
-                    let Some([low, high]) = w.prepared_floor_tile(x, z, self.navigation.fell.materials) else { clear = false; break 'tiles; };
-                    let [min, max] = floor.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]);
-                    if low != high || max.saturating_sub(min) > 1 { clear = false; break 'tiles; }
-                    floor = Some([min, max]);
+            if lo.iter().any(|&v| v < 0) || hi[0] >= w.nx as i32 || hi[1] >= w.nz as i32 {
+                continue;
+            }
+            if rubble.touches(lo, hi) {
+                clear = false;
+            } else {
+                let mut floor: Option<[u16; 2]> = None;
+                'tiles: for z in lo[1] as u32 / 8..=hi[1] as u32 / 8 {
+                    for x in lo[0] as u32 / 8..=hi[0] as u32 / 8 {
+                        let Some([low, high]) =
+                            w.prepared_floor_tile(x, z, self.navigation.fell.materials)
+                        else {
+                            clear = false;
+                            break 'tiles;
+                        };
+                        let [min, max] =
+                            floor.map_or([low, high], |[a, b]| [a.min(low), b.max(high)]);
+                        if low != high || max.saturating_sub(min) > 1 {
+                            clear = false;
+                            break 'tiles;
+                        }
+                        floor = Some([min, max]);
+                    }
                 }
+            }
+            if !clear
+                && !self.rigs.is_empty()
+                && !self.fine_unwalked
+                && (self.blocked || self.escape > 0)
+            {
+                let mut seg_ok = true;
+                let mut prev_pt = from;
+                let mut prev_hd = self.drive.head;
+                for &pt in &path {
+                    let next_pt = pt.map(Fx::from_int);
+                    let seg_dx = next_pt[0].sub(prev_pt[0]);
+                    let seg_dz = next_pt[1].sub(prev_pt[1]);
+                    let seg_len = seg_dx.mul(seg_dx).add(seg_dz.mul(seg_dz)).sqrt();
+                    let next_hd = if self.leg_side_guard || seg_len <= Fx::ONE {
+                        prev_hd
+                    } else {
+                        angle::atan2(seg_dz.raw(), seg_dx.raw())
+                    };
+                    let samples = (seg_len.to_int_trunc() / 12).clamp(4, 20);
+                    if !steering::walker_corridor_poses_clear(
+                        w,
+                        &self.yielding,
+                        rubble,
+                        terrain,
+                        prev_pt,
+                        next_pt,
+                        None,
+                        prev_hd,
+                        next_hd,
+                        samples,
+                    ) {
+                        seg_ok = false;
+                        break;
+                    }
+                    prev_pt = next_pt;
+                    prev_hd = next_hd;
+                }
+                clear = seg_ok;
             }
             if clear && best.as_ref().is_none_or(|(old, _)| cost < *old) { best = Some((cost, path)); }
         }
@@ -3776,7 +5203,10 @@ impl Motion {
         self.partial_path = path.last().copied() != Some(to);
         self.path = path; self.cursor = 0;
         self.blocked = false; self.needs_recovery = false; self.dry = false;
-        self.blocked_ticks = 0; self.escape = 0;
+        self.blocked_ticks = 0;
+        if self.rigs.is_empty() {
+            self.escape = 0;
+        }
         self.last_plan = [0; 2]; self.last_probe = [0; 2];
         true
     }
@@ -3828,28 +5258,210 @@ impl Motion {
             completed("plan_reverse");
             return true;
         }
+        if self.destination.is_some() && self.direct_walker_path(w, to, b, others, rubble) {
+            completed("plan_direct");
+            return true;
+        }
         // A temporary traffic contact does not invalidate the terrain
         // corridor. Reuse global routing when there are no persistent local
         // blockers; otherwise use the oriented hull-aware detour below.
-        let avoid = self.escape > 0
-            || self.flat_detours && !self.local_blockers(from, shape, others).is_empty();
+        let own = Obstacle::of(self, b);
+        let terrain_block = !self.rigs.is_empty()
+            && self.blocked
+            && self.blocked_ticks > 0
+            && !others.iter().any(|o| {
+                o.moving
+                    && o.overlaps_height(own.pos[1], own.height)
+                    && (0..2).all(|a| {
+                        o.pos[a * 2].sub(from[a]).abs()
+                            <= o.half[0]
+                                .add(o.half[1])
+                                .add(own.half[0])
+                                .add(own.half[1])
+                                .add(Fx::from_int(16))
+                    })
+            });
+        let avoid = if self.rigs.is_empty() {
+            self.escape > 0
+                || terrain_block
+                || self.flat_detours && !self.local_blockers(from, shape, others).is_empty()
+        } else {
+            let mut padded = own;
+            padded.half = padded.half.map(|h| h.add(HULL_CONTACT_SLOP));
+            let close_blocker = self.flat_detours
+                && self
+                    .local_blockers(from, shape, others)
+                    .iter()
+                    .any(|o| o.moving || o.penetration(&padded) > Fx::ZERO);
+            self.escape > 0 || terrain_block || self.blocked || close_blocker
+        };
         if self.destination.is_some() && self.flat_hull_detour(w, to, b, others, rubble) {
             completed("plan_hull_detour");
             return true;
         }
-        // Invalidated terrain holds unchecked startup movement, not the
-        // terrain planner itself. A fresh coarse route can lead to a doorway;
-        // forcing local prefixes toward the final order loses that corridor.
-        // The hold stays set until a newly checked plan/prefix is accepted.
-        if !avoid
+        let coarse_min_dist = if !self.rigs.is_empty() && (self.path.is_empty() || self.blocked) {
+            96.min(self.navigation.global_min_distance)
+        } else if !self.rigs.is_empty()
+            && !self.leg_side_guard
+            && shape.half[0].max(shape.half[1]) >= 60
+        {
+            160.min(self.navigation.global_min_distance)
+        } else {
+            self.navigation.global_min_distance
+        };
+        let wants_coarse_dist = (0..2).any(|a| {
+            from[a].sub(Fx::from_int(to[a])).abs() >= Fx::from_int(coarse_min_dist)
+        });
+        let adjacent_hull = !self.rigs.is_empty()
+            && others.iter().any(|o| {
+                let self_eff = own.effective_half(o);
+                let other_eff = o.effective_half(&own);
+                let close = self_eff[0]
+                    .max(self_eff[1])
+                    .add(other_eff[0].max(other_eff[1]))
+                    .add(Fx::from_int(16));
+                o.overlaps_height(own.pos[1], own.height)
+                    && (0..2).all(|a| o.pos[a * 2].sub(from[a]).abs() <= close)
+            });
+        let prefer_global_coarse = !avoid
+            || (!self.rigs.is_empty()
+                && (self.escape >= 1 || self.needs_recovery)
+                && self.path.is_empty()
+                && !adjacent_hull);
+        let mut corridor_fallback: Option<nav::vehicle::Route> = None;
+        let mut fine_goal = to;
+        let mut corridor_guided_fine = false;
+        if avoid
+            && !prefer_global_coarse
+            && !self.rigs.is_empty()
+            && self.coarse.is_none()
+            && self.route.is_empty()
+            && self.destination.is_some()
+            && wants_coarse_dist
+        {
+            if let Ok(search) = nav::vehicle::coarse::Search::new(
+                [w.nx, w.nz],
+                shape,
+                from,
+                to,
+                self.coarse_config(),
+            ) {
+                let saved_budget = self.coarse_budget;
+                let saved_spent = self.coarse_spent;
+                if saved_budget == Some(0) {
+                    self.coarse_budget = Some(65_536);
+                    self.coarse_spent = 0;
+                }
+                let pending = Box::new(CoarsePending { search, waited: 0 });
+                let advance = self.walk_coarse(pending, shape, w, rubble);
+                if saved_budget == Some(0) {
+                    self.coarse_budget = saved_budget;
+                    self.coarse_spent = saved_spent;
+                }
+                match advance {
+                    CoarseAdvance::Planned(plan, _) => {
+                        let mut corr_pts = plan.path.clone();
+                        nav::vehicle::coarse::smooth_corridor_path(
+                            w,
+                            rubble,
+                            shape,
+                            self.coarse_config(),
+                            from,
+                            &mut corr_pts,
+                            48,
+                            |_, _| true,
+                        );
+                        let isqrt = |n: i64| -> i32 {
+                            if n <= 0 {
+                                return 0;
+                            }
+                            let mut x = n;
+                            let mut y = (x + 1) / 2;
+                            while y < x {
+                                x = y;
+                                y = (x + n / x) / 2;
+                            }
+                            x as i32
+                        };
+                        let blockers = self.local_blockers(from, shape, others);
+                        let mut probe =
+                            nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                        let mut chosen: Option<[i32; 2]> = None;
+                        for target_arc in [96i32, 128, 160] {
+                            let mut seg_start = [from[0].to_int_trunc(), from[1].to_int_trunc()];
+                            let mut acc = 0i32;
+                            let mut sample: Option<[i32; 2]> = None;
+                            for &p in &corr_pts {
+                                let dx = i64::from(p[0] - seg_start[0]);
+                                let dz = i64::from(p[1] - seg_start[1]);
+                                let seg_len = isqrt(dx * dx + dz * dz);
+                                if acc + seg_len >= target_arc && seg_len > 0 {
+                                    let rem = i64::from(target_arc - acc);
+                                    sample = Some([
+                                        seg_start[0] + ((dx * rem) / i64::from(seg_len)) as i32,
+                                        seg_start[1] + ((dz * rem) / i64::from(seg_len)) as i32,
+                                    ]);
+                                    break;
+                                }
+                                acc += seg_len;
+                                seg_start = p;
+                            }
+                            let Some(cand_pt) = sample else {
+                                break;
+                            };
+                            if cand_pt[0] < EDGE
+                                || cand_pt[1] < EDGE
+                                || cand_pt[0] >= w.nx as i32 - EDGE
+                                || cand_pt[1] >= w.nz as i32 - EDGE
+                            {
+                                continue;
+                            }
+                            if probe
+                                .pose_crush_flag(
+                                    cand_pt.map(Fx::from_int),
+                                    self.drive.head,
+                                    shape,
+                                )
+                                .refused()
+                            {
+                                continue;
+                            }
+                            let mut cand_obs = own;
+                            cand_obs.pos[0] = Fx::from_int(cand_pt[0]);
+                            cand_obs.pos[2] = Fx::from_int(cand_pt[1]);
+                            if blockers.iter().any(|o| o.blocks_route(&cand_obs)) {
+                                continue;
+                            }
+                            chosen = Some(cand_pt);
+                            break;
+                        }
+                        if let Some(wp) = chosen.or_else(|| corr_pts.last().copied()) {
+                            fine_goal = wp;
+                            corridor_guided_fine = wp != to;
+                        }
+                        corridor_fallback = Some(plan);
+                    }
+                    CoarseAdvance::Refused(Some(entry)) if self.leg_side_guard => {
+                        if self.try_direct_entry(w, entry, b, others, rubble) {
+                            completed("plan_coarse");
+                            return true;
+                        }
+                    }
+                    CoarseAdvance::Refused(_) => {}
+                    CoarseAdvance::Pending => {
+                        self.coarse = None;
+                    }
+                }
+            }
+        }
+        if prefer_global_coarse
             && self.route.is_empty()
             // Finish a checked local bypass before returning to the global map.
-            && (!self.partial_path || self.cursor >= self.path.len())
+            && (!self.partial_path
+                || self.cursor >= self.path.len()
+                || self.early_partial_continuation())
             && self.destination.is_some()
-            && (0..2).any(|a| {
-                from[a].sub(Fx::from_int(to[a])).abs()
-                    >= Fx::from_int(self.navigation.global_min_distance)
-            })
+            && wants_coarse_dist
         {
             // The whole-map search walks under the range's shared work
             // allowance (ADR-680). An answer within this call's share is
@@ -3863,7 +5475,7 @@ impl Motion {
                 self.coarse_config(),
             ) {
                 let pending = Box::new(CoarsePending { search, waited: 0 });
-                match self.walk_coarse(pending, w, rubble) {
+                match self.walk_coarse(pending, shape, w, rubble) {
                     CoarseAdvance::Pending => {
                         completed("plan_coarse");
                         self.blocked = false;
@@ -3873,18 +5485,44 @@ impl Motion {
                     CoarseAdvance::Planned(plan, _) => {
                         completed("plan_coarse");
                         self.take_plan(plan);
+                        self.smooth_accepted_path(w, b, others, rubble);
+                        self.sanitize_walker_waypoints(w, b, rubble);
                         return true;
                     }
                     CoarseAdvance::Refused(Some(entry)) => {
                         completed("plan_coarse");
-                        return self.start_fine(w, entry, b, others, rubble, prepared, completed);
+                        if self.try_direct_entry(w, entry, b, others, rubble) {
+                            return true;
+                        }
+                        let ok = self.start_fine(w, entry, b, others, rubble, prepared, completed);
+                        self.try_unwedge_start(w, b, others, rubble, Some(entry));
+                        return ok || !self.path.is_empty();
                     }
                     CoarseAdvance::Refused(None) => {}
                 }
             }
             completed("plan_coarse");
         }
-        self.start_fine(w, to, b, others, rubble, prepared, completed)
+        let ok = self.start_fine_inner(
+            w,
+            fine_goal,
+            b,
+            others,
+            rubble,
+            prepared,
+            !corridor_guided_fine,
+            completed,
+        );
+        if self.path.is_empty() && !self.hunting() {
+            if let Some(plan) = corridor_fallback {
+                self.take_plan(plan);
+                self.smooth_accepted_path(w, b, others, rubble);
+                self.sanitize_walker_waypoints(w, b, rubble);
+                return !self.blocked;
+            }
+            self.try_unwedge_start(w, b, others, rubble, None);
+        }
+        ok || !self.path.is_empty()
     }
     /// The configuration of this hull's whole-map searches.
     pub(crate) fn coarse_config(&self) -> nav::vehicle::coarse::Config {
@@ -3900,6 +5538,7 @@ impl Motion {
     fn walk_coarse(
         &mut self,
         mut pending: Box<CoarsePending>,
+        shape: nav::vehicle::Shape,
         w: &World,
         rubble: &nav::vehicle::Rubble,
     ) -> CoarseAdvance {
@@ -3908,6 +5547,89 @@ impl Motion {
         if left == 0 {
             self.coarse = Some(pending);
             return CoarseAdvance::Pending;
+        }
+        if !self.rigs.is_empty()
+            && pending.search.spent() == 0
+            && left >= pending.search.max_test()
+            && self.destination == Some(pending.search.goal())
+        {
+            let origin = pending.search.origin();
+            let goal = pending.search.goal();
+            let cfg = self.coarse_config();
+            let cell = cfg.cell.max(1);
+            let end_node = [
+                (goal[0].div_euclid(cell) * cell + cell / 2).clamp(EDGE, w.nx as i32 - EDGE - 1),
+                (goal[1].div_euclid(cell) * cell + cell / 2).clamp(EDGE, w.nz as i32 - EDGE - 1),
+            ];
+            if !nav::vehicle::coarse::corridor_segment_clear(
+                w, rubble, shape, cfg, end_node, goal,
+            ) {
+                let mut probe =
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                let goal_offs = [
+                    [-16, 0],
+                    [16, 0],
+                    [0, -16],
+                    [0, 16],
+                    [-24, 0],
+                    [24, 0],
+                    [0, -24],
+                    [0, 24],
+                    [-16, -16],
+                    [16, -16],
+                    [-16, 16],
+                    [16, 16],
+                    [-32, 0],
+                    [32, 0],
+                    [0, -32],
+                    [0, 32],
+                    [-24, -24],
+                    [24, -24],
+                    [-24, 24],
+                    [24, 24],
+                    [-40, 0],
+                    [40, 0],
+                    [0, -40],
+                    [0, 40],
+                    [-48, 0],
+                    [48, 0],
+                    [0, -48],
+                    [0, 48],
+                ];
+                for [ox, oz] in goal_offs {
+                    let alt = [goal[0] + ox, goal[1] + oz];
+                    if alt[0] < EDGE
+                        || alt[1] < EDGE
+                        || alt[0] >= w.nx as i32 - EDGE
+                        || alt[1] >= w.nz as i32 - EDGE
+                    {
+                        continue;
+                    }
+                    if probe
+                        .pose_crush_flag(alt.map(Fx::from_int), self.drive.head, shape)
+                        .refused()
+                    {
+                        continue;
+                    }
+                    let alt_node = [
+                        (alt[0].div_euclid(cell) * cell + cell / 2)
+                            .clamp(EDGE, w.nx as i32 - EDGE - 1),
+                        (alt[1].div_euclid(cell) * cell + cell / 2)
+                            .clamp(EDGE, w.nz as i32 - EDGE - 1),
+                    ];
+                    if !nav::vehicle::coarse::corridor_segment_clear(
+                        w, rubble, shape, cfg, alt_node, alt,
+                    ) {
+                        continue;
+                    }
+                    if let Ok(alt_search) =
+                        nav::vehicle::coarse::Search::new([w.nx, w.nz], shape, origin, alt, cfg)
+                    {
+                        pending.search = alt_search;
+                        break;
+                    }
+                }
+            }
         }
         let (answer, prefix, spent) = if self.path.is_empty() {
             pending.search.advance_with_prefix(w, rubble, left)
@@ -3926,9 +5648,185 @@ impl Motion {
                 self.coarse = Some(pending);
                 CoarseAdvance::Pending
             }
-            Some(Ok(plan)) => CoarseAdvance::Planned(plan, pending.search.origin()),
+            Some(Ok(mut plan)) => {
+                if !self.rigs.is_empty() && !plan.partial {
+                    if let Some(dest) = self.destination {
+                        if let Some(&alt) = plan.path.last() {
+                            if alt != dest {
+                                let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding)
+                                    .with_rubble(rubble);
+                                let dx = dest[0] - alt[0];
+                                let dz = dest[1] - alt[1];
+                                let steps = dx.abs().max(dz.abs());
+                                for s in 0..=steps {
+                                    let cand = if steps == 0 {
+                                        dest
+                                    } else {
+                                        [
+                                            dest[0] - dx * s / steps,
+                                            dest[1] - dz * s / steps,
+                                        ]
+                                    };
+                                    if !probe
+                                        .pose_crush_flag(
+                                            cand.map(Fx::from_int),
+                                            self.drive.head,
+                                            shape,
+                                        )
+                                        .refused()
+                                    {
+                                        if cand != alt {
+                                            plan.path.push(cand);
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                CoarseAdvance::Planned(plan, pending.search.origin())
+            }
             Some(Err(nav::vehicle::coarse::Refusal::Entry { at })) => {
                 CoarseAdvance::Refused(Some(at))
+            }
+            Some(Err(nav::vehicle::coarse::Refusal::StartCorridor)) if self.leg_side_guard => {
+                let origin_i = pending.search.origin().map(Fx::to_int_trunc);
+                let cfg = self.coarse_config();
+                let cell = cfg.cell.max(1);
+                let base_c = [
+                    origin_i[0].div_euclid(cell),
+                    origin_i[1].div_euclid(cell),
+                ];
+                let mut cands: Vec<(i64, [i32; 2])> = Vec::with_capacity(49);
+                for dz in -3..=3 {
+                    for dx in -3..=3 {
+                        let pt = [
+                            (base_c[0] + dx) * cell + cell / 2,
+                            (base_c[1] + dz) * cell + cell / 2,
+                        ];
+                        if pt[0] < EDGE
+                            || pt[1] < EDGE
+                            || pt[0] >= w.nx as i32 - EDGE
+                            || pt[1] >= w.nz as i32 - EDGE
+                        {
+                            continue;
+                        }
+                        let d2 = i64::from(pt[0] - origin_i[0]).pow(2)
+                            + i64::from(pt[1] - origin_i[1]).pow(2);
+                        cands.push((d2, pt));
+                    }
+                }
+                cands.sort_by_key(|&(d2, _)| d2);
+                let mut probe =
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                for (_, pt) in cands {
+                    if probe
+                        .pose_crush_flag(pt.map(Fx::from_int), self.drive.head, shape)
+                        .refused()
+                    {
+                        continue;
+                    }
+                    if !nav::vehicle::coarse::corridor_segment_clear(w, rubble, shape, cfg, pt, pt)
+                    {
+                        continue;
+                    }
+                    let halo_ok = [[-10, 0], [10, 0], [0, -10], [0, 10]].into_iter().all(
+                        |[hx, hz]| {
+                            let hp = [pt[0] + hx, pt[1] + hz];
+                            hp[0] >= EDGE
+                                && hp[1] >= EDGE
+                                && hp[0] < w.nx as i32 - EDGE
+                                && hp[1] < w.nz as i32 - EDGE
+                                && nav::vehicle::coarse::corridor_segment_clear(
+                                    w, rubble, shape, cfg, hp, hp,
+                                )
+                        },
+                    );
+                    if halo_ok {
+                        return CoarseAdvance::Refused(Some(pt));
+                    }
+                }
+                CoarseAdvance::Refused(None)
+            }
+            Some(Err(nav::vehicle::coarse::Refusal::GoalCorridor))
+                if !self.rigs.is_empty() && self.destination == Some(pending.search.goal()) =>
+            {
+                let origin = pending.search.origin();
+                let goal = pending.search.goal();
+                let cfg = self.coarse_config();
+                let cell = cfg.cell.max(1);
+                let mut probe =
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                let offsets = [
+                    [-16, 0],
+                    [16, 0],
+                    [0, -16],
+                    [0, 16],
+                    [-24, 0],
+                    [24, 0],
+                    [0, -24],
+                    [0, 24],
+                    [-16, -16],
+                    [16, -16],
+                    [-16, 16],
+                    [16, 16],
+                    [-32, 0],
+                    [32, 0],
+                    [0, -32],
+                    [0, 32],
+                    [-24, -24],
+                    [24, -24],
+                    [-24, 24],
+                    [24, 24],
+                    [-32, -32],
+                    [32, -32],
+                    [-32, 32],
+                    [32, 32],
+                    [-40, 0],
+                    [40, 0],
+                    [0, -40],
+                    [0, 40],
+                ];
+                for [ox, oz] in offsets {
+                    let alt = [goal[0] + ox, goal[1] + oz];
+                    if alt[0] < EDGE
+                        || alt[1] < EDGE
+                        || alt[0] >= w.nx as i32 - EDGE
+                        || alt[1] >= w.nz as i32 - EDGE
+                    {
+                        continue;
+                    }
+                    if probe
+                        .pose_crush_flag(alt.map(Fx::from_int), self.drive.head, shape)
+                        .refused()
+                    {
+                        continue;
+                    }
+                    let snap = [
+                        ((alt[0] + cell / 2) / cell * cell).clamp(EDGE, w.nx as i32 - EDGE - 1),
+                        ((alt[1] + cell / 2) / cell * cell).clamp(EDGE, w.nz as i32 - EDGE - 1),
+                    ];
+                    if !nav::vehicle::coarse::corridor_segment_clear(
+                        w, rubble, shape, cfg, snap, alt,
+                    ) {
+                        continue;
+                    }
+                    if let Ok(alt_search) = nav::vehicle::coarse::Search::new(
+                        [w.nx, w.nz],
+                        shape,
+                        origin,
+                        alt,
+                        cfg,
+                    ) {
+                        let alt_pending = Box::new(CoarsePending {
+                            search: alt_search,
+                            waited: pending.waited,
+                        });
+                        return self.walk_coarse(alt_pending, shape, w, rubble);
+                    }
+                }
+                CoarseAdvance::Refused(None)
             }
             Some(Err(_)) => CoarseAdvance::Refused(None),
         }
@@ -3945,16 +5843,45 @@ impl Motion {
         others: &[Obstacle],
         rubble: &nav::vehicle::Rubble,
         prepared: Option<&PreparedGround<'_>>,
+        completed: impl FnMut(&'static str),
+    ) -> bool {
+        self.start_fine_inner(w, to, b, others, rubble, prepared, true, completed)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn start_fine_inner(
+        &mut self,
+        w: &World,
+        to: [i32; 2],
+        b: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+        prepared: Option<&PreparedGround<'_>>,
+        allow_prefix: bool,
         mut completed: impl FnMut(&'static str),
     ) -> bool {
         let from = [self.pos[0], self.pos[2]];
-        // Never turn a rejected off-map order into a valid local waypoint.
-        let to = if self.destination.is_some() {
-            self.local_goal(to, b, others)
+        let shape = self.shape(b);
+        let orig_to = to;
+        // Never turn a rejected off-map order into a valid local waypoint, and
+        // never place an artificial local horizon prefix onto blocked terrain/rubble
+        // (matching the factory check in `local_goal`).
+        let to = if allow_prefix && self.destination.is_some() {
+            let cand = self.local_goal(to, b, others);
+            if cand != to && !self.fine_unwalked {
+                let mut check =
+                    nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+                let pose = check.pose_crush_flag(cand.map(Fx::from_int), self.drive.head, shape);
+                if pose.blocked != 0 || pose.tilt || pose.steep {
+                    to
+                } else {
+                    cand
+                }
+            } else {
+                to
+            }
         } else {
             to
         };
-        let shape = self.shape(b);
         if self.fine_unwalked {
             // Set up only: the goal ring, the direct sweep and the frontier
             // walk under the range's continuation shares from the next
@@ -3974,7 +5901,16 @@ impl Motion {
                 to,
                 self.search(w),
             ) {
-                nav::vehicle::Hunting::Done(plan) => self.take_plan(plan),
+                nav::vehicle::Hunting::Done(mut plan) => {
+                    if plan.path.is_empty() && plan.nodes == 0 && to != orig_to {
+                        return self.start_fine_inner(
+                            w, orig_to, b, others, rubble, prepared, false, completed,
+                        );
+                    }
+                    self.mark_entry(to, &mut plan);
+                    self.take_plan(plan);
+                    self.smooth_accepted_path(w, b, others, rubble);
+                }
                 nav::vehicle::Hunting::Open(hunt) => {
                     self.hunt = Some(hunt);
                     self.blocked = false;
@@ -3989,18 +5925,27 @@ impl Motion {
         self.walked_start = true;
         let half = shape.half.map(Fx::from_int);
         let blockers = self.local_blockers(from, shape, others);
+        let own_start = Obstacle {
+            height: Fx::from_int(shape.height),
+            moving: false,
+            pos: [from[0], self.pos[1], from[1]],
+            head: if self.leg_side_guard { 0 } else { self.drive.head },
+            half,
+        };
         let clear = |p: [Fx; 2], head: i32| {
             // A biped may sidestep without rotating its torso into this edge's
             // direction. Requiring that pivot beside a hull strands its search.
             let head = if self.leg_side_guard { 0 } else { head };
-            !blockers.iter().any(|o| {
-                o.blocks_route(&Obstacle { height: Fx::ZERO,
-                    moving: false,
-                    pos: [p[0], Fx::ZERO, p[1]],
-                    head,
-                    half,
-                })
-            })
+            let cand = Obstacle {
+                height: Fx::from_int(shape.height),
+                moving: false,
+                pos: [p[0], self.pos[1], p[1]],
+                head,
+                half,
+            };
+            !blockers
+                .iter()
+                .any(|o| hull_contact_blocks(&own_start, &cand, o))
         };
         // Prepared motion geometry already invalidated changed pages against
         // this tick's immutable sources. Share its exact column answers, not
@@ -4080,8 +6025,14 @@ impl Motion {
             &mut completed,
         ) {
             nav::vehicle::Hunting::Done(mut plan) => {
+                if plan.path.is_empty() && plan.nodes == 0 && to != orig_to {
+                    return self.start_fine_inner(
+                        w, orig_to, b, others, rubble, prepared, false, completed,
+                    );
+                }
                 self.mark_entry(to, &mut plan);
                 self.take_plan(plan);
+                self.smooth_accepted_path(w, b, others, rubble);
             }
             nav::vehicle::Hunting::Open(hunt) => {
                 // Starting consumed this tick's bounded share. Goal probes,
@@ -4156,9 +6107,369 @@ impl Motion {
         self.partial_path = plan.partial;
         self.path = plan.path;
         self.cursor = 0;
-        if !self.path.is_empty() {
+        self.unsmoothed_plan = false;
+        if !self.path.is_empty() && self.rigs.is_empty() {
             self.escape = 0;
         }
+    }
+    fn smooth_accepted_path(
+        &mut self,
+        w: &World,
+        b: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+    ) {
+        self.unsmoothed_plan = false;
+        if self.cursor > 0 && self.cursor < self.path.len() {
+            self.path.drain(..self.cursor);
+            self.cursor = 0;
+        }
+        if self.path.len() < 2 {
+            return;
+        }
+        let shape = self.shape(b);
+        let own = Obstacle::of(self, b);
+        nav::vehicle::coarse::smooth_corridor_path(
+            w,
+            rubble,
+            shape,
+            self.coarse_config(),
+            [self.pos[0], self.pos[2]],
+            &mut self.path,
+            48,
+            |a, b_pt| {
+                let af = a.map(Fx::from_int);
+                let bf = b_pt.map(Fx::from_int);
+                !others.iter().any(|o| {
+                    if o.moving || !o.overlaps_height(own.pos[1], own.height) {
+                        return false;
+                    }
+                    let s_eff = own.effective_half(o);
+                    let radius = s_eff[0]
+                        .mul(s_eff[0])
+                        .add(s_eff[1].mul(s_eff[1]))
+                        .sqrt()
+                        .add(Fx::from_int(self.navigation.plan_margin));
+                    let mut o_box = *o;
+                    o_box.half = o.effective_half(&own);
+                    steering::near_preview_box(
+                        &o_box,
+                        [angle::cos(o.head), angle::sin(o.head)],
+                        af,
+                        bf,
+                        radius,
+                    )
+                })
+            },
+        );
+        if !others.is_empty() {
+            self.sanitize_walker_waypoints(w, b, rubble);
+        }
+        self.skip_ankle_waypoints();
+    }
+    fn smooth_coarse_path(
+        &mut self,
+        w: &World,
+        b: &UnitBody,
+        rubble: &nav::vehicle::Rubble,
+    ) {
+        self.unsmoothed_plan = false;
+        if self.cursor > 0 && self.cursor < self.path.len() {
+            self.path.drain(..self.cursor);
+            self.cursor = 0;
+        }
+        if self.path.len() < 2 {
+            self.sanitize_walker_waypoints(w, b, rubble);
+            return;
+        }
+        let shape = self.shape(b);
+        nav::vehicle::coarse::smooth_corridor_path(
+            w,
+            rubble,
+            shape,
+            self.coarse_config(),
+            [self.pos[0], self.pos[2]],
+            &mut self.path,
+            48,
+            |_, _| true,
+        );
+        self.sanitize_walker_waypoints(w, b, rubble);
+        self.skip_ankle_waypoints();
+    }
+    fn sanitize_walker_waypoints(
+        &mut self,
+        w: &World,
+        b: &UnitBody,
+        rubble: &nav::vehicle::Rubble,
+    ) {
+        if self.rigs.is_empty() || self.path.is_empty() {
+            return;
+        }
+        let shape = self.shape(b);
+        if !shape.wide_high_belly() {
+            return;
+        }
+        let check_hip_cliff = self.leg_side_guard && shape.half[1] >= 120;
+        if !check_hip_cliff {
+            return;
+        }
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let max_drop = shape.step + 4;
+        let in_bounds = |p: [i32; 2]| {
+            p[0] >= EDGE
+                && p[1] >= EDGE
+                && p[0] < w.nx as i32 - EDGE
+                && p[1] < w.nz as i32 - EDGE
+        };
+        let has_hip_cliff = |p: [i32; 2], probe: &mut nav::vehicle::Probe<'_>| -> bool {
+            let c_fl = probe.floor(p[0], p[1]);
+            for [ox, oz] in [[-44, 0], [44, 0], [0, -44], [0, 44]] {
+                let sx = (p[0] + ox).clamp(1, w.nx as i32 - 2);
+                let sz = (p[1] + oz).clamp(1, w.nz as i32 - 2);
+                if c_fl - probe.floor(sx, sz) > max_drop {
+                    return true;
+                }
+            }
+            false
+        };
+        let nudges = [
+            [0, -16],
+            [0, 16],
+            [-16, 0],
+            [16, 0],
+            [0, -24],
+            [0, 24],
+            [-24, 0],
+            [24, 0],
+            [-16, -16],
+            [16, -16],
+            [-16, 16],
+            [16, 16],
+            [0, -32],
+            [0, 32],
+            [-32, 0],
+            [32, 0],
+        ];
+        let last_idx = self.path.len() - 1;
+        for i in self.cursor..last_idx {
+            let wp = self.path[i];
+            let refused = !in_bounds(wp)
+                || probe
+                    .pose_crush_flag(wp.map(Fx::from_int), self.drive.head, shape)
+                    .refused();
+            if !refused && !has_hip_cliff(wp, &mut probe) {
+                continue;
+            }
+            for [ox, oz] in nudges {
+                let alt = [wp[0] + ox, wp[1] + oz];
+                if in_bounds(alt)
+                    && !probe
+                        .pose_crush_flag(alt.map(Fx::from_int), self.drive.head, shape)
+                        .refused()
+                    && !has_hip_cliff(alt, &mut probe)
+                {
+                    self.path[i] = alt;
+                    break;
+                }
+            }
+        }
+    }
+    fn skip_ankle_waypoints(&mut self) {
+        if self.rigs.is_empty() || self.drive.vel <= Fx::from_int(2) {
+            return;
+        }
+        let here = [self.pos[0], self.pos[2]];
+        let reach = Fx::from_int(self.navigation.cell_units + 6);
+        let reach_sq = reach.mul(reach);
+        while self.cursor + 1 < self.path.len() {
+            let wp0 = self.path[self.cursor].map(Fx::from_int);
+            let wp1 = self.path[self.cursor + 1].map(Fx::from_int);
+            let dx = here[0].sub(wp0[0]);
+            let dz = here[1].sub(wp0[1]);
+            let leg_x = wp1[0].sub(wp0[0]);
+            let leg_z = wp1[1].sub(wp0[1]);
+            if dx.mul(dx).add(dz.mul(dz)) > reach_sq
+                || dx.mul(leg_x).add(dz.mul(leg_z)) < Fx::ZERO
+            {
+                break;
+            }
+            self.cursor += 1;
+        }
+        if self.cursor > 0 && self.cursor < self.path.len() {
+            self.path.drain(..self.cursor);
+            self.cursor = 0;
+        }
+    }
+    pub(super) fn can_retarget_in_stride(&self, to: [i32; 2]) -> bool {
+        if !self.enabled
+            || self.pilot.is_some()
+            || self.cursor >= self.path.len()
+            || self.blocked
+            || self.escape_left != 0
+            || self.needs_recovery
+            || self.drive.vel <= Fx::ZERO
+        {
+            return false;
+        }
+        let travel = self.travel_direction();
+        let dx = Fx::from_int(to[0]).sub(self.pos[0]);
+        let dz = Fx::from_int(to[1]).sub(self.pos[2]);
+        let dist_sq = dx.mul(dx).add(dz.mul(dz));
+        if dist_sq <= Fx::ZERO {
+            return false;
+        }
+        let dot = travel[0].mul(dx).add(travel[1].mul(dz));
+        if dot >= Fx::ZERO {
+            true
+        } else if self.leg_side_guard || self.rigs.len() >= 4 {
+            dot.mul(dot).mul(Fx::from_int(2)) <= dist_sq
+        } else {
+            dot.mul(dot).mul(Fx::from_int(16)) <= dist_sq
+        }
+    }
+    fn passing_way_clear(
+        &self,
+        w: &World,
+        rubble: &nav::vehicle::Rubble,
+        shape: nav::vehicle::Shape,
+        cand_way: i32,
+        original_way: i32,
+        probe_dist: Fx,
+    ) -> bool {
+        if probe_dist <= Fx::ONE {
+            return true;
+        }
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let here = [self.pos[0], self.pos[2]];
+        let cur_head = if self.leg_side_guard {
+            self.drive.head
+        } else {
+            cand_way
+        };
+        let cur_pose = probe.pose_crush_flag(here, self.drive.head, shape);
+        let dir = [angle::cos(cand_way), angle::sin(cand_way)];
+        let mid_dist = probe_dist.mul(Fx::from_ratio(1, 2));
+        let mid = [
+            here[0].add(dir[0].mul(mid_dist)),
+            here[1].add(dir[1].mul(mid_dist)),
+        ];
+        let end = [
+            here[0].add(dir[0].mul(probe_dist)),
+            here[1].add(dir[1].mul(probe_dist)),
+        ];
+        for pt in [mid, end] {
+            let (px, pz) = (pt[0].to_int_trunc(), pt[1].to_int_trunc());
+            if px < EDGE || pz < EDGE || px >= w.nx as i32 - EDGE || pz >= w.nz as i32 - EDGE {
+                return false;
+            }
+        }
+        let mid_pose = probe.pose_crush_flag(mid, cur_head, shape);
+        if mid_pose.refused() {
+            return false;
+        }
+        let end_pose = probe.pose_crush_flag(end, cur_head, shape);
+        if end_pose.refused() {
+            return false;
+        }
+        let policy_mid = TransitionPolicy::motor(shape, cur_pose.steep, true);
+        if !TransitionProof::geometry(here, mid, cur_pose, mid_pose, shape, policy_mid).accepted() {
+            return false;
+        }
+        let policy_end = TransitionPolicy::motor(shape, mid_pose.steep, true);
+        if !TransitionProof::geometry(mid, end, mid_pose, end_pose, shape, policy_end).accepted() {
+            return false;
+        }
+        if !self.rigs.is_empty() {
+            let orig_dir = [angle::cos(original_way), angle::sin(original_way)];
+            let orig_end = [
+                here[0].add(orig_dir[0].mul(probe_dist)),
+                here[1].add(orig_dir[1].mul(probe_dist)),
+            ];
+            let orig_pose = probe.pose_crush_flag(orig_end, self.drive.head, shape);
+            let min_of = |p: &nav::vehicle::Pose| p.floors.iter().copied().fold(p.floors[0], Fx::min);
+            let cur_min = min_of(&cur_pose);
+            let orig_min = min_of(&orig_pose);
+            let cand_min = min_of(&mid_pose).min(min_of(&end_pose));
+            if cur_min.sub(cand_min) > Fx::from_int(5) && orig_min.sub(cand_min) > Fx::from_int(4) {
+                return false;
+            }
+            let clamp_col = |pt: [Fx; 2]| {
+                [
+                    pt[0].to_int_trunc().clamp(0, w.nx as i32 - 1),
+                    pt[1].to_int_trunc().clamp(0, w.nz as i32 - 1),
+                ]
+            };
+            let [hx, hz] = clamp_col(here);
+            let cur_fl = probe.floor(hx, hz);
+            let [ox, oz] = clamp_col(orig_end);
+            let orig_fl = probe.floor(ox, oz);
+            let [mx, mz] = clamp_col(mid);
+            let [ex, ez] = clamp_col(end);
+            let cand_fl = probe.floor(ex, ez).min(probe.floor(mx, mz));
+            if cur_fl - cand_fl > 5 && orig_fl - cand_fl > 4 {
+                return false;
+            }
+            let lat_half = Fx::from_int(shape.half[1].max(shape.support[1]));
+            let perp = [dir[1].neg(), dir[0]];
+            let orig_perp = [orig_dir[1].neg(), orig_dir[0]];
+            for sign in [Fx::ONE, Fx::ONE.neg()] {
+                let c_edge = clamp_col([
+                    end[0].add(perp[0].mul(lat_half).mul(sign)),
+                    end[1].add(perp[1].mul(lat_half).mul(sign)),
+                ]);
+                let o_edge = clamp_col([
+                    orig_end[0].add(orig_perp[0].mul(lat_half).mul(sign)),
+                    orig_end[1].add(orig_perp[1].mul(lat_half).mul(sign)),
+                ]);
+                let c_efl = probe.floor(c_edge[0], c_edge[1]);
+                let o_efl = probe.floor(o_edge[0], o_edge[1]);
+                if cur_fl - c_efl > 5 && o_efl - c_efl > 4 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    fn passing_hull_clear(
+        &self,
+        b: &UnitBody,
+        others: &[Obstacle],
+        cand_way: i32,
+        probe_dist: Fx,
+        check_moving: bool,
+    ) -> bool {
+        if probe_dist <= Fx::ONE {
+            return true;
+        }
+        let own = Obstacle::of(self, b);
+        let mut cand = own;
+        if !self.leg_side_guard {
+            cand.head = cand_way;
+        }
+        let dir = [angle::cos(cand_way), angle::sin(cand_way)];
+        let steps: &[Fx] = if probe_dist > Fx::from_int(20) {
+            &[
+                Fx::from_ratio(1, 4),
+                Fx::from_ratio(1, 2),
+                Fx::from_ratio(3, 4),
+                Fx::ONE,
+            ]
+        } else {
+            &[Fx::from_ratio(1, 2), Fx::ONE]
+        };
+        for &frac in steps {
+            let d = probe_dist.mul(frac);
+            cand.pos[0] = self.pos[0].add(dir[0].mul(d));
+            cand.pos[2] = self.pos[2].add(dir[1].mul(d));
+            if others
+                .iter()
+                .filter(|o| check_moving || !o.moving)
+                .any(|o| hull_contact_blocks(&own, &cand, o))
+            {
+                return false;
+            }
+        }
+        true
     }
     /// A route searched from `from` taken up by a hull that moved on while
     /// the search ran (ADR-462): a turn point near the search's start that
@@ -4324,8 +6635,9 @@ impl Motion {
             return 0;
         }
         let to = pending.search.goal();
+        let shape = self.shape(b);
         self.allow_coarse(Some(budget));
-        let result = self.walk_coarse(pending, w, rubble);
+        let result = self.walk_coarse(pending, shape, w, rubble);
         let spent = self.coarse_spent;
         self.allow_coarse(None);
         match result {
@@ -4336,7 +6648,7 @@ impl Motion {
                 // forever. The range supplies this flag: its active budget
                 // can differ from this motion's cloned navigation settings.
                 self.coarse = None;
-                self.hand_over(w, to, b, others, rubble);
+                self.hand_over(w, to, false, b, others, rubble);
             }
             CoarseAdvance::Pending if first => {
                 if let Some(c) = &mut self.coarse {
@@ -4350,6 +6662,7 @@ impl Motion {
             CoarseAdvance::Planned(plan, from) => {
                 self.take_plan(plan);
                 self.take_up(from);
+                self.smooth_coarse_path(w, b, rubble);
             }
             CoarseAdvance::Refused(entry) => {
                 // A refusal hands the order to the fine planner, exactly as
@@ -4357,7 +6670,9 @@ impl Motion {
                 // start allowance lasts, set up unwalked past it (ADR-691).
                 // With no corridor out of the start, the fine planner
                 // leads the hull to the lattice entry, not to the goal.
-                self.hand_over(w, entry.unwrap_or(to), b, others, rubble);
+                if self.hand_over(w, entry.unwrap_or(to), entry.is_some(), b, others, rubble) {
+                    self.next_plan = tick.saturating_add(self.replan);
+                }
             }
         }
         spent
@@ -4369,16 +6684,461 @@ impl Motion {
         &mut self,
         w: &World,
         to: [i32; 2],
+        is_entry: bool,
         b: &UnitBody,
         others: impl FnOnce() -> Vec<Obstacle>,
         rubble: &nav::vehicle::Rubble,
-    ) {
+    ) -> bool {
         let others = if self.fine_unwalked {
             Vec::new()
         } else {
             others()
         };
+        if is_entry && self.try_direct_entry(w, to, b, &others, rubble) {
+            return true;
+        }
         self.start_fine(w, to, b, &others, rubble, None, |_| {});
+        self.try_unwedge_start(w, b, &others, rubble, is_entry.then_some(to));
+        false
+    }
+    fn try_direct_entry(
+        &mut self,
+        w: &World,
+        entry: [i32; 2],
+        b: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+    ) -> bool {
+        if !self.leg_side_guard || self.fine_unwalked {
+            return false;
+        }
+        let here = [self.pos[0], self.pos[2]];
+        let here_i = here.map(Fx::to_int_trunc);
+        let push = [
+            entry[0] + (entry[0] - here_i[0]).signum() * 6,
+            entry[1] + (entry[1] - here_i[1]).signum() * 6,
+        ];
+        let shape = self.shape(b);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let cur = probe.pose_crush_flag(here, self.drive.head, shape);
+        let own = Obstacle::of(self, b);
+        for target in [push, entry] {
+            if target[0] < EDGE
+                || target[1] < EDGE
+                || target[0] >= w.nx as i32 - EDGE
+                || target[1] >= w.nz as i32 - EDGE
+            {
+                continue;
+            }
+            let end = target.map(Fx::from_int);
+            let dx = end[0].sub(here[0]);
+            let dz = end[1].sub(here[1]);
+            let dist = dx.mul(dx).add(dz.mul(dz)).sqrt();
+            if dist <= Fx::ONE || dist > Fx::from_int(84) {
+                continue;
+            }
+            let way = angle::atan2(dz.raw(), dx.raw());
+            let head = if self.leg_side_guard {
+                self.drive.head
+            } else {
+                way
+            };
+            if probe.pose_crush_flag(end, head, shape).refused() {
+                continue;
+            }
+            let steps = (dist.to_int_trunc() / 4).clamp(1, 22);
+            let mut prev_pt = here;
+            let mut prev_pose = cur;
+            let mut clear = true;
+            for s in 1..=steps {
+                let frac = Fx::from_ratio(s, steps);
+                let pt = [here[0].add(dx.mul(frac)), here[1].add(dz.mul(frac))];
+                let pose = probe.pose_crush_flag(pt, head, shape);
+                let belly_ok = pose.blocked == 0
+                    || pose.blocked < prev_pose.blocked
+                    || (pose.blocked == prev_pose.blocked
+                        && probe.keeps_belly_contacts(
+                            (prev_pt, head, prev_pose),
+                            (pt, head, pose),
+                            shape,
+                        ));
+                if !TransitionProof::geometry(
+                    prev_pt,
+                    pt,
+                    prev_pose,
+                    pose,
+                    shape,
+                    TransitionPolicy::motor(shape, prev_pose.steep, belly_ok),
+                )
+                .accepted()
+                {
+                    clear = false;
+                    break;
+                }
+                let mut cand = own;
+                cand.pos[0] = pt[0];
+                cand.pos[2] = pt[1];
+                if !self.leg_side_guard {
+                    cand.head = head;
+                }
+                if others.iter().any(|o| hull_contact_blocks(&own, &cand, o)) {
+                    clear = false;
+                    break;
+                }
+                prev_pt = pt;
+                prev_pose = pose;
+            }
+            if clear {
+                self.path = vec![target];
+                self.cursor = 0;
+                self.partial_path = true;
+                self.blocked = false;
+                self.needs_recovery = false;
+                self.dry = false;
+                self.escape = 0;
+                return true;
+            }
+        }
+        false
+    }
+    fn try_unwedge_start(
+        &mut self,
+        w: &World,
+        b: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+        preferred_entry: Option<[i32; 2]>,
+    ) {
+        self.try_unwedge_start_avoiding(w, b, others, rubble, preferred_entry, None);
+    }
+    fn try_unwedge_start_avoiding(
+        &mut self,
+        w: &World,
+        b: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+        preferred_entry: Option<[i32; 2]>,
+        avoid_way: Option<i32>,
+    ) {
+        if self.rigs.is_empty()
+            || (avoid_way.is_none() && !self.path.is_empty())
+            || self.hunting()
+            || self.fine_unwalked
+        {
+            return;
+        }
+        let shape = self.shape(b);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let here = [self.pos[0], self.pos[2]];
+        let cur = probe.pose_crush_flag(here, self.drive.head, shape);
+        let stranded_start = self.needs_recovery || self.dry || avoid_way.is_some();
+        if cur.blocked == 0 && !stranded_start {
+            return;
+        }
+        let here_i = here.map(Fx::to_int_trunc);
+        let goal_ref = self.destination.unwrap_or(here_i);
+        let mut cands: Vec<[i32; 2]> = Vec::with_capacity(64);
+        if let Some(e) = preferred_entry {
+            cands.push(e);
+        }
+        let dirs = [
+            [-1, 0],
+            [1, 0],
+            [0, -1],
+            [0, 1],
+            [-1, -1],
+            [1, -1],
+            [-1, 1],
+            [1, 1],
+        ];
+        let radii: &[i32] = if avoid_way.is_some() {
+            &[28, 40, 56, 76, 100]
+        } else {
+            &[16, 24, 36, 48, 64, 80, 104]
+        };
+        for &r in radii {
+            let mut ring_pts: [[i32; 2]; 8] = dirs.map(|[dx, dz]| [here_i[0] + dx * r, here_i[1] + dz * r]);
+            ring_pts.sort_by_key(|p| {
+                let gx = i64::from(p[0] - goal_ref[0]);
+                let gz = i64::from(p[1] - goal_ref[1]);
+                gx * gx + gz * gz
+            });
+            cands.extend_from_slice(&ring_pts);
+        }
+        let own = Obstacle::of(self, b);
+        'cand: for entry in &cands {
+            let entry = *entry;
+            if entry[0] < EDGE
+                || entry[1] < EDGE
+                || entry[0] >= w.nx as i32 - EDGE
+                || entry[1] >= w.nz as i32 - EDGE
+            {
+                continue;
+            }
+            let end = [
+                if self.leg_side_guard && entry[0] == here_i[0] {
+                    here[0]
+                } else {
+                    Fx::from_int(entry[0])
+                },
+                if self.leg_side_guard && entry[1] == here_i[1] {
+                    here[1]
+                } else {
+                    Fx::from_int(entry[1])
+                },
+            ];
+            let way = angle::atan2(end[1].sub(here[1]).raw(), end[0].sub(here[0]).raw());
+            if let Some(bad_way) = avoid_way {
+                if angle::diff(way, bad_way).abs() < angle::FULL / 6 {
+                    continue;
+                }
+            }
+            let head = if self.leg_side_guard {
+                self.drive.head
+            } else {
+                way
+            };
+            let end_pose = probe.pose_crush_flag(end, head, shape);
+            if avoid_way.is_some() {
+                if end_pose.tilt || end_pose.blocked > cur.blocked {
+                    continue;
+                }
+            } else {
+                if end_pose.refused() {
+                    continue;
+                }
+                if probe
+                    .pose_crush_flag(end, angle::norm(head + angle::FULL / 8), shape)
+                    .refused()
+                {
+                    continue;
+                }
+            }
+            let mid = [
+                here[0].add(end[0]).mul(Fx::from_ratio(1, 2)),
+                here[1].add(end[1]).mul(Fx::from_ratio(1, 2)),
+            ];
+            let mid_pose = probe.pose_crush_flag(mid, head, shape);
+            if mid_pose.tilt || mid_pose.blocked > cur.blocked {
+                continue;
+            }
+            let delta = [end[0].sub(here[0]), end[1].sub(here[1])];
+            let dist = delta[0].mul(delta[0]).add(delta[1].mul(delta[1])).sqrt();
+            if dist <= Fx::ONE {
+                continue;
+            }
+            let step_d = Fx::from_int(4).min(dist);
+            let first = [
+                here[0].add(delta[0].mul(step_d).div(dist)),
+                here[1].add(delta[1].mul(step_d).div(dist)),
+            ];
+            let first_pose = probe.pose_crush_flag(first, head, shape);
+            if avoid_way.is_none() {
+                let first_clear = first_pose.blocked == 0
+                    || first_pose.blocked < cur.blocked
+                    || (first_pose.blocked == cur.blocked
+                        && probe.keeps_belly_contacts(
+                            (here, self.drive.head, cur),
+                            (first, head, first_pose),
+                            shape,
+                        ));
+                if !first_clear {
+                    continue;
+                }
+            }
+            if avoid_way.is_some() {
+                let start_pose = if self.leg_side_guard {
+                    cur
+                } else {
+                    let turned = probe.pose_crush_flag(here, head, shape);
+                    if turned.tilt || turned.blocked > cur.blocked {
+                        continue;
+                    }
+                    turned
+                };
+                let min_fl = |p: &nav::vehicle::Pose| {
+                    p.floors.iter().copied().fold(p.floors[0], Fx::min)
+                };
+                let cur_min = min_fl(&start_pose);
+                let mut prev_pt = here;
+                let mut prev_p = start_pose;
+                for step_k in 1..=6 {
+                    let t_k = Fx::from_ratio(step_k, 6);
+                    let pt_k = [
+                        here[0].add(delta[0].mul(t_k)),
+                        here[1].add(delta[1].mul(t_k)),
+                    ];
+                    let pose_k = probe.pose_crush_flag(pt_k, head, shape);
+                    if pose_k.tilt
+                        || pose_k.blocked > cur.blocked
+                        || cur_min.sub(min_fl(&pose_k)) > Fx::from_int(22)
+                        || !TransitionProof::geometry(
+                            prev_pt,
+                            pt_k,
+                            prev_p,
+                            pose_k,
+                            shape,
+                            TransitionPolicy::motor(shape, prev_p.steep, true)
+                                .unbounded_grade_exit(),
+                        )
+                        .accepted()
+                    {
+                        continue 'cand;
+                    }
+                    prev_pt = pt_k;
+                    prev_p = pose_k;
+                }
+            } else {
+                if !TransitionProof::geometry(
+                    here,
+                    first,
+                    cur,
+                    first_pose,
+                    shape,
+                    TransitionPolicy::motor(shape, cur.steep, true),
+                )
+                .accepted()
+                {
+                    continue;
+                }
+                if cur.blocked == 0
+                    && !steering::walker_corridor_poses_clear(
+                        w,
+                        &self.yielding,
+                        rubble,
+                        shape,
+                        here,
+                        end,
+                        None,
+                        self.drive.head,
+                        head,
+                        6,
+                    )
+                {
+                    continue;
+                }
+            }
+            for check_pt in [first, mid, end] {
+                let mut cand = own;
+                cand.pos[0] = check_pt[0];
+                cand.pos[2] = check_pt[1];
+                if !self.leg_side_guard {
+                    cand.head = head;
+                }
+                if others.iter().any(|o| hull_contact_blocks(&own, &cand, o)) {
+                    continue 'cand;
+                }
+            }
+            self.path = vec![entry];
+            self.cursor = 0;
+            self.partial_path = true;
+            self.blocked = false;
+            self.needs_recovery = false;
+            self.dry = false;
+            self.escape = 0;
+            return;
+        }
+        if cur.blocked == 0 {
+            return;
+        }
+        let mut best_hop: Option<(usize, i64, [i32; 2])> = None;
+        for r in [16, 24, 36, 48] {
+            for [dx, dz] in dirs {
+                let entry = [here_i[0] + dx * r, here_i[1] + dz * r];
+                if entry[0] < EDGE
+                    || entry[1] < EDGE
+                    || entry[0] >= w.nx as i32 - EDGE
+                    || entry[1] >= w.nz as i32 - EDGE
+                {
+                    continue;
+                }
+                let end = [
+                    if dx == 0 { here[0] } else { Fx::from_int(entry[0]) },
+                    if dz == 0 { here[1] } else { Fx::from_int(entry[1]) },
+                ];
+                let way = angle::atan2(end[1].sub(here[1]).raw(), end[0].sub(here[0]).raw());
+                let head = if self.leg_side_guard {
+                    self.drive.head
+                } else {
+                    way
+                };
+                let end_pose = probe.pose_crush_flag(end, head, shape);
+                if end_pose.steep || end_pose.tilt || end_pose.blocked >= cur.blocked {
+                    continue;
+                }
+                let delta = [end[0].sub(here[0]), end[1].sub(here[1])];
+                let dist = delta[0].mul(delta[0]).add(delta[1].mul(delta[1])).sqrt();
+                if dist <= Fx::ONE {
+                    continue;
+                }
+                let step_d = Fx::from_int(4).min(dist);
+                let first = [
+                    here[0].add(delta[0].mul(step_d).div(dist)),
+                    here[1].add(delta[1].mul(step_d).div(dist)),
+                ];
+                let first_pose = probe.pose_crush_flag(first, head, shape);
+                let first_clear = first_pose.blocked < cur.blocked
+                    || (first_pose.blocked == cur.blocked
+                        && probe.keeps_belly_contacts(
+                            (here, self.drive.head, cur),
+                            (first, head, first_pose),
+                            shape,
+                        ));
+                if !first_clear || end_pose.blocked > first_pose.blocked {
+                    continue;
+                }
+                if !TransitionProof::geometry(
+                    here,
+                    first,
+                    cur,
+                    first_pose,
+                    shape,
+                    TransitionPolicy::motor(shape, cur.steep, true),
+                )
+                .accepted()
+                    || !TransitionProof::geometry(
+                        first,
+                        end,
+                        first_pose,
+                        end_pose,
+                        shape,
+                        TransitionPolicy::motor(shape, first_pose.steep, true),
+                    )
+                    .accepted()
+                {
+                    continue;
+                }
+                let mut cand = own;
+                cand.pos[0] = first[0];
+                cand.pos[2] = first[1];
+                if !self.leg_side_guard {
+                    cand.head = head;
+                }
+                if others.iter().any(|o| hull_contact_blocks(&own, &cand, o)) {
+                    continue;
+                }
+                cand.pos[0] = end[0];
+                cand.pos[2] = end[1];
+                if others.iter().any(|o| hull_contact_blocks(&own, &cand, o)) {
+                    continue;
+                }
+                let gx = i64::from(entry[0] - goal_ref[0]);
+                let gz = i64::from(entry[1] - goal_ref[1]);
+                let key = (end_pose.blocked, gx * gx + gz * gz);
+                if best_hop.is_none_or(|(b_blk, b_d, _)| key < (b_blk, b_d)) {
+                    best_hop = Some((key.0, key.1, entry));
+                }
+            }
+        }
+        if let Some((_, _, entry)) = best_hop {
+            self.path = vec![entry];
+            self.cursor = 0;
+            self.partial_path = true;
+            self.blocked = false;
+            self.needs_recovery = false;
+            self.dry = false;
+            self.escape = 0;
+        }
     }
     /// The whole-map search in flight as bytes (ADR-680), for the range's
     /// snapshot section; nothing when there is none.
@@ -4456,6 +7216,9 @@ impl Motion {
             sweep_detail,
         );
         self.apply_hunt(result, tick);
+        if self.unsmoothed_plan {
+            self.smooth_accepted_path(w, b, others, rubble);
+        }
     }
     /// Pure continuation over owned search scratch and immutable surroundings.
     /// Both speculative and serial paths use the same calculation and commit.
@@ -4503,18 +7266,29 @@ impl Motion {
         detail("route_forget_begin");
         hunt.forget(changed);
         detail("route_forget_end");
-        let half = self.shape(b).half.map(Fx::from_int);
+        let shape_now = self.shape(b);
+        let half = shape_now.half.map(Fx::from_int);
         let clearance_head = self.leg_side_guard.then_some(0);
+        let hunt_origin = hunt.origin();
+        let own_start = Obstacle {
+            height: Fx::from_int(shape_now.height),
+            moving: false,
+            pos: [hunt_origin[0], self.pos[1], hunt_origin[1]],
+            head: clearance_head.unwrap_or(self.drive.head),
+            half,
+        };
         let is_clear = |p: [Fx; 2], head: i32| {
             let head = clearance_head.unwrap_or(head);
-            !blockers.iter().any(|o| {
-                o.blocks_route(&Obstacle { height: Fx::ZERO,
-                    moving: false,
-                    pos: [p[0], Fx::ZERO, p[1]],
-                    head,
-                    half,
-                })
-            })
+            let cand = Obstacle {
+                height: Fx::from_int(shape_now.height),
+                moving: false,
+                pos: [p[0], self.pos[1], p[1]],
+                head,
+                half,
+            };
+            !blockers
+                .iter()
+                .any(|o| hull_contact_blocks(&own_start, &cand, o))
         };
         let clear = |p: [Fx; 2], head: i32| {
             let head = clearance_head.unwrap_or(head);
@@ -4623,6 +7397,7 @@ impl Motion {
                 // from the question (ADR-306).
                 self.take_plan(plan);
                 self.take_up(from);
+                self.unsmoothed_plan = !self.path.is_empty();
                 self.next_plan = tick.saturating_add(self.replan_after_search());
             }
             HuntAdvance::Pending(hunt) => {
@@ -4735,14 +7510,24 @@ impl Motion {
             });
         if !unchanged
             && !prepared.checked.iter().all(|q| {
-                let clear = !blockers.iter().any(|o| {
-                    o.blocks_route(&Obstacle { height: Fx::ZERO,
-                        moving: false,
-                        pos: [q.position[0], Fx::ZERO, q.position[1]],
-                        head: q.head,
-                        half: shape.half.map(Fx::from_int),
-                    })
-                });
+                let half = shape.half.map(Fx::from_int);
+                let own_start = Obstacle {
+                    height: Fx::from_int(shape.height),
+                    moving: false,
+                    pos: [prepared.origin[0], self.pos[1], prepared.origin[1]],
+                    head: if self.leg_side_guard { 0 } else { self.drive.head },
+                    half,
+                };
+                let cand = Obstacle {
+                    height: Fx::from_int(shape.height),
+                    moving: false,
+                    pos: [q.position[0], self.pos[1], q.position[1]],
+                    head: q.head,
+                    half,
+                };
+                let clear = !blockers
+                    .iter()
+                    .any(|o| hull_contact_blocks(&own_start, &cand, o));
                 clear == q.clear
             })
         {
@@ -4759,7 +7544,11 @@ impl Motion {
     /// when it ran the open set dry, one otherwise (P-17).
     fn replan_after_search(&self) -> u32 {
         if self.dry {
-            self.replan.saturating_mul(4)
+            if !self.rigs.is_empty() {
+                self.active_walking_terrain().portal_replan_ticks
+            } else {
+                self.replan.saturating_mul(4)
+            }
         } else {
             self.replan
         }
@@ -4779,8 +7568,182 @@ impl Motion {
     }
     /// Invalidate only the currently executed swept leg, before search shares
     /// are assigned. No terrain samples or graph work are performed here.
+    fn segment_still_passable(
+        &self,
+        w: &World,
+        rubble: &nav::vehicle::Rubble,
+        shape: nav::vehicle::Shape,
+        seg_from: [i32; 2],
+        seg_to: [i32; 2],
+        is_current_seg: bool,
+    ) -> bool {
+        let dx = i64::from(seg_to[0]) - i64::from(seg_from[0]);
+        let dz = i64::from(seg_to[1]) - i64::from(seg_from[1]);
+        if dx == 0 && dz == 0 {
+            return true;
+        }
+        if !shape.wide_high_belly()
+            && !nav::vehicle::coarse::corridor_segment_clear(
+                w,
+                rubble,
+                shape,
+                self.coarse_config(),
+                seg_from,
+                seg_to,
+            )
+        {
+            return false;
+        }
+        let way = angle::atan2(dz << 16, dx << 16);
+        let pose_head = way;
+        let start_head = if is_current_seg {
+            self.drive.head
+        } else {
+            pose_head
+        };
+        let dist = dx.unsigned_abs().max(dz.unsigned_abs());
+        let steps = dist.div_ceil(4).max(1);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut prev_pose: Option<nav::vehicle::Pose> = None;
+        for step in 0..=steps {
+            let pt = [
+                Fx::from_int(seg_from[0]).add(
+                    Fx::from_int(seg_to[0] - seg_from[0])
+                        .mul(Fx::from_ratio(step as i32, steps as i32)),
+                ),
+                Fx::from_int(seg_from[1]).add(
+                    Fx::from_int(seg_to[1] - seg_from[1])
+                        .mul(Fx::from_ratio(step as i32, steps as i32)),
+                ),
+            ];
+            let head = if step == 0 { start_head } else { pose_head };
+            let pose = probe.pose_crush_flag(pt, head, shape);
+            if pose.blocked != 0 || pose.tilt || (pose.steep && step > 0) {
+                return false;
+            }
+            if let Some(prev) = prev_pose {
+                if !TransitionProof::geometry_accepted(
+                    prev,
+                    pose,
+                    TransitionPolicy::fine(shape, prev.steep && step == 1),
+                ) {
+                    return false;
+                }
+            }
+            prev_pose = Some(pose);
+        }
+        true
+    }
+    fn safe_segment_prefix(
+        &self,
+        w: &World,
+        rubble: &nav::vehicle::Rubble,
+        shape: nav::vehicle::Shape,
+        seg_from: [i32; 2],
+        seg_to: [i32; 2],
+    ) -> Option<[i32; 2]> {
+        let dx = i64::from(seg_to[0]) - i64::from(seg_from[0]);
+        let dz = i64::from(seg_to[1]) - i64::from(seg_from[1]);
+        let dist = dx.unsigned_abs().max(dz.unsigned_abs());
+        if dist < 40 {
+            return None;
+        }
+        let way = angle::atan2(dz << 16, dx << 16);
+        let pose_head = way;
+        let steps = dist.div_ceil(4).max(1);
+        let mut probe = nav::vehicle::Probe::with_yield(w, &self.yielding).with_rubble(rubble);
+        let mut prev_pose: Option<nav::vehicle::Pose> = None;
+        let mut last_ok = 0u64;
+        for step in 0..=steps {
+            let pt = [
+                Fx::from_int(seg_from[0]).add(
+                    Fx::from_int(seg_to[0] - seg_from[0])
+                        .mul(Fx::from_ratio(step as i32, steps as i32)),
+                ),
+                Fx::from_int(seg_from[1]).add(
+                    Fx::from_int(seg_to[1] - seg_from[1])
+                        .mul(Fx::from_ratio(step as i32, steps as i32)),
+                ),
+            ];
+            let head = if step == 0 { self.drive.head } else { pose_head };
+            let pose = probe.pose_crush_flag(pt, head, shape);
+            if pose.blocked != 0 || pose.tilt || (pose.steep && step > 0) {
+                break;
+            }
+            if let Some(prev) = prev_pose {
+                if !TransitionProof::geometry_accepted(
+                    prev,
+                    pose,
+                    TransitionPolicy::fine(shape, prev.steep && step == 1),
+                ) {
+                    break;
+                }
+            }
+            last_ok = step;
+            prev_pose = Some(pose);
+        }
+        // Stop at least 16 world units before the first refused sample so the
+        // moving hull remains well clear of a newly excavated crater rim.
+        let cfg = self.coarse_config();
+        let mut safe_step = if last_ok > 4 {
+            last_ok - 4
+        } else if last_ok >= 3 {
+            last_ok - 2
+        } else {
+            0
+        };
+        while safe_step > 0 {
+            let safe_pt = [
+                Fx::from_int(seg_from[0])
+                    .add(
+                        Fx::from_int(seg_to[0] - seg_from[0])
+                            .mul(Fx::from_ratio(safe_step as i32, steps as i32)),
+                    )
+                    .to_int_trunc(),
+                Fx::from_int(seg_from[1])
+                    .add(
+                        Fx::from_int(seg_to[1] - seg_from[1])
+                            .mul(Fx::from_ratio(safe_step as i32, steps as i32)),
+                    )
+                    .to_int_trunc(),
+            ];
+            if (safe_pt[0] - seg_from[0])
+                .abs()
+                .max((safe_pt[1] - seg_from[1]).abs())
+                < 8
+            {
+                return None;
+            }
+            if shape.wide_high_belly()
+                || nav::vehicle::coarse::corridor_segment_clear(w, rubble, shape, cfg, seg_from, safe_pt)
+            {
+                return Some(safe_pt);
+            }
+            safe_step = safe_step.saturating_sub(2);
+        }
+        None
+    }
+    pub(super) fn terrain_changed_in_world(
+        &mut self,
+        w: &World,
+        rubble: &nav::vehicle::Rubble,
+        body: &UnitBody,
+        tick: u32,
+        changed: &nav::vehicle::Changed,
+    ) {
+        self.terrain_changed_inner(Some((w, rubble)), body, tick, changed);
+    }
     pub(super) fn terrain_changed(
         &mut self,
+        body: &UnitBody,
+        tick: u32,
+        changed: &nav::vehicle::Changed,
+    ) {
+        self.terrain_changed_inner(None, body, tick, changed);
+    }
+    fn terrain_changed_inner(
+        &mut self,
+        live_world: Option<(&World, &nav::vehicle::Rubble)>,
         body: &UnitBody,
         tick: u32,
         changed: &nav::vehicle::Changed,
@@ -4790,51 +7753,152 @@ impl Motion {
         {
             return;
         }
-        let Some(&to) = self.path.get(self.cursor) else {
+        if self.cursor >= self.path.len() {
             return;
-        };
+        }
         let from = [self.pos[0].to_int_trunc(), self.pos[2].to_int_trunc()];
         let shape = self.shape(body);
-        // L1 encloses every heading of the hull and support footprint. One
-        // column accounts for truncating the fractional source position.
-        let radius = shape.half[0].max(shape.support[0])
-            + shape.half[1].max(shape.support[1])
-            + self.navigation.plan_margin
-            + 1;
-        let minimum=if self.leg_side_guard && self.rigs.len()==2 {1}
-            else {self.rigs.len()*self.terrain_capability().min_support_pct as usize/100};
-        let affected = if self.rigs.is_empty() {
+        let radius = if self.rigs.is_empty() {
+            // L1 encloses every heading of the tracked hull and belt footprint.
+            shape.half[0].max(shape.support[0])
+                + shape.half[1].max(shape.support[1])
+                + self.navigation.plan_margin
+                + 1
+        } else {
+            // Walkers contact the ground through their support stance, while
+            // coarse detours clear obstacles by `min(half) + 1` (or `sup_r`).
+            // Using `2 * half` here falsely invalidated freshly planned crater
+            // detours every tick while fragments settled inside the bypassed pit.
+            shape.support[0].max(shape.support[1])
+                + shape.detail_halo()
+                + self.navigation.plan_margin
+                + 1
+        };
+        let ground_half = if shape.wide_high_belly() {
+            [0, 1].map(|a| shape.support[a] + shape.detail_halo() + 4)
+        } else {
+            [0, 1].map(|a| shape.half[a].max(shape.support[a]))
+        };
+        let minimum = if self.leg_side_guard && self.rigs.len() == 2 {
+            1
+        } else {
+            self.rigs.len() * self.terrain_capability().min_support_pct as usize / 100
+        };
+        let near = if self.rigs.is_empty() {
             // A tracked hull cuts trees inside its own crushing footprint;
             // live pose/collision checks still inspect the current world every
             // tick, so felling edits on the hull's own page must not clear
             // the route and force an admission stop.
-            let near = [0, 1].map(|a| {
-                shape.half[a].max(shape.support[a])
+            Some([0, 1].map(|a| {
+                ground_half[a]
+                    + self.navigation.fell.radius
+                    + nav::vehicle::Changed::page_side()
+            }))
+        } else if self.has_support_window()
+            && self.feet.iter().filter(|f| f.ready()).count() >= minimum
+        {
+            // Existing and incoming soles already own this near region, and
+            // felling trees within fell.radius on the walker's own page must
+            // never self-invalidate an otherwise valid walking route.
+            let mut near = [0, 1].map(|a| {
+                ground_half[a]
                     + self.navigation.fell.radius
                     + nav::vehicle::Changed::page_side()
             });
-            changed.touches_segment_beyond(from, to, radius, near)
-        } else if self.has_support_window() && self.feet.iter().filter(|f| f.ready()).count() >= minimum {
-            // Existing and incoming soles already own this near region: their
-            // source/coverage and the full motion window are checked before XY.
-            // Repeated settling here must not discard an otherwise valid route
-            // and allow only one acceleration step per completed search.
-            let mut near=[0;2];
-            for (rig,foot) in self.rigs.iter().zip(&self.feet) {
-                let sole=rig.sole.probes().iter().map(|p|p.x.abs().add(p.y.abs()).add(p.z.abs()))
-                    .max().unwrap_or(Fx::ZERO).to_int_trunc().saturating_add(1);
-                for c in [foot.contact,foot.placement()].into_iter().flatten() {
-                    for (a,v) in [c.pos.x,c.pos.z].into_iter().enumerate() {
-                        near[a]=near[a].max(v.sub(self.pos[if a==0 {0}else{2}]).abs().to_int_trunc().saturating_add(sole));
+            for (rig, foot) in self.rigs.iter().zip(&self.feet) {
+                let sole = rig
+                    .sole
+                    .probes()
+                    .iter()
+                    .map(|p| p.x.abs().add(p.y.abs()).add(p.z.abs()))
+                    .max()
+                    .unwrap_or(Fx::ZERO)
+                    .to_int_trunc()
+                    .saturating_add(1);
+                for c in [foot.contact, foot.placement()].into_iter().flatten() {
+                    for (a, v) in [c.pos.x, c.pos.z].into_iter().enumerate() {
+                        near[a] = near[a].max(
+                            v.sub(self.pos[if a == 0 { 0 } else { 2 }])
+                                .abs()
+                                .to_int_trunc()
+                                .saturating_add(sole),
+                        );
                     }
                 }
             }
-            changed.touches_segment_beyond(from,to,radius,near)
-        }else{changed.touches_segment(from,to,radius)};
-        if !affected {
+            Some(near)
+        } else {
+            None
+        };
+        let mut first_touched = None;
+        for seg_idx in self.cursor..self.path.len() {
+            let seg_to = self.path[seg_idx];
+            let seg_from = if seg_idx == self.cursor {
+                from
+            } else {
+                self.path[seg_idx - 1]
+            };
+            let touched = if seg_idx == self.cursor {
+                if let Some(near) = near {
+                    changed.touches_segment_beyond(from, seg_to, radius, near)
+                } else {
+                    changed.touches_segment(from, seg_to, radius)
+                }
+            } else {
+                changed.touches_segment(seg_from, seg_to, radius)
+            };
+            if touched {
+                if !self.rigs.is_empty() {
+                    if let Some((w, rubble)) = live_world {
+                        if self.segment_still_passable(
+                            w,
+                            rubble,
+                            shape,
+                            seg_from,
+                            seg_to,
+                            seg_idx == self.cursor,
+                        ) {
+                            continue;
+                        }
+                    }
+                }
+                first_touched = Some(seg_idx);
+                break;
+            }
+        }
+        let Some(seg_idx) = first_touched else {
+            return;
+        };
+        self.prepared_hunt = false;
+        self.unsmoothed_plan = false;
+        if seg_idx > self.cursor {
+            self.path.truncate(seg_idx);
+            // Leave `partial_path = false` so `retargeted_path()` & `wants_start()`
+            // immediately begin the replacement search in flight (ADR-462) instead
+            // of waiting until the hull brakes to a stop at the truncated prefix end.
+            self.partial_path = false;
+            self.blocked = false;
+            self.needs_recovery = false;
+            self.dry = false;
+            self.next_plan = tick;
             return;
         }
-        self.prepared_hunt = false;
+        if !self.rigs.is_empty() {
+            if let Some((w, rubble)) = live_world {
+                let seg_to = self.path[self.cursor];
+                if let Some(safe_pt) = self.safe_segment_prefix(w, rubble, shape, from, seg_to) {
+                    self.path.clear();
+                    self.path.push(safe_pt);
+                    self.cursor = 0;
+                    self.partial_path = false;
+                    self.blocked = false;
+                    self.needs_recovery = false;
+                    self.dry = false;
+                    self.next_plan = tick;
+                    return;
+                }
+            }
+        }
         self.path.clear();
         self.cursor = 0;
         self.partial_path = false;
@@ -4861,12 +7925,46 @@ impl Motion {
                 })
             })
     }
+    fn early_partial_continuation(&self) -> bool {
+        if self.rigs.is_empty()
+            || !self.partial_path
+            || self.cursor >= self.path.len()
+            || self.blocked
+            || self.needs_recovery
+        {
+            return false;
+        }
+        let Some(&last) = self.path.last() else {
+            return false;
+        };
+        let Some(dest) = self.destination else {
+            return false;
+        };
+        if (0..2).all(|a| (dest[a] - last[a]).abs() <= 4 * self.navigation.cell_units) {
+            return false;
+        }
+        let mut prev = [self.pos[0].to_int_trunc(), self.pos[2].to_int_trunc()];
+        let mut rem = 0i64;
+        for &pt in &self.path[self.cursor..] {
+            rem += i64::from((pt[0] - prev[0]).abs().max((pt[1] - prev[1]).abs()));
+            prev = pt;
+        }
+        let threshold = if self.path.len() == 1 {
+            i64::from(self.navigation.retarget_units)
+        } else {
+            64
+        };
+        rem <= threshold
+    }
     pub(super) fn wants_start(&self, tick: u32) -> bool {
         self.enabled
             && !self.searching()
             && self.escape_left == 0
             && ((self.destination.is_some()
-                && (self.blocked || self.path.is_empty() || self.retargeted_path())
+                && (self.blocked
+                    || self.path.is_empty()
+                    || self.retargeted_path()
+                    || self.early_partial_continuation())
                 && tick >= self.next_plan)
                 || (self.cursor == self.path.len() && !self.route.is_empty() && !self.partial_path))
     }
@@ -4884,6 +7982,7 @@ impl Motion {
     pub fn stop(&mut self) {
         self.hunt = None;
         self.coarse = None;
+        self.unsmoothed_plan = false;
         self.path.clear();
         self.partial_path = false;
         self.cursor = 0;
@@ -5032,6 +8131,8 @@ impl Motion {
         mut completed: impl FnMut(&'static str),
     ) {
         if let Some(trace)=self.anchor_trace.as_deref_mut() {trace.transition=None;}
+        self.last_window_rejections = 0;
+        self.last_window_reason = None;
         self.invalidate_ground(Some(changed));
         if !std::mem::take(&mut self.prepared_terrain_change) {
             if alive && engine && self.can_drive(response) {
@@ -5061,15 +8162,70 @@ impl Motion {
             // for another (ADR-306).
             if !std::mem::take(&mut self.prepared_hunt) {
                 self.hunt_step(w, b, others, rubble, tick, changed, |_| {}, |_, _| {});
+            } else if self.unsmoothed_plan {
+                self.smooth_accepted_path(w, b, others, rubble);
+            }
+            if !self.searching()
+                && self.escape_left == 0
+                && !(self.escape > 0
+                    && self.escape < ESCAPES
+                    && self.blocked_ticks >= self.navigation.recovery_ticks)
+                && self.path.is_empty()
+                && self.destination.is_some()
+            {
+                self.try_unwedge_start(w, b, others, rubble, None);
             }
             completed("hunt");
             // Finish a checked prefix before searching its continuation. Replacing
             // it on the cadence from a moving source can lead back behind the hull
             // into the pocket it just left. A block or a new pursuit goal still
             // requests a replacement; real steps always check fresh geometry.
+            if self.escape >= ESCAPES
+                && self.escape_left == 0
+                && self.path.is_empty()
+                && !self.searching()
+                && self.destination.is_some()
+                && !others.is_empty()
+            {
+                let own_obs = Obstacle::of(self, b);
+                let pad = Fx::from_int(self.navigation.cell_units + 8);
+                let contact_near = others.iter().any(|o| {
+                    if !o.overlaps_height(own_obs.pos[1], own_obs.height) {
+                        return false;
+                    }
+                    let s_eff = own_obs.effective_half(o);
+                    let o_eff = o.effective_half(&own_obs);
+                    let reach = s_eff[0]
+                        .max(s_eff[1])
+                        .add(o_eff[0].max(o_eff[1]))
+                        .add(pad);
+                    (0..2).all(|a| o.pos[a * 2].sub(own_obs.pos[a * 2]).abs() <= reach)
+                });
+                let retry_ready =
+                    !contact_near || (!self.rigs.is_empty() && tick >= self.next_plan);
+                if retry_ready && (self.needs_recovery || tick >= self.next_plan) {
+                    self.escape = 0;
+                    self.blocked = false;
+                    self.needs_recovery = false;
+                    self.next_plan = self.next_plan.min(tick.saturating_add(2));
+                }
+            }
+            if !self.rigs.is_empty()
+                && self.blocked
+                && self.path.is_empty()
+                && !self.searching()
+                && self.destination.is_some()
+                && !others.is_empty()
+            {
+                let portal_ticks = self.active_walking_terrain().portal_replan_ticks;
+                self.next_plan = self.next_plan.min(tick.saturating_add(portal_ticks));
+            }
             if !self.searching()
                 && self.escape_left == 0
-                && (self.blocked || self.path.is_empty() || self.retargeted_path())
+                && (self.blocked
+                    || self.path.is_empty()
+                    || self.retargeted_path()
+                    || self.early_partial_continuation())
                 && tick >= self.next_plan
                 && self.may_start
             {
@@ -5117,17 +8273,28 @@ impl Motion {
         let mut want = drive::NO_WAY;
         let mut speed = Fx::ZERO;
         let mut walk_direction = None;
+        let mut actively_yielding = false;
         let base_limits = Limits::of(&self.chassis, TICKS);
         let drive_factor = self.drive_scale.mul(self.traction_load(self.hull.load));
         let brake = response.limits(&base_limits, false).brake.mul(drive_factor);
         if self.pilot.is_none() {
-            // Consume reached intermediate biped points before choosing this
+            // Consume reached intermediate walker points before choosing this
             // tick's steering. Previously arrival requested NO_WAY for a full
             // tick, braking at each corner even with a clear continuation.
-            if self.leg_side_guard && alive && engine && self.escape_left == 0 {
+            if (self.leg_side_guard
+                || (!self.rigs.is_empty() && self.navigation.corner_lookahead_units > 0))
+                && alive
+                && engine
+                && self.escape_left == 0
+            {
+                let step_reach = if self.leg_side_guard {
+                    Fx::from_ratio(self.speed, TICKS)
+                } else {
+                    self.drive.vel.abs().div(Fx::from_int(TICKS))
+                };
                 let arrival = Fx::from_ratio(self.navigation.corner_arrival_mm,
                     voxel::unit::WORLD_MM as i32).min(Fx::from_int(self.arrival))
-                    .max(Fx::from_ratio(self.speed, TICKS));
+                    .max(step_reach);
                 while self.cursor + 1 < self.path.len() {
                     let p = self.path[self.cursor];
                     let dx = Fx::from_int(p[0]).sub(self.pos[0]);
@@ -5141,7 +8308,10 @@ impl Motion {
             // the order now; every actual step still checks fresh terrain and
             // hulls below. A refused step hands control back to the search.
             let provisional = self.cursor >= self.path.len()
-                && (!self.blocked || traffic_hint.is_some_and(|hint| hint.way.is_some()))
+                && (!self.blocked
+                    || traffic_hint.is_some_and(|hint| {
+                        hint.way.is_some() || hint.yield_priority || hint.oncoming_gap.is_some()
+                    }))
                 && !self.needs_recovery && self.destination.is_some();
             if alive && engine && self.escape_left == 0
                 && (self.cursor < self.path.len() || provisional) {
@@ -5153,7 +8323,7 @@ impl Motion {
                 );
                 let original_alignment =
                     angle::cos(angle::diff(original_way, self.drive.head)).max(Fx::ZERO);
-                let steering = if provisional || self.leg_side_guard { None } else {
+                let steering = if provisional { None } else {
                     self.moving_steering(w, b, others, rubble, original_way, original_alignment)
                 };
                 if steering.is_some_and(|s| s.passed) {
@@ -5163,15 +8333,24 @@ impl Motion {
                 let goal = if provisional { self.destination.unwrap() } else { self.path[self.cursor] };
                 let dx = Fx::from_int(goal[0]).sub(self.pos[0]);
                 let dz = Fx::from_int(goal[1]).sub(self.pos[2]);
-                let arrival = if !provisional && (self.partial_path || self.cursor + 1 < self.path.len()) {
+                let arrival = if !provisional
+                    && (self.partial_path
+                        || self.cursor + 1 < self.path.len()
+                        || self.retargeted_path())
+                {
                     Fx::from_ratio(
                         self.navigation.corner_arrival_mm,
                         voxel::unit::WORLD_MM as i32,
                     )
                     .min(Fx::from_int(self.arrival))
-                    // At 20 Hz a biped's full step can exceed the old 5 cm
-                    // waypoint radius, making it alternate across the corner.
-                    .max(if self.leg_side_guard { Fx::from_ratio(self.speed, TICKS) } else { Fx::ZERO })
+                    // At 20 Hz a fast unit's full step can exceed the 5 cm
+                    // corner radius and overshoot straight intermediate waypoints.
+                    .max(if self.leg_side_guard {
+                        Fx::from_ratio(self.speed, TICKS)
+                    } else {
+                        self.drive.vel.abs().div(Fx::from_int(TICKS))
+                    })
+                    .min(Fx::from_int(self.arrival))
                 } else {
                     Fx::from_int(self.arrival)
                 };
@@ -5216,13 +8395,225 @@ impl Motion {
                 } else {
                     let mut aim = steering.map_or([dx, dz], |s| s.delta);
                     want = steering.map_or(original_way, |s| s.way);
-                    speed = Fx::from_int(self.speed)
+                    let base_speed = Fx::from_int(self.speed)
                         .mul(response.engine)
                         .mul(response.traction);
+                    speed = base_speed;
                     if let Some(hint) = traffic_hint {
                         speed = speed.min(hint.speed);
+                        if !self.rigs.is_empty()
+                            && hint.speed <= base_speed.mul(Fx::from_ratio(1, 3))
+                        {
+                            actively_yielding = true;
+                        }
                     }
-                    let passing = traffic_hint.and_then(|hint| hint.way);
+                    let mut single_lane_retreat: Option<i32> = None;
+                    let passing = traffic_hint.and_then(|hint| {
+                        let goal_dist = dx.mul(dx).add(dz.mul(dz)).sqrt();
+                        let probe_dist = Fx::from_int(16).min(goal_dist);
+                        let ov_hull_dist = Fx::from_int(48).min(goal_dist);
+                        let shape = self.shape(b);
+                        if provisional {
+                            if let Some(way) = hint.way {
+                                if self.rigs.is_empty() {
+                                    return Some(way);
+                                }
+                                let ok = self.passing_way_clear(
+                                    w,
+                                    rubble,
+                                    shape,
+                                    way,
+                                    original_way,
+                                    probe_dist,
+                                ) && self.passing_hull_clear(
+                                    b,
+                                    others,
+                                    way,
+                                    probe_dist,
+                                    hint.is_overtake,
+                                );
+                                if ok {
+                                    return Some(way);
+                                }
+                            }
+                            if !hint.yield_priority || hint.oncoming_gap.is_none() {
+                                return None;
+                            }
+                        }
+                        if let Some(way) = hint.way {
+                            let way_ok = !provisional
+                                && self.passing_way_clear(
+                                    w,
+                                    rubble,
+                                    shape,
+                                    way,
+                                    original_way,
+                                    probe_dist,
+                                )
+                                && self.passing_hull_clear(
+                                    b,
+                                    others,
+                                    way,
+                                    if hint.is_overtake { ov_hull_dist } else { probe_dist },
+                                    hint.is_overtake,
+                                );
+                            if way_ok {
+                                if hint.is_overtake
+                                    && self.passing_hull_clear(b, others, way, ov_hull_dist, true)
+                                {
+                                    speed = speed.max(base_speed.mul(Fx::from_ratio(3, 4)));
+                                }
+                                return Some(way);
+                            }
+                        }
+                        if hint.is_overtake {
+                            if let Some(alt) = hint.alt_way {
+                                if self.passing_way_clear(
+                                    w,
+                                    rubble,
+                                    shape,
+                                    alt,
+                                    original_way,
+                                    probe_dist,
+                                ) && self
+                                    .passing_hull_clear(b, others, alt, ov_hull_dist, true)
+                                {
+                                    speed = speed.max(base_speed.mul(Fx::from_ratio(3, 4)));
+                                    return Some(alt);
+                                }
+                            }
+                            return None;
+                        }
+                        let alt_terrain_ok = hint.alt_way.is_some_and(|alt| {
+                            self.passing_way_clear(w, rubble, shape, alt, original_way, probe_dist)
+                        });
+                        if alt_terrain_ok {
+                            if let Some(alt) = hint.alt_way {
+                                if self.passing_hull_clear(b, others, alt, ov_hull_dist, true) {
+                                    return Some(alt);
+                                }
+                            }
+                        }
+                        let route_hull_blocked =
+                            !self.passing_hull_clear(b, others, original_way, probe_dist, true);
+                        let alt_hull_ok = alt_terrain_ok
+                            && hint.alt_way.is_some_and(|alt| {
+                                self.passing_hull_clear(b, others, alt, probe_dist, true)
+                            });
+                        if !alt_terrain_ok || (route_hull_blocked && !alt_hull_ok) {
+                            if !hint.yield_priority {
+                                speed = base_speed;
+                            } else if let Some(gap) = hint.oncoming_gap {
+                                let portal_ticks = self.active_walking_terrain().portal_replan_ticks;
+                                self.next_plan = self.next_plan.min(
+                                    tick.saturating_add(portal_ticks),
+                                );
+                                let min_side = Fx::from_int(18);
+                                let left_way = angle::norm(original_way - angle::QUARTER);
+                                let right_way = angle::norm(original_way + angle::QUARTER);
+                                let left_shoulder = self.passing_way_clear(
+                                    w, rubble, shape, left_way, left_way, min_side,
+                                );
+                                let right_shoulder = self.passing_way_clear(
+                                    w, rubble, shape, right_way, right_way, min_side,
+                                );
+                                if gap <= Fx::from_int(104) {
+                                    let shoulder_dist = Fx::from_int(14);
+                                    let pull_deg = if self.leg_side_guard {
+                                        68
+                                    } else if !self.rigs.is_empty() {
+                                        55
+                                    } else {
+                                        40
+                                    };
+                                    let pull_ang = pull_deg * angle::FULL / 360;
+                                    let pull_left = angle::norm(original_way - pull_ang);
+                                    let pull_right = angle::norm(original_way + pull_ang);
+                                    let prefer_right = hint
+                                        .way
+                                        .is_some_and(|w_way| angle::diff(w_way, original_way) > 0);
+                                    let (first_pull, second_pull, first_90, second_90) =
+                                        if prefer_right {
+                                            (
+                                                right_shoulder.then_some(pull_right),
+                                                left_shoulder.then_some(pull_left),
+                                                (self.leg_side_guard && right_shoulder)
+                                                    .then_some(right_way),
+                                                (self.leg_side_guard && left_shoulder)
+                                                    .then_some(left_way),
+                                            )
+                                        } else {
+                                            (
+                                                left_shoulder.then_some(pull_left),
+                                                right_shoulder.then_some(pull_right),
+                                                (self.leg_side_guard && left_shoulder)
+                                                    .then_some(left_way),
+                                                (self.leg_side_guard && right_shoulder)
+                                                    .then_some(right_way),
+                                            )
+                                        };
+                                    for side_way in [first_pull, second_pull, first_90, second_90]
+                                        .into_iter()
+                                        .flatten()
+                                    {
+                                        if self.passing_way_clear(
+                                            w,
+                                            rubble,
+                                            shape,
+                                            side_way,
+                                            original_way,
+                                            shoulder_dist,
+                                        ) && self.passing_hull_clear(
+                                            b,
+                                            others,
+                                            side_way,
+                                            shoulder_dist,
+                                            true,
+                                        ) {
+                                            speed = base_speed.mul(Fx::from_ratio(3, 5));
+                                            actively_yielding = true;
+                                            return Some(side_way);
+                                        }
+                                    }
+                                }
+                                let pair_span = hint.pair_width.max(Fx::from_int(
+                                    2 * shape.half[1] + self.navigation.plan_margin + 4,
+                                ));
+                                let two_lane_for_pair = self.passing_way_clear(
+                                    w, rubble, shape, left_way, left_way, pair_span,
+                                ) || self.passing_way_clear(
+                                    w, rubble, shape, right_way, right_way, pair_span,
+                                );
+                                if !two_lane_for_pair && gap <= Fx::from_int(112) {
+                                    let base_rev = angle::norm(original_way + angle::FULL / 2);
+                                    let rev_skew = angle::FULL / 18;
+                                    let rev_dist = Fx::from_int(12);
+                                    for r_way in [
+                                        base_rev,
+                                        angle::norm(base_rev - rev_skew),
+                                        angle::norm(base_rev + rev_skew),
+                                    ] {
+                                        if self.passing_way_clear(
+                                            w, rubble, shape, r_way, r_way, rev_dist,
+                                        ) && self.passing_hull_clear(
+                                            b, others, r_way, rev_dist, true,
+                                        ) {
+                                            single_lane_retreat = Some(r_way);
+                                            break;
+                                        }
+                                    }
+                                    if single_lane_retreat.is_none() && route_hull_blocked {
+                                        actively_yielding = true;
+                                        speed = Fx::ZERO;
+                                    }
+                                } else if route_hull_blocked {
+                                    actively_yielding = true;
+                                    speed = Fx::ZERO;
+                                }
+                            }
+                        }
+                        None
+                    });
                     if let Some(way) = passing {
                         want = way;
                         // A heading is enough for the local transmission; the
@@ -5238,7 +8629,94 @@ impl Motion {
                     // the conservative distance to the following waypoint.
                     // Real terrain and hull contact are still checked each tick.
                     let next_wp = self.path.get(self.cursor + 1).copied();
-                    let exit_speed = if self.rigs.is_empty() && !steering.is_some_and(|s| s.rounded) {
+                    let exit_speed = if !self.rigs.is_empty() {
+                        if let Some(next) = next_wp {
+                            let here = self.path[self.cursor];
+                            let leg_next = [
+                                Fx::from_int(next[0] - here[0]),
+                                Fx::from_int(next[1] - here[1]),
+                            ];
+                            if leg_next == [Fx::ZERO, Fx::ZERO] {
+                                Fx::ZERO
+                            } else {
+                                let next_way = angle::atan2(leg_next[1].raw(), leg_next[0].raw());
+                                let bend = angle::diff(next_way, original_way).abs();
+                                let rounded_turn = self.navigation.corner_lookahead_units > 0
+                                    && (self.leg_side_guard
+                                        || steering.is_some_and(|s| s.rounded));
+                                let heavy_holonomic =
+                                    self.leg_side_guard && b.mm > voxel::unit::WORLD_MM;
+                                let max_bend = if heavy_holonomic {
+                                    angle::FULL / 2 + 1
+                                } else if rounded_turn {
+                                    115 * angle::FULL / 360
+                                } else if self.leg_side_guard
+                                    || steering.is_some_and(|s| s.rounded)
+                                {
+                                    80 * angle::FULL / 360
+                                } else {
+                                    (self.navigation.straight_through_deg * angle::FULL / 360)
+                                        .max(base_limits.pivot) + 1
+                                };
+                                if bend < max_bend {
+                                    let min_floor = if rounded_turn {
+                                        Fx::from_ratio(25, 100)
+                                    } else if heavy_holonomic {
+                                        Fx::from_ratio(20, 100)
+                                    } else {
+                                        Fx::ZERO
+                                    };
+                                    let cos_speed = speed.mul(angle::cos(bend).max(min_floor));
+                                    if !self.leg_side_guard
+                                        && self.navigation.corner_lookahead_units > 0
+                                    {
+                                        cos_speed.min(steering::fillet_exit_speed(
+                                            bend,
+                                            self.navigation.corner_lookahead_units,
+                                            base_limits.turn,
+                                            TICKS,
+                                            speed,
+                                            min_floor,
+                                        ))
+                                    } else {
+                                        cos_speed
+                                    }
+                                } else {
+                                    Fx::ZERO
+                                }
+                            }
+                        } else if (self.leg_side_guard && self.partial_path
+                            || !self.rigs.is_empty()
+                                && self.navigation.global_nodes > 0
+                                && (self.retargeted_path() || self.partial_path))
+                            && !provisional
+                            && !self.blocked
+                            && !self.needs_recovery
+                        {
+                            self.destination.map_or(Fx::ZERO, |dest| {
+                                let here = self.path[self.cursor];
+                                let rem = [
+                                    Fx::from_int(dest[0] - here[0]),
+                                    Fx::from_int(dest[1] - here[1]),
+                                ];
+                                if rem[0].abs().max(rem[1].abs()) <= Fx::from_int(self.arrival) {
+                                    Fx::ZERO
+                                } else {
+                                    let dest_way = angle::atan2(rem[1].raw(), rem[0].raw());
+                                    let bend = angle::diff(dest_way, original_way).abs();
+                                    if bend <= 60 * angle::FULL / 360 {
+                                        speed
+                                            .mul(angle::cos(bend).max(Fx::ZERO))
+                                            .mul(Fx::from_ratio(1, 2))
+                                    } else {
+                                        Fx::ZERO
+                                    }
+                                }
+                            })
+                        } else {
+                            Fx::ZERO
+                        }
+                    } else if !steering.is_some_and(|s| s.rounded) {
                         next_wp.map_or(Fx::ZERO, |next| {
                             let here = self.path[self.cursor];
                             let leg_next = [
@@ -5292,6 +8770,7 @@ impl Motion {
                     // on every step and refuse any unsafe move.
                     let rolling_correction =
                         steering.is_none() && alignment > Fx::from_ratio(25, 100);
+                    let pre_corner_speed = speed;
                     if !self.leg_side_guard && (steering.is_some() || rolling_correction || passing.is_some()) {
                         speed = drive::corner_speed(
                             aim,
@@ -5300,6 +8779,24 @@ impl Motion {
                             TICKS,
                             speed,
                         );
+                        if !self.rigs.is_empty() && steering.is_none() && passing.is_none() {
+                            speed = speed.min(steering::regulated_turn_speed(
+                                aim,
+                                self.drive.head,
+                                base_limits.turn,
+                                TICKS,
+                                self.navigation.corner_lookahead_units,
+                                speed,
+                            ));
+                        }
+                        if self.rigs.len() >= 4
+                            && self.navigation.corner_lookahead_units > 0
+                            && passing.is_none()
+                        {
+                            let rolling_floor = pre_corner_speed
+                                .min(base_speed.mul(Fx::from_ratio(25, 100)));
+                            speed = speed.max(rolling_floor);
+                        }
                     }
                     let threshold = if steering.is_some() || passing.is_some() {
                         self.navigation.moving_turn_alignment_pct
@@ -5326,6 +8823,33 @@ impl Motion {
                         want = reverse_way;
                         speed = speed.mul(Fx::from_ratio(self.navigation.escape_speed_pct, 100))
                             .mul(reverse_alignment).neg();
+                    } else if !self.rigs.is_empty()
+                        && !self.leg_side_guard
+                        && self.navigation.corner_lookahead_units > 0
+                        && self.escape_left == 0
+                        && angle::cos(angle::diff(want, self.drive.head))
+                            >= Fx::from_ratio(
+                                if self.rigs.len() == 4 { -71 } else { -42 },
+                                100,
+                            )
+                    {
+                        let min_align = if self.rigs.len() == 4 {
+                            Fx::from_ratio(22, 100)
+                        } else {
+                            Fx::from_ratio(25, 100)
+                        };
+                        speed = speed.mul(alignment.max(min_align));
+                    } else if !self.rigs.is_empty()
+                        && alignment > Fx::from_ratio(
+                            if steering.is_some() || passing.is_some() {
+                                self.navigation.moving_turn_alignment_pct
+                            } else {
+                                42
+                            },
+                            100,
+                        )
+                    {
+                        speed = speed.mul(alignment);
                     } else if alignment > Fx::from_ratio(threshold, 100)
                         && (self.drive.vel > Fx::ZERO
                             || steering.is_some()
@@ -5341,20 +8865,78 @@ impl Motion {
                             want = self.drive.head;
                         }
                     }
+                    if let Some(rev_way) = single_lane_retreat {
+                        actively_yielding = true;
+                        let rev_spd = base_speed
+                            .mul(Fx::from_ratio(self.navigation.escape_speed_pct, 100));
+                        if self.leg_side_guard {
+                            want = self.drive.head;
+                            walk_direction = Some([angle::cos(rev_way), angle::sin(rev_way)]);
+                            speed = rev_spd;
+                        } else if angle::cos(angle::diff(original_way, self.drive.head))
+                            >= Fx::from_ratio(7, 10)
+                        {
+                            want = self.drive.head;
+                            walk_direction = None;
+                            speed = rev_spd.neg();
+                        } else {
+                            want = original_way;
+                            speed = Fx::ZERO;
+                        }
+                    }
                 }
             }
             // Repeat recovery only after a net move of at least half a navigation
             // cell. Returning to the same spot cannot renew the cycle forever.
-            if self.escape >= ESCAPES && self.escape_left == 0 {
+            if self.escape > 0 && self.escape_left == 0 {
                 let dx = self.pos[0].sub(self.recovery_origin[0]);
                 let dz = self.pos[2].sub(self.recovery_origin[1]);
-                let cell = Fx::from_ratio(self.navigation.cell_units, 2);
-                if dx.mul(dx).add(dz.mul(dz)) >= cell.mul(cell) {
+                let clear_dist = if self.rigs.is_empty() {
+                    Fx::from_ratio(self.navigation.cell_units, 2)
+                } else if self.escape >= ESCAPES {
+                    Fx::from_int(self.navigation.cell_units)
+                } else {
+                    Fx::from_int(28)
+                };
+                if (self.escape >= ESCAPES || !self.rigs.is_empty())
+                    && dx.mul(dx).add(dz.mul(dz)) >= clear_dist.mul(clear_dist)
+                {
                     self.escape = 0;
+                }
+            }
+            if actively_yielding {
+                self.blocked_ticks = 0;
+            }
+            let crater_rim_rejected = self.rigs.len() > 4
+                && !self.partial_path
+                && !actively_yielding
+                && self.escape_left == 0
+                && self.blocked_ticks >= 3
+                && !self.searching()
+                && want != drive::NO_WAY
+                && self.feet.iter().enumerate().any(|(i, f)| {
+                    !self.legs_lost[i]
+                        && !self.legs_buckled[i]
+                        && !f.planted()
+                        && f.support.readiness == crate::gait::Readiness::Rejected
+                });
+            if alive && engine && crater_rim_rejected {
+                let old_path_first = self.path.get(self.cursor).copied();
+                self.try_unwedge_start_avoiding(w, b, others, rubble, None, Some(want));
+                if let Some(&new_pt) = self.path.first() {
+                    if Some(new_pt) != old_path_first {
+                        self.blocked_ticks = 0;
+                        self.escape = 0;
+                        let dx_n = Fx::from_int(new_pt[0]).sub(self.pos[0]);
+                        let dz_n = Fx::from_int(new_pt[1]).sub(self.pos[2]);
+                        want = angle::atan2(dz_n.raw(), dx_n.raw());
+                        speed = Fx::ZERO;
+                    }
                 }
             }
             if alive
                 && engine
+                && !actively_yielding
                 && self.blocked_ticks >= self.navigation.recovery_ticks
                 && self.escape_left == 0
                 && !self.searching()
@@ -5367,6 +8949,28 @@ impl Motion {
                 self.recovery_head = self.drive.head;
                 self.blocked_ticks = 0;
                 self.escape = self.escape.wrapping_add(1);
+            } else if alive
+                && engine
+                && !self.rigs.is_empty()
+                && !actively_yielding
+                && self.escape >= ESCAPES
+                && self.escape_left == 0
+                && self.blocked_ticks >= self.navigation.recovery_ticks
+                && !self.searching()
+                && want != drive::NO_WAY
+            {
+                let old_path_first = self.path.get(self.cursor).copied();
+                self.blocked_ticks = 0;
+                self.try_unwedge_start_avoiding(w, b, others, rubble, None, Some(want));
+                if let Some(&new_pt) = self.path.first() {
+                    if Some(new_pt) != old_path_first {
+                        self.escape = 0;
+                        let dx_n = Fx::from_int(new_pt[0]).sub(self.pos[0]);
+                        let dz_n = Fx::from_int(new_pt[1]).sub(self.pos[2]);
+                        want = angle::atan2(dz_n.raw(), dx_n.raw());
+                        speed = Fx::ZERO;
+                    }
+                }
             }
             if self.escape_left > 0 && alive && engine {
                 // Astern, ahead, then astern and ahead turning each way, the
@@ -5467,6 +9071,95 @@ impl Motion {
         );
         let uneven = max_floor.sub(min_floor) > Fx::from_int(self.terrain_detail);
         speed=self.surface_speed(speed,current.crush>0,uneven);
+        self.last_window_rejections = 0;
+        self.last_window_reason = None;
+        let (tick_ml_summary, limp_plan) = {
+            let ml = self.active_walking_ml();
+            let active_tick = alive
+                && engine
+                && self.carried()
+                && !self.rigs.is_empty()
+                && (want != drive::NO_WAY
+                    || self.drive.vel != Fx::ZERO
+                    || self.drive.yaw_rate != 0
+                    || self.shove != V3::ZERO);
+            let damaged = self.has_damaged_legs();
+            if !ml.is_classical() && active_tick && (damaged || ml.is_full_ml()) {
+                let gait_off = self
+                    .chassis
+                    .gait
+                    .as_ref()
+                    .map_or([0; 4], |g| crate::gait::Gait::of(g).offset);
+                let root_now = self.frame(b);
+                let summary = crate::walking_ml::summarize_body(
+                    ml,
+                    &self.rigs,
+                    &self.feet,
+                    &self.legs_lost,
+                    &self.legs_buckled,
+                    &root_now,
+                    self.phase,
+                    &gait_off,
+                );
+                let steep_tilt = self.hull.up.x.abs().add(self.hull.up.z.abs())
+                    > Fx::from_ratio(14, 100);
+                if ml.is_full_ml()
+                    && speed != Fx::ZERO
+                    && (self.shove != V3::ZERO || (steep_tilt && self.rigs.len() <= 2))
+                {
+                    let yaw_diff = if want == drive::NO_WAY {
+                        0
+                    } else {
+                        angle::diff(want, old.head)
+                    };
+                    let proactive = crate::walking_ml::eval_motor_prefs(
+                        ml,
+                        &summary,
+                        old.vel,
+                        speed,
+                        Fx::from_int(self.speed.max(1)),
+                        yaw_diff,
+                        old.yaw_rate,
+                        lim.turn.max(1),
+                        old.head,
+                        self.hull.up,
+                        None,
+                    );
+                    speed = speed.mul(proactive.proactive_speed_scale());
+                }
+                let plan = if damaged || (ml.is_full_ml() && self.shove != V3::ZERO) {
+                    crate::walking_ml::eval_limp_hull(
+                        ml,
+                        &summary,
+                        old.head,
+                        self.hull.up,
+                        self.hull.w,
+                        Fx::from_int(gravity),
+                    )
+                } else {
+                    crate::walking_ml::LimpHullPlan::default()
+                };
+                (Some(summary), plan)
+            } else {
+                (None, crate::walking_ml::LimpHullPlan::default())
+            }
+        };
+        if limp_plan.active && self.has_damaged_legs() && speed != Fx::ZERO {
+            let healthy_cnt = self
+                .rigs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !self.legs_lost[*i] && !self.legs_buckled[*i])
+                .count();
+            let any_buckled = self
+                .legs_buckled
+                .iter()
+                .take(self.rigs.len())
+                .any(|&b| b);
+            if any_buckled || healthy_cnt <= 4 {
+                speed = speed.mul(limp_plan.speed_scale);
+            }
+        }
         if let Some(trace)=self.anchor_trace.as_deref_mut() {
             trace.motor_command=Some((speed,want,traffic_hint.map(|h|h.speed)));
         }
@@ -5491,6 +9184,7 @@ impl Motion {
         // Multiped stance admission is independent of terrain/collision
         // refusal: a short support wait neither cancels nor replans a route.
         let mut transition_cause=None;
+        let mut support_hold=false;
         let support_window=self.has_support_window();
         if support_window {
             if let Some(c)=self.step_cycle.get(&self.chassis) {
@@ -5499,7 +9193,14 @@ impl Motion {
                 // Feet still prepare the requested turn at the installed
                 // rate; body motion itself remains drive::advance's result.
                 let nominal_yaw=angle::diff(next.head,old.head);
-                let preparing_turn=self.guided_biped(b) && want!=drive::NO_WAY;
+                let airborne_rejected = self.guided_biped(b)
+                    && self.feet.iter().enumerate().any(|(i, f)| {
+                        !self.legs_lost[i]
+                            && !self.legs_buckled[i]
+                            && !f.planted()
+                            && f.support.readiness == crate::gait::Readiness::Rejected
+                    });
+                let preparing_turn=self.guided_biped(b) && want!=drive::NO_WAY && !airborne_rejected;
                 let command_yaw=if preparing_turn {
                     angle::diff(want,old.head).clamp(-lim.turn,lim.turn)
                 } else {nominal_yaw};
@@ -5518,125 +9219,363 @@ impl Motion {
                     with_motor_scratch(|scratch| {
                     let probe=std::cell::RefCell::new(&mut ground);
                     let surface_memo=ScratchSurfaceRef{scratch,probe:&probe};
-                    let alt_memo=crate::gait::AlternativeMemo::default();
+                    let multi_traffic = !others.is_empty();
+                    let max_rim_evals: u16 = if b.mm > voxel::unit::WORLD_MM {
+                        12
+                    } else if multi_traffic {
+                        u16::MAX
+                    } else {
+                        20
+                    };
+                    let alt_memo=crate::gait::AlternativeMemo::with_ml_budget_and_pilot(self.ml_override.clone(),max_rim_evals,self.pilot.is_some());
                     let floor=|x:Fx,z:Fx|scratch.floor_at(x,z,||probe.borrow_mut().foot_floor_cell(x,z,ceiling));
                     let support_floor=|at,head|scratch.support_at(at,head,||probe.borrow_mut().support_floors(at,head,shape));
                     let window_reason=std::cell::Cell::new(None);
                     // Saturated actuator commands often produce the exact same
                     // drive/move. World, feet and intent are immutable in this
                     // selection: share only the proof result within this call.
-                    let fit_cache=std::cell::RefCell::new(Vec::<((drive::Drive,drive::Move,V3,i32),Result<(),TransitionReason>)>::new());
-                    let fits=|candidate:drive::Drive,movement:drive::Move,nominal_intent:bool| {
+                    let px_i = self.pos[0].to_int_trunc();
+                    let pz_i = self.pos[2].to_int_trunc();
+                    let local_rubble =
+                        !multi_traffic && rubble.touches([px_i - 64, pz_i - 64], [px_i + 64, pz_i + 64]);
+                    let fit_cache=std::cell::RefCell::new(Vec::<((drive::Drive,drive::Move,V3,i32,Option<[Fx;2]>),Result<(),TransitionReason>)>::new());
+                    let window_evals=std::cell::Cell::new(0u32);
+                    let fits_dir=|candidate:drive::Drive,movement:drive::Move,nominal_intent:bool,dir_override:Option<[Fx;2]>| {
                         let actual=V3::new(movement.dx,Fx::ZERO,movement.dz);
-                        let (foot_linear,foot_yaw,foot_cadence)=if !nominal_intent {
-                            (actual,if preparing_turn {requested_yaw}else{angle::diff(candidate.head,old.head)},cadence)
+                        let cand_yaw=angle::diff(candidate.head,old.head);
+                        let (foot_linear,foot_yaw,foot_cadence)=if !nominal_intent || (airborne_rejected && cand_yaw==0) {
+                            (actual,if preparing_turn && cand_yaw!=0 {requested_yaw}else{cand_yaw},cadence)
                         } else {(requested_step,requested_yaw,cadence)};
-                        let key=(candidate,movement,foot_linear,foot_yaw);
+                        let key=(candidate,movement,foot_linear,foot_yaw,dir_override);
                         let cached={let cache=fit_cache.borrow();cache.iter().find(|(k,_)|*k==key).map(|(_,r)|*r)};
                         let result=if let Some(result)=cached {result} else {
-                            let result=self.walking_motion_fits(b,[self.pos[0].add(movement.dx),self.pos[1],self.pos[2].add(movement.dz)],candidate.head,angle::diff(candidate.head,old.head),
-                                foot_linear,foot_yaw,foot_cadence,SupportForecast{turning:cadence>0,intent:Some((foot_linear,foot_yaw,foot_cadence)),ride:self.ride_now(b,gravity,response),previous_velocity:old_velocity,balance:alive&&engine,drive:candidate,limits:lim,factor:drive_factor,direction:walk_direction},&floor,&surface_memo,&support_floor,Some(&alt_memo));
+                            let eval_idx=window_evals.get();
+                            window_evals.set(eval_idx.saturating_add(1));
+                            let allow_continuation=self.pilot.is_some()
+                                || if b.mm > voxel::unit::WORLD_MM {
+                                    eval_idx < 2 || (cand_yaw == 0 && eval_idx < 4)
+                                } else if multi_traffic {
+                                    true
+                                } else {
+                                    eval_idx < 5 || (cand_yaw == 0 && eval_idx < 10)
+                                };
+                            let result=self.walking_motion_fits(b,[self.pos[0].add(movement.dx),self.pos[1],self.pos[2].add(movement.dz)],candidate.head,cand_yaw,
+                                foot_linear,foot_yaw,foot_cadence,SupportForecast{turning:cadence>0,allow_continuation,has_rubble:local_rubble,intent:Some((foot_linear,foot_yaw,foot_cadence)),ride:self.ride_now(b,gravity,response),previous_velocity:old_velocity,balance:alive&&engine,drive:candidate,limits:lim,factor:drive_factor,direction:dir_override},&floor,&surface_memo,&support_floor,Some(&alt_memo));
                             fit_cache.borrow_mut().push((key,result));result
                         };
                         if window_reason.get().is_none() {window_reason.set(result.err());}
                         result.is_ok()
+                    };
+                    let fits=|candidate:drive::Drive,movement:drive::Move,nominal_intent:bool| {
+                        fits_dir(candidate,movement,nominal_intent,walk_direction)
                     };
                     // Commit the cadence used by the proof even when the
                     // nominal body step fits; articulation must execute the
                     // same lift/landing phase that admitted that body pose.
                     if self.guided_biped(b) {support_advance=cadence;}
                     if !fits(next,delta,true) {
-                        let mut rejected=1;let mut selected:Option<((Fx,i32),drive::Drive,drive::Move,bool)>=None;let mut braking=(next,delta);
+                        let mut rejected=1;let mut selected:Option<((Fx,i32),drive::Drive,drive::Move,bool)>=None;
                         let nominal=next;
-                        // Prefer the feasible transmission result closest to
-                        // the nominal command. Independent tempo/yaw trials
-                        // avoid braking translation merely to reduce yaw.
-                        let mut trials=[((Fx::ZERO,0i32),old,delta);25];
-                        let mut n_trials=0;
-                        for mode in 0..3 {for i in 1..=8 {
-                            let share=Fx::from_ratio(8-i,8);
-                            let yaw_share=if mode==1 {Fx::ONE}else{share};
-                            let speed_share=if mode==0 {Fx::ONE}else{share};
+                        let ml_cfg = self.active_walking_ml();
+                        let motor_prefs = if !ml_cfg.is_classical() && ml_cfg.motor_weight_milli > 0 && !self.rigs.is_empty() {
+                            let summary = match tick_ml_summary {
+                                Some(s) => s,
+                                None => {
+                                    let gait_off = self.chassis.gait.as_ref().map_or([0; 4], |g| crate::gait::Gait::of(g).offset);
+                                    let root_now = self.frame(b);
+                                    crate::walking_ml::summarize_body(
+                                        ml_cfg,
+                                        &self.rigs,
+                                        &self.feet,
+                                        &self.legs_lost,
+                                        &self.legs_buckled,
+                                        &root_now,
+                                        self.phase,
+                                        &gait_off,
+                                    )
+                                }
+                            };
+                            let yaw_diff = if want == drive::NO_WAY { 0 } else { angle::diff(want, old.head) };
+                            Some(crate::walking_ml::eval_motor_prefs(
+                                ml_cfg,
+                                &summary,
+                                old.vel,
+                                speed,
+                                Fx::from_int(self.speed.max(1)),
+                                yaw_diff,
+                                old.yaw_rate,
+                                lim.turn.max(1),
+                                old.head,
+                                self.hull.up,
+                                window_reason.get(),
+                            ))
+                        } else {
+                            None
+                        };
+                        let apply_walk_dir=|cand:drive::Drive,mut mov:drive::Move| {
+                            if let Some(direction)=walk_direction {
+                                let travel=cand.vel.div(Fx::from_int(TICKS));
+                                mov.dx=direction[0].mul(travel);mov.dz=direction[1].mul(travel);
+                            }
+                            (cand,mov)
+                        };
+                        let braking={
+                            let (c,m)=drive::advance(old,old.head,Fx::ZERO,&lim,drive_factor,Fx::from_ratio(1,TICKS));
+                            apply_walk_dir(c,m)
+                        };
+                        let momentum_hold={
+                            let (c,m)=drive::advance(old,old.head,old.vel,&lim,drive_factor,Fx::from_ratio(1,TICKS));
+                            apply_walk_dir(c,m)
+                        };
+                        // Compact deduplicated 9-trial tempo/yaw ladder + momentum-hold:
+                        // cuts worst-case 80-tick window evaluations by ~3x while keeping
+                        // binary speed refinement and exact traced == untraced selection.
+                        const SHARES: [(i32, i32, i32, i32); 16] = [
+                            (1, 1, 1, 2),
+                            (1, 1, 0, 1),
+                            (15, 16, 1, 1),
+                            (7, 8, 7, 8),
+                            (3, 4, 1, 1),
+                            (3, 4, 1, 2),
+                            (3, 4, 0, 1),
+                            (5, 8, 5, 8),
+                            (1, 2, 1, 1),
+                            (1, 2, 1, 2),
+                            (1, 2, 0, 1),
+                            (3, 8, 3, 8),
+                            (1, 4, 1, 1),
+                            (1, 4, 0, 1),
+                            (0, 1, 1, 1),
+                            (0, 1, 1, 2),
+                        ];
+                        let mut trials=[((Fx::ZERO,0i32),old,delta);20];
+                        let mut n_trials=0usize;
+                        let small_yaw_trim = want != drive::NO_WAY
+                            && angle::diff(want, old.head).abs() <= lim.turn.max(1) / 2;
+                        for (idx,(sn,sd,yn,yd)) in SHARES.into_iter().enumerate() {
+                            if self.pilot.is_none()
+                                && ((sn == 0 && speed.abs() > Fx::ZERO)
+                                    || sd == 16
+                                    || (sd == 8 && sn != 7)
+                                    || (sd > 1 && yn == 1 && yd == 2)
+                                    || (self.rigs.len() != 4 && sn == 1 && sd == 4 && yn == 0)
+                                    || (small_yaw_trim && yn == 1 && yd == 2))
+                            {
+                                continue;
+                            }
+                            let speed_share=Fx::from_ratio(sn,sd);
+                            let yaw_share=Fx::from_ratio(yn,yd);
                             let target=if want==drive::NO_WAY {want} else {old.head.wrapping_add(
                                 (i128::from(angle::diff(want,old.head))*i128::from(yaw_share.raw())>>32)as i32)};
-                            let (candidate,mut movement)=drive::advance(old,target,speed.mul(speed_share),&lim,drive_factor,Fx::from_ratio(1,TICKS));
-                            if let Some(direction)=walk_direction {
-                                let travel=candidate.vel.div(Fx::from_int(TICKS));
-                                movement.dx=direction[0].mul(travel);movement.dz=direction[1].mul(travel);
+                            let mut trial_lim = lim;
+                            if motor_prefs.is_some_and(|p| p.biped)
+                                && self.shove == V3::ZERO
+                                && want != drive::NO_WAY
+                                && angle::diff(want, old.head).abs() >= angle::FULL / 18
+                                && yn > 0
+                                && yn < yd
+                            {
+                                let alpha = lim.turn_acc.mul(drive_factor).to_int_trunc().max(1);
+                                trial_lim.turn = (((i64::from(lim.turn) * i64::from(yn))
+                                    / i64::from(yd))
+                                .max(1) as i32)
+                                    .max(old.yaw_rate.abs().saturating_sub(alpha));
                             }
-                            if mode==2 && i==8 {braking=(candidate,movement);}
+                            let trial_speed = if sn > 0 && self.pilot.is_none() && speed > Fx::ZERO {
+                                let min_cruise = Fx::from_int(self.speed)
+                                    .mul(Fx::from_ratio(18, 100))
+                                    .min(speed);
+                                speed.mul(speed_share).max(min_cruise)
+                            } else {
+                                speed.mul(speed_share)
+                            };
+                            let (c,m)=drive::advance(old,target,trial_speed,&trial_lim,drive_factor,Fx::from_ratio(1,TICKS));
+                            let (candidate,movement)=apply_walk_dir(c,m);
+                            if (candidate,movement)==(next,delta)
+                                || trials[..n_trials].iter().any(|(_,tc,tm)|(*tc,*tm)==(candidate,movement)) {
+                                continue;
+                            }
                             let dv=candidate.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
                             let da=Fx::from_ratio(angle::diff(candidate.head,nominal.head),lim.turn.max(1));
-                            trials[n_trials]=((dv.mul(dv).add(da.mul(da)),mode*8+i),candidate,movement);
+                            let base_cost = dv.mul(dv).add(da.mul(da));
+                            let cost = motor_prefs.map_or(base_cost, |p| p.adjust_trial_cost(speed_share, yaw_share, base_cost));
+                            trials[n_trials]=((cost,idx as i32+1),candidate,movement);
                             n_trials+=1;
-                        }}
-                        // A changed throttle must not erase the continuation
-                        // proved last tick: retain momentum while damping yaw
-                        // until the returning cohort can carry the next turn.
-                        let (candidate,mut movement)=drive::advance(old,old.head,old.vel,&lim,drive_factor,Fx::from_ratio(1,TICKS));
-                        if let Some(direction)=walk_direction {
-                            let travel=candidate.vel.div(Fx::from_int(TICKS));
-                            movement.dx=direction[0].mul(travel);movement.dz=direction[1].mul(travel);
                         }
-                        let dv=candidate.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
-                        let da=Fx::from_ratio(angle::diff(candidate.head,nominal.head),lim.turn.max(1));
-                        trials[24]=((dv.mul(dv).add(da.mul(da)),25),candidate,movement);
-                        if self.anchor_trace.is_none() {
-                            // Unique tags 1..=25 make ascending key order total:
-                            // the first feasible candidate is the global minimum,
-                            // skipping expensive 80-tick proofs on worse ranks.
-                            trials.sort_unstable_by_key(|(key,_,_)|*key);
-                            for (key,cand,mov) in trials {
-                                if fits(cand,mov,true) {
-                                    selected=Some((key,cand,mov,true));
-                                    break;
+                        if momentum_hold!=(next,delta)
+                            && !trials[..n_trials].iter().any(|(_,tc,tm)|(*tc,*tm)==momentum_hold) {
+                            let (candidate,movement)=momentum_hold;
+                            let dv=candidate.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
+                            let da=Fx::from_ratio(angle::diff(candidate.head,nominal.head),lim.turn.max(1));
+                            let base_cost = dv.mul(dv).add(da.mul(da));
+                            let cost = motor_prefs.map_or(base_cost, |p| p.adjust_hold_cost(base_cost));
+                            trials[n_trials]=((cost,17),candidate,movement);
+                            n_trials+=1;
+                        }
+                        if old.yaw_rate != 0 {
+                            for (tag, hold_vel) in [(18, Fx::ZERO), (19, old.vel)] {
+                                if tag == 18 && self.pilot.is_none() && speed.abs() > Fx::ZERO {
+                                    continue;
+                                }
+                                let (c, m) = drive::advance(
+                                    old,
+                                    angle::norm(old.head.wrapping_add(old.yaw_rate)),
+                                    hold_vel,
+                                    &lim,
+                                    drive_factor,
+                                    Fx::from_ratio(1, TICKS),
+                                );
+                                let yh = apply_walk_dir(c, m);
+                                if yh != (next, delta)
+                                    && !trials[..n_trials].iter().any(|(_, tc, tm)| (*tc, *tm) == yh)
+                                {
+                                    let (candidate, movement) = yh;
+                                    let dv = candidate
+                                        .vel
+                                        .sub(nominal.vel)
+                                        .div(Fx::from_int(self.speed.max(1)));
+                                    let da = Fx::from_ratio(
+                                        angle::diff(candidate.head, nominal.head),
+                                        lim.turn.max(1),
+                                    );
+                                    let base_cost = dv.mul(dv).add(da.mul(da));
+                                    let cost = motor_prefs
+                                        .map_or(base_cost, |p| p.adjust_hold_cost(base_cost));
+                                    trials[n_trials] = ((cost, tag), candidate, movement);
+                                    n_trials += 1;
                                 }
                             }
+                        }
+                        trials[..n_trials].sort_unstable_by_key(|(key,_,_)|*key);
+                        let first_refusal = window_reason.get();
+                        let (nom_cap, actual_cap, veer_cap) = if self.pilot.is_some() {
+                            (usize::MAX, 6, usize::MAX)
+                        } else if self.leg_side_guard {
+                            let min_ac = if b.mm > voxel::unit::WORLD_MM { 2 } else { 4 };
+                            let (nc, ac, vc) = motor_prefs
+                                .map_or((usize::MAX, min_ac, usize::MAX), |p| p.window_limits(first_refusal));
+                            (nc, ac.max(min_ac), vc)
                         } else {
-                            for (key,cand,mov) in trials {
-                                if selected.as_ref().is_none_or(|(old,_,_,_)|key<*old) {
-                                    if fits(cand,mov,true) {selected=Some((key,cand,mov,true));}
-                                    else {rejected+=1;}
+                            motor_prefs
+                                .map_or((usize::MAX, 0, usize::MAX), |p| p.window_limits(first_refusal))
+                        };
+                        let nom_limit = n_trials.min(nom_cap);
+                        for &(key,cand,mov) in &trials[..nom_limit] {
+                            if fits(cand,mov,true) {
+                                selected=Some((key,cand,mov,true));
+                                break;
+                            } else {
+                                rejected+=1;
+                            }
+                        }
+                        if selected.is_none() && actual_cap > 0 {
+                            let mut tried_actual = 0usize;
+                            for &(key,cand,mov) in &trials[..n_trials] {
+                                if tried_actual >= actual_cap {
+                                    break;
+                                }
+                                if mov.dx==Fx::ZERO && mov.dz==Fx::ZERO && cand.head==old.head {
+                                    continue;
+                                }
+                                tried_actual += 1;
+                                if fits(cand,mov,false) {
+                                    selected=Some(((key.0,key.1+10),cand,mov,false));
+                                    break;
+                                } else {
+                                    rejected+=1;
                                 }
                             }
                         }
                         if selected.is_none() {
                             let mut fallbacks=[((Fx::ZERO,0i32),old,delta);2];
-                            for (idx,(tag,(candidate,mut movement))) in [(26,(candidate,movement)),(27,braking)].into_iter().enumerate() {
-                                if let Some(direction)=walk_direction {
-                                    let travel=candidate.vel.div(Fx::from_int(TICKS));
-                                    movement.dx=direction[0].mul(travel);movement.dz=direction[1].mul(travel);
+                            let mut n_fb=0usize;
+                            for (tag,(candidate,movement)) in [(26,momentum_hold),(27,braking)] {
+                                if fallbacks[..n_fb].iter().any(|(_,tc,tm)|(*tc,*tm)==(candidate,movement)) {
+                                    continue;
                                 }
                                 let dv=candidate.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
                                 let da=Fx::from_ratio(angle::diff(candidate.head,nominal.head),lim.turn.max(1));
-                                fallbacks[idx]=((dv.mul(dv).add(da.mul(da)),tag),candidate,movement);
+                                fallbacks[n_fb]=((dv.mul(dv).add(da.mul(da)),tag),candidate,movement);
+                                n_fb+=1;
                             }
-                            if self.anchor_trace.is_none() {
-                                if fallbacks[1].0 < fallbacks[0].0 {
-                                    fallbacks.swap(0,1);
+                            fallbacks[..n_fb].sort_unstable_by_key(|(key,_,_)|*key);
+                            for &(key,cand,mov) in &fallbacks[..n_fb] {
+                                if fits(cand,mov,false) {
+                                    selected=Some((key,cand,mov,false));
+                                    break;
+                                } else {
+                                    rejected+=1;
                                 }
-                                for (key,cand,mov) in fallbacks {
-                                    if fits(cand,mov,false) {
-                                        selected=Some((key,cand,mov,false));
-                                        break;
+                            }
+                        }
+                        let veer_needed=selected.as_ref().is_none_or(|(_,d,m,n)|
+                            !*n && d.head==old.head && m.dx==Fx::ZERO && m.dz==Fx::ZERO);
+                        if veer_needed && !self.rigs.is_empty() && self.pilot.is_none()
+                            && self.escape_left==0 && want!=drive::NO_WAY && speed>Fx::ZERO {
+                            let mut veer_trials=[((Fx::ZERO,0i32),old,delta,walk_direction);6];
+                            let mut n_veer=0usize;
+                            if walk_direction.is_some() || angle::cos(angle::diff(want,old.head))>Fx::from_ratio(25,100) {
+                                for (tag,num,den) in [(40i32,3,4),(41i32,1,2)] {
+                                    let (cand,mut mov)=drive::advance(old,old.head,speed.mul(Fx::from_ratio(num,den)),&lim,drive_factor,Fx::from_ratio(1,TICKS));
+                                    if let Some(direction)=walk_direction {
+                                        let tr=cand.vel.div(Fx::from_int(TICKS));
+                                        mov.dx=direction[0].mul(tr);mov.dz=direction[1].mul(tr);
+                                    }
+                                    if mov.dx!=Fx::ZERO || mov.dz!=Fx::ZERO {
+                                        let dv=cand.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
+                                        let da=Fx::from_ratio(angle::diff(cand.head,nominal.head),lim.turn.max(1));
+                                        veer_trials[n_veer]=((dv.mul(dv).add(da.mul(da)),tag),cand,mov,walk_direction);
+                                        n_veer+=1;
                                     }
                                 }
-                            } else {
-                                for (key,cand,mov) in fallbacks {
-                                    if selected.as_ref().is_none_or(|(old,_,_,_)|key<*old) {
-                                        if fits(cand,mov,false) {selected=Some((key,cand,mov,false));}
-                                        else {rejected+=1;}
-                                    }
+                            }
+                            for (idx,deg) in [14i32,-14,28,-28].into_iter().enumerate() {
+                                let veer_way=angle::norm(want+deg*angle::FULL/360);
+                                let (veer_dir,veer_spd)=if walk_direction.is_some() {
+                                    (Some([angle::cos(veer_way),angle::sin(veer_way)]),speed.mul(Fx::from_ratio(3,4)))
+                                } else {
+                                    let align=angle::cos(angle::diff(veer_way,old.head)).max(Fx::ZERO);
+                                    if align<=Fx::from_ratio(25,100) {continue;}
+                                    (None,speed.mul(Fx::from_ratio(3,4)).mul(align))
+                                };
+                                let (cand,mut mov)=drive::advance(old,veer_way,veer_spd,&lim,drive_factor,Fx::from_ratio(1,TICKS));
+                                if let Some(direction)=veer_dir {
+                                    let tr=cand.vel.div(Fx::from_int(TICKS));
+                                    mov.dx=direction[0].mul(tr);mov.dz=direction[1].mul(tr);
                                 }
+                                if mov.dx!=Fx::ZERO || mov.dz!=Fx::ZERO {
+                                    let dv=cand.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
+                                    let da=Fx::from_ratio(angle::diff(cand.head,nominal.head),lim.turn.max(1));
+                                    let base_cost = dv.mul(dv).add(da.mul(da));
+                                    let cost = motor_prefs.map_or(base_cost, |p| p.adjust_veer_cost(deg, base_cost));
+                                    veer_trials[n_veer]=((cost,42+idx as i32),cand,mov,veer_dir);
+                                    n_veer+=1;
+                                }
+                            }
+                            let veer_slice=&mut veer_trials[..n_veer];
+                            veer_slice.sort_unstable_by_key(|(key,_,_,_)|*key);
+                            let veer_limit = veer_slice.len().min(veer_cap);
+                            let mut veer_pick:Option<((Fx,i32),drive::Drive,drive::Move,Option<[Fx;2]>)>=None;
+                            for &(key,cand,mov,vdir) in veer_slice[..veer_limit].iter() {
+                                if fits_dir(cand,mov,false,vdir) {
+                                    veer_pick=Some((key,cand,mov,vdir));
+                                    break;
+                                } else {
+                                    rejected+=1;
+                                }
+                            }
+                            if let Some((key,cand,mov,vdir))=veer_pick {
+                                walk_direction=vdir;
+                                selected=Some((key,cand,mov,false));
                             }
                         }
                         // Refine an already proved translation without losing
                         // that safe fallback. Actuator limits are applied again
-                        // to every midpoint; eight trials bound the work.
+                        // to every midpoint; four trials bound the work.
                         if let Some((_,safe,_,true))=selected {
                             if safe.head==nominal.head && safe.yaw_rate==nominal.yaw_rate {
                                 let mut good=safe.vel;let mut bad=nominal.vel;
-                                for rank in 0..8 {
+                                for rank in 0..4 {
                                     let middle=good.add(bad).mul(Fx::from_ratio(1,2));
                                     let (candidate,mut movement)=drive::advance(old,want,middle,&lim,drive_factor,Fx::from_ratio(1,TICKS));
                                     if candidate.head!=nominal.head || candidate.yaw_rate!=nominal.yaw_rate {break;}
@@ -5645,7 +9584,7 @@ impl Motion {
                                         let travel=candidate.vel.div(Fx::from_int(TICKS));
                                         movement.dx=direction[0].mul(travel);movement.dz=direction[1].mul(travel);
                                     }
-                                    if fits(candidate,movement,true) {
+                                    if fits_dir(candidate,movement,true,walk_direction) {
                                         good=candidate.vel;
                                         let dv=candidate.vel.sub(nominal.vel).div(Fx::from_int(self.speed.max(1)));
                                         selected=Some(((dv.mul(dv),28+rank),candidate,movement,true));
@@ -5662,31 +9601,123 @@ impl Motion {
                             && f.support.readiness==crate::gait::Readiness::Rejected);
                         let stationary=selected.as_ref().is_none_or(|(_,d,m,_)|
                             d.head==old.head && m.dx==Fx::ZERO && m.dz==Fx::ZERO);
-                        if self.rigs.len()==4 && walk_direction.is_none() && self.pilot.is_none()
+                        if !self.rigs.is_empty() && walk_direction.is_none() && self.pilot.is_none()
                             && self.destination.is_some() && waiting_landing && stationary {
                             let retreat=Fx::from_int(self.speed).mul(response.engine).mul(response.traction)
                                 .mul(Fx::from_ratio(self.navigation.escape_speed_pct,100)).neg();
                             let retreat=self.surface_speed(retreat,current.crush>0,uneven);
                             let (candidate,movement)=drive::advance(old,old.head,retreat,&lim,drive_factor,Fx::from_ratio(1,TICKS));
-                            if (movement.dx!=Fx::ZERO || movement.dz!=Fx::ZERO) && fits(candidate,movement,false) {
+                            if (movement.dx!=Fx::ZERO || movement.dz!=Fx::ZERO) && fits_dir(candidate,movement,false,walk_direction) {
                                 selected=Some(((Fx::ZERO,36),candidate,movement,false));
+                            }
+                        }
+                        let pacing_needed = selected.as_ref().is_none_or(|(_, d, m, _)| {
+                            d.head == old.head && m.dx == Fx::ZERO && m.dz == Fx::ZERO
+                        });
+                        let pacing_aligned = walk_direction.is_some()
+                            || want != drive::NO_WAY
+                                && angle::cos(angle::diff(want, old.head))
+                                    >= Fx::from_ratio(85, 100);
+                        if pacing_needed
+                            && !(waiting_landing
+                                && walk_direction.is_none()
+                                && self.rigs.len() != 4)
+                            && pacing_aligned
+                            && alive
+                            && engine
+                            && !self.rigs.is_empty()
+                            && self.pilot.is_none()
+                            && self.escape_left == 0
+                            && want != drive::NO_WAY
+                            && speed > Fx::ZERO
+                        {
+                            let dir = walk_direction
+                                .unwrap_or([angle::cos(old.head), angle::sin(old.head)]);
+                            let cap_vel = braking.0.vel.max(speed.mul(Fx::from_ratio(1, 5)));
+                            for (rank, (num, den)) in
+                                [(1, 2), (1, 3), (1, 4), (1, 5)].into_iter().enumerate()
+                            {
+                                let (cand, mov) = if waiting_landing && walk_direction.is_none() {
+                                    drive::advance(
+                                        old,
+                                        old.head,
+                                        speed.mul(Fx::from_ratio(num, den)),
+                                        &lim,
+                                        drive_factor,
+                                        Fx::from_ratio(1, TICKS),
+                                    )
+                                } else {
+                                    let pace_vel = speed.mul(Fx::from_ratio(num, den)).min(cap_vel);
+                                    let tr = pace_vel.div(Fx::from_int(TICKS));
+                                    (
+                                        drive::Drive {
+                                            head: old.head,
+                                            vel: pace_vel,
+                                            yaw_rate: 0,
+                                        },
+                                        drive::Move {
+                                            dx: dir[0].mul(tr),
+                                            dz: dir[1].mul(tr),
+                                        },
+                                    )
+                                };
+                                if mov.dx == Fx::ZERO && mov.dz == Fx::ZERO {
+                                    continue;
+                                }
+                                if fits_dir(cand, mov, false, walk_direction) {
+                                    let dv = cand
+                                        .vel
+                                        .sub(nominal.vel)
+                                        .div(Fx::from_int(self.speed.max(1)));
+                                    selected =
+                                        Some(((dv.mul(dv), 50 + rank as i32), cand, mov, false));
+                                    break;
+                                } else {
+                                    rejected += 1;
+                                }
                             }
                         }
                         let unready=selected.is_none();
                         let (chosen,move_chosen,nominal_intent)=selected.map(|(_,d,m,n)|(d,m,n)).unwrap_or((braking.0,braking.1,false));
                         (next,delta)=(chosen,move_chosen);
+                        let chosen_stationary =
+                            next.head == old.head && delta.dx == Fx::ZERO && delta.dz == Fx::ZERO;
                         if unready {
                             // Refused continuation is not permission to commit
-                            // the unproved brake pose. Hold XY/yaw while the
-                            // retained cadence completes or replants real feet.
+                            // the unproved brake pose. Hold XY/yaw while spending
+                            // one tick of installed braking instead of wiping
+                            // momentum instantaneously on a 1-tick stance wait.
+                            support_hold=true;
                             delta.dx=Fx::ZERO;delta.dz=Fx::ZERO;
+                            next.vel=if alive && engine && want!=drive::NO_WAY && speed>Fx::ZERO && old.vel>Fx::ZERO {
+                                braking.0.vel.max(Fx::ZERO)
+                            } else if alive && engine && want!=drive::NO_WAY && speed<Fx::ZERO && old.vel<Fx::ZERO {
+                                braking.0.vel.min(Fx::ZERO)
+                            } else if old.vel.abs() > Fx::ZERO {
+                                braking.0.vel
+                            } else {
+                                Fx::ZERO
+                            };
                             next.head=old.head;next.yaw_rate=0;
+                        } else if chosen_stationary
+                            && alive
+                            && engine
+                            && self.pilot.is_none()
+                            && want != drive::NO_WAY
+                            && (speed.abs() > Fx::ZERO || nominal.head != old.head)
+                        {
+                            // A zero-displacement, zero-yaw brake accepted only
+                            // because standing in place fits current supports is
+                            // still a support hold when motion was requested.
+                            support_hold = true;
                         }
                         if !nominal_intent {
                             requested_step=V3::new(delta.dx,Fx::ZERO,delta.dz);
-                            if !preparing_turn {requested_yaw=angle::diff(next.head,old.head);}
+                            if !preparing_turn || next.head==old.head {requested_yaw=angle::diff(next.head,old.head);}
                         }
                         support_advance=cadence;
+                        self.last_window_rejections = rejected as u32;
+                        self.last_window_reason = window_reason.get();
                         transition_cause=window_reason.get();
                         if let Some(trace)=self.anchor_trace.as_deref_mut(){trace.window(rejected,true,unready);trace.window_reason=window_reason.get().map(TransitionReason::as_str);}
                     }
@@ -5735,9 +9766,11 @@ impl Motion {
         // pose, and an escape manoeuvre disregards it altogether, since it
         // exists to leave a spot where every planned move met exactly that
         // refusal. Belly, tilt, bounds and collisions still hold.
+        let allow_partial_belly_exit =
+            self.escape_left > 0 || (!self.rigs.is_empty() && self.partial_path);
         let belly_clear = target.blocked == 0
             || target.blocked < current.blocked
-            || (self.escape_left > 0
+            || (allow_partial_belly_exit
                 && target.blocked == current.blocked
                 && ground.keeps_belly_contacts(
                     ([self.pos[0], self.pos[2]], old.head, current),
@@ -5776,7 +9809,7 @@ impl Motion {
                 target.height.sub(current.height).raw(),i64::from(self.step),
                 collision.map_or(-1,|i|i as i64),i64::from(terrain_allowed)]);
         }
-        if alive && engine && next.head != old.head
+        if alive && engine && (next.head != old.head || (allow_partial_belly_exit && current.blocked > 0))
             && (!terrain_allowed || collision.is_some()) {
             // Translation and yaw are independent freedoms at a contact.
             // A tracked hull may continue straight until its rear clears a
@@ -5784,43 +9817,105 @@ impl Motion {
             // Bipeds retain their independent side/back step. No lateral
             // sliding is introduced for tracked vehicles.
             let travel = next.vel.div(Fx::from_int(TICKS));
-            let (dx, dz) = if walk_direction.is_some() { (delta.dx, delta.dz) }
+            let (base_dx, base_dz) = if walk_direction.is_some() { (delta.dx, delta.dz) }
                 else { (angle::cos(old.head).mul(travel), angle::sin(old.head).mul(travel)) };
-            let ux = self.pos[0].add(dx).add(self.shove.x.div(Fx::from_int(TICKS)));
-            let uz = self.pos[2].add(dz).add(self.shove.z.div(Fx::from_int(TICKS)));
-            let unturned = ground.pose([ux, uz], old.head, shape);
-            candidate.pos[0] = ux;
-            candidate.pos[2] = uz;
-            candidate.head = previous.head;
-            let hull_clear = self.contact_candidates.first(&previous, &candidate, others).is_none();
-            let (x, z) = (ux.to_int_trunc(), uz.to_int_trunc());
-            let unturned_policy = if self.shove != V3::ZERO {
-                TransitionPolicy::passive(shape, self.escape_left > 0 || current.steep, belly_clear)
+            let axis_trials: [(Fx, Fx); 3] = if base_dz.abs() >= base_dx.abs() {
+                [(base_dx, base_dz), (Fx::ZERO, base_dz), (base_dx, Fx::ZERO)]
             } else {
-                TransitionPolicy::motor(shape, self.escape_left > 0 || current.steep, belly_clear)
+                [(base_dx, base_dz), (base_dx, Fx::ZERO), (Fx::ZERO, base_dz)]
             };
-            let unturned_policy = if self.escape_left > 0 {
-                unturned_policy.unbounded_grade_exit()
+            let nearly_cardinal = base_dx.abs().mul(Fx::from_int(4)) < base_dz.abs()
+                || base_dz.abs().mul(Fx::from_int(4)) < base_dx.abs();
+            let trial_count = if walk_direction.is_some()
+                && allow_partial_belly_exit
+                && current.blocked > 0
+                && nearly_cardinal
+            {
+                2
+            } else if next.head != old.head {
+                1
             } else {
-                unturned_policy
+                0
             };
-            if (ux != self.pos[0] || uz != self.pos[2])
-                && hull_clear && TransitionProof::geometry([self.pos[0],self.pos[2]],[ux,uz],current,unturned,shape,unturned_policy).accepted()
-                && x >= EDGE && z >= EDGE
-                && x < w.nx as i32 - EDGE && z < w.nz as i32 - EDGE {
-                support_alternative=true;
-                requested_step=V3::new(dx,Fx::ZERO,dz);requested_yaw=0;
-                target = unturned;
-                nx = ux;
-                nz = uz;
-                delta.dx = dx;
-                delta.dz = dz;
-                self.contact_velocity = V3::new(dx.mul(Fx::from_int(TICKS)), Fx::ZERO,
-                    dz.mul(Fx::from_int(TICKS))).add(self.shove);
-                self.drive.head = old.head;
-                self.drive.yaw_rate = 0;
-                terrain_allowed = true;
-                collision = None;
+            for &(dx, dz) in &axis_trials[..trial_count] {
+                if dx == Fx::ZERO && dz == Fx::ZERO {
+                    continue;
+                }
+                let ux = self.pos[0].add(dx).add(self.shove.x.div(Fx::from_int(TICKS)));
+                let uz = self.pos[2].add(dz).add(self.shove.z.div(Fx::from_int(TICKS)));
+                let unturned = if !self.rigs.is_empty() && self.partial_path {
+                    ground.pose_crush_flag([ux, uz], old.head, shape)
+                } else {
+                    ground.pose([ux, uz], old.head, shape)
+                };
+                candidate.pos[0] = ux;
+                candidate.pos[2] = uz;
+                candidate.head = previous.head;
+                let hull_clear = self.contact_candidates.first(&previous, &candidate, others).is_none();
+                let (x, z) = (ux.to_int_trunc(), uz.to_int_trunc());
+                let unturned_belly_clear = unturned.blocked == 0
+                    || unturned.blocked < current.blocked
+                    || (allow_partial_belly_exit
+                        && unturned.blocked == current.blocked
+                        && ground.keeps_belly_contacts(
+                            ([self.pos[0], self.pos[2]], old.head, current),
+                            ([ux, uz], old.head, unturned),
+                            shape,
+                        ));
+                let unturned_policy = if self.shove != V3::ZERO {
+                    TransitionPolicy::passive(
+                        shape,
+                        self.escape_left > 0 || current.steep,
+                        unturned_belly_clear,
+                    )
+                } else {
+                    TransitionPolicy::motor(
+                        shape,
+                        self.escape_left > 0 || current.steep,
+                        unturned_belly_clear,
+                    )
+                };
+                let unturned_policy = if self.escape_left > 0 {
+                    unturned_policy.unbounded_grade_exit()
+                } else {
+                    unturned_policy
+                };
+                if (ux != self.pos[0] || uz != self.pos[2])
+                    && hull_clear
+                    && TransitionProof::geometry(
+                        [self.pos[0], self.pos[2]],
+                        [ux, uz],
+                        current,
+                        unturned,
+                        shape,
+                        unturned_policy,
+                    )
+                    .accepted()
+                    && x >= EDGE
+                    && z >= EDGE
+                    && x < w.nx as i32 - EDGE
+                    && z < w.nz as i32 - EDGE
+                {
+                    support_alternative = true;
+                    requested_step = V3::new(dx, Fx::ZERO, dz);
+                    requested_yaw = 0;
+                    target = unturned;
+                    nx = ux;
+                    nz = uz;
+                    delta.dx = dx;
+                    delta.dz = dz;
+                    self.contact_velocity = V3::new(
+                        dx.mul(Fx::from_int(TICKS)),
+                        Fx::ZERO,
+                        dz.mul(Fx::from_int(TICKS)),
+                    )
+                    .add(self.shove);
+                    self.drive.head = old.head;
+                    self.drive.yaw_rate = 0;
+                    terrain_allowed = true;
+                    collision = None;
+                    break;
+                }
             }
         }
         if alive && engine && self.pilot.is_none() && self.escape_left == 0
@@ -5830,7 +9925,7 @@ impl Motion {
             // fresh terrain and every live neighbour. Bipeds can also slide
             // along moving traffic without replacing their route or pushing it.
             let blocker = &others[collision.unwrap()];
-            if !blocker.moving || self.leg_side_guard {
+            if !blocker.moving || !self.rigs.is_empty() {
                 if let Some(goal) = self.destination {
                     let preferred = if blocker.moving && want != drive::NO_WAY {
                         let reach = Fx::from_int(self.navigation.corner_lookahead_units.max(1));
@@ -5908,6 +10003,250 @@ impl Motion {
                 }
             }
         }
+        if alive
+            && engine
+            && !self.rigs.is_empty()
+            && self.pilot.is_none()
+            && self.escape_left == 0
+            && self.shove == V3::ZERO
+            && !terrain_allowed
+            && collision.is_none()
+            && speed > Fx::ZERO
+        {
+            let goal_pt = self
+                .path
+                .get(self.cursor)
+                .copied()
+                .or(self.destination)
+                .map(|p| p.map(Fx::from_int));
+            if let Some(goal_pt) = goal_pt {
+                let base_way = if want != drive::NO_WAY { want } else { old.head };
+                let cur_rem = [goal_pt[0].sub(self.pos[0]), goal_pt[1].sub(self.pos[2])];
+                let cur_dist_sq = cur_rem[0].mul(cur_rem[0]).add(cur_rem[1].mul(cur_rem[1]));
+                let std_offsets: &[i32] = &[
+                    angle::FULL / 16,
+                    -(angle::FULL / 16),
+                    angle::FULL / 8,
+                    -(angle::FULL / 8),
+                    3 * angle::FULL / 16,
+                    -(3 * angle::FULL / 16),
+                ];
+                let biped_offsets: &[i32] = &[
+                    angle::FULL / 16,
+                    -(angle::FULL / 16),
+                    angle::FULL / 10,
+                    -(angle::FULL / 10),
+                    angle::FULL / 6,
+                    -(angle::FULL / 6),
+                    3 * angle::FULL / 16,
+                    -(3 * angle::FULL / 16),
+                    5 * angle::FULL / 24,
+                    -(5 * angle::FULL / 24),
+                    7 * angle::FULL / 32,
+                    -(7 * angle::FULL / 32),
+                    angle::QUARTER,
+                    -angle::QUARTER,
+                ];
+                let offsets = if self.leg_side_guard {
+                    biped_offsets
+                } else {
+                    std_offsets
+                };
+                let feeler_shares: &[(i32, i32)] = if self.leg_side_guard {
+                    &[(1, 1), (1, 2), (1, 4)]
+                } else {
+                    &[(1, 1), (3, 4)]
+                };
+                let cardinal_head = [0, angle::QUARTER, angle::HALF, -angle::QUARTER]
+                    .into_iter()
+                    .min_by_key(|&c| angle::diff(c, old.head).abs())
+                    .unwrap_or(old.head);
+                'lip: for &off in offsets {
+                    let feeler_way = angle::norm(base_way + off);
+                    let torso_way =
+                        if self.leg_side_guard && walk_direction.is_some() && shape.wide_high_belly() {
+                            cardinal_head
+                        } else {
+                            feeler_way
+                        };
+                    for &(num, den) in feeler_shares {
+                        let share = Fx::from_ratio(num, den);
+                        let (feeler_dir, feeler_spd) = if walk_direction.is_some() {
+                            (
+                                Some([angle::cos(feeler_way), angle::sin(feeler_way)]),
+                                speed.mul(share),
+                            )
+                        } else {
+                            let align = angle::cos(angle::diff(feeler_way, old.head)).max(Fx::ZERO);
+                            if align <= Fx::from_ratio(25, 100) {
+                                continue;
+                            }
+                            (None, speed.mul(share).mul(align))
+                        };
+                        let mut feeler_old = old;
+                        if self.leg_side_guard && num < den && feeler_old.vel > feeler_spd {
+                            feeler_old.vel = feeler_spd;
+                        }
+                        let (cand_drive, mut movement) = drive::advance(
+                            feeler_old,
+                            torso_way,
+                            feeler_spd,
+                            &lim,
+                            drive_factor,
+                            Fx::from_ratio(1, TICKS),
+                        );
+                        if let Some(direction) = feeler_dir {
+                            let tr = cand_drive.vel.div(Fx::from_int(TICKS));
+                            movement.dx = direction[0].mul(tr);
+                            movement.dz = direction[1].mul(tr);
+                        }
+                        if movement.dx == Fx::ZERO && movement.dz == Fx::ZERO {
+                            continue;
+                        }
+                        let at = [self.pos[0].add(movement.dx), self.pos[2].add(movement.dz)];
+                        let rem = [goal_pt[0].sub(at[0]), goal_pt[1].sub(at[1])];
+                        let rem_sq = rem[0].mul(rem[0]).add(rem[1].mul(rem[1]));
+                        if rem_sq >= cur_dist_sq {
+                            continue;
+                        }
+                        let (fx_x, fx_z) = (at[0].to_int_trunc(), at[1].to_int_trunc());
+                        if fx_x < EDGE
+                            || fx_z < EDGE
+                            || fx_x >= w.nx as i32 - EDGE
+                            || fx_z >= w.nz as i32 - EDGE
+                        {
+                            continue;
+                        }
+                        let mut alt_obs = previous;
+                        alt_obs.pos[0] = at[0];
+                        alt_obs.pos[2] = at[1];
+                        if !self.leg_side_guard {
+                            alt_obs.head = cand_drive.head;
+                        }
+                        if self
+                            .contact_candidates
+                            .first(&previous, &alt_obs, others)
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let pose = ground.pose_crush_flag(at, cand_drive.head, shape);
+                        let clear_belly = pose.blocked == 0
+                            || pose.blocked < current.blocked
+                            || (self.partial_path
+                                && pose.blocked == current.blocked
+                                && ground.keeps_belly_contacts(
+                                    ([self.pos[0], self.pos[2]], old.head, current),
+                                    (at, cand_drive.head, pose),
+                                    shape,
+                                ));
+                        if !TransitionProof::geometry(
+                            [self.pos[0], self.pos[2]],
+                            at,
+                            current,
+                            pose,
+                            shape,
+                            TransitionPolicy::motor(shape, current.steep, clear_belly),
+                        )
+                        .accepted()
+                        {
+                            continue;
+                        }
+                        let cand_step = V3::new(movement.dx, Fx::ZERO, movement.dz);
+                        let cand_yaw = angle::diff(cand_drive.head, old.head);
+                        let mut cand_cadence = support_advance;
+                        if support_window {
+                            let Some(cyc) = self.step_cycle.get(&self.chassis) else {
+                                continue;
+                            };
+                            let tr_len = cand_step.len_sq().sqrt();
+                            cand_cadence = self
+                                .walking_advance(cyc, b, tr_len, cand_yaw)
+                                .max(support_advance);
+                            let ceiling = self.foot_ceiling(&self.frame(b));
+                            let fits_ok = with_motor_scratch(|scratch| {
+                                let probe = std::cell::RefCell::new(&mut ground);
+                                let surface_memo = ScratchSurfaceRef {
+                                    scratch,
+                                    probe: &probe,
+                                };
+                                let alt_memo = self.make_alt_memo();
+                                let floor = |x: Fx, z: Fx| {
+                                    scratch.floor_at(x, z, || {
+                                        probe.borrow_mut().foot_floor_cell(x, z, ceiling)
+                                    })
+                                };
+                                self.walking_motion_fits(
+                                    b,
+                                    [at[0], self.pos[1], at[1]],
+                                    cand_drive.head,
+                                    cand_yaw,
+                                    cand_step,
+                                    cand_yaw,
+                                    cand_cadence,
+                                    SupportForecast {
+                                        turning: cand_cadence > 0,
+                                        allow_continuation: true,
+                                        has_rubble: rubble.touches(
+                                            [fx_x - 64, fx_z - 64],
+                                            [fx_x + 64, fx_z + 64],
+                                        ),
+                                        intent: Some((cand_step, cand_yaw, cand_cadence)),
+                                        ride: self.ride_now(b, gravity, response),
+                                        previous_velocity: old_velocity,
+                                        balance: alive && engine,
+                                        drive: cand_drive,
+                                        limits: lim,
+                                        factor: drive_factor,
+                                        direction: feeler_dir,
+                                    },
+                                    &floor,
+                                    &surface_memo,
+                                    &|p_at, p_head| {
+                                        scratch.support_at(p_at, p_head, || {
+                                            probe.borrow_mut().support_floors(p_at, p_head, shape)
+                                        })
+                                    },
+                                    Some(&alt_memo),
+                                )
+                                .is_ok()
+                            });
+                            if !fits_ok {
+                                continue;
+                            }
+                        }
+                        walk_direction = feeler_dir;
+                        support_alternative = false;
+                        support_advance = cand_cadence;
+                        support_hold = false;
+                        requested_step = cand_step;
+                        requested_yaw = cand_yaw;
+                        self.drive = cand_drive;
+                        delta = movement;
+                        nx = at[0];
+                        nz = at[1];
+                        target = pose;
+                        self.contact_velocity = V3::new(
+                            delta.dx.mul(Fx::from_int(TICKS)),
+                            Fx::ZERO,
+                            delta.dz.mul(Fx::from_int(TICKS)),
+                        );
+                        terrain_allowed = true;
+                        collision = None;
+                        transition = TransitionProof::geometry(
+                            [self.pos[0], self.pos[2]],
+                            at,
+                            current,
+                            pose,
+                            shape,
+                            TransitionPolicy::motor(shape, current.steep, clear_belly),
+                        );
+                        transition_cause = None;
+                        break 'lip;
+                    }
+                }
+            }
+        }
         // Contact alternatives must satisfy the same support window. Waiting
         // in the current pose is safe and preserves the route while feet finish.
         if support_window && support_alternative && terrain_allowed && collision.is_none() {
@@ -5918,11 +10257,18 @@ impl Motion {
                 with_motor_scratch(|scratch| {
                 let probe=std::cell::RefCell::new(&mut ground);
                 let surface_memo=ScratchSurfaceRef{scratch,probe:&probe};
-                let alt_memo=crate::gait::AlternativeMemo::default();
+                let alt_memo=self.make_alt_memo();
                 let floor=|x:Fx,z:Fx|scratch.floor_at(x,z,||probe.borrow_mut().foot_floor_cell(x,z,ceiling));
-                if let Err(reason)=self.walking_motion_fits(b,[nx,self.pos[1],nz],self.drive.head,angle::diff(self.drive.head,old.head),requested_step,requested_yaw,cadence,SupportForecast{turning:cadence>0,intent:Some((requested_step,requested_yaw,cadence)),ride:self.ride_now(b,gravity,response),previous_velocity:old_velocity,balance:alive&&engine,drive:self.drive,limits:lim,factor:drive_factor,direction:walk_direction},&floor,&surface_memo,&|at,head|scratch.support_at(at,head,||probe.borrow_mut().support_floors(at,head,shape)),Some(&alt_memo)) {
+                let local_rubble = rubble.touches([nx.to_int_trunc() - 64, nz.to_int_trunc() - 64], [nx.to_int_trunc() + 64, nz.to_int_trunc() + 64]);
+                if let Err(reason)=self.walking_motion_fits(b,[nx,self.pos[1],nz],self.drive.head,angle::diff(self.drive.head,old.head),requested_step,requested_yaw,cadence,SupportForecast{turning:cadence>0,allow_continuation:true,has_rubble:local_rubble,intent:Some((requested_step,requested_yaw,cadence)),ride:self.ride_now(b,gravity,response),previous_velocity:old_velocity,balance:alive&&engine,drive:self.drive,limits:lim,factor:drive_factor,direction:walk_direction},&floor,&surface_memo,&|at,head|scratch.support_at(at,head,||probe.borrow_mut().support_floors(at,head,shape)),Some(&alt_memo)) {
+                    support_hold=true;
                     nx=self.pos[0];nz=self.pos[2];target=current;
                     delta.dx=Fx::ZERO;delta.dz=Fx::ZERO;
+                    self.drive.vel=if alive && engine && want!=drive::NO_WAY && speed>Fx::ZERO && old.vel>Fx::ZERO {
+                        drive::advance(old,drive::NO_WAY,Fx::ZERO,&lim,drive_factor,Fx::from_ratio(1,TICKS)).0.vel.max(Fx::ZERO)
+                    } else {
+                        Fx::ZERO
+                    };
                     self.drive.head=old.head;self.drive.yaw_rate=0;
                     self.contact_velocity=V3::ZERO;
                     support_advance=cadence;
@@ -5945,7 +10291,11 @@ impl Motion {
             self.blocked = false;
             self.pos[0] = nx;
             self.pos[2] = nz;
-            self.drive.vel.div(Fx::from_int(TICKS))
+            if support_hold {
+                Fx::ZERO
+            } else {
+                self.drive.vel.div(Fx::from_int(TICKS))
+            }
         } else {
             self.drive.vel = Fx::ZERO;
             self.drive.head = old.head;
@@ -5957,10 +10307,22 @@ impl Motion {
                     // now occupies it. Parked hulls request an immediate
                     // detour. Moving queues retain the existing cadence,
                     // giving the leader time to clear before rerouting.
-                    if self.blocked_ticks == 0 && self.destination.is_some() && !others[index].moving {
-                        self.next_plan = self
-                            .next_plan
-                            .min(tick.saturating_add(self.navigation.contact_replan_ticks));
+                    if self.destination.is_some() {
+                        if self.blocked_ticks == 0 && !others[index].moving {
+                            let replan_delay = if !self.rigs.is_empty() {
+                                self.navigation
+                                    .contact_replan_ticks
+                                    .max(self.active_walking_terrain().portal_replan_ticks / 2)
+                            } else {
+                                self.navigation.contact_replan_ticks
+                            };
+                            self.next_plan = self.next_plan.min(tick.saturating_add(replan_delay));
+                        } else if !self.rigs.is_empty()
+                            && others[index].moving
+                            && self.blocked_ticks + 1 == (self.navigation.recovery_ticks / 2).max(1)
+                        {
+                            self.next_plan = self.next_plan.min(tick.saturating_add(1));
+                        }
                     }
                     let drive = V3::new(
                         delta.dx.mul(Fx::from_int(TICKS)),
@@ -5970,6 +10332,9 @@ impl Motion {
                     self.record_contact(index, &others[index], drive.add(self.shove));
                 }
             } else {
+                if !self.rigs.is_empty() && self.blocked_ticks == 0 && self.destination.is_some() {
+                    self.next_plan = self.next_plan.min(tick.saturating_add(1));
+                }
                 self.shove = V3::ZERO;
                 self.contact_velocity = V3::ZERO;
             }
@@ -5998,28 +10363,47 @@ impl Motion {
         {
             self.blocked = true;
         }
+        let escape_speed = Fx::from_int(self.speed)
+            .mul(response.engine)
+            .mul(response.traction)
+            .mul(Fx::from_ratio(self.navigation.escape_speed_pct, 100));
+        let step_l1 = nx.sub(old_pos[0]).abs().add(nz.sub(old_pos[2]).abs());
+        let free_forward_step = allowed
+            && !support_hold
+            && self.contact.is_none()
+            && traffic_hint.is_none()
+            && step_l1 > Fx::ZERO
+            && (self.blocked_ticks == 0 || step_l1 >= Fx::from_ratio(1, 8))
+            && (self.drive.vel.abs() > old.vel.abs() || self.drive.vel.abs() > Fx::ZERO);
         if self.escape_left > 0 {
             // A refused manoeuvre is over: the next one begins at once
             // instead of counting down against the same wall.
-            self.escape_left = if allowed { self.escape_left - 1 } else { 0 };
+            let escape_progressed = allowed && !support_hold;
+            self.escape_left = if escape_progressed { self.escape_left - 1 } else { 0 };
             if self.escape_left == 0 {
                 self.path.clear();
                 self.cursor = 0;
                 self.next_plan = tick.saturating_add(1);
-                if !allowed {
+                if !escape_progressed {
                     self.blocked_ticks = self.navigation.recovery_ticks;
                 }
             }
-        } else if self.blocked || (self.leg_side_guard && self.blocked_ticks > 0 && self.destination.is_some()
-            && self.drive.vel.abs() <= Fx::from_int(self.speed).mul(response.engine)
-                .mul(response.traction).mul(Fx::from_ratio(self.navigation.escape_speed_pct, 100))) {
+        } else if self.blocked
+            || (support_hold && self.destination.is_some())
+            || (self.leg_side_guard
+                && self.blocked_ticks > 0
+                && self.destination.is_some()
+                && !free_forward_step
+                && self.drive.vel.abs() <= escape_speed)
+        {
             // A biped translates independently of its torso heading. A tiny
             // accepted step or torso turn between contacts is not clearance:
             // it must not reset recovery forever in converging walking rows.
             self.blocked_ticks = self.blocked_ticks.saturating_add(1);
-        } else if self.leg_side_guard
-            || self.drive.vel.abs() > Fx::from_int(self.speed).mul(response.engine)
-                .mul(response.traction).mul(Fx::from_ratio(self.navigation.escape_speed_pct, 100))
+        } else if !support_hold
+            && (self.drive.vel.abs() > escape_speed
+                || free_forward_step
+                || (self.leg_side_guard && traffic_hint.is_none() && self.contact.is_none()))
         {
             self.blocked_ticks = 0;
         }
@@ -6037,6 +10421,12 @@ impl Motion {
         }
         let nominal = crate::ride::supports_of(&self.chassis);
         let (hc, hs) = crate::ride::heading_of(self.drive.head);
+        let accepted_vel = V3::new(
+            self.pos[0].sub(old_pos[0]),
+            Fx::ZERO,
+            self.pos[2].sub(old_pos[2]),
+        )
+        .scale(Fx::from_int(TICKS));
         let f = Self::cached_floors(
             &mut self.ground_memo,
             &mut ground,
@@ -6044,22 +10434,56 @@ impl Motion {
             self.drive.head,
             shape,
         );
+        let lookahead_ok = !self.rigs.is_empty()
+            && self.carried()
+            && alive
+            && engine
+            && (accepted_vel.x.abs() > Fx::from_ratio(1, 4)
+                || accepted_vel.z.abs() > Fx::from_ratio(1, 4));
+        let ahead_raw = lookahead_ok.then(|| {
+            let dt_la = Fx::from_ratio(3, 20);
+            let lo_edge = Fx::from_int(EDGE);
+            let hi_x = Fx::from_int((w.nx as i32 - EDGE).max(EDGE));
+            let hi_z = Fx::from_int((w.nz as i32 - EDGE).max(EDGE));
+            let ahead_at = [
+                self.pos[0].add(accepted_vel.x.mul(dt_la)).clamp(lo_edge, hi_x),
+                self.pos[2].add(accepted_vel.z.mul(dt_la)).clamp(lo_edge, hi_z),
+            ];
+            Self::cached_floors(
+                &mut self.ground_memo,
+                &mut ground,
+                ahead_at,
+                self.drive.head,
+                shape,
+            )
+        });
         self.terrain_columns = ground.take_columns();
-        let floors = [f[3], f[1], f[2], f[0]];
-        self.floors = floors;
+        let base_floors = [f[3], f[1], f[2], f[0]];
+        self.floors = base_floors;
+        let floors = self.blend_lookahead_floors(base_floors, ahead_raw);
         // A walker stands on the legs it still has (ADR-280); a tracked
         // hull on all four nominal points over the probe's floors.
         let legs = self.leg_supports(&nominal, &floors);
         let (support, ground) = legs
             .as_ref()
             .map_or((nominal.as_slice(), floors.as_slice()), SupportSet::slices);
-        let r = self.ride_now(b, gravity, response);
+        let mut r = self.ride_now(b, gravity, response);
+        self.apply_slope_crouch(&mut r, &base_floors);
+        let active_limp_ride = limp_plan.active
+            && ((advanced > 0 && want != drive::NO_WAY) || self.shove != V3::ZERO);
+        if self.terrain_capability().real_foot_supports && !support.is_empty() && support.len() != 4
+        {
+            r.preload = r.preload.mul(Fx::from_int(4)).div(Fx::from_int(support.len() as i32));
+        } else if active_limp_ride && !support.is_empty() && support.len() < 4 {
+            let full = r.preload.mul(Fx::from_int(4)).div(Fx::from_int(support.len() as i32));
+            r.preload = r.preload.add(full.sub(r.preload).mul(limp_plan.preload_boost));
+        }
         // Legs cancel most drive torque, but leave a damped body response.
         // Read accepted displacement: a strafing biped must lean along its
         // travel, not along its turning torso. A collision/order discontinuity
         // is capped at gravity before active balancing, without a square root.
         // Existing hull angular velocity supplies the inertia and is saved.
-        let sway = if !self.rigs.is_empty() && self.carried() && alive && engine {
+        let mut sway = if !self.rigs.is_empty() && self.carried() && alive && engine {
             let velocity = V3::new(self.pos[0].sub(old_pos[0]), Fx::ZERO,
                 self.pos[2].sub(old_pos[2])).scale(Fx::from_int(TICKS));
             let acceleration = velocity.sub(old_velocity).scale(Fx::from_int(TICKS));
@@ -6076,6 +10500,16 @@ impl Motion {
                 self.drive.head,
             )
         };
+        if active_limp_ride {
+            let clr = r.clearance.max(Fx::from_ratio(1, 10));
+            let arm_x = nominal[0].x.abs().div(clr).min(Fx::from_ratio(9, 4));
+            let arm_z = nominal[0].z.abs().div(clr).min(Fx::from_ratio(9, 4));
+            let lx = limp_plan.sway_local_x.mul(arm_x);
+            let lz = limp_plan.sway_local_z.mul(arm_z);
+            let wx = lx.mul(hc).sub(lz.mul(hs));
+            let wz = lx.mul(hs).add(lz.mul(hc));
+            sway = sway.add(V3::new(wx, Fx::ZERO, wz));
+        }
         phys::step(
             &mut self.hull,
             support,
@@ -6168,9 +10602,15 @@ impl Motion {
         }
     }
     pub fn load(&mut self, s: &mut Scan) -> bool {
-        self.load_version(s, true, true)
+        self.load_version(s, true, true, true)
     }
-    pub(crate) fn load_version(&mut self, s: &mut Scan, continuation: bool,live_support:bool) -> bool {
+    pub(crate) fn load_version(
+        &mut self,
+        s: &mut Scan,
+        continuation: bool,
+        live_support: bool,
+        foot_v2: bool,
+    ) -> bool {
         self.support_fresh=false;
         self.prepared_feet=None;
         self.ground_memo = None;
@@ -6179,6 +10619,7 @@ impl Motion {
         self.pilot = None;
         self.dry = false;
         self.prepared_hunt = false;
+        self.unsmoothed_plan = false;
         self.prepared_terrain_change = false;
         self.anchor_trace = None;
         // A whole-map search in flight is the range's own snapshot section
@@ -6229,7 +10670,7 @@ impl Motion {
             return false;
         }
         for f in &mut self.feet {
-            match crate::gait::Foot::load_version(s,live_support) {
+            match crate::gait::Foot::load_version(s, live_support, foot_v2) {
                 Some(v) => *f = v,
                 None => return false,
             }
@@ -6627,7 +11068,7 @@ mod tests {
         let extra = bytes.v.split_off(bytes.v.len() - 17);
         assert_eq!(extra[0], 0);
         let mut restored = Motion::new([60, 16, 100], RangeUnitKind::Tank, &body);
-        assert!(restored.load_version(&mut Scan::new(&bytes.v), false, true));
+        assert!(restored.load_version(&mut Scan::new(&bytes.v), false, true, true));
         assert!(!restored.partial_path);
         let mut check = Blob::new();
         restored.save(&mut check);
@@ -9500,8 +13941,9 @@ mod tests {
         let body = voxel::unit::commander();
         let mut motion = Motion::new([400, 16, 512], RangeUnitKind::Commander, &body);
         let chassis = motion.chassis.gait.unwrap();
-        assert_eq!(chassis.stride_cm, 240);
-        assert_eq!(chassis.lift_cm, 60);
+        let cr = super::super::commander::tuning();
+        assert_eq!(chassis.stride_cm, cr.stride_cm);
+        assert_eq!(chassis.lift_cm, cr.lift_cm);
         let expected_speed = (modding::range::RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap()
             .course.unwrap().walker_speed * 9 / 10 / 3).max(1);
         assert_eq!(motion.speed, expected_speed);
@@ -10619,5 +15061,142 @@ mod motor_scratch_tests {
             (a, b, a_again)
         });
         assert_eq!(nested, (Fx::from_int(5), Fx::from_int(9), Fx::from_int(5)));
+    }
+}
+
+#[cfg(test)]
+mod real_foot_supports_tests {
+    use super::*;
+
+    struct FlatFloor;
+    impl voxel::Generator for FlatFloor {
+        fn material(&self, _: u32, y: u32, _: u32) -> u16 {
+            u16::from(y < 16)
+        }
+        fn uniform_box(&self, min: [u32; 3], max: [u32; 3]) -> Option<u16> {
+            if max[1] <= 16 {
+                Some(1)
+            } else if min[1] >= 16 {
+                Some(0)
+            } else {
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn real_foot_supports_uses_ready_planted_foot_heights_within_limit() {
+        let world = World::new(512, 64, 512, 65536, Box::new(FlatFloor));
+        let rubble = nav::vehicle::Rubble::new();
+        let quiet = nav::vehicle::Changed::default();
+        let body = voxel::unit::spider();
+        let mut m = Motion::new([256, 16, 256], modding::range::RangeUnitKind::Spider, &body);
+        m.step(
+            &world,
+            &body,
+            true,
+            true,
+            crate::mobility::Mobility::intact(true),
+            &[],
+            0,
+            98,
+            &rubble,
+            &quiet,
+        );
+        assert!(m.terrain_capability().real_foot_supports);
+        let nominal = crate::ride::supports_of(&m.chassis);
+        let floors = [Fx::from_int(16); 4];
+
+        // Plant quadrant-0 feet onto a +0.5 higher ledge, mark others Pending.
+        let mut q0_ready = 0;
+        for (rig, foot) in m.rigs.iter().zip(&mut m.feet) {
+            let bottom = rig
+                .sole
+                .probes()
+                .iter()
+                .map(|p| p.y)
+                .min()
+                .unwrap_or(Fx::ZERO);
+            if let Some(c) = foot.contact.as_mut() {
+                c.pos.y = if rig.support == 0 {
+                    Fx::from_ratio(33, 2).sub(bottom)
+                } else {
+                    Fx::from_int(20).sub(bottom)
+                };
+            }
+            if rig.support == 0 {
+                assert!(foot.planted());
+                foot.support.readiness = crate::gait::Readiness::Ready;
+                q0_ready += 1;
+            } else {
+                foot.support.readiness = crate::gait::Readiness::Pending;
+            }
+        }
+        assert!(q0_ready > 0);
+        let set = m.leg_supports(&nominal, &floors).expect("spider has all 4 quadrants");
+        let (sup, gnd) = set.slices();
+        assert_eq!(sup, &nominal);
+        assert_eq!(gnd[0], Fx::from_ratio(33, 2));
+        assert_eq!(gnd[1], Fx::from_int(16));
+        assert_eq!(gnd[2], Fx::from_int(16));
+        assert_eq!(gnd[3], Fx::from_int(16));
+
+        // Contact far above nominal floor is clamped to floors[i] + 1.
+        for (rig, foot) in m.rigs.iter().zip(&mut m.feet) {
+            if rig.support == 0 {
+                let bottom = rig
+                    .sole
+                    .probes()
+                    .iter()
+                    .map(|p| p.y)
+                    .min()
+                    .unwrap_or(Fx::ZERO);
+                foot.contact.as_mut().unwrap().pos.y = Fx::from_int(22).sub(bottom);
+            }
+        }
+        let clamped = m.leg_supports(&nominal, &floors).unwrap();
+        assert_eq!(clamped.slices().1[0], Fx::from_int(17));
+
+        // Biped (2 legs, real_foot_supports: false) always keeps nominal corner floors.
+        let c_body = voxel::unit::commander();
+        let cm = Motion::new([256, 16, 256], modding::range::RangeUnitKind::Commander, &c_body);
+        assert!(!cm.terrain_capability().real_foot_supports);
+        let c_set = cm.leg_supports(&nominal, &floors).unwrap();
+        assert_eq!(c_set.slices().1, &floors);
+    }
+
+    #[test]
+    fn strider_keeps_speed_through_straight_intermediate_waypoint() {
+        let world = World::new(512, 64, 512, 65536, Box::new(FlatFloor));
+        let rubble = nav::vehicle::Rubble::new();
+        let quiet = nav::vehicle::Changed::default();
+        let body = voxel::unit::strider();
+        let mut m = Motion::new([256, 16, 256], modding::range::RangeUnitKind::Strider, &body);
+        m.enabled = true;
+        m.destination = Some([420, 256]);
+        m.path = vec![[300, 256], [420, 256]];
+        let mut min_vel_near_wp = Fx::MAX;
+        for tick in 0..160 {
+            m.allow_start(false);
+            m.step(
+                &world,
+                &body,
+                true,
+                true,
+                crate::mobility::Mobility::intact(true),
+                &[],
+                tick,
+                98,
+                &rubble,
+                &quiet,
+            );
+            if m.pos[0] >= Fx::from_int(288) && m.pos[0] <= Fx::from_int(308) {
+                min_vel_near_wp = min_vel_near_wp.min(m.drive.vel);
+            }
+        }
+        assert!(
+            min_vel_near_wp >= Fx::from_int(m.speed / 2),
+            "Strider braked excessively at straight intermediate waypoint: {min_vel_near_wp:?}"
+        );
     }
 }

@@ -1889,6 +1889,15 @@ pub struct Scene {
     /// Множитель остаточного свечения прогретой земли после фугаса в
     /// проходе газа (ADR-298): единица — как было, ноль — нет.
     pub ground_glow: f32,
+    /// Доля небесного и контрового солнечного света, проходящая сквозь
+    /// крону листвы с изумрудно-хлорофилловым фильтром (`0..1`).
+    pub canopy_transmittance: f32,
+    /// Сила крупномасштабного воксельного затенения неба в воронках,
+    /// траншеях и под навесами (`0..1`).
+    pub voxel_sky_ao: f32,
+    /// Сила однократного переотражения солнечного света от грунта и
+    /// раскалённого шлака на боковые и нависающие грани (`0..1`).
+    pub bounce_strength: f32,
 
     /// Экспозиция камеры, EV100. Держится в паре с `sun_lux`: яркость
     /// источника и экспозиция — одна настройка, разнесённая по двум
@@ -2077,6 +2086,9 @@ pub fn scene_of(l: Look) -> Scene {
         sun_disk_intensity: 1.0,
         smoke_extinction: 0.55,
         ground_glow: 0.35,
+        canopy_transmittance: 0.48,
+        voxel_sky_ao: 0.52,
+        bounce_strength: 0.36,
         ev100: 13.1,
         tonemap: Tonemap::Aces,
         grade: Grade::NEUTRAL,
@@ -2176,6 +2188,9 @@ pub fn scene_of(l: Look) -> Scene {
                 bias: 0.15,
                 power: 1.5,
             },
+            canopy_transmittance: 0.64,
+            voxel_sky_ao: 0.68,
+            bounce_strength: 0.54,
             ..base
         },
 
@@ -2236,6 +2251,9 @@ pub fn scene_of(l: Look) -> Scene {
                 steps: 4.0,
                 posterise: 0.70,
             },
+            canopy_transmittance: 0.25,
+            voxel_sky_ao: 0.18,
+            bounce_strength: 0.12,
             ..base
         },
 
@@ -2302,6 +2320,9 @@ pub fn scene_of(l: Look) -> Scene {
                 steps: 0.0,
                 posterise: 0.0,
             },
+            canopy_transmittance: 0.34,
+            voxel_sky_ao: 0.60,
+            bounce_strength: 0.26,
             ..base
         },
 
@@ -2355,6 +2376,9 @@ pub fn scene_of(l: Look) -> Scene {
                 bias: 0.15,
                 power: 1.6,
             },
+            canopy_transmittance: 0.52,
+            voxel_sky_ao: 0.64,
+            bounce_strength: 0.46,
             ..base
         },
     }
@@ -2989,5 +3013,40 @@ mod tests {
                 assert!((len - 1.0).abs() < 0.01, "длина {len} в мельчайшем уровне");
             }
         }
+    }
+
+    /// **Параметры воксельного неба, кроны и переотражения ограничены
+    /// во всех направлениях и сильнее всего раскрыты в диораме.**
+    #[test]
+    fn canopy_and_voxel_gi_knobs_stay_bounded_and_peak_in_diorama() {
+        for l in LOOK_ALL {
+            let s = scene_of(l);
+            assert!(
+                s.canopy_transmittance > 0.0 && s.canopy_transmittance <= 1.0,
+                "{}: canopy_transmittance вне (0..=1]: {}",
+                look_name(l),
+                s.canopy_transmittance
+            );
+            assert!(
+                s.voxel_sky_ao > 0.0 && s.voxel_sky_ao <= 1.0,
+                "{}: voxel_sky_ao вне (0..=1]: {}",
+                look_name(l),
+                s.voxel_sky_ao
+            );
+            assert!(
+                s.bounce_strength > 0.0 && s.bounce_strength <= 1.0,
+                "{}: bounce_strength вне (0..=1]: {}",
+                look_name(l),
+                s.bounce_strength
+            );
+        }
+        let base = scene_of(Look::Base);
+        let diorama = scene_of(Look::Diorama);
+        let graphic = scene_of(Look::Graphic);
+        assert!(diorama.canopy_transmittance > base.canopy_transmittance);
+        assert!(diorama.voxel_sky_ao > base.voxel_sky_ao);
+        assert!(diorama.bounce_strength > base.bounce_strength);
+        assert!(graphic.voxel_sky_ao < base.voxel_sky_ao);
+        assert!(graphic.bounce_strength < base.bounce_strength);
     }
 }

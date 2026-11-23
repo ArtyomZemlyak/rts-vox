@@ -8,6 +8,7 @@ pub(super) struct Input<'a> {
     pub sim: &'a BlastRange,
     pub effects: &'a Effects,
     pub particles: &'a [(&'a Particle, Vec3, f32)],
+    pub eye: Vec3,
     pub now: f32,
     pub fraction: f32,
     pub poses: &'a Poses,
@@ -18,6 +19,7 @@ pub(super) struct Input<'a> {
 pub(super) struct Prepared {
     pub hot: Option<Mesh>,
     pub smoke: Option<Mesh>,
+    pub splat: Option<Mesh>,
 }
 fn ready(buffer: MeshBuf) -> Option<Mesh> {
     (!buffer.is_empty()).then(|| fire_mesh(buffer))
@@ -156,6 +158,16 @@ fn siege_ports(buf: &mut MeshBuf, unit: &sim_core::blast::RangeUnit, charge: f32
 
 pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) -> Prepared {
     let particle_smoke = input.particles.iter().filter(|(p, _, _)| p.smoke).count();
+    let particle_splat = input
+        .particles
+        .iter()
+        .filter(|(p, _, _)| {
+            (!p.smoke && matches!(p.contact, Some(ContactKind::Spark | ContactKind::Flash)))
+                || p.burst_dust
+                || p.dust_material != 0
+                || p.contact == Some(ContactKind::Dust)
+        })
+        .count();
     let mut smoke_count = particle_smoke;
     let mut hot_count = input.particles.len() - particle_smoke
         + input.effects.reclaim_flights.len()
@@ -164,6 +176,11 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
         + input.sim.construction_print_traces().len() * 19
         + input.sim.battle.rounds.len()
         + input.effects.heat_spots.len();
+    let splat_count = particle_splat
+        + input.effects.tracers.len()
+        + (input.sim.battle.lasers.len() + input.sim.battle.walker_lasers.len()) * 5
+        + input.sim.construction_print_traces().len() * 6
+        + input.sim.battle.rounds.len();
     // A strategic cloud costs far more than a single particle. Include its
     // active layers in the scheduling estimate, without changing geometry.
     for &(_, born) in &input.effects.nuclear {
@@ -177,37 +194,33 @@ pub(super) fn prepare(input: Input<'_>, pool: Option<&bevy::tasks::TaskPool>) ->
     }
     if let Some(pool) = pool.filter(|p| {
         p.thread_num() >= 2
-            && smoke_count >= 32
+            && smoke_count + splat_count >= 32
             && hot_count >= 32
-            && smoke_count + hot_count >= 256
+            && smoke_count + hot_count + splat_count >= 256
     }) {
-        // Spend the caller's time on the larger layer before joining the one
-        // worker job. Keep normal scope stealing for safe nested callers.
-        let caller_hot = hot_count >= smoke_count;
-        let (mut hot_mesh, mut smoke_mesh) = (None, None);
-        let mut results = pool.scope(|scope| {
-            if caller_hot {
-                scope.spawn(async move { ready(smoke_with_pool(input, Some(pool))) });
-                hot_mesh = ready(hot(input));
-            } else {
-                scope.spawn(async move { ready(hot(input)) });
-                smoke_mesh = ready(smoke_with_pool(input, Some(pool)));
-            }
+        let (mut hot_mesh, mut smoke_mesh, mut splat_mesh) = (None, None, None);
+        let results = pool.scope(|scope| {
+            scope.spawn(async move { (false, ready(smoke_with_pool(input, Some(pool)))) });
+            scope.spawn(async move { (true, ready(splat(input))) });
+            hot_mesh = ready(hot(input));
         });
-        let other = results.pop().unwrap();
-        if caller_hot {
-            smoke_mesh = other;
-        } else {
-            hot_mesh = other;
+        for (is_splat, m) in results {
+            if is_splat {
+                splat_mesh = m;
+            } else {
+                smoke_mesh = m;
+            }
         }
         Prepared {
             hot: hot_mesh,
             smoke: smoke_mesh,
+            splat: splat_mesh,
         }
     } else {
         Prepared {
             hot: compact(hot(input)),
             smoke: compact(smoke_with_pool(input, pool)),
+            splat: compact(splat(input)),
         }
     }
 }
@@ -340,6 +353,7 @@ fn hot(input: Input<'_>) -> MeshBuf {
         sim,
         effects: fx,
         particles,
+        eye: _,
         now,
         fraction,
         poses,
@@ -667,30 +681,18 @@ fn hot(input: Input<'_>) -> MeshBuf {
         }
         if let Some(kind) = p.contact {
             let col = contact_colour(kind, t);
-            match kind {
-                ContactKind::Spark => {
-                    let age = (now - p.born).max(0.0);
-                    let velocity = p.velocity - Vec3::Y * contact_gravity(sim) * age;
-                    let tail = at
-                        - velocity.normalize_or_zero()
-                            * (velocity.length() * 0.065).clamp(2.0, 6.5);
-                    beam(&mut hot, tail, at, p.edge * (1.0 - t * 0.45), col);
+            if kind == ContactKind::Chip {
+                let start = hot.pos.len();
+                cube(&mut hot, at, p.edge, col);
+                let age = (now - p.born).max(0.0);
+                let rotation = Quat::from_rotation_y(age * (6.0 + noise(p.seed) * 13.0))
+                    * Quat::from_rotation_x(age * (5.0 + noise(p.seed.wrapping_add(9)) * 11.0));
+                for p in &mut hot.pos[start..] {
+                    *p = (at + rotation * (Vec3::from(*p) - at)).to_array();
                 }
-                ContactKind::Chip => {
-                    let start = hot.pos.len();
-                    cube(&mut hot, at, p.edge, col);
-                    let age = (now - p.born).max(0.0);
-                    let rotation = Quat::from_rotation_y(age * (6.0 + noise(p.seed) * 13.0))
-                        * Quat::from_rotation_x(age * (5.0 + noise(p.seed.wrapping_add(9)) * 11.0));
-                    for p in &mut hot.pos[start..] {
-                        *p = (at + rotation * (Vec3::from(*p) - at)).to_array();
-                    }
-                    for n in &mut hot.nrm[start..] {
-                        *n = (rotation * Vec3::from(*n)).to_array();
-                    }
+                for n in &mut hot.nrm[start..] {
+                    *n = (rotation * Vec3::from(*n)).to_array();
                 }
-                ContactKind::Flash => cube(&mut hot, at, p.edge * (1.0 - t * 0.6), col),
-                ContactKind::Dust => {}
             }
             continue;
         }
@@ -881,20 +883,308 @@ fn puff(buf: &mut MeshBuf, at: Vec3, edge: f32, col: [f32; 4], p: &Particle, t: 
     // Stable proportions spread as smoke ages. Dust stays low; rising soot
     // stretches vertically. Six cubic faces, no extra particles or sorting.
     let spread = smooth01(t);
-    block(
+        block(
+            buf,
+            at,
+            Vec3::new(
+                0.80 + noise(p.seed.wrapping_add(119)) * 0.35 + spread * 0.15,
+                if dust {
+                    0.48 + spread * 0.28
+                } else {
+                    1.18 - spread * 0.22
+                },
+                0.80 + noise(p.seed.wrapping_add(157)) * 0.35 + spread * 0.15,
+            ) * edge,
+            col,
+        );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn laser_glints(
+    buf: &mut MeshBuf,
+    from: Vec3,
+    to: Vec3,
+    hit: bool,
+    scale: f32,
+    now: f32,
+    eye: Vec3,
+    rgb: [f32; 3],
+    serial: u32,
+) {
+    let axis = (to - from).normalize_or(Vec3::X);
+    let pulse = 0.88 + 0.12 * (now * 19.0 + serial as f32).sin();
+    render::splat::emit_anisotropic_splat(
+        buf,
+        from + axis * (0.8 * scale),
+        axis * (16.0 * scale),
+        eye,
+        1.5 * scale * pulse,
+        0.035,
+        2.6,
+        [rgb[0], rgb[1], rgb[2], 0.50],
+    );
+    if !hit {
+        return;
+    }
+    let at = to - axis * (0.25 * scale);
+    render::splat::emit_anisotropic_splat(
         buf,
         at,
-        Vec3::new(
-            0.80 + noise(p.seed.wrapping_add(119)) * 0.35 + spread * 0.15,
-            if dust {
-                0.48 + spread * 0.28
-            } else {
-                1.18 - spread * 0.22
-            },
-            0.80 + noise(p.seed.wrapping_add(157)) * 0.35 + spread * 0.15,
-        ) * edge,
-        col,
+        -axis * (8.0 * scale),
+        eye,
+        2.1 * scale * pulse,
+        0.03,
+        2.0,
+        [rgb[0] * 1.15, rgb[1] * 1.15, rgb[2] * 1.15, 0.62],
     );
+    let side = axis.any_orthonormal_vector();
+    let up = axis.cross(side).normalize_or_zero();
+    for (k, radial) in [side, -side, up, -up].into_iter().enumerate() {
+        let phase = (now * 2.2 + noise(serial.wrapping_add(k as u32 * 29 + 5))).fract();
+        let vel = (radial * 15.0 - axis * 9.0) * scale;
+        render::splat::emit_anisotropic_splat(
+            buf,
+            at + vel * (phase * 0.18),
+            vel,
+            eye,
+            0.55 * scale * (1.0 - phase * 0.4),
+            0.09,
+            5.0,
+            [rgb[0], rgb[1], rgb[2], (1.0 - phase) * 0.65],
+        );
+    }
+}
+
+fn splat(input: Input<'_>) -> MeshBuf {
+    let Input {
+        sim,
+        effects: fx,
+        particles,
+        eye,
+        now,
+        fraction,
+        first_person_origin,
+        ..
+    } = input;
+    let mut out = MeshBuf::default();
+
+    for trace in sim.construction_print_traces() {
+        if let Some(from) = sim.commander_tool_tip(trace.actor) {
+            let a = point(from);
+            let b = point(trace.impact);
+            let delta = b - a;
+            if delta.length_squared() >= 0.01 {
+                let axis = delta.normalize();
+                let side = axis.any_orthonormal_vector();
+                let up = axis.cross(side).normalize_or_zero();
+                let seed = trace.actor as u32;
+                render::splat::emit_anisotropic_splat(
+                    &mut out,
+                    a,
+                    axis * 12.0,
+                    eye,
+                    2.1,
+                    0.03,
+                    2.0,
+                    [7.5, 3.2, 0.55, 0.52],
+                );
+                render::splat::emit_anisotropic_splat(
+                    &mut out,
+                    b,
+                    -axis * 10.0,
+                    eye,
+                    2.3,
+                    0.03,
+                    2.0,
+                    [9.5, 5.2, 1.4, 0.62],
+                );
+                for i in 0..4u32 {
+                    let phase = (now * 1.6 + noise(seed.wrapping_add(i * 23 + 3))).fract();
+                    let angle = i as f32 * std::f32::consts::FRAC_PI_2 + now * 2.0;
+                    let radial = side * angle.cos() + up * angle.sin();
+                    let vel = radial * 14.0 - axis * 8.0;
+                    render::splat::emit_anisotropic_splat(
+                        &mut out,
+                        b + vel * (phase * 0.30),
+                        vel,
+                        eye,
+                        0.65 * (1.0 - phase * 0.45),
+                        0.09,
+                        5.0,
+                        [8.5, 3.8, 0.6, (1.0 - phase) * 0.70],
+                    );
+                }
+            }
+        }
+    }
+
+    for trace in &sim.battle.lasers {
+        laser_glints(
+            &mut out,
+            point(trace.from),
+            point(trace.to),
+            trace.hit,
+            2.0,
+            now,
+            eye,
+            [10.0, 2.4, 0.55],
+            trace.serial,
+        );
+    }
+    for trace in &sim.battle.walker_lasers {
+        laser_glints(
+            &mut out,
+            point(trace.from),
+            point(trace.to),
+            trace.hit,
+            2.0,
+            now,
+            eye,
+            [0.55, 3.6, 10.5],
+            trace.serial,
+        );
+    }
+    if sim.config.delivery == Delivery::Laser && !sim.battle_mode() {
+        for trace in &sim.streams.traces {
+            let from = first_person_origin.unwrap_or_else(|| point(trace.from));
+            let to = point(trace.to);
+            let size = if first_person_origin.is_some() {
+                0.35
+            } else if sim.gun.kind == RangeUnitKind::Spider {
+                3.0
+            } else {
+                1.0
+            };
+            laser_glints(
+                &mut out,
+                from,
+                to,
+                trace.hit,
+                size,
+                now,
+                eye,
+                [8.5, 1.4, 0.45],
+                trace.serial,
+            );
+        }
+    }
+
+    if sim.config.delivery == Delivery::MachineGun || sim.battle_mode() {
+        for tracer in &fx.tracers {
+            let fade = (1.0 - (now - tracer.born) / TRACER_LIFE).clamp(0.0, 1.0);
+            let vel = (tracer.head - tracer.tail) / TRACER_LIFE.max(0.01);
+            render::splat::emit_anisotropic_splat(
+                &mut out,
+                tracer.head,
+                vel,
+                eye,
+                0.78,
+                0.035,
+                6.0,
+                [8.5, 5.4, 1.25, 0.85 * fade],
+            );
+        }
+    }
+
+    if sim.battle_mode() {
+        for r in sim.battle.rounds.iter().filter(|r| {
+            matches!(
+                r.weapon,
+                BattleWeapon::Blast
+                    | BattleWeapon::Kinetic
+                    | BattleWeapon::Canister
+                    | BattleWeapon::Siege
+            )
+        }) {
+            let prev = point(r.previous);
+            let curr = point(r.pos);
+            let at = prev.lerp(curr, fraction);
+            let vel = (curr - prev) * (sim_core::TICKS_PER_SECOND as f32);
+            let radius = if r.weapon == BattleWeapon::Siege {
+                2.1
+            } else {
+                1.25
+            };
+            render::splat::emit_anisotropic_splat(
+                &mut out,
+                at,
+                vel,
+                eye,
+                radius,
+                0.022,
+                4.5,
+                [7.2, 4.0, 0.85, 0.78],
+            );
+        }
+    }
+
+    for &(p, at, t) in particles {
+        if !p.smoke {
+            if let Some(kind) = p.contact {
+                let col = contact_colour(kind, t);
+                match kind {
+                    ContactKind::Spark => {
+                        let age = (now - p.born).max(0.0);
+                        let velocity = p.velocity - Vec3::Y * contact_gravity(sim) * age;
+                        let radius = (p.edge * (1.0 - t * 0.45) * 0.85).max(0.18);
+                        render::splat::emit_anisotropic_splat(
+                            &mut out,
+                            at,
+                            velocity,
+                            eye,
+                            radius,
+                            0.085,
+                            7.5,
+                            col,
+                        );
+                    }
+                    ContactKind::Flash => {
+                        let radius = (p.edge * (1.0 - t * 0.55) * 0.92).max(0.25);
+                        render::splat::emit_anisotropic_splat(
+                            &mut out,
+                            at,
+                            p.velocity,
+                            eye,
+                            radius,
+                            0.04,
+                            2.4,
+                            col,
+                        );
+                    }
+                    ContactKind::Chip | ContactKind::Dust => {}
+                }
+            }
+        } else if p.contact == Some(ContactKind::Dust) || p.dust_material != 0 || p.burst_dust {
+            let fade = (t * 10.0).min(1.0) * (1.0 - t).powi(2);
+            let rgb = if p.dust_material != 0 {
+                match p.dust_material {
+                    1 => [0.38, 0.31, 0.23],
+                    7 => [0.36, 0.34, 0.25],
+                    8 => [0.39, 0.36, 0.31],
+                    6 => [0.34, 0.34, 0.32],
+                    _ => [0.38, 0.36, 0.33],
+                }
+            } else if p.contact == Some(ContactKind::Dust) {
+                let s = 0.42 + noise(p.seed) * 0.07;
+                [s, s * 0.96, s * 0.90]
+            } else {
+                let s = 0.28 + noise(p.seed) * 0.08;
+                [s, s * 0.88, s * 0.72]
+            };
+            let radius = (p.edge * (0.65 + t * 0.75)).max(0.35);
+            render::splat::emit_anisotropic_splat(
+                &mut out,
+                at,
+                p.velocity,
+                eye,
+                radius,
+                0.055,
+                2.4,
+                [rgb[0] * 0.48, rgb[1] * 0.44, rgb[2] * 0.38, fade * 0.14],
+            );
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -928,6 +1218,7 @@ mod tests {
                 sim,
                 effects: &effects,
                 particles: &[],
+                eye: Vec3::new(0.0, 60.0, 120.0),
                 now: 0.0,
                 fraction: 1.0,
                 poses: &poses,
@@ -1040,6 +1331,7 @@ mod tests {
                     sim: &sim,
                     effects: &effects,
                     particles: &[],
+                    eye: Vec3::new(0.0, 60.0, 120.0),
                     now: sim.tick as f32 / sim_core::TICKS_PER_SECOND as f32,
                     fraction: 1.0,
                     poses: &poses,
@@ -1202,6 +1494,7 @@ mod tests {
                         sim: &sim,
                         effects: &effects,
                         particles: &all[..count],
+                        eye: Vec3::new(0.0, 60.0, 120.0),
                         now: 0.4,
                         fraction: 0.3,
                         poses: &poses,
@@ -1212,11 +1505,13 @@ mod tests {
                     let reference = Prepared {
                         hot: legacy(hot(input)),
                         smoke: legacy(smoke(input)),
+                        splat: legacy(splat(input)),
                     };
                     for pool in std::iter::once(None).chain(pools.iter().map(Some)) {
                         let result = prepare(input, pool);
                         same(&reference.hot, &result.hot);
                         same(&reference.smoke, &result.smoke);
+                        same(&reference.splat, &result.splat);
                     }
                 }
             }
@@ -1234,6 +1529,7 @@ mod tests {
                 sim: &sim,
                 effects: &effects,
                 particles: &all,
+                eye: Vec3::new(0.0, 60.0, 120.0),
                 now: 0.4,
                 fraction: 1.0,
                 poses: &poses,
@@ -1249,6 +1545,7 @@ mod tests {
             let result = results.pop().unwrap();
             same(&expected.hot, &result.hot);
             same(&expected.smoke, &result.smoke);
+            same(&expected.splat, &result.splat);
         }
         sim.config.delivery = Delivery::Kinetic;
         sim.layout.as_mut().unwrap().battle = false;
@@ -1259,6 +1556,7 @@ mod tests {
                 sim: &sim,
                 effects: &empty,
                 particles: &[],
+                eye: Vec3::new(0.0, 60.0, 120.0),
                 now: 0.0,
                 fraction: 0.0,
                 poses: &poses,
@@ -1268,7 +1566,7 @@ mod tests {
             },
             None,
         );
-        assert!(result.hot.is_none() && result.smoke.is_none());
+        assert!(result.hot.is_none() && result.smoke.is_none() && result.splat.is_none());
     }
     #[test]
     fn owned_mesh_moves_buffers_and_preserves_optional_surface_attributes() {
@@ -1300,6 +1598,7 @@ mod tests {
         Prepared {
             hot: legacy(hot(input)),
             smoke: legacy(smoke(input)),
+            splat: legacy(splat(input)),
         }
     }
     fn nuclear_fixture(count: usize) -> (BlastRange, Effects, Poses) {
@@ -1336,6 +1635,7 @@ mod tests {
                     sim: &sim,
                     effects: &effects,
                     particles: &[],
+                    eye: Vec3::new(0.0, 60.0, 120.0),
                     now,
                     fraction: 1.0,
                     poses: &poses,
@@ -1348,7 +1648,9 @@ mod tests {
                     let result = prepare(input, Some(pool));
                     same(&expected.hot, &result.hot);
                     same(&expected.smoke, &result.smoke);
+                    same(&expected.splat, &result.splat);
                 }
+                assert!(expected.splat.is_none());
                 if now >= 12.0 {
                     assert!(expected.hot.is_none());
                 }
@@ -1357,6 +1659,30 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn splat_layer_emits_anisotropic_uv_quads_for_sparks_flashes_tracers_and_lasers() {
+        let (sim, effects, poses) = fixture(64);
+        let all = particles(&effects);
+        let input = Input {
+            sim: &sim,
+            effects: &effects,
+            particles: &all,
+            eye: Vec3::new(0.0, 60.0, 120.0),
+            now: 0.4,
+            fraction: 0.5,
+            poses: &poses,
+            markers: None,
+            first_person_origin: None,
+            single: (None, 2.0),
+        };
+        let prepared = prepare(input, None);
+        let mesh = prepared.splat.expect("splat layer should be populated");
+        let vcount = mesh.count_vertices();
+        assert!(vcount > 0 && vcount.is_multiple_of(4));
+        assert_eq!(mesh.indices().map(|i| i.len()), Some(vcount / 4 * 6));
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT).is_some());
     }
     #[test]
     #[ignore = "manual strategic-layer timing without competing workloads"]
@@ -1373,6 +1699,7 @@ mod tests {
                     sim: &sim,
                     effects: &effects,
                     particles: &[],
+                    eye: Vec3::new(0.0, 60.0, 120.0),
                     now,
                     fraction: 1.0,
                     poses: &poses,
@@ -1411,6 +1738,7 @@ mod tests {
         Prepared {
             hot: ready(hot(input)),
             smoke: ready(smoke(input)),
+            splat: ready(splat(input)),
         }
     }
     #[test]
@@ -1422,6 +1750,7 @@ mod tests {
             sim: &sim,
             effects: &effects,
             particles: &particles,
+            eye: Vec3::new(0.0, 60.0, 120.0),
             now: 0.4,
             fraction: 0.3,
             poses: &poses,

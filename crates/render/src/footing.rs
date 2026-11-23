@@ -139,7 +139,8 @@ impl Sole {
             let eased = q * q * (3.0 - 2.0 * q);
             let at = from.lerp(to, eased);
             let need = self.height(at.pos, at.rot, floor) - at.pos.y;
-            height = height.max(need / (q * std::f32::consts::PI).sin() + lift);
+            let arc = 16.0 * q * q * (1.0 - q) * (1.0 - q);
+            height = height.max(need / arc.max(1e-4) + lift);
         }
         height
     }
@@ -204,7 +205,8 @@ mod tests {
         for i in 1..=1000 {
             let q = i as f32 / 1000.0;
             let mut c = from.lerp(to, q * q * (3.0 - 2.0 * q));
-            c.pos.y += (q * std::f32::consts::PI).sin() * lift;
+            let arc = 16.0 * q * q * (1.0 - q) * (1.0 - q);
+            c.pos.y += arc * lift;
             for p in &s.probes {
                 let w = c.pos + c.rot * *p;
                 assert!(w.y + 1e-5 >= floor(w.x, w.z));

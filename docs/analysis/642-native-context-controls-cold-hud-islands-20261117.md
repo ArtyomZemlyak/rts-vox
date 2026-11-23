@@ -1,7 +1,7 @@
 # 642 — реальные context controls, холодный HUD и раздельные острова
 
 Продолжение текущей UI-задачи по уточнённому handoff Kimi и
-`ui-reference-mismatch-review-20261117.md`. Это не новая копия очереди.
+`673-ui-reference-mismatch-review-20261117.md`. Это не новая копия очереди.
 Просмотрены три предоставленных JPEG contact sheets, включая все девять
 референсов. Изменения относятся к native UI; SIM, навигация, физика,
 баланс, сохранения и данные не меняются.
@@ -35,7 +35,7 @@ context shelf. Это optional context, а не замена всего factory 
 
 После уменьшения каталога focused-тест обнаружил пересечение компактной
 tooltip-зоны с миникартой. Её резервирование исправлено независимо от высоты
-recipe palette; старый assertion не удалён. Canon `docs/ui-style-system.md`
+recipe palette; старый assertion не удалён. Canon `docs/16-ui.md`
 обновлён по новой семантике и больше не требует amber selection/обязательного
 нижнего dock для всех рецептов.
 

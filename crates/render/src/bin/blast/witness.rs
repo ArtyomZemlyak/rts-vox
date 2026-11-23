@@ -16,13 +16,262 @@ struct Built {
     segment: Option<usize>,
     turret: bool,
 }
-pub(super) fn body_tint(allied: Option<bool>, id: usize) -> [f32; 3] {
+pub(super) const TINT_BUCKETS: usize = 4;
+
+pub(super) fn tint_bucket(allied: Option<bool>, id: usize) -> u8 {
     match allied {
-        Some(true) => [0.14, 0.30, 0.40],
-        Some(false) => [0.44, 0.17, 0.12],
-        None if id == 0 => [0.38, 0.34, 0.25],
-        None => [0.22, 0.32, 0.27],
+        Some(true) => 0,
+        Some(false) => 1,
+        None if id == 0 => 2,
+        None => 3,
     }
+}
+
+pub(super) fn tint_of_bucket(bucket: u8) -> [f32; 3] {
+    match bucket {
+        0 => [0.14, 0.30, 0.40],
+        1 => [0.44, 0.17, 0.12],
+        2 => [0.38, 0.34, 0.25],
+        _ => [0.22, 0.32, 0.27],
+    }
+}
+
+pub(super) fn body_tint(allied: Option<bool>, id: usize) -> [f32; 3] {
+    tint_of_bucket(tint_bucket(allied, id))
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct CachedPart {
+    pub(super) handle: Handle<Mesh>,
+    pub(super) finish: usize,
+    pub(super) local: Transform,
+    pub(super) segment: Option<usize>,
+    pub(super) turret: bool,
+}
+
+pub(super) struct PristineTemplateCache {
+    entries: [[Option<Vec<CachedPart>>; TINT_BUCKETS]; RangeUnitKind::COUNT],
+}
+
+impl Default for PristineTemplateCache {
+    fn default() -> Self {
+        Self {
+            entries: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+        }
+    }
+}
+
+impl PristineTemplateCache {
+    pub(super) fn get_or_build(
+        &mut self,
+        kind: RangeUnitKind,
+        tint_bucket: u8,
+        pristine: &voxel::unit::UnitBody,
+        skins: &SkinBindings,
+        meshes: &mut Assets<Mesh>,
+    ) -> &[CachedPart] {
+        let kind_idx = kind.index();
+        let bucket_idx = usize::from(tint_bucket).min(TINT_BUCKETS - 1);
+        let slot = &mut self.entries[kind_idx][bucket_idx];
+        let valid = slot
+            .as_ref()
+            .is_some_and(|parts| parts.iter().all(|p| meshes.contains(&p.handle)));
+        if !valid {
+            *slot = Some(
+                build_pristine(kind, bucket_idx as u8, pristine, skins)
+                    .into_iter()
+                    .map(|mut b| {
+                        // Section view needs the original vertices in the main world.
+                        b.mesh.asset_usage |= RenderAssetUsages::MAIN_WORLD;
+                        CachedPart {
+                            handle: meshes.add(b.mesh),
+                            finish: b.finish,
+                            local: b.local,
+                            segment: b.segment,
+                            turret: b.turret,
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        slot.as_ref().unwrap()
+    }
+}
+
+pub(super) fn pristine_template_parts<'a>(
+    cache: &'a mut PristineTemplateCache,
+    kind: RangeUnitKind,
+    tint_bucket: u8,
+    pristine: &voxel::unit::UnitBody,
+    skins: &SkinBindings,
+    meshes: &mut Assets<Mesh>,
+) -> &'a [CachedPart] {
+    cache.get_or_build(kind, tint_bucket, pristine, skins, meshes)
+}
+
+fn matches_pristine_body(
+    body: &voxel::unit::UnitBody,
+    pristine: &voxel::unit::UnitBody,
+) -> bool {
+    body.mm == pristine.mm
+        && body.turret_y == pristine.turret_y
+        && body.vol.nx == pristine.vol.nx
+        && body.vol.ny == pristine.vol.ny
+        && body.vol.nz == pristine.vol.nz
+        && body.vol.cols == pristine.vol.cols
+        && body.segments.len() == pristine.segments.len()
+        && body.segments.iter().zip(&pristine.segments).all(|(a, b)| {
+            a.attach == b.attach
+                && a.body.mm == b.body.mm
+                && a.body.vol.nx == b.body.vol.nx
+                && a.body.vol.ny == b.body.vol.ny
+                && a.body.vol.nz == b.body.vol.nz
+                && a.body.vol.cols == b.body.vol.cols
+        })
+}
+
+pub(super) fn is_pristine_unit(
+    revision: Revision,
+    unit: &sim_core::blast::RangeUnit,
+    pristine: &voxel::unit::UnitBody,
+) -> bool {
+    revision.damage == 0
+        && revision.removed == 0
+        && !revision.dead
+        && unit.status.alive
+        && unit.removed.is_empty()
+        && unit.seg_removed.is_empty()
+        && unit.dents.is_empty()
+        && unit.segment_dents().is_empty()
+        && unit.seg_gone.iter().all(|&gone| !gone)
+        && matches_pristine_body(&unit.body, pristine)
+}
+
+fn split_crawler_cutter(
+    body: &voxel::unit::UnitBody,
+) -> (voxel::unit::UnitBody, voxel::unit::UnitBody) {
+    let mut hull = body.clone();
+    let mut head = voxel::unit::UnitBody::new_scaled(
+        body.vol.nx,
+        body.vol.ny,
+        body.vol.nz,
+        8,
+        body.mm,
+    );
+    for x in 150..174 {
+        for y in 0..usize::from(body.vol.ny) {
+            for z in 0..usize::from(body.vol.nz) {
+                if body.vol.get(x, y, z) && body.part_at(x, y, z) == voxel::unit::Part::Weapon {
+                    head.set(x, y, z, voxel::unit::Part::Weapon);
+                    head.set_finish(x, y, z, body.finish_at(x, y, z));
+                    hull.remove(x, y, z);
+                }
+            }
+        }
+    }
+    (hull, head)
+}
+
+fn build_pristine(
+    kind: RangeUnitKind,
+    tint_bucket: u8,
+    pristine: &voxel::unit::UnitBody,
+    skins: &SkinBindings,
+) -> Vec<Built> {
+    let tint = tint_of_bucket(tint_bucket);
+    let bevel = if kind == RangeUnitKind::ArtilleryTurretT3 {
+        render::model::BEVEL
+    } else {
+        0.35
+    };
+    let centre = Vec3::from(render::model::root_centre(pristine));
+    let mut result = Vec::new();
+    let mut draw = |body: &voxel::unit::UnitBody,
+                    pivot: [f32; 3],
+                    pos: Vec3,
+                    rot: Quat,
+                    segment: Option<usize>,
+                    rows: (usize, usize),
+                    turret: bool| {
+        let mut bufs = std::array::from_fn(|_| MeshBuf::default());
+        render::model::body_to_mesh(body, tint, 1.0, rows, bevel, pivot, &mut bufs);
+        let scale = body.mm as f32 / voxel::unit::WORLD_MM as f32;
+        for (k, buf) in bufs.iter_mut().enumerate() {
+            if buf.idx.is_empty() {
+                continue;
+            }
+            if kind == RangeUnitKind::ArtilleryTurretT3
+                && k == usize::from(voxel::unit::FINISH_STEEL - 1)
+            {
+                siege_steel(buf);
+            }
+            weather(buf, k);
+            for p in &mut buf.pos {
+                *p = p.map(|v| v * scale);
+            }
+            result.push(Built {
+                mesh: mesh(buf),
+                finish: k,
+                local: Transform::from_translation(pos).with_rotation(rot),
+                segment,
+                turret,
+            });
+        }
+    };
+    let (shell, cutter) = if kind == RangeUnitKind::Crawler {
+        let (hull, head) = split_crawler_cutter(pristine);
+        (Some(hull), Some(head))
+    } else {
+        (None, None)
+    };
+    let root = shell.as_ref().unwrap_or(pristine);
+    draw(
+        root,
+        centre.to_array(),
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        None,
+        (0, usize::from(pristine.turret_y)),
+        false,
+    );
+    draw(
+        root,
+        centre.to_array(),
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        None,
+        (usize::from(pristine.turret_y), usize::MAX),
+        true,
+    );
+    if let Some(head) = &cutter {
+        draw(
+            head,
+            centre.to_array(),
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Some(255),
+            (0, usize::MAX),
+            false,
+        );
+    }
+    for (seg, (segment, frame)) in pristine
+        .segments
+        .iter()
+        .zip(render::model::segment_frames(pristine, 0.01))
+        .enumerate()
+    {
+        let clipped = skins.clipped(pristine, pristine, seg);
+        draw(
+            &clipped,
+            render::model::pivot_centre(&segment.attach),
+            frame.pos,
+            frame.rot,
+            Some(seg),
+            (0, usize::MAX),
+            frame.turret,
+        );
+    }
+    result
 }
 /// The siege turret uses ivory armour and team-coloured stripes, while
 /// retaining the existing steel material and ordinary destructible voxels.
@@ -187,21 +436,12 @@ fn build(unit: &Snapshot, pristine: &voxel::unit::UnitBody, skins: &SkinBindings
     };
     // The cutter remains authoritative voxels of the hull for damage and
     // mining, but gets its own picture so it can pivot and spin.
-    let mut shell = None;
-    let mut cutter = None;
-    if unit.revision.kind == RangeUnitKind::Crawler {
-        let mut hull = unit.body.clone();
-        let mut head = voxel::unit::UnitBody::new_scaled(unit.body.vol.nx, unit.body.vol.ny, unit.body.vol.nz, 8, unit.body.mm);
-        for x in 150..174 { for y in 0..usize::from(unit.body.vol.ny) { for z in 0..usize::from(unit.body.vol.nz) {
-            if unit.body.vol.get(x, y, z) && unit.body.part_at(x, y, z) == voxel::unit::Part::Weapon {
-                head.set(x, y, z, voxel::unit::Part::Weapon);
-                head.set_finish(x, y, z, unit.body.finish_at(x, y, z));
-                hull.remove(x, y, z);
-            }
-        }}}
-        shell = Some(hull);
-        cutter = Some(head);
-    }
+    let (shell, cutter) = if unit.revision.kind == RangeUnitKind::Crawler {
+        let (hull, head) = split_crawler_cutter(&unit.body);
+        (Some(hull), Some(head))
+    } else {
+        (None, None)
+    };
     let root = shell.as_ref().unwrap_or(&unit.body);
     draw(
         root,
@@ -255,6 +495,7 @@ pub(super) fn update(
     mut art: ResMut<WitnessArt>,
     debris_art: Res<Art>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut cache: Local<PristineTemplateCache>,
     mut old: Query<(Entity, &Witness, &mut MeshMaterial3d<StandardMaterial>)>,
 ) {
     let art = &mut *art;
@@ -295,6 +536,8 @@ pub(super) fn update(
     // Limit concurrent snapshots and CPU work, regardless of the unit count.
     let mut active = art.pending.iter().filter(|p| p.is_some()).count();
     let mut removed_cells = art.geometry.removed.iter().peekable();
+    let mut replaced: Vec<bool> = Vec::new();
+    let battle_mode = scene.sim.battle_mode();
     for (id, unit) in art.geometry.units.iter().enumerate() {
         let removed = unit.revision.removed;
         if let Some(at) = art.geometry.impact {
@@ -318,6 +561,45 @@ pub(super) fn update(
         }
 
         art.emitted[id] = removed;
+        let kind_idx = unit.revision.kind.index();
+        let pristine_ready = art.seen[id] != Some(unit.revision)
+            && scene.sim.units.get(id).is_some_and(|live| {
+                live.kind == unit.revision.kind
+                    && live.at == unit.anchor
+                    && is_pristine_unit(unit.revision, live, &art.pristine[kind_idx])
+            });
+        if pristine_ready {
+            if art.pending[id].take().is_some() {
+                active -= 1;
+            }
+            if replaced.is_empty() {
+                replaced.resize(count, false);
+            }
+            replaced[id] = true;
+            let allied = battle_mode.then(|| scene.sim.allied(id));
+            let bucket = tint_bucket(allied, id);
+            let parts = pristine_template_parts(
+                &mut cache,
+                unit.revision.kind,
+                bucket,
+                &art.pristine[kind_idx],
+                &art.skins[kind_idx],
+                &mut meshes,
+            );
+            let base = Vec3::from(unit.anchor.map(|v| v as f32));
+            for part in parts {
+                let mut transform = part.local;
+                transform.translation += base;
+                commands.spawn((
+                    Mesh3d(part.handle.clone()),
+                    MeshMaterial3d(art.materials[part.finish].clone()),
+                    transform,
+                    Witness(id, part.local, part.segment, part.turret),
+                ));
+            }
+            art.seen[id] = Some(unit.revision);
+            continue;
+        }
         if let Some(pending) = art.pending[id].as_mut() {
             if let Some(parts) = block_on(poll_once(&mut pending.task)) {
                 let built_revision = pending.revision;
@@ -326,11 +608,10 @@ pub(super) fn update(
                 // A reset invalidates all jobs above. Damage may have advanced
                 // while this job ran: show this completed revision, then build
                 // the latest one; never restart an in-flight job every tick.
-                for (entity, w, _) in &old {
-                    if w.0 == id {
-                        commands.entity(entity).despawn();
-                    }
+                if replaced.is_empty() {
+                    replaced.resize(count, false);
                 }
+                replaced[id] = true;
                 let base = Vec3::from(unit.anchor.map(|v| v as f32));
                 for mut b in parts {
                     // Section view needs the original vertices in the main world.
@@ -352,6 +633,13 @@ pub(super) fn update(
             }
         }
     }
+    if !replaced.is_empty() && !old.is_empty() {
+        for (entity, w, _) in &old {
+            if replaced.get(w.0).copied().unwrap_or(false) {
+                commands.entity(entity).despawn();
+            }
+        }
+    }
     let first = art.next_mesh;
     for offset in 0..count {
         if active >= 2 {
@@ -366,34 +654,7 @@ pub(super) fn update(
             continue;
         };
         art.next_mesh = (id + 1) % count;
-        let kind = match snapshot.revision.kind {
-            RangeUnitKind::Tank => 0,
-            RangeUnitKind::Strider => 1,
-            RangeUnitKind::Spider => 2,
-            RangeUnitKind::Artillery => 3,
-            RangeUnitKind::TurretT1 => 4,
-            RangeUnitKind::TurretT2 => 5,
-            RangeUnitKind::Base => 6,
-            RangeUnitKind::ArtilleryT2 => 7,
-            RangeUnitKind::ArtilleryTurretT2 => 8,
-            RangeUnitKind::ArtilleryTurretT3 => 9,
-            RangeUnitKind::NuclearSilo => 10,
-            RangeUnitKind::Crawler => 11,
-            RangeUnitKind::LightningTank => 12,
-            RangeUnitKind::EidolonTank => 13,
-            RangeUnitKind::Walker04 => 14,
-            RangeUnitKind::RazlomT3 => 15,
-            RangeUnitKind::GrebenStorage => 16,
-            RangeUnitKind::KilFactoryT1 => 17,
-            RangeUnitKind::KilFactoryT2 => 18,
-            RangeUnitKind::KilFactoryT3 => 19,
-            RangeUnitKind::KilFactoryT4 => 20,
-            RangeUnitKind::SkobaDrone => 21,
-            RangeUnitKind::Commander => 22,
-            RangeUnitKind::PowerPlantT1 => 23,
-            RangeUnitKind::PowerPlantT2 => 24,
-            RangeUnitKind::PowerPlantT3 => 25,
-        };
+        let kind = snapshot.revision.kind.index();
         let pristine = art.pristine.clone();
         let skins = art.skins.clone();
         art.pending[id] = Some(Pending {
@@ -717,5 +978,412 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn witness_test_scene(sim: BlastRange) -> Scene {
+        Scene {
+            sim,
+            generation: 1,
+            energy: false,
+            anni: false,
+            paused: true,
+            frame: 0,
+            finish: 330,
+            out: None,
+            all_frames: false,
+            wait: 0,
+            captured: 0,
+            acc: 0.0,
+            repeat: false,
+            view: 1,
+            camera_sweep: false,
+            patrol: 1,
+            previous_shell: None,
+            fps: 60.0,
+            step_us: 0,
+            flame: 0,
+            realtime: true,
+            live_elapsed: 0.0,
+            last_capture: 0,
+            layout_file: None,
+            power: 1000,
+            uncovered: false,
+            unit_override: None,
+            skip_delta: true,
+            notice: String::new(),
+        }
+    }
+
+    fn witness_test_app(sim: BlastRange) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>();
+        let materials: [Handle<StandardMaterial>; look::FINISHES] = std::array::from_fn(|_| {
+            app.world_mut()
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial::default())
+        });
+        let burned_materials: [Handle<StandardMaterial>; look::FINISHES] =
+            std::array::from_fn(|_| {
+                app.world_mut()
+                    .resource_mut::<Assets<StandardMaterial>>()
+                    .add(StandardMaterial::default())
+            });
+        let cube = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(Cuboid::new(1.0, 1.0, 1.0));
+        let rock = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let ember = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let coil = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let tank = voxel::unit::tank();
+        let strider = voxel::unit::strider();
+        let dummy = voxel::unit::UnitBody::new_scaled(1, 1, 1, 1, 100);
+        let pristine: [voxel::unit::UnitBody; RangeUnitKind::COUNT] =
+            std::array::from_fn(|idx| match idx {
+                i if i == RangeUnitKind::Tank.index() => tank.clone(),
+                i if i == RangeUnitKind::Strider.index() => strider.clone(),
+                _ => dummy.clone(),
+            });
+        let skins: [SkinBindings; RangeUnitKind::COUNT] = std::array::from_fn(|idx| match idx {
+            i if i == RangeUnitKind::Tank.index() => SkinBindings::new(&tank),
+            i if i == RangeUnitKind::Strider.index() => SkinBindings::new(&strider),
+            _ => SkinBindings::structural(&dummy),
+        });
+        let generation = 1;
+        app.insert_resource(witness_test_scene(sim))
+            .insert_resource(Art {
+                cube,
+                rock,
+                ember,
+                coil,
+            })
+            .insert_resource(WitnessArt {
+                materials,
+                burned_materials,
+                pristine: Arc::new(pristine),
+                skins: Arc::new(skins),
+                seen: Vec::new(),
+                pending: Vec::new(),
+                emitted: Vec::new(),
+                geometry: default(),
+                next_mesh: 0,
+                generation,
+            })
+            .add_systems(Update, update);
+        app
+    }
+
+    fn unit_mesh_ids(world: &mut World, unit_id: usize) -> Vec<(Option<usize>, bool, AssetId<Mesh>)> {
+        let mut query = world.query::<(&Witness, &Mesh3d)>();
+        let mut parts: Vec<_> = query
+            .iter(world)
+            .filter(|(w, _)| w.0 == unit_id)
+            .map(|(w, m)| (w.2, w.3, m.0.id()))
+            .collect();
+        parts.sort_by_key(|(seg, turret, id)| (*seg, *turret, *id));
+        parts
+    }
+
+    #[test]
+    fn pristine_template_helper_matches_direct_build_across_all_tint_buckets() {
+        let mut meshes = Assets::<Mesh>::default();
+        let mut cache = PristineTemplateCache::default();
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        let pristine = voxel::unit::tank();
+        let skins = SkinBindings::new(&pristine);
+        for (allied, id, expected_bucket) in [
+            (Some(true), 0, 0u8),
+            (Some(false), 1, 1u8),
+            (None, 0, 2u8),
+            (None, 1, 3u8),
+        ] {
+            assert_eq!(tint_bucket(allied, id), expected_bucket);
+            assert_eq!(body_tint(allied, id), tint_of_bucket(expected_bucket));
+            let mut sim = BlastRange::new(scaled_config(true, false, 1000));
+            layout.battle = allied.is_some();
+            layout.units = vec![
+                modding::range::RangeUnitDef {
+                    weapon: None,
+                    kind: RangeUnitKind::Tank,
+                    at: [200, 16, 200],
+                    allied: allied.unwrap_or(false),
+                },
+                modding::range::RangeUnitDef {
+                    weapon: None,
+                    kind: RangeUnitKind::Tank,
+                    at: [260, 16, 200],
+                    allied: allied.unwrap_or(false),
+                },
+            ];
+            sim.layout = Some(layout.clone());
+            sim.units = vec![
+                RangeUnit::of_kind(RangeUnitKind::Tank, [200, 16, 200]),
+                RangeUnit::of_kind(RangeUnitKind::Tank, [260, 16, 200]),
+            ];
+            let snap = snapshot(&sim, id);
+            let direct = build(&snap, &pristine, &skins);
+            let first_ids: Vec<_> = pristine_template_parts(
+                &mut cache,
+                RangeUnitKind::Tank,
+                expected_bucket,
+                &pristine,
+                &skins,
+                &mut meshes,
+            )
+            .iter()
+            .map(|p| (p.handle.id(), p.finish, p.local, p.segment, p.turret))
+            .collect();
+            let second_ids: Vec<_> = pristine_template_parts(
+                &mut cache,
+                RangeUnitKind::Tank,
+                expected_bucket,
+                &pristine,
+                &skins,
+                &mut meshes,
+            )
+            .iter()
+            .map(|p| (p.handle.id(), p.finish, p.local, p.segment, p.turret))
+            .collect();
+            assert_eq!(first_ids, second_ids, "template built more than once");
+            assert_eq!(first_ids.len(), direct.len());
+            for ((mesh_id, finish, local, seg, turret), expected) in
+                first_ids.iter().zip(&direct)
+            {
+                assert_eq!((*finish, *local, *seg, *turret), (expected.finish, expected.local, expected.segment, expected.turret));
+                let cached_mesh = meshes.get(*mesh_id).expect("cached mesh present");
+                assert!(cached_mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
+                assert_eq!(cached_mesh.indices(), expected.mesh.indices());
+                for attr in [
+                    Mesh::ATTRIBUTE_POSITION,
+                    Mesh::ATTRIBUTE_NORMAL,
+                    Mesh::ATTRIBUTE_COLOR,
+                    Mesh::ATTRIBUTE_UV_0,
+                    Mesh::ATTRIBUTE_TANGENT,
+                ] {
+                    assert_eq!(cached_mesh.attribute(attr), expected.mesh.attribute(attr));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sixty_four_allied_tanks_and_striders_share_template_handles_in_one_pass_and_cow_split_on_damage() {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        let mut defs = Vec::with_capacity(128);
+        let mut units = Vec::with_capacity(128);
+        for i in 0..64 {
+            let at = [120 + (i % 8) as i32 * 40, 16, 120 + (i / 8) as i32 * 40];
+            defs.push(modding::range::RangeUnitDef {
+                weapon: None,
+                kind: RangeUnitKind::Tank,
+                at,
+                allied: true,
+            });
+            units.push(RangeUnit::of_kind(RangeUnitKind::Tank, at));
+        }
+        for i in 0..64 {
+            let at = [520 + (i % 8) as i32 * 40, 16, 120 + (i / 8) as i32 * 40];
+            defs.push(modding::range::RangeUnitDef {
+                weapon: None,
+                kind: RangeUnitKind::Strider,
+                at,
+                allied: true,
+            });
+            units.push(RangeUnit::of_kind(RangeUnitKind::Strider, at));
+        }
+        layout.units = defs;
+        let mut sim = BlastRange::new(scaled_config(true, false, 1000));
+        sim.layout = Some(layout);
+        sim.units = units;
+
+        let mut app = witness_test_app(sim);
+        // One single update pass must spawn all 128 intact units without touching AsyncComputeTaskPool.
+        app.update();
+        {
+            let art = app.world().resource::<WitnessArt>();
+            assert_eq!(art.seen.len(), 128);
+            assert!(art.seen.iter().all(Option::is_some));
+            assert!(art.pending.iter().all(Option::is_none));
+        }
+        let tank_template = unit_mesh_ids(app.world_mut(), 0);
+        let strider_template = unit_mesh_ids(app.world_mut(), 64);
+        assert!(!tank_template.is_empty());
+        assert!(!strider_template.is_empty());
+        for id in 1..64 {
+            assert_eq!(
+                unit_mesh_ids(app.world_mut(), id),
+                tank_template,
+                "tank {id} did not share allied pristine template handles"
+            );
+        }
+        for id in 65..128 {
+            assert_eq!(
+                unit_mesh_ids(app.world_mut(), id),
+                strider_template,
+                "strider {id} did not share allied pristine template handles"
+            );
+        }
+        for &(_, _, mesh_id) in tank_template.iter().chain(&strider_template) {
+            let mesh = app
+                .world()
+                .resource::<Assets<Mesh>>()
+                .get(mesh_id)
+                .expect("shared template mesh must stay live");
+            assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
+        }
+
+        // Damage Tank #0: COW split builds a distinct Mesh for Tank #0 while Tanks 1..64 keep shared handles.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            let u = &mut scene.sim.units[0];
+            let (nx, ty, nz) = (
+                usize::from(u.body.vol.nx),
+                usize::from(u.body.turret_y),
+                usize::from(u.body.vol.nz),
+            );
+            let cell = (0..nx)
+                .flat_map(|x| (0..ty).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
+                .find(|p| u.body.vol.get(p[0], p[1], p[2]))
+                .expect("hull cell");
+            assert!(u.body.remove(cell[0], cell[1], cell[2]));
+            u.removed.push(cell.map(|v| v as u8));
+            u.revision += 1;
+        }
+        for _ in 0..200 {
+            app.update();
+            let done = {
+                let art = app.world().resource::<WitnessArt>();
+                let rev = art.geometry.units[0].revision;
+                art.seen[0] == Some(rev) && art.pending[0].is_none()
+            };
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let damaged_tank_0 = unit_mesh_ids(app.world_mut(), 0);
+        assert_eq!(damaged_tank_0.len(), tank_template.len());
+        assert!(
+            damaged_tank_0
+                .iter()
+                .zip(&tank_template)
+                .all(|(a, b)| a.2 != b.2),
+            "damaged tank must split onto distinct Mesh AssetIds"
+        );
+        for id in 1..64 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+        }
+        for &(_, _, mesh_id) in &tank_template {
+            assert!(app.world().resource::<Assets<Mesh>>().contains(mesh_id));
+        }
+
+        // Kill Tank #1 (without prior dents): COW split onto charred meshes while Tanks 2..64 keep shared handles.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.sim.units[1].status.alive = false;
+        }
+        for _ in 0..200 {
+            app.update();
+            let done = {
+                let art = app.world().resource::<WitnessArt>();
+                let rev = art.geometry.units[1].revision;
+                art.seen[1] == Some(rev) && art.pending[1].is_none()
+            };
+            if done {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let dead_tank_1 = unit_mesh_ids(app.world_mut(), 1);
+        assert!(dead_tank_1.iter().zip(&tank_template).all(|(a, b)| a.2 != b.2));
+        for id in 2..64 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+        }
+
+        // Scene generation reset reuses the exact cached handles in 1 pass without leaking duplicates.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            scene.generation += 1;
+            scene.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::Tank, scene.sim.units[0].at);
+            scene.sim.units[1] = RangeUnit::of_kind(RangeUnitKind::Tank, scene.sim.units[1].at);
+        }
+        app.update();
+        for id in 0..64 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), tank_template);
+        }
+        for id in 64..128 {
+            assert_eq!(unit_mesh_ids(app.world_mut(), id), strider_template);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual R&D micro-benchmark"]
+    fn bench_cow_shared_template_spawn_512_mixed_units() {
+        use std::collections::BTreeSet;
+        use std::time::Instant;
+
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        let mut defs = Vec::with_capacity(512);
+        let mut units = Vec::with_capacity(512);
+        for i in 0..512usize {
+            let (kind, allied) = match i / 128 {
+                0 => (RangeUnitKind::Tank, true),
+                1 => (RangeUnitKind::Tank, false),
+                2 => (RangeUnitKind::Strider, true),
+                _ => (RangeUnitKind::Strider, false),
+            };
+            let at = [64 + (i % 32) as i32 * 28, 16, 64 + (i / 32) as i32 * 28];
+            defs.push(modding::range::RangeUnitDef {
+                weapon: None,
+                kind,
+                at,
+                allied,
+            });
+            units.push(RangeUnit::of_kind(kind, at));
+        }
+        layout.units = defs;
+        let mut sim = BlastRange::new(scaled_config(true, false, 1000));
+        sim.layout = Some(layout);
+        sim.units = units;
+
+        let mut app = witness_test_app(sim);
+        let t0 = Instant::now();
+        app.update();
+        let spawn_ms = t0.elapsed().as_secs_f64() * 1e3;
+
+        let total_meshes_in_assets = app.world().resource::<Assets<Mesh>>().len();
+        let mut witness_entities = 0usize;
+        let mut unique_witness_ids = BTreeSet::new();
+        {
+            let w = app.world_mut();
+            let mut q = w.query::<(&Witness, &Mesh3d)>();
+            for (_, m) in q.iter(w) {
+                witness_entities += 1;
+                unique_witness_ids.insert(m.0.id());
+            }
+        }
+        assert_eq!(app.world().resource::<WitnessArt>().seen.len(), 512);
+        assert!(app.world().resource::<WitnessArt>().pending.iter().all(Option::is_none));
+        println!(
+            "BENCH witness COW 512 mixed units (256 Tank + 256 Strider, 2 teams): spawn_1pass_ms={spawn_ms:.3} witness_part_entities={witness_entities} unique_template_mesh_ids={} total_mesh_assets={total_meshes_in_assets} mesh_dedup_ratio={:.2}x",
+            unique_witness_ids.len(),
+            witness_entities as f64 / unique_witness_ids.len() as f64
+        );
     }
 }

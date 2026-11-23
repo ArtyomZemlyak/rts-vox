@@ -66,7 +66,7 @@ impl Shape {
     /// spans. A pebble at one support must not extrapolate that small height
     /// difference through the whole overhang into a fictitious buried belly.
     /// Keep the full terrain grade for admission; only fit the belly plane.
-    fn wide_high_belly(self)->bool {
+    pub fn wide_high_belly(self)->bool {
         self.clearance>Fx::from_int(self.step.saturating_mul(2))
             && self.half[0]>self.support[0].saturating_mul(3)
             && self.half[1]>self.support[1].saturating_mul(3)
@@ -698,6 +698,7 @@ pub struct Columns {
     pages: Vec<Option<Arc<ColumnPage>>>,
     replacement: Vec<u8>,
     ground_cells: Option<Arc<GroundCells>>,
+    tile_blocks: Option<Arc<TileBlocks>>,
 }
 const GROUND_CELL_BUCKETS: usize = 256;
 #[derive(Clone, Debug)]
@@ -712,6 +713,44 @@ impl GroundCells {
             slots: [[(0, 0, 0, Fx::ZERO); 4]; GROUND_CELL_BUCKETS],
             replacement: [0; GROUND_CELL_BUCKETS],
             bounds: None,
+        }
+    }
+}
+const TILE_BLOCK_SLOTS: usize = 512;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileProfile {
+    Empty,
+    Pair([Mat; 2]),
+}
+#[derive(Clone, Copy, Debug)]
+struct TileBlock {
+    key: [i32; 2],
+    floor_upper: [u16; 16],
+    max_floor: u16,
+    bare_mask: u16,
+}
+impl Default for TileBlock {
+    fn default() -> Self {
+        Self {
+            key: [i32::MIN, i32::MIN],
+            floor_upper: [u16::MAX; 16],
+            max_floor: u16::MAX,
+            bare_mask: 0,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+struct TileBlocks {
+    profile: TileProfile,
+    slots: Vec<TileBlock>,
+    replacement: [u8; TILE_BLOCK_SLOTS / 4],
+}
+impl TileBlocks {
+    fn new(profile: TileProfile) -> Self {
+        Self {
+            profile,
+            slots: vec![TileBlock::default(); TILE_BLOCK_SLOTS],
+            replacement: [0; TILE_BLOCK_SLOTS / 4],
         }
     }
 }
@@ -785,6 +824,14 @@ impl Columns {
                 *slot = None;
             }
         }
+        if let Some(tb) = &mut self.tile_blocks {
+            let tb = Arc::make_mut(tb);
+            for slot in &mut tb.slots {
+                if slot.key[0] != i32::MIN && changed.page(slot.key) {
+                    slot.key = [i32::MIN, i32::MIN];
+                }
+            }
+        }
     }
 }
 // Four-way set-associative pages bound a search cache independently of map or route size.
@@ -809,6 +856,7 @@ struct ColumnRow {
 }
 pub struct Probe<'a> {
     ground_cells: Option<Arc<GroundCells>>,
+    tile_blocks: Option<Arc<TileBlocks>>,
     world: &'a World,
     pages: Vec<Option<Arc<ColumnPage>>>,
     replacement: Vec<u8>,
@@ -872,6 +920,7 @@ impl<'a> Probe<'a> {
         let h = (hi[1] - lo[1]).max(0) as usize;
         Self {
             ground_cells: None,
+            tile_blocks: None,
             world,
             pages: Vec::new(),
             replacement: Vec::new(),
@@ -913,6 +962,7 @@ impl<'a> Probe<'a> {
         probe.pages = columns.pages;
         probe.replacement = columns.replacement;
         probe.ground_cells = columns.ground_cells;
+        probe.tile_blocks = columns.tile_blocks;
         probe
     }
     /// Reuse exact local column answers across motion ticks. Both world
@@ -932,6 +982,7 @@ impl<'a> Probe<'a> {
             pages: std::mem::take(&mut self.pages),
             replacement: std::mem::take(&mut self.replacement),
             ground_cells: self.ground_cells.take(),
+            tile_blocks: self.tile_blocks.take(),
         }
     }
     /// Independent scratch sharing only immutable, copy-on-write page answers.
@@ -940,6 +991,7 @@ impl<'a> Probe<'a> {
             pages: self.pages.clone(),
             replacement: self.replacement.clone(),
             ground_cells: self.ground_cells.clone(),
+            tile_blocks: self.tile_blocks.clone(),
         };
         let mut fork = Self::for_search(self.world, &self.yielding, columns);
         fork.rubble = self.rubble;
@@ -2068,6 +2120,7 @@ impl<'a> Probe<'a> {
         self.probe_pose_cost(pos, head, s, true, count_crush, leave_steep)
     }
     #[cfg(test)]
+    #[allow(dead_code)]
     fn contact_steep(&mut self, pos: [Fx; 2], head: i32, s: Shape) -> bool {
         self.contact_excess(pos, head, s) > Fx::ZERO
     }
@@ -2231,25 +2284,37 @@ impl<'a> Probe<'a> {
         let u = if pitch < Fx::ZERO { u } else { Fx::ZERO.sub(u) };
         let v = if roll < Fx::ZERO { v } else { Fx::ZERO.sub(v) };
         let min_belly = height.add(pitch.mul(u)).add(roll.mul(v)).add(clearance);
+        let max_allowed = if min_belly < Fx::ZERO {
+            -1
+        } else {
+            min_belly.to_int_trunc()
+        };
         let no_rubble = !self.rubble.is_some_and(|rubble| rubble.touches(lo, hi));
+        let rubble_clear = no_rubble
+            || self
+                .rubble
+                .is_none_or(|r| i32::from(r.upper_in(lo, hi)) <= max_allowed);
         let profile = match self.yielding.as_slice() {
             [a, b] => Some([*a, *b]),
             _ => None,
         };
-        if let Some(profile) = profile {
-            let top = if crush == CrushQuery::None {
-                self.world.prepared_floor_upper(lo, hi, profile)
-            } else {
-                self.world.prepared_bare_upper(lo, hi, profile)
-            };
-            if let Some(top) = top {
-                if Fx::from_int(i32::from(top)) <= min_belly
-                    && (no_rubble
-                        || self.rubble.is_none_or(|r| {
-                            Fx::from_int(i32::from(r.upper_in(lo, hi))) <= min_belly
-                        }))
-                {
-                    return result;
+        let in_world = lo[0] >= 0
+            && lo[1] >= 0
+            && hi[0] < self.world.nx as i32
+            && hi[1] < self.world.nz as i32;
+        let large_box =
+            in_world && i64::from(hi[0] - lo[0] + 1) * i64::from(hi[1] - lo[1] + 1) >= 4096;
+        if !large_box {
+            if let Some(profile) = profile {
+                let top = if crush == CrushQuery::None {
+                    self.world.prepared_floor_upper(lo, hi, profile)
+                } else {
+                    self.world.prepared_bare_upper(lo, hi, profile)
+                };
+                if let Some(top) = top {
+                    if i32::from(top) <= max_allowed && rubble_clear {
+                        return result;
+                    }
                 }
             }
         }
@@ -2257,23 +2322,67 @@ impl<'a> Probe<'a> {
         // to read every otherwise bare column. Tile proofs may omit bare tiles
         // unconditionally, and floor-clear tiles whenever crush counting is
         // either disabled or already satisfied for a boolean crush flag.
-        let mut bare_stack = [0u64; 16];
+        let first_tile = [lo[0].div_euclid(8), lo[1].div_euclid(8)];
+        let last_tile = [hi[0].div_euclid(8), hi[1].div_euclid(8)];
+        let tile_profile = if large_box {
+            self.resolve_tile_profile(first_tile, last_tile, profile)
+        } else {
+            None
+        };
+        let need_bare_box = crush != CrushQuery::None && !self.yielding.is_empty();
+        if let Some(tp) = tile_profile {
+            if rubble_clear && max_allowed >= 0 {
+                let bx0 = first_tile[0] / 4;
+                let bx1 = last_tile[0] / 4;
+                let bz0 = first_tile[1] / 4;
+                let bz1 = last_tile[1] / 4;
+                let mut box_clear = true;
+                'whole_box: for bz in bz0..=bz1 {
+                    for bx in bx0..=bx1 {
+                        let block = self.tile_block([bx, bz], tp);
+                        if bx * 4 >= first_tile[0]
+                            && bx * 4 + 3 <= last_tile[0]
+                            && bz * 4 >= first_tile[1]
+                            && bz * 4 + 3 <= last_tile[1]
+                        {
+                            if i32::from(block.max_floor) > max_allowed
+                                || (need_bare_box && block.bare_mask != 0xFFFF)
+                            {
+                                box_clear = false;
+                                break 'whole_box;
+                            }
+                        } else {
+                            for tz in first_tile[1].max(bz * 4)..=last_tile[1].min(bz * 4 + 3) {
+                                let dz = tz - bz * 4;
+                                for tx in first_tile[0].max(bx * 4)..=last_tile[0].min(bx * 4 + 3)
+                                {
+                                    let sub = (dz * 4 + (tx - bx * 4)) as usize;
+                                    if i32::from(block.floor_upper[sub]) > max_allowed
+                                        || (need_bare_box && (block.bare_mask & (1u16 << sub)) == 0)
+                                    {
+                                        box_clear = false;
+                                        break 'whole_box;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if box_clear {
+                    return result;
+                }
+            }
+        }
+        let mut bare_stack = [0u64; 192];
         let mut bare_heap = Vec::new();
-        let mut floor_stack = [0u64; 16];
+        let mut floor_stack = [0u64; 192];
         let mut floor_heap = Vec::new();
         let mut all_floor_clear = false;
-        let clear_tiles = if let Some(profile) = profile.filter(|_| {
-            lo[0] >= 0
-                && lo[1] >= 0
-                && hi[0] < self.world.nx as i32
-                && hi[1] < self.world.nz as i32
-                && i64::from(hi[0] - lo[0] + 1) * i64::from(hi[1] - lo[1] + 1) >= 4096
-        }) {
-            let first = [lo[0] / 8, lo[1] / 8];
-            let last = [hi[0] / 8, hi[1] / 8];
-            let width = (last[0] - first[0] + 1) as usize;
-            let count = width * (last[1] - first[1] + 1) as usize;
-            let words_needed = count.div_ceil(64);
+        let clear_tiles = if let Some(tp) = tile_profile {
+            let width = (last_tile[0] - first_tile[0] + 1) as usize;
+            let height_tiles = (last_tile[1] - first_tile[1] + 1) as usize;
+            let row_words = width.div_ceil(64);
+            let words_needed = row_words * height_tiles;
             let bare_bits: &mut [u64] = if words_needed <= bare_stack.len() {
                 &mut bare_stack[..words_needed]
             } else {
@@ -2286,47 +2395,53 @@ impl<'a> Probe<'a> {
                 floor_heap.resize(words_needed, 0u64);
                 floor_heap.as_mut_slice()
             };
-            all_floor_clear = true;
-            let mut idx = 0usize;
-            for z in first[1]..=last[1] {
-                for x in first[0]..=last[0] {
-                    let a = [x * 8, z * 8];
-                    let b = [
-                        (x * 8 + 7).min(self.world.nx as i32 - 1),
-                        (z * 8 + 7).min(self.world.nz as i32 - 1),
-                    ];
-                    // A heap under one part of a broad hull only invalidates
-                    // that tile's proof, not every bare tile of the footprint.
-                    let rubble_ok = no_rubble
-                        || self
-                            .rubble
-                            .is_none_or(|r| Fx::from_int(i32::from(r.upper_in(a, b))) <= min_belly);
-                    if rubble_ok {
-                        if let Some((bounds, bare)) =
-                            self.world
-                                .prepared_floor_tile_detail(x as u32, z as u32, profile)
-                        {
-                            if Fx::from_int(i32::from(bounds[1])) <= min_belly {
-                                floor_bits[idx >> 6] |= 1u64 << (idx & 63);
-                                if bare {
-                                    bare_bits[idx >> 6] |= 1u64 << (idx & 63);
+            let debris_tiles = (!rubble_clear)
+                .then(|| {
+                    self.rubble
+                        .map(|r| r.coarse_tiles([self.world.nx, self.world.nz]))
+                })
+                .flatten();
+            all_floor_clear = max_allowed >= 0;
+            if max_allowed >= 0 {
+                let bx0 = first_tile[0] / 4;
+                let bx1 = last_tile[0] / 4;
+                let bz0 = first_tile[1] / 4;
+                let bz1 = last_tile[1] / 4;
+                for bz in bz0..=bz1 {
+                    let tz_lo = first_tile[1].max(bz * 4);
+                    let tz_hi = last_tile[1].min(bz * 4 + 3);
+                    for bx in bx0..=bx1 {
+                        let block = self.tile_block([bx, bz], tp);
+                        let tx_lo = first_tile[0].max(bx * 4);
+                        let tx_hi = last_tile[0].min(bx * 4 + 3);
+                        for tz in tz_lo..=tz_hi {
+                            let row_off = (tz - first_tile[1]) as usize * row_words;
+                            let dz = tz - bz * 4;
+                            for tx in tx_lo..=tx_hi {
+                                let sub = (dz * 4 + (tx - bx * 4)) as usize;
+                                let rubble_ok = rubble_clear
+                                    || debris_tiles.as_ref().is_none_or(|d| {
+                                        i32::from(d.top(tx as usize, tz as usize)) <= max_allowed
+                                    });
+                                if rubble_ok && i32::from(block.floor_upper[sub]) <= max_allowed {
+                                    let col = (tx - first_tile[0]) as usize;
+                                    let bit = 1u64 << (col & 63);
+                                    floor_bits[row_off + (col >> 6)] |= bit;
+                                    if (block.bare_mask & (1u16 << sub)) != 0 {
+                                        bare_bits[row_off + (col >> 6)] |= bit;
+                                    }
+                                } else {
+                                    all_floor_clear = false;
                                 }
-                            } else {
-                                all_floor_clear = false;
                             }
-                        } else {
-                            all_floor_clear = false;
                         }
-                    } else {
-                        all_floor_clear = false;
                     }
-                    idx += 1;
                 }
             }
-            if all_floor_clear && crush == CrushQuery::None {
+            if all_floor_clear && !need_bare_box {
                 return result;
             }
-            Some((first, width, &*bare_bits, &*floor_bits))
+            Some((first_tile, width, row_words, &*bare_bits, &*floor_bits))
         } else {
             None
         };
@@ -2334,105 +2449,361 @@ impl<'a> Probe<'a> {
         // searches; avoid two fixed-point products per footprint column.
         let level = pitch == Fx::ZERO && roll == Fx::ZERO;
         let hull_height = Fx::from_int(s.height);
-        for z in lo[1]..=hi[1] {
-            // A proved clear tile needs no footprint transforms either.
-            // Start each remaining run at its exact local coordinate; moving
-            // by whole columns adds an integral multiple of c / -sin, with
-            // the same fixed-point rounding as the unsplit row.
-            let need_crush_row =
-                crush == CrushQuery::Count || (crush == CrushQuery::Any && result.crush == 0);
-            let (first, last) = clear_tiles
-                .as_ref()
-                .map_or((0, 0), |(first, _, _, _)| (first[0], hi[0] / 8));
-            let runs = (first..=last).filter_map(|tile| {
-                if let Some((first, width, bare_clear, floor_clear)) = &clear_tiles {
-                    let clear = if need_crush_row {
-                        bare_clear
-                    } else {
-                        floor_clear
-                    };
-                    let i = (z / 8 - first[1]) as usize * width + (tile - first[0]) as usize;
-                    let is_clear = (clear[i >> 6] & (1u64 << (i & 63))) != 0;
-                    (!is_clear).then_some((lo[0].max(tile * 8), hi[0].min(tile * 8 + 7)))
-                } else {
-                    Some((lo[0], hi[0]))
-                }
-            });
-            let interval = (!self.pages.is_empty())
-                .then(|| Self::row_interval(pos, c, sin, s, lo[0], hi[0], z))
-                .flatten();
-            for (a, b) in runs {
-                let (a, b) = interval.map_or((a, b), |(first, last)| (a.max(first), b.min(last)));
-                if a > b {
-                    continue;
-                }
-                let (first, last) = interval.map_or((0, 0), |_| {
-                    (
-                        a.div_euclid(PAGE_SIDE as i32),
-                        b.div_euclid(PAGE_SIDE as i32),
-                    )
-                });
-                for page in first..=last {
-                    let (a, b) = if interval.is_some() {
-                        (
-                            a.max(page * PAGE_SIDE as i32),
-                            b.min(
-                                page.saturating_mul(PAGE_SIDE as i32)
-                                    .saturating_add(PAGE_SIDE as i32 - 1),
-                            ),
-                        )
-                    } else {
-                        (a, b)
-                    };
-                    let need_crush = crush == CrushQuery::Count
+        if let Some((first, width, row_words, bare_clear, floor_clear)) = clear_tiles {
+            let last_word_mask = if width.is_multiple_of(64) {
+                u64::MAX
+            } else {
+                (1u64 << (width & 63)) - 1
+            };
+            let paged = !self.pages.is_empty();
+            for tz in first[1]..=last_tile[1] {
+                let row_off = (tz - first[1]) as usize * row_words;
+                let z_start = lo[1].max(tz * 8);
+                let z_end = hi[1].min(tz * 8 + 7);
+                for z in z_start..=z_end {
+                    let need_crush_row = crush == CrushQuery::Count
                         || (crush == CrushQuery::Any && result.crush == 0);
-                    let top = need_crush.then(|| min_belly.sub(clearance).add(hull_height));
-                    if interval.is_some() {
-                        if let Some(c) = self.clear_run(a, b, z, min_belly, top) {
-                            result.crush += c;
-                            if crush == CrushQuery::Any && result.crush > 0 && all_floor_clear {
-                                return result;
-                            }
+                    let clear_row = if need_crush_row {
+                        &bare_clear[row_off..row_off + row_words]
+                    } else {
+                        &floor_clear[row_off..row_off + row_words]
+                    };
+                    let row_all_clear = clear_row.iter().enumerate().all(|(w, &bits)| {
+                        let m = if w + 1 == row_words {
+                            last_word_mask
+                        } else {
+                            u64::MAX
+                        };
+                        (bits & m) == m
+                    });
+                    if row_all_clear {
+                        break;
+                    }
+                    let clip = Self::row_interval(pos, c, sin, s, lo[0], hi[0], z);
+                    let (col_lo, col_hi) = if let Some((rx0, rx1)) = clip {
+                        if rx0 > rx1 {
                             continue;
                         }
-                    }
-                    for (x, u, v) in Self::row(pos, c, sin, s, a, b, z) {
-                        // Floor and yielding matter come from the same column answer.
-                        // A second lookup used to repeat the page/cache query for
-                        // every cell of every route pose, even without any trees.
-                        let (floor, low) = self
-                            .column(x, z)
-                            .map(|(floor, [low, _])| (i32::from(floor), low))
-                            .unwrap_or((self.world.ny as i32, u16::MAX));
-                        let ground = Fx::from_int(floor);
-                        let local = if level {
-                            height
-                        } else {
-                            height.add(pitch.mul(u)).add(roll.mul(v))
-                        };
-                        let belly = local.add(clearance);
-                        if ground > belly {
-                            result.blocked += 1;
-                            if stop_on_refusal {
-                                return result;
-                            }
+                        let tx_lo = rx0.div_euclid(8).max(first[0]);
+                        let tx_hi = rx1.div_euclid(8).min(last_tile[0]);
+                        if tx_lo > tx_hi {
+                            continue;
                         }
-                        let need_crush = crush == CrushQuery::Count
-                            || (crush == CrushQuery::Any && result.crush == 0);
-                        if need_crush
-                            && low != u16::MAX
-                            && Fx::from_int(i32::from(low)) < local.add(hull_height)
-                        {
-                            result.crush += 1;
-                            if crush == CrushQuery::Any && all_floor_clear {
+                        ((tx_lo - first[0]) as usize, (tx_hi - first[0]) as usize)
+                    } else {
+                        (0, width - 1)
+                    };
+                    let w_first = col_lo >> 6;
+                    let w_last = col_hi >> 6;
+                    for (w, &clear_word) in clear_row
+                        .iter()
+                        .enumerate()
+                        .take(w_last + 1)
+                        .skip(w_first)
+                    {
+                        let lo_mask = if w == w_first {
+                            u64::MAX << (col_lo & 63)
+                        } else {
+                            u64::MAX
+                        };
+                        let hi_mask = if w == w_last {
+                            u64::MAX >> (63 - (col_hi & 63))
+                        } else {
+                            u64::MAX
+                        };
+                        let mut inv = !clear_word & lo_mask & hi_mask;
+                        while inv != 0 {
+                            let bit = inv.trailing_zeros() as usize;
+                            inv &= inv - 1;
+                            let tile = first[0] + ((w << 6) + bit) as i32;
+                            let mut a = lo[0].max(tile * 8);
+                            let mut b = hi[0].min(tile * 8 + 7);
+                            if let Some((rx0, rx1)) = clip {
+                                a = a.max(rx0);
+                                b = b.min(rx1);
+                            }
+                            if a > b {
+                                continue;
+                            }
+                            if self.scan_footprint_interval(
+                                pos,
+                                c,
+                                sin,
+                                s,
+                                a,
+                                b,
+                                z,
+                                paged && clip.is_some(),
+                                level,
+                                height,
+                                pitch,
+                                roll,
+                                clearance,
+                                min_belly,
+                                hull_height,
+                                stop_on_refusal,
+                                crush,
+                                all_floor_clear,
+                                &mut result,
+                            ) {
                                 return result;
                             }
                         }
                     }
                 }
             }
+            return result;
+        }
+        for z in lo[1]..=hi[1] {
+            let interval = (!self.pages.is_empty())
+                .then(|| Self::row_interval(pos, c, sin, s, lo[0], hi[0], z))
+                .flatten();
+            let (a, b) = interval.map_or((lo[0], hi[0]), |(first, last)| {
+                (lo[0].max(first), hi[0].min(last))
+            });
+            if a > b {
+                continue;
+            }
+            if self.scan_footprint_interval(
+                pos,
+                c,
+                sin,
+                s,
+                a,
+                b,
+                z,
+                interval.is_some(),
+                level,
+                height,
+                pitch,
+                roll,
+                clearance,
+                min_belly,
+                hull_height,
+                stop_on_refusal,
+                crush,
+                false,
+                &mut result,
+            ) {
+                return result;
+            }
         }
         result
+    }
+
+    fn resolve_tile_profile(
+        &self,
+        first: [i32; 2],
+        last: [i32; 2],
+        profile: Option<[Mat; 2]>,
+    ) -> Option<TileProfile> {
+        if self.yielding.is_empty() {
+            return Some(TileProfile::Empty);
+        }
+        let pair = profile?;
+        if !self.pages.is_empty()
+            || self
+                .tile_blocks
+                .as_ref()
+                .is_some_and(|tb| tb.profile == TileProfile::Pair(pair))
+        {
+            return Some(TileProfile::Pair(pair));
+        }
+        let mid = [(first[0] + last[0]) / 2, (first[1] + last[1]) / 2];
+        for [tx, tz] in [
+            first,
+            [last[0], first[1]],
+            [first[0], last[1]],
+            last,
+            mid,
+        ] {
+            if self
+                .world
+                .prepared_floor_tile_detail(tx as u32, tz as u32, pair)
+                .is_some()
+            {
+                return Some(TileProfile::Pair(pair));
+            }
+        }
+        for tz in first[1]..=last[1] {
+            for tx in first[0]..=last[0] {
+                if self
+                    .world
+                    .prepared_floor_tile_detail(tx as u32, tz as u32, pair)
+                    .is_some()
+                {
+                    return Some(TileProfile::Pair(pair));
+                }
+            }
+        }
+        None
+    }
+
+    fn tile_block(&mut self, key: [i32; 2], profile: TileProfile) -> TileBlock {
+        if self
+            .tile_blocks
+            .as_ref()
+            .is_none_or(|tb| tb.profile != profile)
+        {
+            self.tile_blocks = Some(Arc::new(TileBlocks::new(profile)));
+        }
+        let bucket = ((key[0] as usize).wrapping_mul(73_856_093)
+            ^ (key[1] as usize).wrapping_mul(19_349_663))
+            & (TILE_BLOCK_SLOTS / 4 - 1);
+        let base = bucket * 4;
+        if let Some(found) = self.tile_blocks.as_ref().unwrap().slots[base..base + 4]
+            .iter()
+            .find(|slot| slot.key == key)
+        {
+            return *found;
+        }
+        let ntx = self.world.nx.div_ceil(8) as i32;
+        let ntz = self.world.nz.div_ceil(8) as i32;
+        let mut floor_upper = [u16::MAX; 16];
+        let mut bare_mask = 0u16;
+        let mut max_floor = 0u16;
+        let mut all_in_bounds = true;
+        for dz in 0..4i32 {
+            let tz = key[1] * 4 + dz;
+            for dx in 0..4i32 {
+                let tx = key[0] * 4 + dx;
+                let sub = (dz * 4 + dx) as usize;
+                if tx >= ntx || tz >= ntz {
+                    all_in_bounds = false;
+                    continue;
+                }
+                if let TileProfile::Pair(prof) = profile {
+                    if let Some((bounds, bare)) =
+                        self.world
+                            .prepared_floor_tile_detail(tx as u32, tz as u32, prof)
+                    {
+                        floor_upper[sub] = bounds[1];
+                        max_floor = max_floor.max(bounds[1]);
+                        if bare {
+                            bare_mask |= 1u16 << sub;
+                        }
+                        continue;
+                    }
+                }
+                let a = [(tx * 8) as u32, (tz * 8) as u32];
+                let b = [((tx + 1) * 8) as u32, ((tz + 1) * 8) as u32];
+                let ceil = self
+                    .world
+                    .column_box_ceiling(a, b)
+                    .min(u32::from(u16::MAX)) as u16;
+                floor_upper[sub] = ceil;
+                max_floor = max_floor.max(ceil);
+                if matches!(profile, TileProfile::Empty) || ceil == 0 {
+                    bare_mask |= 1u16 << sub;
+                }
+            }
+        }
+        if !all_in_bounds {
+            max_floor = u16::MAX;
+        }
+        let block = TileBlock {
+            key,
+            floor_upper,
+            max_floor,
+            bare_mask,
+        };
+        let tb = Arc::make_mut(self.tile_blocks.as_mut().unwrap());
+        let way = usize::from(tb.replacement[bucket]);
+        tb.replacement[bucket] = (tb.replacement[bucket] + 1) & 3;
+        tb.slots[base + way] = block;
+        block
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_footprint_interval(
+        &mut self,
+        pos: [Fx; 2],
+        c: Fx,
+        sin: Fx,
+        s: Shape,
+        a: i32,
+        b: i32,
+        z: i32,
+        paged: bool,
+        level: bool,
+        height: Fx,
+        pitch: Fx,
+        roll: Fx,
+        clearance: Fx,
+        min_belly: Fx,
+        hull_height: Fx,
+        stop_on_refusal: bool,
+        crush: CrushQuery,
+        all_floor_clear: bool,
+        result: &mut Pose,
+    ) -> bool {
+        let (first, last) = if paged {
+            (
+                a.div_euclid(PAGE_SIDE as i32),
+                b.div_euclid(PAGE_SIDE as i32),
+            )
+        } else {
+            (0, 0)
+        };
+        for page in first..=last {
+            let (pa, pb) = if paged {
+                (
+                    a.max(page * PAGE_SIDE as i32),
+                    b.min(
+                        page.saturating_mul(PAGE_SIDE as i32)
+                            .saturating_add(PAGE_SIDE as i32 - 1),
+                    ),
+                )
+            } else {
+                (a, b)
+            };
+            let need_crush =
+                crush == CrushQuery::Count || (crush == CrushQuery::Any && result.crush == 0);
+            let top = need_crush.then(|| min_belly.sub(clearance).add(hull_height));
+            if paged {
+                if let Some(crushed) = self.clear_run(pa, pb, z, min_belly, top) {
+                    result.crush += crushed;
+                    if crush == CrushQuery::Any && result.crush > 0 && all_floor_clear {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+            for (x, u, v) in Self::row(pos, c, sin, s, pa, pb, z) {
+                // Floor and yielding matter come from the same column answer.
+                // A second lookup used to repeat the page/cache query for
+                // every cell of every route pose, even without any trees.
+                let (floor, low) = self
+                    .column(x, z)
+                    .map(|(floor, [low, _])| (i32::from(floor), low))
+                    .unwrap_or((self.world.ny as i32, u16::MAX));
+                let ground = Fx::from_int(floor);
+                let local = if level {
+                    height
+                } else {
+                    height.add(pitch.mul(u)).add(roll.mul(v))
+                };
+                let belly = local.add(clearance);
+                if ground > belly {
+                    result.blocked += 1;
+                    if stop_on_refusal {
+                        return true;
+                    }
+                }
+                let need_crush =
+                    crush == CrushQuery::Count || (crush == CrushQuery::Any && result.crush == 0);
+                if need_crush
+                    && low != u16::MAX
+                    && Fx::from_int(i32::from(low)) < local.add(hull_height)
+                {
+                    result.crush += 1;
+                    if crush == CrushQuery::Any && all_floor_clear {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -2941,6 +3312,8 @@ impl Hunt {
                 if let Some(columns) = prepared.columns {
                     ground.pages = columns.pages;
                     ground.replacement = columns.replacement;
+                    ground.ground_cells = columns.ground_cells;
+                    ground.tile_blocks = columns.tile_blocks;
                     ground.last_page = 0;
                 }
                 ground.prepared_routes.extend(
@@ -6349,6 +6722,402 @@ mod tests {
             planner_pose.steep,
             "planner reach=2 must not bridge a 13u pit wider than span=12"
         );
+    }
+
+    #[test]
+    fn tall_walker_and_vehicle_poses_match_scalar_reference_across_all_terrains() {
+        #[derive(Clone, Copy)]
+        enum Kind {
+            Flat,
+            Sloped,
+            Forested,
+            Overhung,
+        }
+        struct Arena(Kind);
+        impl Arena {
+            fn ground(&self, x: u32, z: u32) -> u32 {
+                match self.0 {
+                    Kind::Flat | Kind::Overhung => 16,
+                    Kind::Sloped | Kind::Forested => {
+                        let wave = ((x * 2 + z) / 16) % 20;
+                        16 + if wave <= 10 { wave } else { 20 - wave }
+                    }
+                }
+            }
+        }
+        impl voxel::Generator for Arena {
+            fn batches_columns(&self) -> bool {
+                true
+            }
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                let g = self.ground(x, z);
+                if y < g {
+                    return 2;
+                }
+                match self.0 {
+                    Kind::Flat | Kind::Sloped => AIR,
+                    Kind::Forested => {
+                        let tx = (x / 28) * 28 + 14;
+                        let tz = (z / 28) * 28 + 14;
+                        if (64..576).contains(&x) && (64..576).contains(&z) {
+                            let tg = self.ground(tx, tz);
+                            if x.abs_diff(tx) <= 1 && z.abs_diff(tz) <= 1 && y >= tg && y < tg + 12
+                            {
+                                return 5;
+                            }
+                            if x.abs_diff(tx) <= 3
+                                && z.abs_diff(tz) <= 3
+                                && y >= tg + 10
+                                && y < tg + 16
+                            {
+                                return 4;
+                            }
+                        }
+                        AIR
+                    }
+                    Kind::Overhung => {
+                        if (388..412).contains(&x)
+                            && (296..344).contains(&z)
+                            && (48..60).contains(&y)
+                        {
+                            3
+                        } else if (212..218).contains(&x) && (220..226).contains(&z) && y < 160 {
+                            3
+                        } else {
+                            AIR
+                        }
+                    }
+                }
+            }
+            fn column(&self, x: u32, z: u32, y0: u32, out: &mut [u16]) {
+                out.fill(AIR);
+                let g = self.ground(x, z);
+                let g_end = g.saturating_sub(y0).min(out.len() as u32) as usize;
+                out[..g_end].fill(2);
+                match self.0 {
+                    Kind::Flat | Kind::Sloped => {}
+                    Kind::Forested => {
+                        let tx = (x / 28) * 28 + 14;
+                        let tz = (z / 28) * 28 + 14;
+                        if (64..576).contains(&x) && (64..576).contains(&z) {
+                            let tg = self.ground(tx, tz);
+                            if x.abs_diff(tx) <= 1 && z.abs_diff(tz) <= 1 {
+                                let lo = tg.max(g).saturating_sub(y0).min(out.len() as u32) as usize;
+                                let hi = (tg + 12).saturating_sub(y0).min(out.len() as u32) as usize;
+                                if lo < hi {
+                                    out[lo..hi].fill(5);
+                                }
+                            }
+                            if x.abs_diff(tx) <= 3 && z.abs_diff(tz) <= 3 {
+                                let lo = (tg + 10).max(g).saturating_sub(y0).min(out.len() as u32)
+                                    as usize;
+                                let hi = (tg + 16).saturating_sub(y0).min(out.len() as u32) as usize;
+                                for cell in out.iter_mut().take(hi).skip(lo) {
+                                    if *cell == AIR {
+                                        *cell = 4;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Kind::Overhung => {
+                        if (388..412).contains(&x) && (296..344).contains(&z) {
+                            let lo = 48u32.saturating_sub(y0).min(out.len() as u32) as usize;
+                            let hi = 60u32.saturating_sub(y0).min(out.len() as u32) as usize;
+                            if lo < hi {
+                                out[lo..hi].fill(3);
+                            }
+                        } else if (212..218).contains(&x) && (220..226).contains(&z) {
+                            let lo = g.saturating_sub(y0).min(out.len() as u32) as usize;
+                            let hi = 160u32.saturating_sub(y0).min(out.len() as u32) as usize;
+                            if lo < hi {
+                                out[lo..hi].fill(3);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fn scalar_reference_pose(
+            probe: &mut Probe<'_>,
+            pos: [Fx; 2],
+            head: i32,
+            s: Shape,
+        ) -> Pose {
+            let (floors, excess) = probe.contacts_for::<false>(pos, head, s);
+            let steep = excess > Fx::ZERO;
+            let (c, sin) = (angle::cos(head), angle::sin(head));
+            let height = floors
+                .iter()
+                .fold(Fx::ZERO, |a, b| a.add(*b))
+                .div(Fx::from_int(4));
+            let pitch = floors[1]
+                .add(floors[3])
+                .sub(floors[0])
+                .sub(floors[2])
+                .div(Fx::from_int(4 * s.support[0].max(1)));
+            let roll = floors[2]
+                .add(floors[3])
+                .sub(floors[0])
+                .sub(floors[1])
+                .div(Fx::from_int(4 * s.support[1].max(1)));
+            let tilt = s
+                .min_up
+                .mul(s.min_up)
+                .mul(Fx::ONE.add(pitch.mul(pitch)).add(roll.mul(roll)))
+                > Fx::ONE;
+            let (pitch, roll) = probe.belly_gradient(pos, head, s, pitch, roll);
+            let (lo, hi) = probe.extent(pos, head, s);
+            let clearance = s.clearance.max(Fx::from_int(s.step));
+            let hull_height = Fx::from_int(s.height);
+            let mut result = Pose {
+                height,
+                floors,
+                blocked: 0,
+                steep,
+                excess,
+                tilt,
+                crush: 0,
+            };
+            for z in lo[1]..=hi[1] {
+                for (x, u, v) in Probe::row(pos, c, sin, s, lo[0], hi[0], z) {
+                    let (floor, low) = probe
+                        .column(x, z)
+                        .map(|(f, [l, _])| (i32::from(f), l))
+                        .unwrap_or((probe.world.ny as i32, u16::MAX));
+                    let local = height.add(pitch.mul(u)).add(roll.mul(v));
+                    if Fx::from_int(floor) > local.add(clearance) {
+                        result.blocked += 1;
+                    }
+                    if low != u16::MAX && Fx::from_int(i32::from(low)) < local.add(hull_height) {
+                        result.crush += 1;
+                    }
+                }
+            }
+            result
+        }
+
+        let pose_bits = |p: Pose| {
+            (
+                p.height,
+                p.floors,
+                p.blocked,
+                p.steep,
+                p.excess,
+                p.tilt,
+                p.crush,
+            )
+        };
+        let walker04 = Shape {
+            continuous: false,
+            detail: 2,
+            half: [200, 200],
+            support: [24, 20],
+            clearance: Fx::from_int(80),
+            step: 8,
+            min_up: Fx::from_ratio(76, 100),
+            height: 397,
+            span: 6,
+            reach: 0,
+            grade_slack: Fx::ONE,
+            ramp: Fx::from_ratio(85, 100),
+        };
+        let walker04_low = Shape {
+            clearance: Fx::from_int(34),
+            ..walker04
+        };
+        let spider = Shape {
+            continuous: false,
+            detail: 2,
+            half: [88, 80],
+            support: [50, 60],
+            clearance: Fx::from_int(38),
+            step: 14,
+            min_up: Fx::from_ratio(70, 100),
+            height: 80,
+            span: 10,
+            reach: 0,
+            grade_slack: Fx::ONE,
+            ramp: Fx::from_ratio(75, 100),
+        };
+        let strider = Shape {
+            continuous: false,
+            detail: 2,
+            half: [24, 24],
+            support: [12, 12],
+            clearance: Fx::from_int(18),
+            step: 8,
+            min_up: Fx::from_ratio(78, 100),
+            height: 60,
+            span: 8,
+            reach: 0,
+            grade_slack: Fx::ONE,
+            ramp: Fx::from_ratio(75, 100),
+        };
+        let shapes = [walker04, walker04_low, spider, strider, tank()];
+
+        let scenarios = [
+            (Kind::Flat, false),
+            (Kind::Sloped, false),
+            (Kind::Forested, false),
+            (Kind::Overhung, false),
+            (Kind::Forested, true),
+        ];
+
+        let mut saw_blocked = false;
+        let mut saw_crush = false;
+        for (kind, cratered) in scenarios {
+            let mut world = World::new(640, 416, 640, 100_000, Box::new(Arena(kind)));
+            world.prepare_navigation([4, 5]);
+            let mut rubble = Rubble::new();
+            if cratered {
+                // Excavate craters and raise rims without re-running prepare_navigation,
+                // mirroring live dynamic blasts on the range.
+                for z in 296..328u32 {
+                    for x in 280..312u32 {
+                        for y in 6..36u32 {
+                            world.queue_edit(voxel::Edit::dig(x, y, z));
+                        }
+                    }
+                }
+                for x in 312..320u32 {
+                    for z in 300..324u32 {
+                        for y in 16..24u32 {
+                            world.queue_edit(voxel::Edit::put(x, y, z, 2));
+                        }
+                    }
+                }
+                while world.queued() > 0 {
+                    world.flush();
+                }
+                rubble = Rubble::from_sorted(
+                    (284..304)
+                        .flat_map(|x| {
+                            (304..320).map(move |z| {
+                                let top = if x == 290 && z == 310 { 110 } else { 20 };
+                                ([x, z], top)
+                            })
+                        })
+                        .collect(),
+                );
+            }
+
+            let mut ref_probe = Probe::with_yield(&world, &[4, 5]).with_rubble(&rubble);
+            let mut paged_cols = Columns::default();
+            for &s in &shapes {
+                for (px, pz, head) in [
+                    (320, 320, 0),
+                    (336, 316, angle::FULL / 8),
+                    (296, 324, 733),
+                ] {
+                    let pos = [
+                        Fx::from_int(px).add(Fx::from_ratio(1, 3)),
+                        Fx::from_int(pz).sub(Fx::from_ratio(1, 5)),
+                    ];
+                    let expected = scalar_reference_pose(&mut ref_probe, pos, head, s);
+                    saw_blocked |= expected.blocked > 0;
+                    saw_crush |= expected.crush > 0;
+
+                    let mut cold = Probe::with_yield(&world, &[4, 5]).with_rubble(&rubble);
+                    assert_eq!(
+                        pose_bits(cold.pose(pos, head, s)),
+                        pose_bits(expected),
+                        "cold mismatch cratered={cratered} half={:?} pos=({px},{pz}) head={head}",
+                        s.half
+                    );
+
+                    let mut paged =
+                        Probe::for_search(&world, &[4, 5], paged_cols).with_rubble(&rubble);
+                    assert_eq!(
+                        pose_bits(paged.pose(pos, head, s)),
+                        pose_bits(expected),
+                        "paged mismatch cratered={cratered} half={:?} pos=({px},{pz}) head={head}",
+                        s.half
+                    );
+                    let flag_got = paged.pose_crush_flag(pos, head, s);
+                    assert_eq!(
+                        (
+                            flag_got.height,
+                            flag_got.floors,
+                            flag_got.blocked,
+                            flag_got.steep,
+                            flag_got.excess,
+                            flag_got.tilt,
+                            flag_got.crush > 0,
+                        ),
+                        (
+                            expected.height,
+                            expected.floors,
+                            expected.blocked,
+                            expected.steep,
+                            expected.excess,
+                            expected.tilt,
+                            expected.crush > 0,
+                        ),
+                        "crush_flag mismatch cratered={cratered} half={:?}",
+                        s.half
+                    );
+                    let route_got = paged.route_pose_cost(pos, head, s, false);
+                    assert_eq!(route_got.refused(), expected.refused());
+                    assert_eq!(route_got.height, expected.height);
+                    assert_eq!(route_got.floors, expected.floors);
+                    assert_eq!(route_got.steep, expected.steep);
+                    assert_eq!(route_got.excess, expected.excess);
+                    assert_eq!(route_got.tilt, expected.tilt);
+                    if !expected.refused() {
+                        assert_eq!(route_got.blocked, 0);
+                    }
+                    paged_cols = paged.take_columns();
+                }
+            }
+
+            if cratered {
+                // Verify Walker04 Hunt-mode route pose over cratered + low-rubble terrain
+                // culls the elevated 400x400 overhang without column-scanning it.
+                let low_rubble = Rubble::from_sorted(
+                    (284..304)
+                        .flat_map(|x| (304..320).map(move |z| ([x, z], 20)))
+                        .collect(),
+                );
+                let at = [Fx::from_int(320), Fx::from_int(320)];
+                let mut fast_hunt = Probe::for_search(&world, &[4, 5], Columns::default())
+                    .with_rubble(&low_rubble);
+                let mut scalar_check =
+                    Probe::with_yield(&world, &[4, 5]).with_rubble(&low_rubble);
+                let got = fast_hunt.route_pose_cost(at, angle::FULL / 8, walker04, false);
+                let want = scalar_reference_pose(&mut scalar_check, at, angle::FULL / 8, walker04);
+                assert_eq!(got.refused(), want.refused());
+                assert_eq!(got.floors, want.floors);
+                assert!(
+                    fast_hunt.columns * 50 < scalar_check.columns,
+                    "Walker04 cratered overhang was not culled: fast={} scalar={}",
+                    fast_hunt.columns,
+                    scalar_check.columns
+                );
+
+                // Live post-cache edit invalidates affected TileBlocks via Changed.
+                let carry = fast_hunt.take_columns();
+                drop(fast_hunt);
+                for y in 16..140u32 {
+                    world.queue_edit(voxel::Edit::put(420, y, 420, 3));
+                }
+                world.flush();
+                let mut changed = Changed::default();
+                changed.column(420, 420);
+                let mut updated =
+                    Probe::for_local(&world, &[4, 5], carry, &changed).with_rubble(&low_rubble);
+                let mut fresh_ref =
+                    Probe::with_yield(&world, &[4, 5]).with_rubble(&low_rubble);
+                assert_eq!(
+                    pose_bits(updated.pose(at, 0, walker04)),
+                    pose_bits(scalar_reference_pose(&mut fresh_ref, at, 0, walker04)),
+                    "live tall pillar in Walker04 overhang missed after Changed invalidation"
+                );
+                assert!(updated.pose(at, 0, walker04).blocked > 0);
+            }
+        }
+        assert!(saw_blocked && saw_crush);
     }
 
 }

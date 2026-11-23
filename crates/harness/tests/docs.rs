@@ -234,3 +234,207 @@ fn the_canon_never_points_at_a_closed_question() {
         bad.join("\n")
     );
 }
+
+/// **Канон `docs/01..NN` пронумерован непрерывно и озаглавлен единообразно.**
+///
+/// Единственные ненумерованные файлы в корне `docs/` — входной указатель
+/// `README.md` и оперативная сводка состояния UI `ui-optical-work.md`
+/// (`AGENTS.md`). Все остальные файлы обязаны иметь вид `NN-имя.md` и
+/// первый заголовок `# NN — Название`.
+#[test]
+fn canon_docs_are_numbered_and_titled_consistently() {
+    let mut nums: Vec<u32> = Vec::new();
+    let mut bad: Vec<String> = Vec::new();
+    for (name, text) in canon_files() {
+        if name == "README.md" || name == "ui-optical-work.md" {
+            continue;
+        }
+        let Some((prefix, rest)) = name.split_once('-') else {
+            bad.push(format!("docs/{name}: ненумерованный файл в корне канона"));
+            continue;
+        };
+        if prefix.len() != 2 || !prefix.chars().all(|c| c.is_ascii_digit()) || !rest.ends_with(".md")
+        {
+            bad.push(format!("docs/{name}: ожидается формат NN-slug.md"));
+            continue;
+        }
+        let n: u32 = prefix.parse().expect("число канона");
+        nums.push(n);
+        let h1 = text.lines().find(|l| l.starts_with("# ")).unwrap_or("");
+        let expected = format!("# {prefix} — ");
+        if !h1.starts_with(&expected) {
+            bad.push(format!(
+                "docs/{name}: заголовок '{h1}' не начинается с '{expected}'"
+            ));
+        }
+    }
+    nums.sort_unstable();
+    let expected: Vec<u32> = (1..=nums.len() as u32).collect();
+    if nums != expected {
+        bad.push(format!(
+            "нумерация канона нарушена (ожидалось 1..={}, получено {nums:?})",
+            nums.len()
+        ));
+    }
+    assert!(bad.is_empty(), "несогласованность канона:\n{}", bad.join("\n"));
+}
+
+/// **В `docs/analysis/` нет дублей номеров и ненумерованных `.md`-отчётов.**
+#[test]
+fn analysis_docs_have_unique_numbers_and_no_unnumbered_reports() {
+    let dir = root().join("docs/analysis");
+    let rd = std::fs::read_dir(&dir).expect("docs/analysis/");
+    let mut items: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    items.sort();
+    let mut by_num: std::collections::BTreeMap<u32, Vec<String>> = std::collections::BTreeMap::new();
+    let mut bad: Vec<String> = Vec::new();
+    for p in items {
+        if !p.is_file() || p.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let name = p.file_name().expect("имя").to_string_lossy().into_owned();
+        if name == "README.md" {
+            continue;
+        }
+        let Some((prefix, _)) = name.split_once('-') else {
+            bad.push(format!("docs/analysis/{name}: отчёт без числового префикса"));
+            continue;
+        };
+        if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_digit()) {
+            bad.push(format!("docs/analysis/{name}: неверный числовой префикс '{prefix}'"));
+            continue;
+        }
+        let n: u32 = prefix.parse().expect("номер отчёта");
+        by_num.entry(n).or_default().push(name);
+    }
+    for (n, names) in by_num {
+        if names.len() > 1 {
+            bad.push(format!("дубль номера {n} в docs/analysis/: {names:?}"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "нарушена нумерация в docs/analysis/:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// **Таблицы в `docs/12-decisions.md` не разорваны пустыми строками.**
+#[test]
+fn decisions_registry_tables_are_unbroken() {
+    let text = read("docs/12-decisions.md");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut bad: Vec<String> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix('|') else {
+            continue;
+        };
+        let Some(cell) = rest.split('|').next().map(str::trim) else {
+            continue;
+        };
+        if cell.len() == 3 && cell.chars().all(|c| c.is_ascii_digit()) {
+            let prev = if i > 0 { lines[i - 1].trim() } else { "" };
+            if !prev.starts_with('|') {
+                bad.push(format!("строка {}: ADR-{cell} оторван от таблицы", i + 1));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "разорванные таблицы в docs/12-decisions.md:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// **Относительные ссылки между документами ведут на существующие файлы.**
+#[test]
+fn every_relative_markdown_link_resolves() {
+    fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut items: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        items.sort();
+        for p in items {
+            if p.is_dir() {
+                collect_md(&p, out);
+            } else if p.extension().and_then(|e| e.to_str()) == Some("md") {
+                out.push(p);
+            }
+        }
+    }
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    for top in ["README.md", "CLAUDE.md", "AGENTS.md"] {
+        let p = root().join(top);
+        if p.exists() {
+            files.push(p);
+        }
+    }
+    collect_md(&root().join("docs"), &mut files);
+
+    let mut bad: Vec<String> = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let parent = file.parent().unwrap_or_else(|| Path::new("."));
+        let rel_src = file
+            .strip_prefix(root())
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut in_fence = false;
+        for (line_idx, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            // Убираем инлайн-код `...`, чтобы примеры синтаксиса не считались ссылками.
+            let mut stripped = String::with_capacity(line.len());
+            let mut in_code = false;
+            for ch in line.chars() {
+                if ch == '`' {
+                    in_code = !in_code;
+                } else if !in_code {
+                    stripped.push(ch);
+                }
+            }
+            let bytes = stripped.as_bytes();
+            let mut pos = 0;
+            while pos < bytes.len() {
+                let Some(close_br) = stripped[pos..].find("](") else {
+                    break;
+                };
+                let start = pos + close_br + 2;
+                let Some(end_par) = stripped[start..].find(')') else {
+                    break;
+                };
+                let target = stripped[start..start + end_par].trim();
+                pos = start + end_par + 1;
+                if target.is_empty()
+                    || target.starts_with('#')
+                    || target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.starts_with("mailto:")
+                {
+                    continue;
+                }
+                let path_part = target.split('#').next().unwrap_or("").trim();
+                if path_part.is_empty() || path_part.contains("out/") {
+                    continue;
+                }
+                if !parent.join(path_part).exists() {
+                    bad.push(format!("{rel_src}:{}: {target}", line_idx + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "битые относительные ссылки в документации:\n{}",
+        bad.join("\n")
+    );
+}

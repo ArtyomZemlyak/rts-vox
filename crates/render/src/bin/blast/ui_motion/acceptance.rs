@@ -26,7 +26,7 @@ pub(crate) fn drive(mut s:ResMut<Sequence>,time:Res<Time>,registry:Res<Registry>
             for (c,_,_,_,_,n,p,mut i) in &mut buttons{if c==Some(&construction::Action::Choose(0))&&visible(n,p,&ancestors){*i=Interaction::Hovered;}}
         }
         if (5.95..6.5).contains(&s.clock) {
-            for (_,_,_,part,_,n,p,mut i) in &mut buttons{if part==Some(&spatial_ui::Part::ToolsToggle)&&visible(n,p,&ancestors){*i=Interaction::Hovered;}}
+            for (_,_,_,part,_,n,p,mut i) in &mut buttons{if part==Some(&spatial_ui::Part::Command(panel::Action::Ranges))&&visible(n,p,&ancestors){*i=Interaction::Hovered;}}
         }
     }
     let nav=[(0.45,Some(frontend::Action::Start(frontend::Destination::Battle)),None),
@@ -35,7 +35,7 @@ pub(crate) fn drive(mut s:ResMut<Sequence>,time:Res<Time>,registry:Res<Registry>
         (3.65,None,Some(laboratory::LabAction::Tab(1))),(4.25,None,Some(laboratory::LabAction::Category(1))),
         (4.85,Some(frontend::Action::Menu),None),(5.45,Some(frontend::Action::Resume),None),(6.05,None,Some(laboratory::LabAction::Back))];
     let work=[(0.40,Some(construction::Action::Tier(1)),None),(0.85,Some(construction::Action::Tier(0)),None),
-        (1.20,Some(construction::Action::Cancel),None),(2.0,None,Some(spatial_ui::Part::ToolsToggle)),(2.4,None,Some(spatial_ui::Part::ToolsToggle))];
+        (1.20,Some(construction::Action::Cancel),None),(2.0,None,Some(spatial_ui::Part::Command(panel::Action::Ranges))),(2.4,None,Some(spatial_ui::Part::Command(panel::Action::Ranges)))];
     let at=if s.nav {nav.get(s.event).map(|e|e.0)}else{work.get(s.event).map(|e|e.0).or_else(||(s.event==5).then_some(2.6))};
     if let Some(at)=at {if s.clock>=at {
         let mut found=false;

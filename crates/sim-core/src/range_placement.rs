@@ -32,6 +32,7 @@ struct Footprint {
 impl Footprint {
     fn of(kind: RangeUnitKind, head: i32) -> Self {
         let mut unit = RangeUnit::of_kind(kind, GUN);
+        unit.motion.pos[1] = fx::Fx::from_int(GUN[1]);
         unit.motion.drive.head = head;
         unit.update_pose(head);
         let mut columns = BTreeMap::new();
@@ -234,7 +235,10 @@ pub fn catalogue_height(ground: i32) -> u32 {
     static TOP: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     let top = ground.saturating_add(*TOP.get_or_init(|| {
         RangeUnitKind::ALL.into_iter().map(|kind| {
-            RangeUnit::of_kind(kind, [0; 3]).bounds().1[1]
+            let mut u = RangeUnit::of_kind(kind, [0; 3]);
+            u.motion.pos[1] = fx::Fx::ZERO;
+            u.update_pose(0);
+            u.bounds().1[1]
         }).max().unwrap_or(0)
     }));
     // Match runtime's upper-edge guard and the world's 16-cell chunk grid.

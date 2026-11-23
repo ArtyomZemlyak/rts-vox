@@ -21,9 +21,9 @@ impl Settings {
 #[derive(Component)]struct IntensityButton;
 #[derive(Component)]pub(super) struct IntensityLabel;
 pub fn settings_control(p:&mut ChildSpawnerCommands,font:&TextFont) {
-    p.spawn((IntensityButton,Button,panel::theme::Style::Service,Node{padding:UiRect::axes(px(6),px(4)),border:UiRect::all(px(1)),..default()},
-        BackgroundColor(panel::theme::service::BUTTON),BorderColor::all(panel::theme::service::FRAME)))
-        .with_children(|p|{p.spawn((IntensityLabel,Text::new(""),TextFont{font_size:FontSize::Px(14.),..font.clone()},TextColor(panel::theme::service::TEXT)));});
+    p.spawn((IntensityButton,Button,panel::theme::Style::Pixel,Node{padding:UiRect::axes(px(10),px(5)),border:UiRect::left(px(2)),..default()},
+        BackgroundColor(panel::theme::BUTTON),BorderColor::all(panel::theme::CYAN.with_alpha(0.68))))
+        .with_children(|p|{p.spawn((IntensityLabel,Text::new(""),TextFont{font_size:FontSize::Px(13.5),..font.clone()},TextColor(panel::theme::CYAN)));});
 }
 fn input(mut settings:ResMut<Settings>,buttons:Query<&Interaction,(With<IntensityButton>,Changed<Interaction>)>,
     mut labels:Query<&mut Text,With<IntensityLabel>>,scene:Option<Res<Scene>>,mut last:Local<Option<u8>>) {
@@ -51,7 +51,7 @@ impl Kind {
     fn duration(self)->f32 {self.lifetime().as_secs_f32()}
 }
 #[derive(Clone,Copy)]struct Effect {owner:Entity,kind:Kind,from:Vec2,to:Vec2,rect:Box2,old:Option<Box2>,age:Duration,color:Color}
-struct Track {role:Role,shown:bool,over:bool,active:bool,rect:Box2,base:Color,output:Color,opening:f32,optical:bool,service:bool}
+struct Track {role:Role,shown:bool,over:bool,active:bool,rect:Box2,base:Color,output:Color,opening:f32,service:bool}
 #[derive(Clone,Copy,Debug,PartialEq)]pub(super) struct ProductionSample {pub actor:usize,pub head:Option<usize>,pub count:usize,pub progress:u64,pub exit:Option<(usize,u32)>}
 fn production_change(old:ProductionSample,new:ProductionSample)->Option<Kind> {
     if new.exit.is_some() && new.exit.map(|x|x.0)!=old.exit.map(|x|x.0) {Some(Kind::Complete)}
@@ -111,7 +111,7 @@ fn attach(mut commands:Commands,registry:Res<Registry>,
     for (e,node,bg,button,panel,lab,settings,tooltip,c,l,a,explicit,spatial,parent) in &nodes {
         if !shown(node,parent,&ancestors){continue;}
         if spatial && !button && !explicit.is_some_and(|t|t.role==Role::Tooltip){continue;}
-        let role=explicit.copied().or_else(||if spatial{Some(Target{group:8,..Target::panel(Role::Button)})}else if tooltip{Some(Target::panel(Role::Tooltip))}else if settings{Some(Target::panel(Role::Service))}
+        let role=explicit.copied().or_else(||if spatial{Some(Target{group:8,..Target::panel(Role::Button)})}else if tooltip{Some(Target::panel(Role::Tooltip))}else if settings{Some(Target::panel(Role::Panel))}
             else if panel || lab {bg.filter(|b|b.0.to_linear().alpha>0.).map(|_|Target::panel(if lab{Role::Service}else{Role::Panel}))}
             else if button {Some(match (c,l,a) {
                 (Some(construction::Action::Tier(_)),_,_)=>Target::tab(1),(Some(construction::Action::Category(_)),_,_)=>Target::tab(2),
@@ -156,7 +156,7 @@ fn prepare(mut registry:ResMut<Registry>,time:Res<Time>,scale:Option<Res<UiScale
         if let Some(r)=measured {if i==Interaction::Pressed && is_shown{registry.pressed=Some(r.centre());}if over{registry.hovered=Some(r.centre());}}
         let base=background.as_ref().map_or(Color::NONE,|b|b.0);
         let source=if target.role==Role::Tooltip{registry.hovered.or(registry.pressed)}else{registry.pressed};
-        let t=registry.tracks.entry(entity).or_insert_with(||Track{role:target.role,shown:false,over:false,active:false,rect:measured.unwrap_or_default(),base,output:base,opening:1.,optical:target.group==8,service:matches!(target.role,Role::Service)||(3..=6).contains(&target.group)||(base.to_linear().red>0.4&&base.to_linear().green>0.4&&base.to_linear().blue>0.4)});
+        let t=registry.tracks.entry(entity).or_insert_with(||Track{role:target.role,shown:false,over:false,active:false,rect:measured.unwrap_or_default(),base,output:base,opening:1.,service:matches!(target.role,Role::Service)||(3..=5).contains(&target.group)||(base.to_linear().red>0.4&&base.to_linear().green>0.4&&base.to_linear().blue>0.4)});
         if let Some(ref mut b)=background {if b.0!=t.output {t.base=b.0;}if b.0!=t.base{b.0=t.base;}}
         let state=c.and_then(|a|catalog.as_ref().and_then(|v|v.motion_selected(*a)))
             .or_else(||l.and_then(|a|lab.as_ref().map(|v|laboratory::motion_selected(v,*a))))
@@ -174,7 +174,14 @@ fn prepare(mut registry:ResMut<Registry>,time:Res<Time>,scale:Option<Res<UiScale
     for (owner,kind,r,source,group,old) in pending {
         let previous=if group>0 {registry.groups.get(&group).map(|(_,r)|*r)}else{old};
         if group>0{registry.groups.insert(group,(owner,r));}
-        let color=if kind==Kind::Select {if registry.tracks.get(&owner).is_some_and(|t|t.service){panel::theme::service::FOCUS}else{panel::theme::CYAN}}else if registry.tracks.get(&owner).is_some_and(|t|t.optical){panel::theme::CYAN}else if registry.tracks.get(&owner).is_some_and(|t|matches!(t.role,Role::Service|Role::Menu)||t.service){Color::srgb(0.22,0.58,0.66)}else{panel::theme::AMBER};
+        let is_service = registry.tracks.get(&owner).is_some_and(|t| t.service);
+        let color = if is_service {
+            if kind == Kind::Select { panel::theme::service::FOCUS } else { Color::srgb(0.22, 0.58, 0.66) }
+        } else if kind == Kind::Change {
+            panel::theme::LAVENDER
+        } else {
+            panel::theme::CYAN
+        };
         let from=previous.map(Box2::centre).or(source).unwrap_or(r.at+Vec2::new(8.,8.));
         registry.emit(Effect{owner,kind,from,to:r.centre(),rect:r,old:previous,age:Duration::ZERO,color});
     }
@@ -246,6 +253,11 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
         } else if index==8 && !matches!(e.kind,Kind::Hover|Kind::Unhover) {
             let destination=corners.into_iter().min_by(|a,b|a.distance_squared(e.from).total_cmp(&b.distance_squared(e.from))).unwrap();
             stroke(&mut n,&mut transform,e.from,e.from.lerp(destination,smooth((t*3.).min(1.))),1.);
+        } else if (9..12).contains(&index) && matches!(e.kind, Kind::Open | Kind::Select) {
+            let c = corners[index - 9];
+            let reach = 3.0 + smooth(t) * 6.0;
+            let dir = if (index - 9) % 2 == 0 { Vec2::X } else { -Vec2::X };
+            stroke(&mut n, &mut transform, c, c + dir * reach, 1.);
         } else if n.display!=Display::None{n.display=Display::None;}
         let next=e.color.with_alpha(fade*if index==8{0.20}else{0.75});if color.0!=next{color.0=next;}
     }
@@ -294,7 +306,7 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
     }
     #[test]fn opening_frame_follows_measured_layout_but_closed_frame_keeps_its_origin(){
         let mut r=Registry::default();let mut w=World::new();let owner=w.spawn_empty().id();let old=Box2{at:Vec2::new(50.,30.),size:Vec2::new(300.,20.)};let current=Box2{at:Vec2::new(50.,200.),size:Vec2::new(300.,60.)};
-        r.tracks.insert(owner,Track{role:Role::Tooltip,shown:true,over:false,active:false,rect:current,base:Color::BLACK,output:Color::BLACK,opening:0.,optical:true,service:false});
+        r.tracks.insert(owner,Track{role:Role::Tooltip,shown:true,over:false,active:false,rect:current,base:Color::BLACK,output:Color::BLACK,opening:0.,service:false});
         r.emit(Effect{owner,kind:Kind::Open,from:Vec2::ZERO,to:old.centre(),rect:old,old:None,age:Duration::ZERO,color:Color::WHITE});r.follow_layout();assert_eq!(r.effects[0].rect,current);
         r.effects[0].kind=Kind::Close;r.tracks.get_mut(&owner).unwrap().rect=old;r.follow_layout();assert_eq!(r.effects[0].rect,current);
     }
@@ -321,7 +333,7 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
     }
     #[test]fn final_completion_can_leave_the_hidden_queue_island(){
         let mut r=Registry::default();let mut w=World::new();let owner=w.spawn_empty().id();
-        r.tracks.insert(owner,Track{role:Role::Panel,shown:false,over:false,active:false,rect:Box2{at:Vec2::new(100.,20.),size:Vec2::new(400.,80.)},base:Color::BLACK,output:Color::BLACK,opening:1.,optical:false,service:false});
+        r.tracks.insert(owner,Track{role:Role::Panel,shown:false,over:false,active:false,rect:Box2{at:Vec2::new(100.,20.),size:Vec2::new(400.,80.)},base:Color::BLACK,output:Color::BLACK,opening:1.,service:false});
         let old=ProductionSample{actor:2,head:Some(0),count:1,progress:95,exit:None};r.production.insert(2,old);
         r.queue(owner,ProductionSample{head:None,count:0,progress:0,exit:Some((8,20)),..old},Some(Vec2::new(600.,300.)));
         assert_eq!(r.completed,1);assert_eq!(r.effects.len(),1);assert_eq!(r.effects[0].to,Vec2::new(600.,300.));

@@ -1,0 +1,78 @@
+//! Canonical Russian display names, deck callsigns and strategic badge codes.
+#![allow(dead_code)]
+use modding::range::RangeUnitKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitNames {
+    pub full: &'static str,
+    pub short: &'static str,
+    pub code: &'static str,
+}
+
+pub const fn names(kind: RangeUnitKind) -> UnitNames {
+    use RangeUnitKind::*;
+    match kind {
+        Tank => UnitNames { full: "Танк", short: "ТАНК", code: "ТАНК" },
+        Strider => UnitNames { full: "Шагоход", short: "ШАГ", code: "ШАГ·2" },
+        Spider => UnitNames { full: "Паук", short: "ПАУК", code: "ПАУК" },
+        Artillery => UnitNames { full: "Артиллерия", short: "АРТ", code: "АРТ·1" },
+        TurretT1 => UnitNames { full: "Турель", short: "ТУР Т1", code: "ТУР·1" },
+        TurretT2 => UnitNames { full: "Энерготурель", short: "ТУР Т2", code: "ТУР·2" },
+        Base => UnitNames { full: "Командная база", short: "БАЗА", code: "БАЗА" },
+        ArtilleryT2 => UnitNames { full: "Картечная артиллерия", short: "АРТ Т2", code: "АРТ·2" },
+        ArtilleryTurretT2 => UnitNames { full: "Артиллерийская башня", short: "БАШ Т2", code: "БАШ·2" },
+        ArtilleryTurretT3 => UnitNames { full: "Осадная башня", short: "ОСАДА Т3", code: "ОСД·3" },
+        NuclearSilo => UnitNames { full: "Ядерная шахта", short: "ШАХТА", code: "ШАХТА" },
+        Crawler => UnitNames { full: "Краулер", short: "КРАУЛЕР", code: "КРЛ" },
+        LightningTank => UnitNames { full: "Электротанк", short: "Э-ТАНК", code: "ЭТК" },
+        EidolonTank => UnitNames { full: "Скат", short: "СКАТ", code: "СКАТ" },
+        Walker04 => UnitNames { full: "Тяжёлый шагоход", short: "ШАГ Т3", code: "ШАГ·3" },
+        RazlomT3 => UnitNames { full: "Разлом", short: "РАЗЛОМ", code: "РЗЛ·3" },
+        GrebenStorage => UnitNames { full: "Гребень · склад", short: "ГРЕБЕНЬ", code: "ГРБ" },
+        KilFactoryT1 => UnitNames { full: "Киль · завод", short: "КИЛЬ", code: "КИЛ·1" },
+        KilFactoryT2 => UnitNames { full: "Киль · завод", short: "КИЛЬ", code: "КИЛ·2" },
+        KilFactoryT3 => UnitNames { full: "Киль · завод", short: "КИЛЬ", code: "КИЛ·3" },
+        KilFactoryT4 => UnitNames { full: "Киль · завод", short: "КИЛЬ", code: "КИЛ·4" },
+        SkobaDrone => UnitNames { full: "Скоба · инженер", short: "СКОБА", code: "СКБ" },
+        Commander => UnitNames { full: "Командир", short: "КОМ", code: "КОМ" },
+        PowerPlantT1 => UnitNames { full: "Электростанция T1", short: "ЭСТ", code: "ЭСТ·1" },
+        PowerPlantT2 => UnitNames { full: "Электростанция T2", short: "ЭСТ", code: "ЭСТ·2" },
+        PowerPlantT3 => UnitNames { full: "Электростанция T3", short: "ЭСТ", code: "ЭСТ·3" },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_unit_has_non_empty_names_and_compact_cyrillic_code() {
+        for (i, kind) in RangeUnitKind::ALL.into_iter().enumerate() {
+            let entry = names(kind);
+            assert!(!entry.full.is_empty(), "{kind:?} full name is empty");
+            assert!(!entry.short.is_empty(), "{kind:?} short name is empty");
+            assert!(!entry.short.contains('·'), "{kind:?} short name must not contain middle dot");
+            assert!(!entry.code.is_empty(), "{kind:?} code is empty");
+            assert!(
+                entry.code.chars().count() <= 5,
+                "{kind:?} code {:?} exceeds 5 chars",
+                entry.code
+            );
+            assert!(
+                entry.code.chars().all(|ch| matches!(ch, 'А'..='Я' | 'Ё' | '0'..='9' | '·')),
+                "{kind:?} code {:?} contains unexpected character",
+                entry.code
+            );
+            for other in RangeUnitKind::ALL.into_iter().skip(i + 1) {
+                assert_ne!(
+                    entry.code,
+                    names(other).code,
+                    "duplicate strategic code {:?} between {kind:?} and {other:?}",
+                    entry.code
+                );
+            }
+        }
+        assert!(!names(RangeUnitKind::Walker04).code.contains('4'));
+        assert!(!names(RangeUnitKind::Walker04).short.contains('4'));
+    }
+}

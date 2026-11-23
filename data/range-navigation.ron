@@ -19,19 +19,19 @@
     search_nodes: 16000,
     // Graph work counts popped nodes, endpoint queries and swept edge poses.
     // Work per tick also includes goal selection and direct/final connections.
-    search_nodes_per_tick: 96,
+    search_nodes_per_tick: 192,
     // Fine searches started in place a tick by coarse hand-overs and pursuit
     // retargets, each priced at one search_nodes_per_tick slice (ADR-691):
     // eight starts. Past it a search is set up without work and walks under
     // the continuation shares below.
-    search_start_budget: 768,
+    search_start_budget: 1536,
     // Pending searches share this total, with a per-hull ceiling. A lone
     // search answers sooner; sixteen searches cannot multiply its peak by 16.
-    search_resume_budget: 768,
-    search_resume_per_unit: 192,
+    search_resume_budget: 1536,
+    search_resume_per_unit: 384,
     // Starts admitted per tick. Already-running searches keep their own
     // bounded slice; a hull beyond this start allowance retains its order.
-    searches_started_per_tick: 2,
+    searches_started_per_tick: 8,
     // After recovery_ticks of obstruction, the hull runs a cycle of escape
     // manoeuvres (ADR-275): astern, ahead, then each turning both ways by
     // recovery_turn_deg, escape_ticks each at escape_speed_pct of full speed.

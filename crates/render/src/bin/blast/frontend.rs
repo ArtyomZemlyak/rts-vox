@@ -4,11 +4,11 @@ use bevy::camera::RenderTarget;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::ui::FocusPolicy;
 use bevy::window::{CursorGrabMode, CursorOptions};
-use panel::theme::service as theme;
+use panel::theme;
 #[path = "frontend_skin.rs"]
 mod skin;
 pub use skin::sync as skin_sync;
-pub(super) use skin::{readability,ReadableInk};
+pub(super) use skin::{readability, ReadableInk};
 
 /// Bevy's atmosphere probes need an active 3D view to allocate their shared
 /// GPU uniforms. A tiny offscreen target keeps those resources valid while
@@ -69,11 +69,22 @@ pub struct BattleSetup {
 }
 impl Default for BattleSetup {
     fn default() -> Self {
-        Self { player_southeast: false, player_stock: modding::range_economy::Balance::stock().initial_matter, enemy_stock: modding::range_economy::Balance::stock().initial_matter, spectator: false }
+        Self {
+            player_southeast: false,
+            player_stock: modding::range_economy::Balance::stock().initial_matter,
+            enemy_stock: modding::range_economy::Balance::stock().initial_matter,
+            spectator: false,
+        }
     }
 }
-fn next_stock(value: u64) -> u64 {
-    match value { 25_000_000 => 50_000_000, 50_000_000 => 75_000_000, 75_000_000 => 100_000_000, _ => 25_000_000 }
+const STOCK_STEPS: [u64; 4] = [25_000_000, 50_000_000, 75_000_000, 100_000_000];
+fn step_stock(value: u64, forward: bool) -> u64 {
+    match STOCK_STEPS.iter().position(|&v| v == value) {
+        Some(i) if forward => STOCK_STEPS[(i + 1) % STOCK_STEPS.len()],
+        Some(i) => STOCK_STEPS[(i + STOCK_STEPS.len() - 1) % STOCK_STEPS.len()],
+        None if forward => STOCK_STEPS[0],
+        None => *STOCK_STEPS.last().unwrap(),
+    }
 }
 #[derive(Resource)]
 pub struct Menu {
@@ -102,10 +113,12 @@ impl Menu {
             lab_command: None,
             notice: String::new(),
             battle_setup: BattleSetup::default(),
-            focus: if open {1}else{0},
+            focus: if open { 1 } else { 0 },
         }
     }
-    pub(super) fn signal_key(&self)->u8 {self.page as u8}
+    pub(super) fn signal_key(&self) -> u8 {
+        self.page as u8
+    }
     pub fn shown(&self) -> bool {
         self.page != Page::Session
     }
@@ -114,8 +127,10 @@ impl Menu {
         if let Some(page) = page {
             self = Self::new(true);
             self.page = match page {
-                "home" => Page::Home, "room" => Page::BattleRoom,
-                "help" => Page::Help, "settings" => Page::Settings,
+                "home" => Page::Home,
+                "room" => Page::BattleRoom,
+                "help" => Page::Help,
+                "settings" => Page::Settings,
                 _ => panic!("invalid --menu-page"),
             };
         }
@@ -127,7 +142,9 @@ impl Menu {
     pub fn panel_command(&self) -> Option<panel::Action> {
         self.panel_command
     }
-    pub fn battle_setup(&self) -> BattleSetup { self.battle_setup }
+    pub fn battle_setup(&self) -> BattleSetup {
+        self.battle_setup
+    }
     pub fn lab_command(&self) -> Option<laboratory::LabAction> {
         self.lab_command
     }
@@ -203,6 +220,14 @@ pub enum Action {
     Back,
     Exit,
 }
+impl Action {
+    fn is_room_option(self) -> bool {
+        matches!(
+            self,
+            Self::RoomPosition | Self::RoomPlayerStock | Self::RoomEnemyStock | Self::RoomSpectator
+        )
+    }
+}
 #[derive(Component)]
 pub(super) struct Root;
 #[derive(Component)]
@@ -213,9 +238,14 @@ pub(super) struct Resume;
 pub(super) struct Notice;
 #[derive(Component)]
 pub(super) struct RoomValue(u8);
+#[derive(Component)]
+pub(super) struct RoomSpawnDot(bool);
+#[derive(Component)]
+pub(super) struct RoomSpawnTag(bool);
 
 /// Runs before any game input. Commands remain readable by all existing mode
 /// handlers for this frame, then clear before the next frame's dispatch.
+#[allow(clippy::too_many_arguments)]
 pub fn input(
     mut menu: ResMut<Menu>,
     mut scene: ResMut<Scene>,
@@ -228,6 +258,7 @@ pub fn input(
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut motion: ResMut<AccumulatedMouseMotion>,
     buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
+    all_buttons: Query<(&Action, &Interaction)>,
     mut cursors: Query<&mut CursorOptions>,
     mut exit: MessageWriter<AppExit>,
     catalog: Option<Res<construction::Catalog>>,
@@ -248,22 +279,46 @@ pub fn input(
             }
         }
     }
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let mut room_forward = !shift;
     let mut action = buttons
         .iter()
         .find_map(|(a, i)| (*i == Interaction::Pressed).then_some(*a));
+    if action.is_none() && menu.page == Page::BattleRoom {
+        if mouse.just_pressed(MouseButton::Right) {
+            if let Some(a) = all_buttons.iter().find_map(|(a, i)| {
+                (a.is_room_option() && matches!(*i, Interaction::Hovered | Interaction::Pressed))
+                    .then_some(*a)
+            }) {
+                action = Some(a);
+                room_forward = false;
+            }
+        } else if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+            action = Some(Action::StartPreparedBattle);
+        }
+    }
     if menu.page == Page::Home {
         for (action, interaction) in &buttons {
             if *interaction == Interaction::Hovered {
-                if let Some(index) = skin::ITEMS.iter().position(|(a,_,_)|a==action) {
-                    if index>0 || menu.has_session {menu.focus=index;}
+                if let Some(index) = skin::ITEMS.iter().position(|(a, _, _)| a == action) {
+                    if index > 0 || menu.has_session {
+                        menu.focus = index;
+                    }
                 }
             }
         }
-        let direction=if keys.just_pressed(KeyCode::ArrowDown){1}
-            else if keys.just_pressed(KeyCode::ArrowUp){-1}else{0};
-        if direction!=0 {menu.focus=skin::step_focus(menu.focus,direction,menu.has_session);}
-        if keys.just_pressed(KeyCode::Enter)||keys.just_pressed(KeyCode::NumpadEnter) {
-            action=Some(skin::ITEMS[menu.focus].0);
+        let direction = if keys.just_pressed(KeyCode::ArrowDown) {
+            1
+        } else if keys.just_pressed(KeyCode::ArrowUp) {
+            -1
+        } else {
+            0
+        };
+        if direction != 0 {
+            menu.focus = skin::step_focus(menu.focus, direction, menu.has_session);
+        }
+        if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+            action = Some(skin::ITEMS[menu.focus].0);
         }
     }
     if keys.just_pressed(KeyCode::F10) {
@@ -309,19 +364,33 @@ pub fn input(
                 menu.notice.clear();
             }
             Action::StartPreparedBattle => {
-                menu.pending = Some(if menu.battle_setup.spectator { Destination::CommanderSpectate } else { Destination::CommanderBattle });
+                menu.pending = Some(if menu.battle_setup.spectator {
+                    Destination::CommanderSpectate
+                } else {
+                    Destination::CommanderBattle
+                });
                 menu.notice.clear();
             }
-            Action::RoomPosition => menu.battle_setup.player_southeast = !menu.battle_setup.player_southeast,
-            Action::RoomPlayerStock => menu.battle_setup.player_stock = next_stock(menu.battle_setup.player_stock),
-            Action::RoomEnemyStock => menu.battle_setup.enemy_stock = next_stock(menu.battle_setup.enemy_stock),
-            Action::RoomSpectator => menu.battle_setup.spectator = !menu.battle_setup.spectator,
+            Action::RoomPosition => {
+                menu.battle_setup.player_southeast = !menu.battle_setup.player_southeast;
+            }
+            Action::RoomPlayerStock => {
+                menu.battle_setup.player_stock =
+                    step_stock(menu.battle_setup.player_stock, room_forward);
+            }
+            Action::RoomEnemyStock => {
+                menu.battle_setup.enemy_stock =
+                    step_stock(menu.battle_setup.enemy_stock, room_forward);
+            }
+            Action::RoomSpectator => {
+                menu.battle_setup.spectator = !menu.battle_setup.spectator;
+            }
             Action::Settings => {
                 menu.page = Page::Settings;
                 knobs.open = false;
                 knobs.group = knobs::Group::ALL
                     .iter()
-                    .position(|g| *g == knobs::Group::Picture)
+                    .position(|g| *g == knobs::Group::Interface)
                     .unwrap();
                 menu.panel_command = Some(panel::Action::Settings);
             }
@@ -384,140 +453,976 @@ fn text(p: &mut ChildSpawnerCommands, font: &TextFont, value: &str, size: f32, c
             ..font.clone()
         },
         TextColor(color),
+        Pickable::IGNORE,
     ));
 }
-fn button(p: &mut ChildSpawnerCommands, font: &TextFont, label: &str, action: Action) -> Entity {
-    button_styled(p,font,label,action,panel::theme::Style::Service)
+fn text_normal(p: &mut ChildSpawnerCommands, font: &TextFont, value: &str, size: f32, color: Color) {
+    p.spawn((
+        skin::ReadableInk(size),
+        Text::new(value),
+        TextFont {
+            font_size: FontSize::Px(size),
+            weight: FontWeight::NORMAL,
+            ..font.clone()
+        },
+        TextColor(color),
+        Pickable::IGNORE,
+    ));
 }
-fn button_styled(p: &mut ChildSpawnerCommands, font: &TextFont, label: &str, action: Action, style: panel::theme::Style) -> Entity {
-    let palette=style.palette();
+fn button_styled(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    label: &str,
+    action: Action,
+    style: panel::theme::Style,
+) -> Entity {
+    let palette = style.palette();
+    let primary = action == Action::StartPreparedBattle;
     let mut node = p.spawn((
         Button,
         action,
         style,
+        ui_motion::Target::panel(ui_motion::Role::Button),
         Node {
-            min_height: px(48),
-            padding: UiRect::axes(px(20), px(12)),
+            min_height: px(44),
+            padding: UiRect::axes(px(18), px(9)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
-            border: UiRect::all(px(1)),
+            border: UiRect::bottom(px(2)),
             ..default()
         },
-        BackgroundColor(palette.button),
-        BorderColor::all(palette.frame),
+        BackgroundColor(if primary { palette.active } else { palette.button }),
+        BorderColor::all(if primary { panel::theme::CYAN } else { Color::NONE }),
     ));
     node.with_children(|p| {
-        let mut text = p.spawn((skin::ReadableInk(16.),Text::new(label), TextFont { font_size: FontSize::Px(16.0), ..font.clone() }, TextColor(palette.text)));
-        let field = match action {
-            Action::RoomPosition => Some(0), Action::RoomPlayerStock => Some(1),
-            Action::RoomEnemyStock => Some(2), Action::RoomSpectator => Some(3), _ => None,
-        };
-        if let Some(field) = field { text.insert(RoomValue(field)); }
+        if primary {
+            panel::theme::corners(p);
+        }
+        p.spawn((
+            skin::ReadableInk(16.),
+            Text::new(label),
+            TextFont {
+                font_size: FontSize::Px(16.0),
+                ..font.clone()
+            },
+            bevy::text::LetterSpacing::Px(if primary { 2.0 } else { 0.8 }),
+            TextColor(if primary { Color::WHITE } else { palette.text }),
+            Pickable::IGNORE,
+        ));
     });
     node.id()
 }
 pub fn entry(p: &mut ChildSpawnerCommands, font: &TextFont) {
-    let id = button_styled(p, font, "Меню", Action::Menu,panel::theme::Style::Pixel);
+    entry_styled(p, font, panel::theme::Style::Pixel);
+}
+pub fn entry_styled(p: &mut ChildSpawnerCommands, font: &TextFont, style: panel::theme::Style) {
+    let is_service = style == panel::theme::Style::Service;
+    let id = button_styled(p, font, "Меню", Action::Menu, style);
     p.commands().entity(id).insert(Node {
-        min_height: px(36),
-        padding: UiRect::axes(px(9), px(6)),
+        min_height: px(if is_service { 34.0 } else { 30.0 }),
+        padding: UiRect::axes(px(if is_service { 10.0 } else { 9.0 }), px(4.0)),
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
-        border: UiRect::all(px(1)),
+        border: if is_service {
+            UiRect::all(px(1.0))
+        } else {
+            UiRect::bottom(px(2.0))
+        },
         ..default()
     });
 }
+
+fn keycap_badge(p: &mut ChildSpawnerCommands, pixel: &TextFont, key: &str, accent: bool) {
+    p.spawn((
+        Node {
+            padding: UiRect::axes(px(7), px(2)),
+            min_height: px(22),
+            border: UiRect::all(px(1)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BackgroundColor(if accent {
+            Color::srgba(0.02, 0.11, 0.16, 0.72)
+        } else {
+            Color::srgba(0.02, 0.06, 0.09, 0.65)
+        }),
+        BorderColor::all(if accent {
+            panel::theme::CYAN.with_alpha(0.62)
+        } else {
+            panel::theme::FRAME
+        }),
+        Pickable::IGNORE,
+    ))
+    .with_children(|p| {
+        p.spawn((
+            skin::ReadableInk(12.),
+            Text::new(key),
+            TextFont {
+                font_size: FontSize::Px(12.),
+                ..pixel.clone()
+            },
+            bevy::text::LetterSpacing::Px(1.0),
+            TextColor(if accent {
+                panel::theme::CYAN
+            } else {
+                panel::theme::MUTED
+            }),
+            Pickable::IGNORE,
+        ));
+    });
+}
+
+fn back_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont) {
+    let palette = panel::theme::Style::Pixel.palette();
+    p.spawn((
+        Button,
+        Action::Back,
+        panel::theme::Style::Pixel,
+        ui_motion::Target::panel(ui_motion::Role::Button),
+        Node {
+            min_height: px(44),
+            padding: UiRect::axes(px(16), px(8)),
+            column_gap: px(10),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border: UiRect::bottom(px(2)),
+            ..default()
+        },
+        BackgroundColor(palette.button),
+        BorderColor::all(Color::NONE),
+    ))
+    .with_children(|p| {
+        keycap_badge(p, pixel, "ESC", false);
+        p.spawn((
+            skin::ReadableInk(15.),
+            Text::new("ГЛАВНОЕ МЕНЮ"),
+            TextFont {
+                font_size: FontSize::Px(15.0),
+                ..font.clone()
+            },
+            bevy::text::LetterSpacing::Px(1.6),
+            TextColor(palette.text),
+            Pickable::IGNORE,
+        ));
+    });
+}
+
+fn start_battle_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont) {
+    let palette = panel::theme::Style::Pixel.palette();
+    p.spawn((
+        Button,
+        Action::StartPreparedBattle,
+        panel::theme::Style::Pixel,
+        ui_motion::Target::panel(ui_motion::Role::Button),
+        Node {
+            width: px(240),
+            min_height: px(48),
+            padding: UiRect::axes(px(18), px(9)),
+            column_gap: px(12),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border: UiRect::bottom(px(2)),
+            ..default()
+        },
+        BackgroundColor(palette.active),
+        BorderColor::all(panel::theme::CYAN),
+    ))
+    .with_children(|p| {
+        panel::theme::corners(p);
+        p.spawn((
+            skin::ReadableInk(16.),
+            Text::new("НАЧАТЬ БОЙ"),
+            TextFont {
+                font_size: FontSize::Px(16.0),
+                weight: FontWeight::NORMAL,
+                ..font.clone()
+            },
+            bevy::text::LetterSpacing::Px(2.2),
+            TextColor(Color::WHITE),
+            Pickable::IGNORE,
+        ));
+        keycap_badge(p, pixel, "ENTER", true);
+    });
+}
+
+fn room_option_row(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    pixel: &TextFont,
+    kicker: &str,
+    initial: &str,
+    action: Action,
+    field: u8,
+) {
+    let palette = panel::theme::Style::Pixel.palette();
+    p.spawn((
+        Button,
+        action,
+        panel::theme::Style::Pixel,
+        ui_motion::Target::panel(ui_motion::Role::Button),
+        Node {
+            width: percent(100),
+            min_height: px(44),
+            padding: UiRect::axes(px(14), px(8)),
+            column_gap: px(10),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            border: UiRect::left(px(2)),
+            ..default()
+        },
+        BackgroundColor(palette.button),
+        BorderColor::all(panel::theme::CYAN.with_alpha(0.34)),
+    ))
+    .with_children(|p| {
+        p.spawn((
+            skin::ReadableInk(13.),
+            Text::new(kicker),
+            TextFont {
+                font_size: FontSize::Px(13.0),
+                ..font.clone()
+            },
+            bevy::text::LetterSpacing::Px(1.6),
+            TextColor(panel::theme::MUTED),
+            Pickable::IGNORE,
+        ));
+        p.spawn((
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: px(10),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                skin::ReadableInk(16.),
+                Text::new("‹"),
+                TextFont {
+                    font_size: FontSize::Px(16.0),
+                    ..pixel.clone()
+                },
+                TextColor(panel::theme::CYAN.with_alpha(0.78)),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                RoomValue(field),
+                skin::ReadableInk(16.),
+                Text::new(initial),
+                TextFont {
+                    font_size: FontSize::Px(16.0),
+                    weight: FontWeight::NORMAL,
+                    ..font.clone()
+                },
+                bevy::text::LetterSpacing::Px(1.0),
+                TextColor(panel::theme::TEXT),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                skin::ReadableInk(16.),
+                Text::new("›"),
+                TextFont {
+                    font_size: FontSize::Px(16.0),
+                    ..pixel.clone()
+                },
+                TextColor(panel::theme::CYAN.with_alpha(0.78)),
+                Pickable::IGNORE,
+            ));
+        });
+    });
+}
+
 fn content() -> Node {
     Node {
-        width: percent(88),
+        width: percent(100),
         max_width: px(1240),
         flex_direction: FlexDirection::Column,
-        row_gap: px(22),
-        padding: UiRect::all(px(36)),
+        row_gap: px(16),
+        padding: UiRect::all(px(28)),
         border: UiRect::all(px(1)),
         ..default()
     }
 }
 
-fn page_title(p: &mut ChildSpawnerCommands, font: &TextFont, index: &str, title: &str, style: panel::theme::Style) {
-    let palette=style.palette();
-    panel::theme::corners_for(p,style);
-    text(p, font, index, 13., palette.muted);
-    p.spawn((skin::ReadableInk(38.),Text::new(title), TextFont { font_size: FontSize::Px(38.), ..font.clone() },
-        bevy::text::LetterSpacing::Px(4.), TextColor(palette.text)));
-    p.spawn((Node { width: percent(100), height: px(1), ..default() },
-        BackgroundColor(palette.frame), Pickable::IGNORE));
+fn page_title(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    index: &str,
+    title: &str,
+    style: panel::theme::Style,
+) {
+    let palette = style.palette();
+    panel::theme::corners_for(p, style);
+    p.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(6),
+            width: percent(100),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|p| {
+        p.spawn((
+            skin::ReadableInk(13.),
+            Text::new(index),
+            TextFont {
+                font_size: FontSize::Px(13.),
+                ..font.clone()
+            },
+            bevy::text::LetterSpacing::Px(2.4),
+            TextColor(panel::theme::LAVENDER),
+            Pickable::IGNORE,
+        ));
+        p.spawn((
+            skin::ReadableInk(34.),
+            Text::new(title),
+            TextFont {
+                font_size: FontSize::Px(34.),
+                ..font.clone()
+            },
+            bevy::text::LetterSpacing::Px(3.6),
+            TextColor(palette.text),
+            Pickable::IGNORE,
+        ));
+        p.spawn((
+            Node {
+                width: percent(100),
+                height: px(1),
+                margin: UiRect::top(px(4)),
+                ..default()
+            },
+            BackgroundColor(palette.frame),
+            Pickable::IGNORE,
+        ));
+    });
 }
 
 fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, enemy: bool) {
-    p.spawn((Node { flex_grow: 1., flex_basis: px(0), padding: UiRect::all(px(22)),
-        flex_direction: FlexDirection::Column, row_gap: px(16), border: UiRect::left(px(2)),
-        ..default() }, BackgroundColor(panel::theme::BUTTON),
-        BorderColor::all(if enemy { panel::theme::DANGER } else { panel::theme::FRAME })))
-        .with_children(|p| {
-            panel::theme::corners(p);
-            text(p, pixel, if enemy { "02 / ПРОТИВНИК" } else { "01 / ВАША СТОРОНА" }, 16., if enemy { panel::theme::DANGER } else { panel::theme::AMBER });
-            text(p, font, if enemy { "ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ" } else { "КОМАНДИР" }, 24., panel::theme::TEXT);
-            if enemy {
-                button_styled(p, font, "Масса ИИ: 500", Action::RoomEnemyStock,panel::theme::Style::Pixel);
-                text(p, font, "Строит базу, добывает ресурсы и управляет армией.", 16., panel::theme::MUTED);
+    p.spawn((
+        Node {
+            flex_grow: 1.,
+            flex_basis: px(0),
+            padding: UiRect::all(px(20)),
+            flex_direction: FlexDirection::Column,
+            row_gap: px(10),
+            border: UiRect::left(px(2)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.020, 0.042, 0.064, 0.46)),
+        BorderColor::all(if enemy {
+            panel::theme::DANGER.with_alpha(0.78)
+        } else {
+            panel::theme::CYAN.with_alpha(0.78)
+        }),
+    ))
+    .with_children(|p| {
+        panel::theme::corners_card(p);
+        p.spawn((
+            skin::ReadableInk(13.),
+            Text::new(if enemy {
+                "02 / КОНТУР УГРОЗЫ"
             } else {
-                button_styled(p, font, "Позиция: северо-запад", Action::RoomPosition,panel::theme::Style::Pixel);
-                button_styled(p, font, "Масса: 500", Action::RoomPlayerStock,panel::theme::Style::Pixel);
-                button_styled(p, font, "Управление: игрок", Action::RoomSpectator,panel::theme::Style::Pixel);
+                "01 / ВАША СТОРОНА"
+            }),
+            TextFont {
+                font_size: FontSize::Px(13.),
+                ..pixel.clone()
+            },
+            bevy::text::LetterSpacing::Px(1.8),
+            TextColor(if enemy {
+                panel::theme::DANGER
+            } else {
+                panel::theme::CYAN
+            }),
+            Pickable::IGNORE,
+        ));
+        text(
+            p,
+            font,
+            if enemy { "АВТОНОМНЫЙ ИИ" } else { "КОМАНДИР" },
+            22.,
+            panel::theme::TEXT,
+        );
+        if enemy {
+            room_option_row(p, font, pixel, "МАССА", "500", Action::RoomEnemyStock, 2);
+            p.spawn((
+                Node {
+                    width: percent(100),
+                    min_height: px(44),
+                    padding: UiRect::axes(px(14), px(8)),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    border: UiRect::left(px(2)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.16, 0.04, 0.05, 0.42)),
+                BorderColor::all(panel::theme::DANGER.with_alpha(0.78)),
+                Pickable::IGNORE,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    skin::ReadableInk(13.),
+                    Text::new("ДОКТРИНА ИИ"),
+                    TextFont {
+                        font_size: FontSize::Px(13.),
+                        ..font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.6),
+                    TextColor(panel::theme::MUTED),
+                    Pickable::IGNORE,
+                ));
+                p.spawn((
+                    skin::ReadableInk(15.),
+                    Text::new("АКТИВНЫЙ ПЕРИМЕТР"),
+                    TextFont {
+                        font_size: FontSize::Px(15.),
+                        weight: FontWeight::NORMAL,
+                        ..font.clone()
+                    },
+                    bevy::text::LetterSpacing::Px(1.0),
+                    TextColor(panel::theme::TEXT),
+                    Pickable::IGNORE,
+                ));
+            });
+            text_normal(
+                p,
+                font,
+                "Развёртывает базу, строит заводы Т1–Т2, добывает массу и ведёт наступление по секторам.",
+                15.,
+                panel::theme::TEXT.with_alpha(0.82),
+            );
+        } else {
+            room_option_row(
+                p,
+                font,
+                pixel,
+                "ПОЗИЦИЯ",
+                "СЕВЕРО-ЗАПАД",
+                Action::RoomPosition,
+                0,
+            );
+            room_option_row(p, font, pixel, "МАССА", "500", Action::RoomPlayerStock, 1);
+            room_option_row(p, font, pixel, "УПРАВЛЕНИЕ", "ИГРОК", Action::RoomSpectator, 3);
+        }
+    });
+}
+
+fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont) {
+    p.spawn((
+        Node {
+            width: px(268),
+            flex_shrink: 0.,
+            padding: UiRect::all(px(16)),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            row_gap: px(10),
+            border: UiRect::ZERO,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.016, 0.036, 0.054, 0.56)),
+        BorderColor::all(Color::NONE),
+    ))
+    .with_children(|p| {
+        panel::theme::corners_card(p);
+        p.spawn(Node {
+            width: percent(100),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            ..default()
+        })
+        .with_children(|p| {
+            p.spawn((
+                skin::ReadableInk(13.),
+                Text::new("СЕКТОР С–07"),
+                TextFont {
+                    font_size: FontSize::Px(13.),
+                    ..pixel.clone()
+                },
+                bevy::text::LetterSpacing::Px(1.5),
+                TextColor(panel::theme::LAVENDER),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                skin::ReadableInk(12.),
+                Text::new("1×1 КМ"),
+                TextFont {
+                    font_size: FontSize::Px(12.),
+                    ..pixel.clone()
+                },
+                TextColor(panel::theme::MUTED),
+                Pickable::IGNORE,
+            ));
+        });
+        p.spawn((
+            Node {
+                width: px(220),
+                height: px(220),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                border: UiRect::all(px(1)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.010, 0.028, 0.042, 0.92)),
+            BorderColor::all(panel::theme::CYAN.with_alpha(0.34)),
+            Pickable::IGNORE,
+        ))
+        .with_children(|p| {
+            for size in [184., 126., 62.] {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(size),
+                        height: px(size),
+                        border: UiRect::all(px(1)),
+                        border_radius: BorderRadius::MAX,
+                        ..default()
+                    },
+                    BorderColor::all(panel::theme::CYAN.with_alpha(if size > 140. {
+                        0.24
+                    } else {
+                        0.14
+                    })),
+                    Pickable::IGNORE,
+                ));
+            }
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(100),
+                    height: px(1),
+                    ..default()
+                },
+                BackgroundColor(panel::theme::CYAN.with_alpha(0.18)),
+                Pickable::IGNORE,
+            ));
+            p.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(1),
+                    height: percent(100),
+                    ..default()
+                },
+                BackgroundColor(panel::theme::CYAN.with_alpha(0.18)),
+                Pickable::IGNORE,
+            ));
+            // Static compass sector markers at opposite corners for immediate orientation.
+            for (label_str, right, bottom) in [
+                ("СЗ", false, false),
+                ("СВ", true, false),
+                ("ЮЗ", false, true),
+                ("ЮВ", true, true),
+            ] {
+                p.spawn((
+                    skin::ReadableInk(12.),
+                    Text::new(label_str),
+                    TextFont {
+                        font_size: FontSize::Px(12.),
+                        ..pixel.clone()
+                    },
+                    TextColor(panel::theme::MUTED.with_alpha(0.65)),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: if right { Val::Auto } else { px(6) },
+                        right: if right { px(6) } else { Val::Auto },
+                        top: if bottom { Val::Auto } else { px(4) },
+                        bottom: if bottom { px(4) } else { Val::Auto },
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+            }
+            for southeast in [false, true] {
+                p.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: if southeast { Val::Auto } else { px(26) },
+                        right: if southeast { px(26) } else { Val::Auto },
+                        top: if southeast { Val::Auto } else { px(30) },
+                        bottom: if southeast { px(30) } else { Val::Auto },
+                        align_items: AlignItems::Center,
+                        column_gap: px(6),
+                        padding: UiRect::axes(px(7), px(3)),
+                        border: UiRect::all(px(1)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.90)),
+                    BorderColor::all(panel::theme::FRAME),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        RoomSpawnDot(southeast),
+                        Node {
+                            width: px(7),
+                            height: px(7),
+                            ..default()
+                        },
+                        BackgroundColor(if southeast {
+                            panel::theme::DANGER
+                        } else {
+                            panel::theme::CYAN
+                        }),
+                        Pickable::IGNORE,
+                    ));
+                    p.spawn((
+                        RoomSpawnTag(southeast),
+                        skin::ReadableInk(12.),
+                        Text::new(if southeast { "ЮВ · ИИ" } else { "СЗ · ВЫ" }),
+                        TextFont {
+                            font_size: FontSize::Px(12.),
+                            ..pixel.clone()
+                        },
+                        TextColor(panel::theme::TEXT),
+                        Pickable::IGNORE,
+                    ));
+                });
             }
         });
+        text(p, font, "ЛЕСНОЙ ПОЛИГОН  ·  СЕВЕР (N)", 12.5, panel::theme::MUTED);
+    });
 }
 
-pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont, fonts: &mut Assets<Font>, images: &mut Assets<Image>) {
-    let assets=skin::DeckAssets::new(fonts,images);
-    commands.spawn((Root, GlobalZIndex(100), FocusPolicy::Block, UiTargetCamera(camera),
-        Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: px(0), bottom: px(0),
-            align_items: AlignItems::Center, justify_content: JustifyContent::Center, display: Display::None, ..default() },
-        BackgroundColor(Color::srgb(0.018, 0.030, 0.048))))
+fn help_section_card(
+    p: &mut ChildSpawnerCommands,
+    font: &TextFont,
+    pixel: &TextFont,
+    accent: Color,
+    kicker: &str,
+    title: &str,
+    rows: &[(&str, &str)],
+) {
+    p.spawn((
+        Node {
+            width: percent(100),
+            padding: UiRect::all(px(16)),
+            row_gap: px(8),
+            flex_direction: FlexDirection::Column,
+            border: UiRect::left(px(2)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.020, 0.042, 0.064, 0.46)),
+        BorderColor::all(accent.with_alpha(0.78)),
+    ))
+    .with_children(|p| {
+        panel::theme::corners_card(p);
+        p.spawn((
+            Node {
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                margin: UiRect::bottom(px(4)),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|p| {
+            text_normal(p, font, title, 18., theme::TEXT);
+            p.spawn((
+                skin::ReadableInk(12.),
+                Text::new(kicker),
+                TextFont {
+                    font_size: FontSize::Px(12.),
+                    ..pixel.clone()
+                },
+                bevy::text::LetterSpacing::Px(1.6),
+                TextColor(accent),
+                Pickable::IGNORE,
+            ));
+        });
+        for &(keys, desc) in rows {
+            p.spawn((
+                Node {
+                    width: percent(100),
+                    column_gap: px(14),
+                    align_items: AlignItems::Center,
+                    min_height: px(26),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    Node {
+                        width: px(148),
+                        flex_shrink: 0.,
+                        padding: UiRect::axes(px(8), px(2)),
+                        min_height: px(24),
+                        border: UiRect::all(px(1)),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.02, 0.07, 0.11, 0.68)),
+                    BorderColor::all(theme::FRAME),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|p| {
+                    p.spawn((
+                        skin::ReadableInk(13.),
+                        Text::new(keys),
+                        TextFont {
+                            font_size: FontSize::Px(13.),
+                            ..pixel.clone()
+                        },
+                        bevy::text::LetterSpacing::Px(0.8),
+                        TextColor(theme::CYAN),
+                        Pickable::IGNORE,
+                    ));
+                });
+                text_normal(p, font, desc, 15., theme::TEXT);
+            });
+        }
+    });
+}
+
+pub fn build(
+    commands: &mut Commands,
+    camera: Entity,
+    font: &TextFont,
+    fonts: &mut Assets<Font>,
+    images: &mut Assets<Image>,
+) {
+    let assets = skin::DeckAssets::new(fonts, images);
+    commands
+        .spawn((
+            Root,
+            GlobalZIndex(100),
+            FocusPolicy::Block,
+            UiTargetCamera(camera),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                right: px(0),
+                top: px(0),
+                bottom: px(0),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::FlexStart,
+                padding: UiRect {
+                    top: px(206),
+                    bottom: px(96),
+                    left: px(84),
+                    right: px(84),
+                },
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.014, 0.026, 0.042)),
+        ))
         .with_children(|root| {
-            skin::backdrop(root,&assets);
-            skin::home(root,&assets,font);
-            root.spawn((Part(Page::BattleRoom),ui_motion::Target::panel(ui_motion::Role::Panel),panel::theme::Style::Pixel, content(), BackgroundColor(panel::theme::PANEL), BorderColor::all(panel::theme::FRAME))).with_children(|p| {
-                page_title(p, font, "С–07 / ПОДГОТОВКА ОПЕРАЦИИ", "НАСТРОЙКА СРАЖЕНИЯ",panel::theme::Style::Pixel);
-                text(p, font, "ЛЕСНОЙ ПОЛИГОН    /    1 КАРТА ДОСТУПНА", 18.0, panel::theme::MUTED);
-                p.spawn(Node { column_gap: px(24), align_items: AlignItems::Stretch, ..default() }).with_children(|p| {
+            skin::backdrop(root, &assets);
+            skin::shell(root, &assets);
+            skin::home(root, &assets, font);
+
+            // Page 02: Battle Room
+            root.spawn((
+                Part(Page::BattleRoom),
+                ui_motion::Target::panel(ui_motion::Role::Panel),
+                panel::theme::Style::Pixel,
+                content(),
+                BackgroundColor(panel::theme::PANEL_MODAL),
+                BorderColor::all(panel::theme::FRAME),
+            ))
+            .with_children(|p| {
+                page_title(
+                    p,
+                    font,
+                    "02 / ПОДГОТОВКА ОПЕРАЦИИ",
+                    "НАСТРОЙКА СРАЖЕНИЯ",
+                    panel::theme::Style::Pixel,
+                );
+                p.spawn(Node {
+                    width: percent(100),
+                    column_gap: px(18),
+                    align_items: AlignItems::Stretch,
+                    ..default()
+                })
+                .with_children(|p| {
                     side_card(p, font, &assets.pixel, false);
+                    sector_radar_card(p, font, &assets.pixel);
                     side_card(p, font, &assets.pixel, true);
                 });
-                text(p, font, "На старте у каждой стороны один командир. ИИ строит базу и добывает ресурсы.\nПока доступны один противник, две враждующие стороны и единая фракция; отдельные команды и фракции появятся позже.", 16.0, panel::theme::MUTED);
-                p.spawn(Node { column_gap: px(12), row_gap: px(8), flex_wrap: FlexWrap::Wrap, ..default() }).with_children(|p| {
-                    button_styled(p, font, "НАЧАТЬ БОЙ", Action::StartPreparedBattle,panel::theme::Style::Pixel);
-                    button_styled(p, font, "Главное меню", Action::Back,panel::theme::Style::Pixel);
+                text(
+                    p,
+                    font,
+                    "ЛКМ меняет параметр вперёд, ПКМ или Shift+ЛКМ — назад. На старте у каждой стороны один командир.",
+                    14.0,
+                    panel::theme::MUTED,
+                );
+                p.spawn(Node {
+                    width: percent(100),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::top(px(10)),
+                    border: UiRect::top(px(1)),
+                    ..default()
+                })
+                .insert(BorderColor::all(panel::theme::FRAME))
+                .with_children(|p| {
+                    back_button(p, font, &assets.badge);
+                    start_battle_button(p, font, &assets.badge);
                 });
             });
-            root.spawn((Part(Page::Help), ui_motion::Target::panel(ui_motion::Role::Service), content(), BackgroundColor(theme::PANEL), BorderColor::all(theme::FRAME))).with_children(|p| {
-                page_title(p, font, "СПРАВОЧНИК / УПРАВЛЕНИЕ", "КАК ИГРАТЬ",panel::theme::Style::Service);
-                for (title, keys, description) in [
-                    ("01 / КОМАНДОВАНИЕ", "ЛКМ  ·  РАМКА  ·  ПКМ", "Выбирайте юнит или отряд. Правая кнопка отдаёт приказ двигаться либо атаковать. Панель у объекта открывает его команды и производство."),
-                    ("02 / ЛАБОРАТОРИЯ", "БИБЛИОТЕКА  ·  ЖИВЫЕ", "Выберите карточку снизу и разместите объект в сцене. «Живые» включает инструменты во время симуляции. Испытания, техника и оружие полигона доступны в верхней навигации."),
-                    ("03 / КАМЕРА И МЕНЮ", "КОЛЕСО  ·  СКМ  ·  F10  ·  ESC", "Колесо приближает. В лаборатории средняя кнопка вращает вид, Shift + средняя кнопка перемещает его. F10 открывает меню и ставит сессию на паузу. Esc отменяет инструмент или вид от первого лица."),
-                ] {
-                    p.spawn(Node { column_gap: px(24), ..default() }).with_children(|p| {
-                        p.spawn(Node { width: px(300), flex_shrink: 0., flex_direction: FlexDirection::Column,
-                            row_gap: px(10), ..default() }).with_children(|p| {
-                            text(p, font, title, 18., theme::TEXT);
-                            text(p, font, keys, 13., theme::FOCUS);
-                        });
-                        text(p, font, description, 18., theme::MUTED);
+
+            // Page 03: Help (Structured two-column keycap reference)
+            root.spawn((
+                Part(Page::Help),
+                ui_motion::Target::panel(ui_motion::Role::Panel),
+                panel::theme::Style::Pixel,
+                content(),
+                BackgroundColor(theme::PANEL_MODAL),
+                BorderColor::all(theme::FRAME),
+            ))
+            .with_children(|p| {
+                page_title(
+                    p,
+                    font,
+                    "03 / СПРАВОЧНИК ОПЕРАТОРА",
+                    "КАК ИГРАТЬ",
+                    panel::theme::Style::Pixel,
+                );
+                p.spawn(Node {
+                    width: percent(100),
+                    column_gap: px(20),
+                    align_items: AlignItems::Stretch,
+                    ..default()
+                })
+                .with_children(|p| {
+                    p.spawn(Node {
+                        flex_grow: 1.,
+                        flex_basis: px(0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(14),
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        help_section_card(
+                            p,
+                            font,
+                            &assets.pixel,
+                            theme::CYAN,
+                            "01 / ТАКТИКА",
+                            "КОМАНДОВАНИЕ",
+                            &[
+                                ("ЛКМ / РАМКА", "Выбор юнита, постройки или отряда рамкой"),
+                                ("ПКМ", "Движение в точку, сбор ресурса или атака цели"),
+                                ("SHIFT + ПКМ", "Очередь маршрута и последовательных приказов"),
+                                ("CTRL+1..9 / 1..9", "Сохранить выделение в группу и вызвать отряд"),
+                                ("M / T / S / P", "Двигаться, атака цели, стоп, патрулирование"),
+                                ("D / I", "Режим автоогня и панель дополнительных команд"),
+                            ],
+                        );
                     });
-                }
-                button(p, font, "Главное меню", Action::Back);
-            });
-            root.spawn((Part(Page::Settings), Node {position_type: PositionType::Absolute,
-                top: px(32), left: percent(8), right: percent(8), align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween, ..default()})).with_children(|p| {
-                    text(p, font, "НАСТРОЙКИ", 32.0, panel::theme::TEXT);
-                    button(p, font, "Главное меню", Action::Back);
+                    p.spawn(Node {
+                        flex_grow: 1.,
+                        flex_basis: px(0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(14),
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        help_section_card(
+                            p,
+                            font,
+                            &assets.pixel,
+                            theme::LAVENDER,
+                            "02 / ЭКОНОМИКА",
+                            "ПРОИЗВОДСТВО И БАЗА",
+                            &[
+                                ("Q .. O", "Быстрый заказ слота техники или постройки в доке"),
+                                ("SHIFT + КЛИК", "Пакетное добавление ×5 единиц в очередь сборки"),
+                                ("T1 – T4", "Фильтр технологических уровней и апгрейд завода"),
+                            ],
+                        );
+                        help_section_card(
+                            p,
+                            font,
+                            &assets.pixel,
+                            theme::LAVENDER,
+                            "03 / ОБЗОР",
+                            "КАМЕРА И РЕЖИМЫ",
+                            &[
+                                ("КОЛЕСО / СКМ", "Масштаб до стратегической карты и поворот камеры"),
+                                ("V", "Прямое управление выбранной машиной от 1-го лица"),
+                                ("F10 / ESC", "Главное меню на паузе; отмена или возврат назад"),
+                            ],
+                        );
+                    });
                 });
+                p.spawn(Node {
+                    width: percent(100),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::top(px(10)),
+                    border: UiRect::top(px(1)),
+                    ..default()
+                })
+                .insert(BorderColor::all(theme::FRAME))
+                .with_children(|p| {
+                    back_button(p, font, &assets.badge);
+                    text(
+                        p,
+                        font,
+                        "Все приказы и очереди также управляются мышью в стационарных островах HUD.",
+                        13.5,
+                        theme::MUTED,
+                    );
+                });
+            });
+
+            // Page 04: Settings (Unified shell card hosting SettingsRoot + standard card footer)
+            root.spawn((
+                Part(Page::Settings),
+                ui_motion::Target::panel(ui_motion::Role::Panel),
+                panel::theme::Style::Pixel,
+                Node {
+                    width: percent(100),
+                    max_width: px(1120),
+                    flex_grow: 1.0,
+                    max_height: px(768),
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::SpaceBetween,
+                    padding: UiRect::all(px(28)),
+                    border: UiRect::all(px(1)),
+                    ..default()
+                },
+                BackgroundColor(panel::theme::PANEL_MODAL),
+                BorderColor::all(panel::theme::FRAME),
+            ))
+            .with_children(|p| {
+                page_title(
+                    p,
+                    font,
+                    "04 / КОНФИГУРАЦИЯ СИСТЕМ",
+                    "НАСТРОЙКИ",
+                    panel::theme::Style::Pixel,
+                );
+                p.spawn((Node { flex_grow: 1.0, ..default() }, Pickable::IGNORE));
+                p.spawn(Node {
+                    width: percent(100),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    padding: UiRect::top(px(10)),
+                    border: UiRect::top(px(1)),
+                    ..default()
+                })
+                .insert(BorderColor::all(panel::theme::FRAME))
+                .with_children(|p| {
+                    back_button(p, font, &assets.badge);
+                    text(
+                        p,
+                        font,
+                        "Профили сохраняются в out/ui-motion.txt и out/range-tuning.txt",
+                        13.0,
+                        panel::theme::MUTED,
+                    );
+                });
+            });
         });
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync(
     menu: Res<Menu>,
     scene: Res<Scene>,
@@ -528,13 +1433,29 @@ pub fn sync(
         (
             With<Root>,
             Without<Part>,
+            Without<skin::ShellPart>,
             Without<Resume>,
             Without<knobs::SettingsRoot>,
         ),
     >,
     mut parts: Query<
         (&Part, &mut Node),
-        (Without<Root>, Without<Resume>, Without<knobs::SettingsRoot>),
+        (
+            Without<Root>,
+            Without<skin::ShellPart>,
+            Without<Resume>,
+            Without<knobs::SettingsRoot>,
+        ),
+    >,
+    mut shell: Query<
+        &mut Node,
+        (
+            With<skin::ShellPart>,
+            Without<Root>,
+            Without<Part>,
+            Without<Resume>,
+            Without<knobs::SettingsRoot>,
+        ),
     >,
     mut resume: Query<
         &mut Node,
@@ -542,26 +1463,104 @@ pub fn sync(
             With<Resume>,
             Without<Root>,
             Without<Part>,
+            Without<skin::ShellPart>,
             Without<knobs::SettingsRoot>,
         ),
     >,
     mut settings: Query<
-        (&mut Node, &mut GlobalZIndex),
+        (
+            &mut Node,
+            &mut GlobalZIndex,
+            &mut BackgroundColor,
+            &mut BorderColor,
+        ),
         (
             With<knobs::SettingsRoot>,
             Without<Root>,
             Without<Part>,
+            Without<skin::ShellPart>,
             Without<Resume>,
+            Without<Button>,
+            Without<RoomSpawnDot>,
         ),
     >,
-    mut buttons: Query<(&Action, &Interaction, &mut BackgroundColor, Option<&panel::theme::Style>, Option<&mut BorderColor>),Without<skin::HomeRow>>,
-    mut notice: Query<&mut Text, With<Notice>>,
-    mut room_values: Query<(&RoomValue, &mut Text), Without<Notice>>,
-    mut cameras: Query<(&mut Camera, Option<&GasCamera>, &mut RenderTarget), With<Camera3d>>,
-    mut cursors: Query<&mut CursorOptions>,
-    mut menu_target: ResMut<MenuTarget>,
+    mut buttons: Query<
+        (
+            &Action,
+            &Interaction,
+            &mut BackgroundColor,
+            Option<&panel::theme::Style>,
+            Option<&mut BorderColor>,
+        ),
+        (
+            With<Button>,
+            Without<skin::HomeRow>,
+            Without<RoomSpawnDot>,
+            Without<knobs::SettingsRoot>,
+        ),
+    >,
+    mut notice: Query<&mut Text, (With<Notice>, Without<RoomValue>, Without<RoomSpawnTag>)>,
+    mut room_values: Query<(&RoomValue, &mut Text), (Without<Notice>, Without<RoomSpawnTag>)>,
+    mut spawn_dots: Query<
+        (&RoomSpawnDot, &mut BackgroundColor),
+        (Without<Button>, Without<knobs::SettingsRoot>),
+    >,
+    mut spawn_tags: Query<
+        (&RoomSpawnTag, &mut Text, &mut TextColor),
+        (Without<Notice>, Without<RoomValue>),
+    >,
+    (mut cameras, mut cursors, mut menu_target): (
+        Query<(&mut Camera, Option<&GasCamera>, &mut RenderTarget), With<Camera3d>>,
+        Query<&mut CursorOptions>,
+        ResMut<MenuTarget>,
+    ),
 ) {
+    let size = windows
+        .single()
+        .map_or(Vec2::new(1920.0, 1080.0), |w| Vec2::new(w.width(), w.height()));
+    if menu.shown() {
+        scale.0 = (size.x / 1920.0).min(size.y / 1080.0).clamp(0.45, 2.0);
+        // Dense editable rows keep their native text and input sizes. The
+        // settings panel scrolls inside the viewport instead of halving labels.
+        if menu.settings() {
+            scale.0 = scale.0.max(1.0);
+        }
+        for mut cursor in &mut cursors {
+            cursor.grab_mode = CursorGrabMode::None;
+            cursor.visible = true;
+        }
+        if let Ok(mut window) = windows.single_mut() {
+            if window.title != "RTS VOX / Главное меню" {
+                window.title = "RTS VOX / Главное меню".into();
+            }
+        }
+    }
+    let viewport = size / scale.0.max(0.1);
+    let compact = menu.shown() && viewport.y < 760.0;
+
     for mut n in &mut root {
+        n.display = if menu.shown() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        n.padding = if compact {
+            UiRect {
+                top: px(72),
+                bottom: px(42),
+                left: px(32),
+                right: px(32),
+            }
+        } else {
+            UiRect {
+                top: px(206),
+                bottom: px(96),
+                left: px(84),
+                right: px(84),
+            }
+        };
+    }
+    for mut n in &mut shell {
         n.display = if menu.shown() {
             Display::Flex
         } else {
@@ -574,6 +1573,10 @@ pub fn sync(
         } else {
             Display::None
         };
+        if part.0 == Page::Settings {
+            n.padding = UiRect::all(px(if compact { 16.0 } else { 28.0 }));
+            n.max_height = px(if compact { 426.0 } else { 768.0 });
+        }
     }
     for mut n in &mut resume {
         n.display = if menu.has_session {
@@ -597,58 +1600,103 @@ pub fn sync(
             camera.is_active = false;
         }
     }
-    let size = windows.single().map_or(Vec2::new(1920.0, 1080.0), |w| {
-        Vec2::new(w.width(), w.height())
-    });
-    if menu.shown() {
-        scale.0 = (size.x / 1920.0).min(size.y / 1080.0).clamp(0.45, 2.0);
-        // Dense editable rows keep their native text and input sizes. The
-        // settings panel scrolls inside the viewport instead of halving labels.
+    for (mut n, mut z, mut bg, mut border) in &mut settings {
         if menu.settings() {
-            scale.0 = scale.0.max(1.0);
-        }
-        for mut cursor in &mut cursors {
-            cursor.grab_mode = CursorGrabMode::None;
-            cursor.visible = true;
-        }
-        if let Ok(mut window) = windows.single_mut() {
-            if window.title != "RTS VOX / Главное меню" {
-                window.title = "RTS VOX / Главное меню".into();
-            }
-        }
-    }
-    for (mut n, mut z) in &mut settings {
-        if menu.settings() {
-            let width = (size.x / scale.0 - 64.0).clamp(300.0, 760.0);
-            n.left = px((size.x / scale.0 - width) * 0.5);
-            n.width = px(width);
-            n.top = px(118);
-            n.bottom = Val::Auto;
-            n.max_height = px((size.y / scale.0 - 150.0).max(120.0));
+            let card_w = (viewport.x - if compact { 64.0 } else { 168.0 }).clamp(300.0, 1120.0);
+            let inner_w = (card_w - if compact { 32.0 } else { 56.0 }).max(268.0);
+            n.left = px((viewport.x - inner_w) * 0.5);
+            n.width = px(inner_w);
+            n.top = px(if compact { 148.0 } else { 314.0 });
+            n.bottom = px(if compact { 116.0 } else { 204.0 });
+            n.max_height = Val::Auto;
+            n.padding = UiRect::axes(px(4.0), px(2.0));
+            n.border = UiRect::ZERO;
+            bg.0 = Color::NONE;
+            *border = BorderColor::all(Color::NONE);
             z.0 = 200;
         } else {
-            n.left = px(310);
-            n.width = px(330);
-            n.top = px(76);
-            n.bottom = px(224);
+            n.left = px(16);
+            n.width = px(468);
+            n.top = px(74);
+            n.bottom = px(196);
             n.max_height = Val::Auto;
+            n.padding = UiRect::all(px(14));
+            n.border = UiRect::all(px(1));
+            bg.0 = panel::theme::PANEL_MODAL;
+            *border = BorderColor::all(panel::theme::FRAME);
             z.0 = 50;
         }
     }
     for (action, interaction, mut background, style, border) in &mut buttons {
-        let style=style.copied().unwrap_or(panel::theme::Style::Service);
-        background.0=style.button(*interaction,*action==Action::Resume);
-        if let Some(mut border)=border {*border=BorderColor::all(style.border(*interaction!=Interaction::None||*action==Action::Resume));}
+        let style = style.copied().unwrap_or(panel::theme::Style::Pixel);
+        let active = matches!(*action, Action::Resume | Action::StartPreparedBattle);
+        background.0 = if matches!(*action, Action::Menu)
+            && style != panel::theme::Style::Service
+            && !active
+            && *interaction == Interaction::None
+        {
+            Color::NONE
+        } else {
+            style.button(*interaction, active)
+        };
+        if let Some(mut border) = border {
+            *border = BorderColor::all(if action.is_room_option() {
+                if *interaction != Interaction::None {
+                    panel::theme::CYAN.with_alpha(0.90)
+                } else {
+                    panel::theme::CYAN.with_alpha(0.34)
+                }
+            } else {
+                style.interactive_border(*interaction, active)
+            });
+        }
     }
     for mut t in &mut notice {
         t.0 = menu.notice.clone();
     }
     for (field, mut text) in &mut room_values {
         text.0 = match field.0 {
-            0 => format!("Позиция: {}", if menu.battle_setup.player_southeast { "юго-восток" } else { "северо-запад" }),
-            1 => format!("Масса: {}", economy_display::mass(menu.battle_setup.player_stock)),
-            2 => format!("Масса ИИ: {}", economy_display::mass(menu.battle_setup.enemy_stock)),
-            _ => format!("Управление: {}", if menu.battle_setup.spectator { "ИИ × ИИ" } else { "игрок" }),
+            0 => if menu.battle_setup.player_southeast {
+                "ЮГО-ВОСТОК"
+            } else {
+                "СЕВЕРО-ЗАПАД"
+            }
+            .into(),
+            1 => economy_display::mass(menu.battle_setup.player_stock),
+            2 => economy_display::mass(menu.battle_setup.enemy_stock),
+            _ => if menu.battle_setup.spectator {
+                "ИИ × ИИ"
+            } else {
+                "ИГРОК"
+            }
+            .into(),
+        };
+    }
+    for (dot, mut color) in &mut spawn_dots {
+        let player_here = dot.0 == menu.battle_setup.player_southeast;
+        color.0 = if player_here {
+            panel::theme::CYAN
+        } else {
+            panel::theme::DANGER
+        };
+    }
+    for (tag, mut text, mut color) in &mut spawn_tags {
+        let player_here = tag.0 == menu.battle_setup.player_southeast;
+        let corner = if tag.0 { "ЮВ" } else { "СЗ" };
+        let role = if player_here {
+            if menu.battle_setup.spectator {
+                "ИИ 1"
+            } else {
+                "ВЫ"
+            }
+        } else {
+            "ИИ"
+        };
+        text.0 = format!("{corner} · {role}");
+        color.0 = if player_here {
+            panel::theme::CYAN
+        } else {
+            panel::theme::DANGER
         };
     }
 }
@@ -767,18 +1815,44 @@ mod tests {
     }
     #[test]
     fn menu_text_floor_restores_shared_buttons_when_returning_to_session() {
-        let mut app=App::new();
-        app.insert_resource(Menu::new(true)).insert_resource(UiScale(0.5))
-            .add_systems(Update,skin::readability);
-        let button=app.world_mut().spawn((skin::ReadableInk(16.),TextFont{font_size:FontSize::Px(16.),..default()})).id();
-        app.update();assert_eq!(app.world().get::<TextFont>(button).unwrap().font_size,FontSize::Px(24.));
-        app.world_mut().resource_mut::<Menu>().page=Page::Session;
-        app.world_mut().resource_mut::<UiScale>().0=1.;
-        app.update();assert_eq!(app.world().get::<TextFont>(button).unwrap().font_size,FontSize::Px(16.));
-        app.update();assert_eq!(app.world().get::<TextFont>(button).unwrap().font_size,FontSize::Px(16.));
-        app.world_mut().resource_mut::<Menu>().page=Page::Home;
-        app.world_mut().resource_mut::<UiScale>().0=2.;
-        app.update();assert_eq!(app.world().get::<TextFont>(button).unwrap().font_size,FontSize::Px(16.));
+        let mut app = App::new();
+        app.insert_resource(Menu::new(true))
+            .insert_resource(UiScale(0.5))
+            .add_systems(Update, skin::readability);
+        let button = app
+            .world_mut()
+            .spawn((
+                skin::ReadableInk(16.),
+                TextFont {
+                    font_size: FontSize::Px(16.),
+                    ..default()
+                },
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<TextFont>(button).unwrap().font_size,
+            FontSize::Px(24.)
+        );
+        app.world_mut().resource_mut::<Menu>().page = Page::Session;
+        app.world_mut().resource_mut::<UiScale>().0 = 1.;
+        app.update();
+        assert_eq!(
+            app.world().get::<TextFont>(button).unwrap().font_size,
+            FontSize::Px(16.)
+        );
+        app.update();
+        assert_eq!(
+            app.world().get::<TextFont>(button).unwrap().font_size,
+            FontSize::Px(16.)
+        );
+        app.world_mut().resource_mut::<Menu>().page = Page::Home;
+        app.world_mut().resource_mut::<UiScale>().0 = 2.;
+        app.update();
+        assert_eq!(
+            app.world().get::<TextFont>(button).unwrap().font_size,
+            FontSize::Px(16.)
+        );
     }
     #[test]
     fn menu_blocks_game_actions_and_f10_returns_from_secondary_pages() {
@@ -793,6 +1867,10 @@ mod tests {
         click(&mut app, Action::Settings);
         assert!(app.world().resource::<Menu>().settings());
         assert!(app.world().resource::<knobs::Overrides>().open);
+        assert_eq!(
+            knobs::Group::ALL[app.world().resource::<knobs::Overrides>().group],
+            knobs::Group::Interface
+        );
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(KeyCode::F10);
@@ -809,7 +1887,8 @@ mod tests {
     #[test]
     fn battle_room_launches_both_commander_modes() {
         let mut app = app(true);
-        let layout = RangeLayout::from_ron(include_str!("../../../../../data/range-km.ron")).unwrap();
+        let layout =
+            RangeLayout::from_ron(include_str!("../../../../../data/range-km.ron")).unwrap();
         app.insert_resource(Workshop::new(Some(layout), false));
         for destination in [Destination::CommanderBattle, Destination::CommanderSpectate] {
             click(&mut app, Action::Start(Destination::Battle));
@@ -819,11 +1898,20 @@ mod tests {
             rebuild(&mut app);
             let sim = &app.world().resource::<Scene>().sim;
             assert_eq!(sim.battle.phase, sim_core::blast::battle::Phase::Fighting);
-            assert_eq!(sim.battle.autonomous, destination == Destination::CommanderSpectate);
+            assert_eq!(
+                sim.battle.autonomous,
+                destination == Destination::CommanderSpectate
+            );
             assert_eq!(sim.units.len(), 2);
             assert!(sim.units.iter().all(|u| u.kind == RangeUnitKind::Commander));
-            assert_eq!(sim.tank_held(0), Some(modding::range_economy::Balance::stock().initial_matter));
-            assert_eq!(sim.tank_held(1), Some(modding::range_economy::Balance::stock().initial_matter));
+            assert_eq!(
+                sim.tank_held(0),
+                Some(modding::range_economy::Balance::stock().initial_matter)
+            );
+            assert_eq!(
+                sim.tank_held(1),
+                Some(modding::range_economy::Balance::stock().initial_matter)
+            );
             click(&mut app, Action::Menu);
         }
     }
@@ -838,17 +1926,56 @@ mod tests {
         click(&mut app, Action::RoomPlayerStock);
         click(&mut app, Action::RoomEnemyStock);
         click(&mut app, Action::RoomEnemyStock);
-        let chosen=app.world().resource::<Menu>().battle_setup();
-        assert_ne!(chosen.player_stock,BattleSetup::default().player_stock);
-        assert_ne!(chosen.enemy_stock,BattleSetup::default().enemy_stock);
+        let chosen = app.world().resource::<Menu>().battle_setup();
+        assert_ne!(chosen.player_stock, BattleSetup::default().player_stock);
+        assert_ne!(chosen.enemy_stock, BattleSetup::default().enemy_stock);
+
+        // Shift+LMB and RMB cycle backward through stock options.
+        let after_two = chosen.enemy_stock;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        click(&mut app, Action::RoomEnemyStock);
+        let after_shift_back = app.world().resource::<Menu>().battle_setup().enemy_stock;
+        assert_ne!(after_shift_back, after_two);
+        assert_eq!(step_stock(after_shift_back, true), after_two);
+
+        let hover_row = app
+            .world_mut()
+            .spawn((Action::RoomPlayerStock, Interaction::Hovered))
+            .id();
+        let before_rmb = app.world().resource::<Menu>().battle_setup().player_stock;
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        app.update();
+        app.world_mut().despawn(hover_row);
+        let after_rmb = app.world().resource::<Menu>().battle_setup().player_stock;
+        assert_eq!(step_stock(after_rmb, true), before_rmb);
+        click(&mut app, Action::RoomPlayerStock);
+        click(&mut app, Action::RoomEnemyStock);
+
+        let chosen = app.world().resource::<Menu>().battle_setup();
         click(&mut app, Action::StartPreparedBattle);
         let edit = app.world().resource::<Workshop>();
-        let (_, layout) = edit.pending.as_ref().expect("battle is prepared only after Start");
+        let (_, layout) = edit
+            .pending
+            .as_ref()
+            .expect("battle is prepared only after Start");
         assert_eq!(layout.units.len(), 2);
         assert!(layout.units.iter().all(|u| u.kind == RangeUnitKind::Commander));
         assert!(layout.units[0].allied && !layout.units[1].allied);
         assert!(layout.units[0].at[0] > layout.units[1].at[0]);
-        assert_eq!(layout.economy.as_ref().unwrap().kind(RangeUnitKind::Commander).unwrap().dig_edits_per_tick, 512);
+        assert_eq!(
+            layout
+                .economy
+                .as_ref()
+                .unwrap()
+                .kind(RangeUnitKind::Commander)
+                .unwrap()
+                .dig_edits_per_tick,
+            512
+        );
         let ready = layout.ready.as_ref().unwrap();
         assert_eq!(ready.commander_stock, chosen.player_stock);
         assert_eq!(ready.enemy_commander_stock, Some(chosen.enemy_stock));
@@ -859,7 +1986,10 @@ mod tests {
         let mut app = app(true);
         app.add_systems(PostUpdate, sync);
         let home = app.world_mut().spawn((Part(Page::Home), Node::default())).id();
-        let room = app.world_mut().spawn((Part(Page::BattleRoom), Node::default())).id();
+        let room = app
+            .world_mut()
+            .spawn((Part(Page::BattleRoom), Node::default()))
+            .id();
         app.update();
         click(&mut app, Action::Start(Destination::Battle));
         assert_eq!(app.world().get::<Node>(home).unwrap().display, Display::None);
@@ -868,70 +1998,175 @@ mod tests {
     }
     #[test]
     fn optical_menu_keyboard_skips_unavailable_resume_and_opens_the_room() {
-        let mut app=app(true);
-        assert_eq!(app.world().resource::<Menu>().focus,1);
-        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowUp);
+        let mut app = app(true);
+        assert_eq!(app.world().resource::<Menu>().focus, 1);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowUp);
         app.update();
-        assert_eq!(app.world().resource::<Menu>().focus,7);
+        assert_eq!(app.world().resource::<Menu>().focus, 7);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
-        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ArrowDown);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowDown);
         app.update();
-        assert_eq!(app.world().resource::<Menu>().focus,1);
+        assert_eq!(app.world().resource::<Menu>().focus, 1);
         app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
-        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
         app.update();
-        assert_eq!(app.world().resource::<Menu>().page,Page::BattleRoom);
+        assert_eq!(app.world().resource::<Menu>().page, Page::BattleRoom);
         assert!(app.world().resource::<Workshop>().pending.is_none());
-        assert_eq!(skin::step_focus(0,-1,true),7);
-        assert_eq!(skin::step_focus(7,1,true),0);
+        assert_eq!(skin::step_focus(0, -1, true), 7);
+        assert_eq!(skin::step_focus(7, 1, true), 0);
     }
     #[test]
     fn optical_menu_capture_pages_use_the_normal_page_state() {
-        for (name, page) in [("home", Page::Home), ("room", Page::BattleRoom),
-                             ("help", Page::Help), ("settings", Page::Settings)] {
+        for (name, page) in [
+            ("home", Page::Home),
+            ("room", Page::BattleRoom),
+            ("help", Page::Help),
+            ("settings", Page::Settings),
+        ] {
             let menu = Menu::new(false).with_capture_page(Some(name));
             assert!(menu.shown());
             assert_eq!(menu.page, page);
             assert!(!menu.has_session);
-            assert!(requested(&["--shots".into(), "--menu-page".into(), name.into()]));
+            assert!(requested(&[
+                "--shots".into(),
+                "--menu-page".into(),
+                name.into()
+            ]));
         }
         assert!(!Menu::new(false).with_capture_page(None).shown());
     }
     #[test]
     fn optical_menu_builds_native_controls_and_keeps_background_as_one_image() {
-        let mut app=app(true);
+        let mut app = app(true);
         app.init_resource::<Time>();
-        let mut fonts=Assets::<Font>::default();
-        let mut images=Assets::<Image>::default();
-        let camera=app.world_mut().spawn(Camera2d).id();
-        build(&mut app.world_mut().commands(),camera,&TextFont::default(),&mut fonts,&mut images);
+        let mut fonts = Assets::<Font>::default();
+        let mut images = Assets::<Image>::default();
+        let camera = app.world_mut().spawn(Camera2d).id();
+        build(
+            &mut app.world_mut().commands(),
+            camera,
+            &TextFont::default(),
+            &mut fonts,
+            &mut images,
+        );
         app.world_mut().flush();
-        app.add_systems(PostUpdate,(sync,skin_sync).chain());
+        app.add_systems(PostUpdate, (sync, skin_sync).chain());
         app.update();
-        let world=app.world_mut();
-        assert_eq!(world.query_filtered::<Entity,With<skin::HomeRow>>().iter(world).count(),8);
-        assert_eq!(world.query_filtered::<Entity,With<skin::Backdrop>>().iter(world).count(),1);
-        let labels:Vec<_>=world.query::<&Text>().iter(world).map(|t|t.0.clone()).collect();
-        assert!(labels.iter().any(|t|t=="ПЕРИМЕТР"));
-        assert!(labels.iter().any(|t|t=="ЛАБОРАТОРИЯ"));
-        assert_eq!(images.len(),3);
-        assert_eq!(fonts.len(),2); // Embedded narrow + raster families; no runtime download.
-        let lab=world.query::<(Entity,&Action)>().iter(world)
-            .find(|(_,a)|**a==Action::Start(Destination::Laboratory)).unwrap().0;
-        *world.get_mut::<Interaction>(lab).unwrap()=Interaction::Hovered;
+        let world = app.world_mut();
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<skin::HomeRow>>()
+                .iter(world)
+                .count(),
+            8
+        );
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<skin::Backdrop>>()
+                .iter(world)
+                .count(),
+            1
+        );
+        // Unavailable Resume row is hidden on Home when there is no active session.
+        let resume_row_display = world
+            .query::<(&Action, &Node, &skin::HomeRow)>()
+            .iter(world)
+            .find(|(a, _, _)| **a == Action::Resume)
+            .unwrap()
+            .1
+            .display;
+        assert_eq!(resume_row_display, Display::None);
+
+        let labels: Vec<_> = world.query::<&Text>().iter(world).map(|t| t.0.clone()).collect();
+        assert!(labels.iter().any(|t| t == "ПЕРИМЕТР"));
+        assert!(labels.iter().any(|t| t == "ЛАБОРАТОРИЯ"));
+        assert!(labels
+            .iter()
+            .any(|t| t.contains("ЛИМИТ 200 FPS") && t.contains("30 ГЦ")));
+        assert!(!labels.iter().any(|t| t.contains("КАЛИБРОВКА КАНАЛОВ")));
+        assert_eq!(images.len(), 3);
+        assert_eq!(fonts.len(), 2); // Embedded narrow + raster families; no runtime download.
+
+        let lab = world
+            .query::<(Entity, &Action)>()
+            .iter(world)
+            .find(|(_, a)| **a == Action::Start(Destination::Laboratory))
+            .unwrap()
+            .0;
+        *world.get_mut::<Interaction>(lab).unwrap() = Interaction::Hovered;
         app.update();
-        assert_eq!(app.world().resource::<Menu>().focus,3);
-        let resume=app.world_mut().query::<(Entity,&Action)>().iter(app.world())
-            .find(|(_,a)|**a==Action::Resume).unwrap().0;
-        *app.world_mut().get_mut::<Interaction>(resume).unwrap()=Interaction::Hovered;
+        assert_eq!(app.world().resource::<Menu>().focus, 3);
+        let resume = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, a)| **a == Action::Resume)
+            .unwrap()
+            .0;
+        *app.world_mut().get_mut::<Interaction>(resume).unwrap() = Interaction::Hovered;
         app.update();
-        assert_eq!(app.world().resource::<Menu>().focus,3,"disabled resume must not steal focus");
-        *app.world_mut().get_mut::<Interaction>(resume).unwrap()=Interaction::None;
-        let help=app.world_mut().query::<(Entity,&Action)>().iter(app.world())
-            .find(|(_,a)|**a==Action::Help).unwrap().0;
-        *app.world_mut().get_mut::<Interaction>(help).unwrap()=Interaction::Pressed;
+        assert_eq!(
+            app.world().resource::<Menu>().focus,
+            3,
+            "disabled resume must not steal focus"
+        );
+        *app.world_mut().get_mut::<Interaction>(resume).unwrap() = Interaction::None;
+        let help = app
+            .world_mut()
+            .query::<(Entity, &Action)>()
+            .iter(app.world())
+            .find(|(_, a)| **a == Action::Help)
+            .unwrap()
+            .0;
+        *app.world_mut().get_mut::<Interaction>(help).unwrap() = Interaction::Pressed;
         app.update();
-        assert_eq!(app.world().resource::<Menu>().page,Page::Help,"secondary footer remains a live control");
+        assert_eq!(
+            app.world().resource::<Menu>().page,
+            Page::Help,
+            "secondary group remains a live control"
+        );
+
+        // ShellPart remains visible across Home, BattleRoom, Help, Settings, and hides in Session.
+        for page in [Page::Home, Page::BattleRoom, Page::Help, Page::Settings] {
+            app.world_mut().resource_mut::<Menu>().page = page;
+            app.update();
+            let world = app.world_mut();
+            assert!(
+                world
+                    .query_filtered::<&Node, With<skin::ShellPart>>()
+                    .iter(world)
+                    .all(|n| n.display == Display::Flex),
+                "ShellPart must be visible on {page:?}"
+            );
+        }
+        app.world_mut().resource_mut::<Menu>().page = Page::Session;
+        app.update();
+        let world = app.world_mut();
+        assert!(world
+            .query_filtered::<&Node, With<skin::ShellPart>>()
+            .iter(world)
+            .all(|n| n.display == Display::None));
+    }
+    #[test]
+    fn entry_styled_uses_service_ink_for_laboratory_and_pixel_ink_for_hud() {
+        let mut app = App::new();
+        app.world_mut().commands().spawn(Node::default()).with_children(|p| {
+            entry_styled(p, &TextFont::default(), panel::theme::Style::Service);
+        });
+        app.world_mut().flush();
+        let color = app
+            .world_mut()
+            .query::<&TextColor>()
+            .single(app.world())
+            .unwrap()
+            .0;
+        assert_eq!(color, panel::theme::SERVICE.text);
     }
     #[test]
     fn room_spectator_setting_starts_ai_against_ai() {
