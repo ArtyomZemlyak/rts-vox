@@ -31,20 +31,15 @@ pub const LIMP_LEG_IN: usize = 24;
 pub const LIMP_LEG_HID: usize = 16;
 pub const LIMP_LEG_OUT: usize = 3;
 
+/// Level-2 exteroceptive terrain (`3x5`) + multi-walker traffic (`3x4`) + kinematic (`5`) steering head.
+/// Dimensions `(32, 20, 4)` are exact multiples of 4 for zero-padding `WGSL dot4I8Packed` GPU batching.
+pub const NAV_IN: usize = 32;
+pub const NAV_HID: usize = 20;
+pub const NAV_OUT: usize = 4;
+
 pub const MAX_BIAS: i16 = 16_384;
 
-/// Runtime- and data-selectable walking controller mode.
-///
-/// - [`LocomotionMode::Classical`]: 100% pure deterministic biomechanical controller
-///   (Raibert velocity/capture-point target, C1 swing arc, 2-bone IK, `xz_cost` footholds;
-///   zero neural network calls).
-/// - [`LocomotionMode::Hybrid`]: Simultaneous symbiosis — analytical biomechanical baseline
-///   on smooth nominal strides (`0.00 us` neural cost on >90% of healthy ticks) combined with
-///   event-driven `INT8` `SCReLU` residual intelligence for rough-terrain rim footholds,
-///   rejected-turn arc selection/pruning, and closed-loop limb-loss / shove stabilization.
-/// - [`LocomotionMode::Ml`]: Continuous every-tick `INT8` `SCReLU` policy modulating cruise/yaw
-///   preferences, posture counterbalance, and foothold scoring on every active tick within
-///   hard `TransitionProof`, `rig.lane`, and 2-bone IK safety shields.
+/// Runtime- and data-selectable walking controller mode (`ADR-892`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub enum LocomotionMode {
@@ -106,14 +101,33 @@ impl LocomotionMode {
     }
 }
 
+const fn default_enabled() -> bool {
+    true
+}
+const fn default_nav_steer_max_deg() -> i32 {
+    28
+}
+const fn default_nav_speed_min_pct() -> i32 {
+    45
+}
+
+fn default_nav_l1() -> RawLayer {
+    RawLayer {
+        weights: vec![0; NAV_HID * NAV_IN],
+        biases: vec![0; NAV_HID],
+    }
+}
+fn default_nav_l2() -> RawLayer {
+    RawLayer {
+        weights: vec![0; NAV_OUT * NAV_HID],
+        biases: vec![0; NAV_OUT],
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 struct RawLayer {
     weights: Vec<i8>,
     biases: Vec<i16>,
-}
-
-const fn default_enabled() -> bool {
-    true
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -123,12 +137,22 @@ struct RawTuning {
     #[serde(default)]
     mode: LocomotionMode,
     motor_weight_milli: i32,
+    #[serde(default)]
+    quad_motor_weight_milli: i32,
+    #[serde(default)]
+    octo_motor_weight_milli: i32,
     foothold_weight_milli: i32,
     limp_sway_max_pct: i32,
     limp_speed_min_pct: i32,
     limp_stance_bias_max_pct: i32,
     limp_lift_max_pct: i32,
     limp_deadline_bias_max_milli: i32,
+    #[serde(default)]
+    nav_weight_milli: i32,
+    #[serde(default = "default_nav_steer_max_deg")]
+    nav_steer_max_deg: i32,
+    #[serde(default = "default_nav_speed_min_pct")]
+    nav_speed_min_pct: i32,
     leg_l1: RawLayer,
     leg_l2: RawLayer,
     motor_l1: RawLayer,
@@ -139,21 +163,30 @@ struct RawTuning {
     limp_hull_l2: RawLayer,
     limp_leg_l1: RawLayer,
     limp_leg_l2: RawLayer,
+    #[serde(default = "default_nav_l1")]
+    nav_l1: RawLayer,
+    #[serde(default = "default_nav_l2")]
+    nav_l2: RawLayer,
 }
 
-/// Cache-line-aligned fixed-size `INT8` locomotion network (`~2.3 KB` total).
+/// Cache-line-aligned fixed-size `INT8` hierarchical locomotion network (`L2 + L1`, `~3.0 KB` in L1d).
 #[repr(C, align(64))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tuning {
     pub enabled: bool,
     pub mode: LocomotionMode,
     pub motor_weight_milli: i32,
+    pub quad_motor_weight_milli: i32,
+    pub octo_motor_weight_milli: i32,
     pub foothold_weight_milli: i32,
     pub limp_sway_max_pct: i32,
     pub limp_speed_min_pct: i32,
     pub limp_stance_bias_max_pct: i32,
     pub limp_lift_max_pct: i32,
     pub limp_deadline_bias_max_milli: i32,
+    pub nav_weight_milli: i32,
+    pub nav_steer_max_deg: i32,
+    pub nav_speed_min_pct: i32,
 
     pub leg_w1: [i8; LEG_HID * LEG_IN],
     pub leg_b1: [i16; LEG_HID],
@@ -179,6 +212,11 @@ pub struct Tuning {
     pub limp_leg_b1: [i16; LIMP_LEG_HID],
     pub limp_leg_w2: [i8; LIMP_LEG_OUT * LIMP_LEG_HID],
     pub limp_leg_b2: [i16; LIMP_LEG_OUT],
+
+    pub nav_w1: [i8; NAV_HID * NAV_IN],
+    pub nav_b1: [i16; NAV_HID],
+    pub nav_w2: [i8; NAV_OUT * NAV_HID],
+    pub nav_b2: [i16; NAV_OUT],
 }
 
 fn check_layer<const W: usize, const B: usize>(
@@ -285,12 +323,17 @@ impl Tuning {
             enabled: false,
             mode: LocomotionMode::Classical,
             motor_weight_milli: 0,
+            quad_motor_weight_milli: 0,
+            octo_motor_weight_milli: 0,
             foothold_weight_milli: 0,
             limp_sway_max_pct: 20,
             limp_speed_min_pct: 65,
             limp_stance_bias_max_pct: 25,
             limp_lift_max_pct: 135,
             limp_deadline_bias_max_milli: 1500,
+            nav_weight_milli: 0,
+            nav_steer_max_deg: 28,
+            nav_speed_min_pct: 45,
             leg_w1: [0; LEG_HID * LEG_IN],
             leg_b1: [0; LEG_HID],
             leg_w2: [0; LEG_EMB * LEG_HID],
@@ -311,6 +354,10 @@ impl Tuning {
             limp_leg_b1: [0; LIMP_LEG_HID],
             limp_leg_w2: [0; LIMP_LEG_OUT * LIMP_LEG_HID],
             limp_leg_b2: [0; LIMP_LEG_OUT],
+            nav_w1: [0; NAV_HID * NAV_IN],
+            nav_b1: [0; NAV_HID],
+            nav_w2: [0; NAV_OUT * NAV_HID],
+            nav_b2: [0; NAV_OUT],
         }
     }
 
@@ -350,6 +397,12 @@ impl Tuning {
         if !(0..=2000).contains(&self.motor_weight_milli) {
             return Err("invalid walking_ml motor_weight_milli".into());
         }
+        if !(0..=2000).contains(&self.quad_motor_weight_milli) {
+            return Err("invalid walking_ml quad_motor_weight_milli".into());
+        }
+        if !(0..=2000).contains(&self.octo_motor_weight_milli) {
+            return Err("invalid walking_ml octo_motor_weight_milli".into());
+        }
         if !(0..=2000).contains(&self.foothold_weight_milli) {
             return Err("invalid walking_ml foothold_weight_milli".into());
         }
@@ -368,6 +421,15 @@ impl Tuning {
         if !(0..=4000).contains(&self.limp_deadline_bias_max_milli) {
             return Err("invalid walking_ml limp_deadline_bias_max_milli".into());
         }
+        if !(0..=1000).contains(&self.nav_weight_milli) {
+            return Err("invalid walking_ml nav_weight_milli".into());
+        }
+        if !(0..=45).contains(&self.nav_steer_max_deg) {
+            return Err("invalid walking_ml nav_steer_max_deg".into());
+        }
+        if !(20..=100).contains(&self.nav_speed_min_pct) {
+            return Err("invalid walking_ml nav_speed_min_pct".into());
+        }
         for s in [
             self.leg_w1.as_slice(),
             self.leg_w2.as_slice(),
@@ -379,6 +441,8 @@ impl Tuning {
             self.limp_hull_w2.as_slice(),
             self.limp_leg_w1.as_slice(),
             self.limp_leg_w2.as_slice(),
+            self.nav_w1.as_slice(),
+            self.nav_w2.as_slice(),
         ] {
             if s.contains(&i8::MIN) {
                 return Err("walking_ml weight -128 is out of bounds".into());
@@ -395,6 +459,8 @@ impl Tuning {
             self.limp_hull_b2.as_slice(),
             self.limp_leg_b1.as_slice(),
             self.limp_leg_b2.as_slice(),
+            self.nav_b1.as_slice(),
+            self.nav_b2.as_slice(),
         ] {
             if s.iter().any(|&b| !(-MAX_BIAS..=MAX_BIAS).contains(&b)) {
                 return Err("walking_ml bias is out of bounds".into());
@@ -418,6 +484,8 @@ impl Tuning {
         let (limp_hull_w2, limp_hull_b2) = check_layer("limp_hull_l2", &r.limp_hull_l2)?;
         let (limp_leg_w1, limp_leg_b1) = check_layer("limp_leg_l1", &r.limp_leg_l1)?;
         let (limp_leg_w2, limp_leg_b2) = check_layer("limp_leg_l2", &r.limp_leg_l2)?;
+        let (nav_w1, nav_b1) = check_layer("nav_l1", &r.nav_l1)?;
+        let (nav_w2, nav_b2) = check_layer("nav_l2", &r.nav_l2)?;
         let mode = if !r.enabled || r.mode == LocomotionMode::Classical {
             LocomotionMode::Classical
         } else {
@@ -428,12 +496,17 @@ impl Tuning {
             enabled,
             mode,
             motor_weight_milli: r.motor_weight_milli,
+            quad_motor_weight_milli: r.quad_motor_weight_milli,
+            octo_motor_weight_milli: r.octo_motor_weight_milli,
             foothold_weight_milli: r.foothold_weight_milli,
             limp_sway_max_pct: r.limp_sway_max_pct,
             limp_speed_min_pct: r.limp_speed_min_pct,
             limp_stance_bias_max_pct: r.limp_stance_bias_max_pct,
             limp_lift_max_pct: r.limp_lift_max_pct,
             limp_deadline_bias_max_milli: r.limp_deadline_bias_max_milli,
+            nav_weight_milli: r.nav_weight_milli,
+            nav_steer_max_deg: r.nav_steer_max_deg,
+            nav_speed_min_pct: r.nav_speed_min_pct,
             leg_w1,
             leg_b1,
             leg_w2,
@@ -454,6 +527,10 @@ impl Tuning {
             limp_leg_b1,
             limp_leg_w2,
             limp_leg_b2,
+            nav_w1,
+            nav_b1,
+            nav_w2,
+            nav_b2,
         };
         out.validate()?;
         Ok(out)
@@ -501,6 +578,14 @@ impl Tuning {
             self.motor_weight_milli
         ));
         out.push_str(&format!(
+            "    quad_motor_weight_milli: {},\n",
+            self.quad_motor_weight_milli
+        ));
+        out.push_str(&format!(
+            "    octo_motor_weight_milli: {},\n",
+            self.octo_motor_weight_milli
+        ));
+        out.push_str(&format!(
             "    foothold_weight_milli: {},\n",
             self.foothold_weight_milli
         ));
@@ -518,6 +603,15 @@ impl Tuning {
             "    limp_deadline_bias_max_milli: {},\n",
             self.limp_deadline_bias_max_milli
         ));
+        out.push_str(&format!("    nav_weight_milli: {},\n", self.nav_weight_milli));
+        out.push_str(&format!(
+            "    nav_steer_max_deg: {},\n",
+            self.nav_steer_max_deg
+        ));
+        out.push_str(&format!(
+            "    nav_speed_min_pct: {},\n",
+            self.nav_speed_min_pct
+        ));
         out.push_str(&layer("leg_l1", &self.leg_w1, &self.leg_b1));
         out.push_str(&layer("leg_l2", &self.leg_w2, &self.leg_b2));
         out.push_str(&layer("motor_l1", &self.motor_w1, &self.motor_b1));
@@ -528,8 +622,16 @@ impl Tuning {
         out.push_str(&layer("limp_hull_l2", &self.limp_hull_w2, &self.limp_hull_b2));
         out.push_str(&layer("limp_leg_l1", &self.limp_leg_w1, &self.limp_leg_b1));
         out.push_str(&layer("limp_leg_l2", &self.limp_leg_w2, &self.limp_leg_b2));
+        out.push_str(&layer("nav_l1", &self.nav_w1, &self.nav_b1));
+        out.push_str(&layer("nav_l2", &self.nav_w2, &self.nav_b2));
         out.push_str(")\n");
         out
+    }
+
+    #[inline]
+    pub fn eval_nav(&self, x: &[i8; NAV_IN]) -> [i8; NAV_OUT] {
+        let h = dense_screlu::<NAV_IN, NAV_HID>(&self.nav_w1, &self.nav_b1, x);
+        dense_linear_i8::<NAV_HID, NAV_OUT>(&self.nav_w2, &self.nav_b2, &h)
     }
 
     #[inline]

@@ -1,0 +1,16 @@
+// Verified INT8 GPU batch inference pipeline settings (ADR-092, docs/13-gpu.md).
+// Lag is measured in simulation ticks and shared identically by all lockstep clients.
+// Lag policy (docs/13-gpu.md): `lag_ticks = 1..=2` applies strictly to advisory/tactical ML
+// inference outside same-tick passability, rock connectivity, body collision, and combat damage.
+(
+    enabled: true,
+    // Number of simulation ticks between GPU submission and readback (1 or 2).
+    lag_ticks: 2,
+    // Measured crossover on RTX 5090 (bench_ml_batch): CPU 78.5 us vs GPU 76.7 us at 512 units;
+    // below 512 units L1-resident CPU evaluation is faster than GPU submit overhead.
+    min_batch_for_gpu: 512,
+    // Pre-allocated maximum unit slots per batch dispatch; larger batches fall back cleanly to CPU.
+    max_batch_units: 8192,
+    // Periodic runtime bit-exact verification cadence against CPU reference (0 = startup conformance only).
+    verify_every_ticks: 60,
+)

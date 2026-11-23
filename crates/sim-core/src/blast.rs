@@ -20,6 +20,7 @@ mod economic_ai;
 mod formation;
 #[path = "range_granular.rs"]
 mod granular;
+pub use granular::pull_ca;
 #[cfg(test)]
 #[path = "range_granular_tests.rs"]
 mod granular_tests;
@@ -6878,6 +6879,10 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        let water_pressure = self.water.has_state() && self.water.has_pressure_state();
+        if water_pressure {
+            b.u32(86);
+        }
         let greben_slots: Vec<_> = self.units.iter().chain(std::iter::once(&self.gun))
             .enumerate().filter(|(_, u)| u.full_greben()).map(|(i, _)| i).collect();
         let greben_sites = self.full_greben_sites();
@@ -7184,6 +7189,9 @@ impl BlastRange {
         if walker_poses {
             self.save_walker_poses(&mut b);
         }
+        if water_pressure {
+            self.water.save_pressure(&mut b);
+        }
         *out = b;
     }
     /// The sections appended to the snapshot after `version`, in order:
@@ -7414,6 +7422,10 @@ impl BlastRange {
             version = s.u32();
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
+        }
+        let water_pressure = version == 86;
+        if water_pressure {
+            version = s.u32();
         }
         let mut greben_slots = std::collections::BTreeSet::new();
         let mut greben_sites = std::collections::BTreeSet::new();
@@ -8232,6 +8244,12 @@ impl BlastRange {
             observe("walker_poses", bytes.len() - s.left(), None);
             r.load_walker_poses(&mut s)?;
         }
+        if water_pressure {
+            if !water {
+                return None;
+            }
+            r.water.load_pressure(&mut s, r.size)?;
+        }
         let mut device_containers = std::collections::BTreeSet::new();
         for d in r.layout.as_ref().into_iter().flat_map(|l| &l.lab_devices) {
             if let Some(id) = d.container {
@@ -8791,7 +8809,7 @@ impl BlastRange {
         self.shield_hits.clear();
         self.water.vapor_events.clear();
         self.step_upheaval();
-        if !self.water.is_empty() {
+        if self.water.has_free_water() {
             let resistance = Fx::from_ratio((1000 - self.water.tuning.drag_milli) as i32, 1000);
             for u in self.units.iter_mut().chain(std::iter::once(&mut self.gun)) {
                 let (lo, hi) = u.bounds();
@@ -9801,22 +9819,10 @@ impl BlastRange {
         completed("heat_flush");
         self.granular.observe(self.world.edits(), self.size);
         let flow_begin = self.world.edits().len();
-        let body_obstacles = obstacles::Index::new(
-            self.bodies
-                .list
-                .iter()
-                .map(|b| obstacles::Obstacle {
-                    min: [b.ox, b.oy, b.oz],
-                    max: [
-                        b.ox + i64::from(b.sx),
-                        b.oy + i64::from(b.height()),
-                        b.oz + i64::from(b.sz),
-                    ],
-                })
-                .collect(),
-        );
-        if self.heat.has_molten() {
-            let mut bounds: Vec<_> = self
+        let has_molten = self.heat.has_molten();
+        let need_flow_obstacles = has_molten || self.granular.pending() > 0;
+        let flow_obstacles = need_flow_obstacles.then(|| {
+            let mut flow_boxes: Vec<_> = self
                 .bodies
                 .list
                 .iter()
@@ -9829,26 +9835,88 @@ impl BlastRange {
                     ],
                 })
                 .collect();
-            bounds.extend(self.units.iter().filter(|u| u.status.alive).map(|u| {
-                let (lo, hi) = u.bounds();
-                obstacles::Obstacle {
-                    min: lo.map(i64::from),
-                    max: hi.map(|v| i64::from(v) + 1),
+            let mut flow_tags = vec![obstacles::TAG_BODY; flow_boxes.len()];
+            if has_molten {
+                for u in self.units.iter().filter(|u| u.status.alive) {
+                    let (lo, hi) = u.bounds();
+                    flow_boxes.push(obstacles::Obstacle {
+                        min: lo.map(i64::from),
+                        max: hi.map(|v| i64::from(v) + 1),
+                    });
+                    flow_tags.push(obstacles::TAG_UNIT);
                 }
-            }));
-            let fluid_obstacles = obstacles::Index::new(bounds);
+            }
+            obstacles::Index::new_tagged(flow_boxes, flow_tags)
+        });
+        if has_molten {
+            if self.water.has_free_water() {
+                let size = self.size;
+                let Self {
+                    heat,
+                    world,
+                    heat_tuning,
+                    water,
+                    ..
+                } = self;
+                heat.quench_molten(world, heat_tuning, |p, avail| {
+                    let mut remaining = avail;
+                    let mut total = 0u32;
+                    for d in [
+                        [0i32, -1, 0],
+                        [-1, 0, 0],
+                        [1, 0, 0],
+                        [0, 0, -1],
+                        [0, 0, 1],
+                        [0, 1, 0],
+                    ] {
+                        if remaining == 0 {
+                            break;
+                        }
+                        let q = [
+                            p[0] as i64 + i64::from(d[0]),
+                            p[1] as i64 + i64::from(d[1]),
+                            p[2] as i64 + i64::from(d[2]),
+                        ];
+                        if (0..3).any(|a| q[a] < 0 || q[a] >= i64::from(size[a])) {
+                            continue;
+                        }
+                        let q = q.map(|v| v as u32);
+                        if water.amount(q) > 0 {
+                            let absorbed = water.absorb_heat(q, remaining, size);
+                            total = total.saturating_add(absorbed);
+                            remaining = remaining.saturating_sub(absorbed);
+                        }
+                    }
+                    total
+                });
+            }
+            let obs = flow_obstacles.as_ref();
             self.heat
                 .step_molten(&mut self.world, &self.heat_tuning, self.tick, |p| {
                     self.matter.debris.claimed(p)
-                        || fluid_obstacles.contains(p)
+                        || obs.is_some_and(|idx| idx.contains_mask(p, obstacles::TAG_ALL))
                         || self.water.amount(p) > 0
                 });
         }
-        self.granular.step_moist(
+        let carry_wet = self.water.has_wet();
+        let obs = flow_obstacles.as_ref();
+        let moved_grains = self.granular.step_moist_carrying(
             &mut self.world,
-            |p| self.matter.debris.claimed(p) || body_obstacles.contains(p),
+            |p| {
+                self.matter.debris.claimed(p)
+                    || obs.is_some_and(|idx| idx.contains_mask(p, obstacles::TAG_BODY))
+            },
             |p| self.water.repose_bonus(p),
+            self.tick,
+            carry_wet,
         );
+        if carry_wet {
+            for (from, to, mat) in moved_grains {
+                let from_vacated = !self.world.solid(from[0], from[1], from[2]);
+                self.water
+                    .transfer_wet(&self.world, from, to, mat, from_vacated, self.size);
+            }
+        }
         let flow_edits = &self.world.edits()[flow_begin..];
         self.world_changed
             .columns(flow_edits.iter().map(|e| [e.x as i32, e.z as i32]));
@@ -10293,9 +10361,9 @@ impl BlastRange {
                         }
                     }),
             );
-            let obstacles_index = obstacles::Index::new(obstacles.clone());
+            let obstacles_index = obstacles::Index::new(obstacles);
             self.water
-                .step_indexed(&self.world, &obstacles, &obstacles_index);
+                .step_indexed(&self.world, obstacles_index.boxes(), &obstacles_index);
             let erosion_begin = self.world.edits().len();
             self.granular
                 .erode(&mut self.world, &mut self.water, self.tick, |p| {
@@ -10307,13 +10375,8 @@ impl BlastRange {
             self.collapse_backlog.extend(erosion_edits);
             self.water.observe(erosion_edits, self.size);
             self.granular.observe(erosion_edits, self.size);
-            let wet_edits: Vec<_> = self
-                .water
-                .wet_changed
-                .iter()
-                .map(|p| voxel::Edit::put(p[0], p[1], p[2], self.world.material(p[0], p[1], p[2])))
-                .collect();
-            self.granular.observe(&wet_edits, self.size);
+            self.granular
+                .observe_positions(&self.water.wet_changed, self.size);
         }
         completed("water_flow");
         self.matter.step_unit_sections(&mut self.units);
@@ -10331,16 +10394,97 @@ impl BlastRange {
         let hulls: Vec<crate::burst::Hull> =
             live.iter().map(|(v, was)| v.hull(Some(was))).collect();
         detail("debris_hulls");
-        self.matter.flush_observed(
-            &self.world,
-            battle_mode || self.config.material_energy_j > 0,
-            self.config.gravity,
-            u64::from(self.tick),
+        let size = self.size;
+        let Self {
+            matter,
+            world,
+            config,
+            tick,
+            navigation,
+            water,
+            heat,
+            ..
+        } = self;
+        matter.flush_observed_interacting(
+            world,
+            battle_mode || config.material_energy_j > 0,
+            config.gravity,
+            u64::from(*tick),
             &hulls,
-            &self.navigation.fell.materials,
+            &navigation.fell.materials,
             detail,
             &|_, event| physics_detail(1, event),
+            |p, energy| {
+                if !water.is_empty() && water.amount(p) > 0 {
+                    water.absorb_heat(p, energy, size)
+                } else {
+                    0
+                }
+            },
+            |p, share| {
+                heat.add(world, p, share);
+            },
         );
+        // Merge settled full-voxel molten droplets into cellular world melt
+        // while conserving exact matter in `Ledger`, rejecting live unit/body
+        // volumes, and notifying all terrain/water/granular observers.
+        if self.matter.debris.has_molten() {
+            let mut melt_boxes: Vec<water::Obstacle> = self
+                .bodies
+                .list
+                .iter()
+                .filter(|b| !b.voxels.is_empty())
+                .map(|b| water::Obstacle {
+                    min: [b.ox, b.oy, b.oz],
+                    max: [
+                        b.ox + i64::from(b.sx),
+                        b.oy + i64::from(b.height()),
+                        b.oz + i64::from(b.sz),
+                    ],
+                })
+                .collect();
+            melt_boxes.extend(
+                self.units
+                    .iter()
+                    .chain(physical_gun.then_some(&self.gun))
+                    .filter(|u| u.status.alive)
+                    .map(|u| {
+                        let (lo, hi) = u.bounds();
+                        water::Obstacle {
+                            min: lo.map(i64::from),
+                            max: hi.map(|v| i64::from(v) + 1),
+                        }
+                    }),
+            );
+            let melt_obstacles = obstacles::Index::new(melt_boxes);
+            let merged_melt = self.matter.debris.drain_settled_world_melt(
+                &self.world,
+                &mut self.matter.economy,
+                &self.heat_tuning,
+                |p| self.water.amount(p) > 0 || melt_obstacles.contains(p),
+            );
+            if !merged_melt.is_empty() {
+                let melt_begin = self.world.edits().len();
+                for &(p, mat, _) in &merged_melt {
+                    self.world
+                        .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
+                }
+                self.world.flush_transfers();
+                let melt_edits = &self.world.edits()[melt_begin..];
+                self.world_changed
+                    .columns(melt_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+                self.collapse_backlog.extend(melt_edits);
+                self.water.observe(melt_edits, self.size);
+                self.granular.observe(melt_edits, self.size);
+                for (p, _, energy) in merged_melt {
+                    // Clear any stale `HeatCell` (e.g. unvisited `burn > 0`
+                    // from a previously dug burning voxel) before placing melt.
+                    self.heat.forget(p);
+                    self.heat.add(&self.world, p, energy);
+                    self.heat.mark_molten(p);
+                }
+            }
+        }
         completed("debris");
         if !self.surface_work.is_empty() {
             for e in self.world.edits() {

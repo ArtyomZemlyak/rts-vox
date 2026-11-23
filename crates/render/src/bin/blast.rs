@@ -454,6 +454,7 @@ fn main() {
     let mut window_size = [1600, 900];
     let mut maximized = false;
     let mut ai_rules_file = None;
+    let mut battle_ai_mode: Option<modding::battle_ai_ml::BattleAiMode> = None;
     let mut locomotion_mode: Option<modding::walking_ml::LocomotionMode> = None;
     let mut disable_walking_ml_flag = false;
     let mut explicit_locomotion_mode = false;
@@ -528,6 +529,15 @@ fn main() {
                 );
                 explicit_locomotion_mode = true;
                 locomotion_mode = Some(parsed);
+            }
+            "--battle-ai-mode" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .expect("--battle-ai-mode rules, hybrid or ml");
+                let parsed = modding::battle_ai_ml::BattleAiMode::from_token(raw)
+                    .expect("--battle-ai-mode rules, hybrid or ml");
+                battle_ai_mode = Some(parsed);
             }
             "--profile" => {
                 i += 1;
@@ -986,6 +996,9 @@ fn main() {
         let source = std::fs::read_to_string(&file).expect("--ai-rules file");
         let tuning = modding::battle_ai::Tuning::from_ron(&source).expect("--ai-rules RON");
         sim.configure_enemy_ai(tuning).expect("valid AI rules");
+    }
+    if let Some(mode) = battle_ai_mode {
+        sim.set_battle_ai_mode(mode);
     }
     if let Some(mode) = locomotion_mode {
         let ovr = std::sync::Arc::new(
@@ -2329,7 +2342,8 @@ fn advance(
                     c.gas_cell_units,
                 )
                 .extend(c.gas_source_radius as f32);
-            gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
         }
         fire_fx.capture(&scene.sim);
         let us = started.elapsed().as_micros();
@@ -2388,7 +2402,8 @@ fn advance(
                         .surface_source(point, outward)
                         .extend(scene.sim.config.gas_source_radius as f32);
                     let params = gas.params;
-                    gas.atmosphere.emit_at(params, scene.sim.impact_tick * 2);
+                    gas.atmosphere
+                        .emit_at(params, render::gas::gas_clock(scene.sim.impact_tick));
                 }
                 runtime_log.0.emit(status_log::Status::Impact {
                     tick: scene.sim.impact_tick,
@@ -2397,7 +2412,8 @@ fn advance(
             }
         }
         if scene.sim.impact.is_some() {
-            gas.params.control.y = (scene.sim.tick - scene.sim.impact_tick) as f32 * 2.0;
+            gas.params.control.y =
+                render::gas::gas_clock(scene.sim.tick - scene.sim.impact_tick) as f32;
         }
         // Fire is decided by the authoritative heat (ADR-277); the image
         // follows it. One small plume a tick where a voxel lights, and one
@@ -2416,7 +2432,8 @@ fn advance(
             params.source = gas
                 .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
                 .extend(3.0);
-            gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
         }
         let alight = scene.sim.heat.burning();
         if alight > 0 {
@@ -2436,11 +2453,32 @@ fn advance(
                 params.source = gas
                     .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
                     .extend(FLAME_RADIUS);
-                gas.atmosphere.emit_at(params, scene.sim.tick * 2);
+                gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
             }
         }
+        // Water-quench and laser/blast evaporation emit cool, buoyant steam
+        // plumes (`weapon.x = -1.0`) sharing one compatible atmosphere region.
+        let vapors = &scene.sim.water.vapor_events;
+        if !vapors.is_empty() {
+            let cap = scene.sim.water.tuning.units_per_voxel.max(1) as f32;
+            let pick = (scene.sim.tick as usize) % vapors.len();
+            let (p, units) = vapors[pick];
+            let mut params = gas.params;
+            params.control.z = 0.85;
+            params.weapon.x = -1.0;
+            params.weapon.z = 0.0;
+            params.chemistry = Vec4::new(0.0, 1.35, 22.0, 0.48);
+            params.charge = Vec4::new(0.0, 0.12, gas.params.charge.z * 0.65, 1.0);
+            let radius = (2.4 + (units as f32 / cap).sqrt() * 2.2).clamp(2.4, 5.5);
+            params.source = gas
+                .surface_source(Vec3::from(p.map(|v| v as f32)), Vec3::Y)
+                .extend(radius);
+            gas.atmosphere
+                .emit_at(params, render::gas::gas_clock(scene.sim.tick));
+        }
         let gas_started = std::time::Instant::now();
-        gas.advance((u64::from(scene.sim.tick) * 60 / sim_core::TICKS_PER_SECOND as u64) as u32);
+        gas.advance(render::gas::gas_clock(scene.sim.tick));
         profile.measure(2, gas_started.elapsed());
         let age = if scene.sim.impact.is_some() {
             (scene.sim.tick - scene.sim.impact_tick) as f32 / sim_core::TICKS_PER_SECOND as f32

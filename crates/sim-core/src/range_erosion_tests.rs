@@ -209,3 +209,48 @@ fn erosion_flux_ignores_nonlocal_pressure_and_records_only_real_local_moves() {
     assert_eq!(water.flux.len(), 1);
     balanced(&water);
 }
+
+#[test]
+fn erosion_carries_pore_moisture_and_clears_source_immediately() {
+    let (mut w, mut water, mut flow) = fixture(1, 1000, 1024);
+    assert!(water.moisture([24, 4, 24]) > 0);
+    assert_eq!(water.moisture([25, 5, 24]), 0);
+    assert_eq!(flow.erode(&mut w, &mut water, 0, |_| false), 1);
+    assert_eq!(
+        water.moisture([24, 4, 24]),
+        0,
+        "vacated source cell must immediately release its wet key (no ghost-moisture lock)"
+    );
+    assert!(
+        water.moisture([25, 5, 24]) > 0,
+        "eroded wet grain must carry its pore moisture to target"
+    );
+    balanced(&water);
+}
+
+#[test]
+fn waterfall_fast_column_landing_emits_plunge_pool_erosion_flux() {
+    let mut w = World::new(64, 64, 64, 4096, Box::new(Flat));
+    // Place saturated loose sand bed at y=4 under a high falling water column.
+    put(&mut w, [24, 4, 24], 10);
+    let mut water = Water::new();
+    water.tuning.drying_units = 0;
+    water.wet.insert([24, 4, 24], (10, 768));
+    water.absorbed += 768;
+    water.initial += 768;
+    // Start water high enough (y=40) that it accelerates to moved > 1 before landing at y=5.
+    assert!(water.edit_volume([24, 40, 24], true));
+    let mut landed_flux = false;
+    for _ in 0..40 {
+        water.step(&w, &[]);
+        if water.flux.iter().any(|f| f.to == [24, 5, 24] && f.from == [24, 6, 24]) {
+            landed_flux = true;
+            break;
+        }
+    }
+    assert!(
+        landed_flux,
+        "fast waterfall column striking the bed must emit vertical plunge-pool Flux"
+    );
+    balanced(&water);
+}

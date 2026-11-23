@@ -42,7 +42,7 @@ impl Region {
         if simulated < self.replay_warmup_until {
             1
         } else {
-            16
+            24
         }
     }
     pub(super) fn opacity(&self, now: u32) -> f32 {
@@ -157,6 +157,13 @@ impl Atmosphere {
         dirty: &[Range<usize>],
         gpu: bool,
     ) {
+        if clock < self.clock {
+            // Snapshot restore or timeline rewind: drop stale live gas regions
+            // cleanly while keeping emissions already queued for `at <= clock`.
+            self.regions = std::array::from_fn(|_| None);
+            self.pending.retain(|&(at, _)| at <= clock);
+            self.clock = clock;
+        }
         self.clock = clock;
         for slot in &mut self.regions {
             if let Some(r) = slot {
@@ -625,7 +632,7 @@ mod tests {
         assert_eq!(a.clock, 100);
         assert_eq!(region.substep_budget(0), 1);
         assert_eq!(region.substep_budget(79), 1);
-        assert_eq!(region.substep_budget(80), 16);
+        assert_eq!(region.substep_budget(80), 24);
         a.restore_replay_impact(
             shot(170.0, false),
             0,
@@ -906,5 +913,39 @@ mod surface_tests {
         assert_eq!(surface_source(&words, window, point, Vec3::X, 5), point);
         let words = vec![u32::MAX; window.words()];
         assert_eq!(surface_source(&words, window, point, Vec3::ZERO, 5), point);
+    }
+    #[test]
+    fn gas_clock_scales_20hz_ticks_monotonically_without_popping_plumes() {
+        use crate::gas::gas_clock;
+        assert_eq!(gas_clock(0), 0);
+        assert_eq!(gas_clock(1), 3);
+        assert_eq!(gas_clock(20), 60);
+        assert_eq!(gas_clock(1500), 4500);
+        let mut a = Atmosphere::default();
+        let window = TerrainWindow::default();
+        let mut p = GasParams::default();
+        p.source = Vec4::new(150.0, 20.0, 150.0, 20.0);
+        p.origin.w = 5.0;
+        p.charge = Vec4::new(1.0, 1.0, 6.4, 0.0);
+        p.control.z = 1.0;
+        // Simulate past 72 seconds (1440 ticks at 20 Hz), where tick*2 used to
+        // lag tick*3 by more than LIFETIME (1440 steps) and pop fresh plumes.
+        let t0 = 1500u32;
+        a.advance(gas_clock(t0), &[], window, &[]);
+        a.emit_at(p, gas_clock(t0));
+        a.advance(gas_clock(t0), &[], window, &[]);
+        assert_eq!(a.max_wait_steps, 0);
+        assert_eq!(a.regions.iter().flatten().count(), 1);
+        // Camera streaming advance at the same tick must keep clock monotonic
+        // and preserve full plume opacity.
+        a.advance(gas_clock(t0), &[], window, &[]);
+        a.advance(gas_clock(t0 + 1), &[], window, &[]);
+        let r = a.regions.iter().flatten().next().expect("plume survives");
+        assert!(r.opacity(gas_clock(t0 + 1)) > 0.99);
+        // Rewinding the clock (e.g. snapshot restore) clears stale regions
+        // cleanly without panicking in debug or running backwards.
+        a.advance(gas_clock(10), &[], window, &[]);
+        assert_eq!(a.clock, gas_clock(10));
+        assert_eq!(a.regions.iter().flatten().count(), 0);
     }
 }

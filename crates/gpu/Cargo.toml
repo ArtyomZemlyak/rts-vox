@@ -9,3 +9,6 @@ rust-version.workspace = true
 [dependencies]
 fx = { path = "../fx" }
 wgpu = { version = "=29.0.3", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+
+[dev-dependencies]
+modding = { path = "../modding" }

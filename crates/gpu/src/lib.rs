@@ -13,6 +13,7 @@
 pub mod edits;
 pub mod eikonal;
 pub mod march;
+pub mod ml_batch;
 
 use std::future::Future;
 use std::sync::Arc;

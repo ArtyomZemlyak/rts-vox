@@ -53,6 +53,8 @@ pub struct Body {
     /// Derived from voxels, never a new field in the saved wire format.
     height: u16,
     roof: Vec<u16>,
+    /// Derived per-material voxel counts, sorted by material ID.
+    material_counts: Vec<(Mat, u32)>,
     /// Сколько вокселей тело уже пролетело. Из этого считается урон
     /// при приземлении (ADR-036).
     pub fallen: u32,
@@ -86,7 +88,29 @@ pub struct Body {
     pub riders: Vec<u32>,
 }
 
+fn count_materials(voxels: &[BodyVoxel]) -> Vec<(Mat, u32)> {
+    let mut counts: Vec<(Mat, u32)> = Vec::new();
+    for v in voxels {
+        if let Some(entry) = counts.iter_mut().find(|(m, _)| *m == v.mat) {
+            entry.1 += 1;
+        } else {
+            counts.push((v.mat, 1));
+        }
+    }
+    counts.sort_unstable_by_key(|&(m, _)| m);
+    counts
+}
+
 impl Body {
+    /// Derived per-material voxel counts, exact and O(1) to query per tick.
+    pub fn material_counts(&self) -> &[(Mat, u32)] {
+        debug_assert_eq!(
+            self.material_counts,
+            count_materials(&self.voxels),
+            "Body::material_counts out of sync with Body::voxels"
+        );
+        &self.material_counts
+    }
     /// Собрать тело из мировых вокселей. Сами воксели из мира
     /// **не снимаются** — это делает вызывающий, вместе с правками.
     pub fn from_world_cells(w: &World, cells: &[(u32, u32, u32)]) -> Option<Body> {
@@ -124,6 +148,7 @@ impl Body {
         // Порядок вокселей задаётся входом, а вход — обходом ступени B,
         // который детерминирован. Сортировать не нужно и нельзя:
         // сортировка скрыла бы недетерминированный вход, а не починила.
+        let material_counts = count_materials(&voxels);
         Some(Body {
             // Номер выдаёт Bodies::detach: тело само его не знает.
             id: 0,
@@ -137,6 +162,7 @@ impl Body {
             floor,
             height,
             roof,
+            material_counts,
             fallen: 0,
             vy: Fx::ZERO,
             fy: Fx::ZERO,
@@ -858,9 +884,11 @@ impl Bodies {
                     *h = (*h).max(v.y.saturating_add(1));
                 }
             }
+            let material_counts = count_materials(&voxels);
             self.list.push(Body {
                 roof,
                 height,
+                material_counts,
                 id,
                 ox,
                 oy,

@@ -91,7 +91,22 @@ impl Water {
             .is_none_or(|q| Self::blocked(w, q, obstacles) || supported.contains(&q))
         {
             supported.insert(p);
-            self.falling.remove(&p);
+            if let Some(prev) = self.falling.remove(&p) {
+                let speed_steps = prev.speed.to_int_trunc();
+                if speed_steps >= 1 && p[1] + 1 < size[1] {
+                    let amount = self.amount(p);
+                    if amount > 0 {
+                        let impact_units = amount
+                            .saturating_mul((speed_steps as u32).min(4))
+                            .min(self.tuning.max_cell_units);
+                        self.flux.push(Flux {
+                            from: [p[0], p[1] + 1, p[2]],
+                            to: p,
+                            units: impact_units,
+                        });
+                    }
+                }
+            }
             return false;
         }
         let mut bottom = p;
@@ -172,12 +187,38 @@ impl Water {
             .fraction
             .add(old.speed.mul(time))
             .add(self.gravity.mul(time).mul(time).div(Fx::from_int(2)));
-        let speed = old.speed.add(self.gravity.mul(time));
+        let max_speed = Fx::from_int(self.tuning.motion.max_steps.min(w.ny) as i32);
+        let speed = old.speed.add(self.gravity.mul(time)).min(max_speed);
         let requested = (distance.to_int_trunc().max(0) as u32).min(self.tuning.motion.max_steps);
         if *checks < requested {
             self.wake(p);
             return true;
         }
+        let brick_cap = self.brick_cap();
+        let fits_bricks = |step: u32| -> bool {
+            if self.cells.brick_count() + column.len() <= brick_cap {
+                return true;
+            }
+            let mut removed: BTreeMap<[u32; 3], u16> = BTreeMap::new();
+            for &(q, _) in &column {
+                *removed.entry(bricks::brick_key(q)).or_default() += 1;
+            }
+            let freed = removed
+                .iter()
+                .filter(|&(&bk, &n)| self.cells.get_brick(bk).is_some_and(|b| b.non_empty <= n))
+                .count();
+            let mut added = BTreeSet::new();
+            for &(q, _) in &column {
+                let dst_bk = bricks::brick_key([q[0], q[1] - step, q[2]]);
+                let survives = self.cells.get_brick(dst_bk).is_some_and(|b| {
+                    b.non_empty > removed.get(&dst_bk).copied().unwrap_or(0)
+                });
+                if !survives {
+                    added.insert(dst_bk);
+                }
+            }
+            self.cells.brick_count() - freed + added.len() <= brick_cap
+        };
         let mut moved = 0;
         let mut landed = false;
         for depth in 1..=requested {
@@ -189,6 +230,9 @@ impl Water {
             let q = [bottom[0], y, bottom[2]];
             if !inside(q, size) || Self::blocked(w, q, obstacles) || self.amount(q) > 0 {
                 landed = true;
+                break;
+            }
+            if !fits_bricks(depth) {
                 break;
             }
             moved = depth;
@@ -207,7 +251,7 @@ impl Water {
             for &(q, _) in &column {
                 self.set(q, 0);
             }
-            for (&(q, amount), thermal) in column.iter().zip(heat) {
+            for (idx, (&(q, amount), thermal)) in column.iter().zip(heat).enumerate() {
                 let to = [q[0], q[1] - moved, q[2]];
                 self.set(to, amount);
                 if thermal > 0 {
@@ -221,6 +265,17 @@ impl Water {
                         to,
                         units: amount,
                     });
+                } else if landed && idx == 0 && to[1] + 1 < size[1] {
+                    // Plunge-pool impact: a fast falling column striking a floor
+                    // transfers a bounded vertical erosion impulse at its landing cell.
+                    let impact_units = amount
+                        .saturating_mul(moved.min(4))
+                        .min(self.tuning.max_cell_units);
+                    self.flux.push(Flux {
+                        from: [to[0], to[1] + 1, to[2]],
+                        to,
+                        units: impact_units,
+                    });
                 }
                 self.wake_near(q, size);
                 self.wake_near(to, size);
@@ -230,11 +285,18 @@ impl Water {
         }
         let to = [bottom[0], bottom[1] - moved, bottom[2]];
         if !landed {
+            // Do not accumulate an unbounded catch-up remainder when capped at
+            // `max_steps` or starved by the shared motion budget; `load_motion`
+            // rejects remainders above world height.
+            let fraction = distance
+                .sub(Fx::from_int(moved as i32))
+                .max(Fx::ZERO)
+                .min(Fx::ONE);
             self.falling.insert(
                 to,
                 Fall {
                     speed,
-                    fraction: distance.sub(Fx::from_int(moved as i32)),
+                    fraction,
                     tick: self.contact_tick,
                 },
             );
@@ -306,10 +368,12 @@ impl Water {
         self.save_legacy(b);
         self.save_motion(b);
         self.save_thermal_remainder(b);
+        self.save_pressure(b);
     }
     pub fn load(&mut self, s: &mut Scan, size: Pos) -> Option<()> {
         self.load_legacy(s, size)?;
         self.load_motion(s, size)?;
-        self.load_thermal_remainder(s, size)
+        self.load_thermal_remainder(s, size)?;
+        self.load_pressure(s, size)
     }
 }

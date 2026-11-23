@@ -191,6 +191,34 @@ impl Thermals {
     pub fn step(&mut self, units: &mut [RangeUnit], matter: &mut Matter, t: &Tuning) {
         self.step_observed(units, matter, t, |_| {}, &|_, _| {});
     }
+    /// Quench submerged unit hull and articulated limb cells against free world
+    /// water in bounded cursor order (`<= work_limit`), transferring extracted
+    /// heat into conserved water evaporation (`vapor` + `vapor_events`).
+    pub(super) fn quench_submerged(
+        &mut self,
+        units: &[RangeUnit],
+        t: &Tuning,
+        mut absorb_water: impl FnMut([i32; 3], u32) -> u32,
+    ) {
+        if self.cells.is_empty() {
+            return;
+        }
+        let batch = self.batch_after(self.cursor, self.work_limit(t));
+        for p in batch {
+            let heat = self.heat(p);
+            if heat == 0 {
+                continue;
+            }
+            let Some(world_pos) = p.world(units) else {
+                continue;
+            };
+            let cell = world_pos.map(Fx::to_int_trunc);
+            let quenched = absorb_water(cell, heat).min(heat);
+            if quenched > 0 {
+                self.take_heat(p, quenched);
+            }
+        }
+    }
     fn conduction_read(
         &self,
         p: Cell,
@@ -483,6 +511,25 @@ impl BlastRange {
         completed: impl FnMut(&'static str),
         task: &(impl Fn(usize, &'static str) + Send + Sync),
     ) {
+        if self.water.has_free_water() && self.thermals.hot() > 0 {
+            let size = self.size;
+            let Self {
+                thermals,
+                units,
+                water,
+                thermal_tuning,
+                ..
+            } = self;
+            thermals.quench_submerged(units, thermal_tuning, |p, avail| {
+                if (0..3).all(|a| p[a] >= 0 && (p[a] as u32) < size[a]) {
+                    let wp = p.map(|v| v as u32);
+                    if water.amount(wp) > 0 {
+                        return water.absorb_heat(wp, avail, size);
+                    }
+                }
+                0
+            });
+        }
         self.matter.set_melt_tuning(self.heat_tuning);
         self.thermals.step_observed(
             &mut self.units,
@@ -1200,5 +1247,222 @@ mod tests {
         let restored = BlastRange::restore(r.config, &data).unwrap();
         assert_eq!(restored.thermals.hot(), 0);
         assert_eq!(r.state_hash(), restored.state_hash());
+    }
+
+    #[test]
+    fn molten_droplet_quenches_in_water_and_heats_landed_foliage() {
+        // 1) Droplet entering water quenches to solid steel (3) and boils water.
+        let mut r = range();
+        r.thermal_tuning.conduction_milli = 0;
+        let p = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p, 500, &r.thermal_tuning);
+        r.step_unit_heat();
+        let f = r.matter.debris.fragments.last_mut().unwrap();
+        let id = f.id;
+        let drop_pos = [32u32, 30, 32];
+        f.position = phys::V3::new(
+            Fx::from_int(drop_pos[0] as i32),
+            Fx::from_int(drop_pos[1] as i32),
+            Fx::from_int(drop_pos[2] as i32),
+        );
+        r.world.queue_transfer(voxel::Edit::put(drop_pos[0], drop_pos[1], drop_pos[2], 0));
+        r.world.flush_transfers();
+        assert!(r.water.edit_volume(drop_pos, true));
+        let initial_water = r.water.stats().initial_units;
+        let size = r.size;
+        let water = &mut r.water;
+        r.matter.debris.step_molten_interacting(
+            &r.world,
+            &mut r.matter.economy,
+            &r.matter.tuning,
+            &r.heat_tuning,
+            Fx::from_ratio(1, 2),
+            0,
+            &[],
+            |q, energy| {
+                if water.amount(q) > 0 {
+                    water.absorb_heat(q, energy, size)
+                } else {
+                    0
+                }
+            },
+            |_, _| {},
+        );
+        assert!(r.matter.debris.molten_heat(id).is_none(), "droplet in water must solidify");
+        assert_eq!(r.matter.debris.fragments.last().unwrap().material, 3);
+        assert!(r.water.stats().vapor_units > 0, "quenched droplet must boil water");
+        assert_eq!(r.water.stats().units, initial_water);
+
+        // 2) Molten droplet landing on foliage (4) deposits heat into terrain below.
+        let mut r2 = range();
+        r2.thermal_tuning.conduction_milli = 0;
+        let p2 = cell(&r2, Part::Armour);
+        r2.thermals.deposit_direct(p2, 2000, &r2.thermal_tuning);
+        r2.step_unit_heat();
+        let ground = [32u32, 16, 32];
+        for x in 30..=34 {
+            for z in 30..=34 {
+                r2.world.queue_transfer(voxel::Edit::put(x, ground[1], z, 4));
+                r2.world.queue_transfer(voxel::Edit::put(x, ground[1] + 1, z, 0));
+                r2.world.queue_transfer(voxel::Edit::put(x, ground[1] + 2, z, 0));
+            }
+        }
+        r2.world.flush_transfers();
+        let f2 = r2.matter.debris.fragments.last_mut().unwrap();
+        f2.position = phys::V3::new(
+            Fx::from_int(ground[0] as i32),
+            Fx::from_int((ground[1] + 1) as i32),
+            Fx::from_int(ground[2] as i32),
+        );
+        f2.velocity = phys::V3::new(Fx::ZERO, Fx::from_int(-1), Fx::ZERO);
+        for tick in 0..8 {
+            let heat = &mut r2.heat;
+            let world = &r2.world;
+            r2.matter.debris.step_molten_interacting(
+                world,
+                &mut r2.matter.economy,
+                &r2.matter.tuning,
+                &r2.heat_tuning,
+                Fx::from_ratio(1, 2),
+                tick,
+                &[],
+                |_, _| 0,
+                |q, share| heat.add(world, q, share),
+            );
+        }
+        assert!(
+            r2.heat.cell(ground).heat > 0,
+            "landed molten droplet must transfer contact heat into supporting foliage"
+        );
+    }
+
+    #[test]
+    fn full_voxel_settled_molten_droplet_merges_into_world_melt_with_exact_ledger() {
+        let mut r = range();
+        r.thermal_tuning.conduction_milli = 0;
+        let p = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p, 2500, &r.thermal_tuning);
+        r.step_unit_heat();
+        let floor = [32u32, 16, 32];
+        for x in 30..=34 {
+            for z in 30..=34 {
+                r.world.queue_transfer(voxel::Edit::put(x, floor[1], z, 6));
+                r.world
+                    .queue_transfer(voxel::Edit::put(x, floor[1] + 1, z, 0));
+                r.world
+                    .queue_transfer(voxel::Edit::put(x, floor[1] + 2, z, 0));
+            }
+        }
+        r.world.flush_transfers();
+        // Promote the ballistic molten droplet to a full-voxel (WORLD_MM) mass so
+        // settling merges it seamlessly into the cellular world melt layer.
+        let target = [floor[0], floor[1] + 1, floor[2]];
+        let (frag_id, held, liquid_mat) = {
+            let f = r.matter.debris.fragments.last_mut().unwrap();
+            f.mm = WORLD_MM;
+            f.count = 1;
+            f.position = phys::V3::new(
+                Fx::from_int(target[0] as i32).add(Fx::from_ratio(1, 2)),
+                Fx::from_int(target[1] as i32).add(Fx::from_ratio(1, 2)),
+                Fx::from_int(target[2] as i32).add(Fx::from_ratio(1, 2)),
+            );
+            f.velocity = phys::V3::ZERO;
+            (f.id, f.held, f.material)
+        };
+        let full_vol = r.matter.economy.per_voxel(3);
+        let cur_held = r.matter.economy.ledger.held(held);
+        let top_up = full_vol - cur_held;
+        assert_eq!(
+            r.matter
+                .economy
+                .ledger
+                .transfer(r.matter.economy.ground, held, top_up),
+            top_up
+        );
+        assert!(r.matter.economy.balanced());
+        // Plant a stale burning HeatCell at `target` (as if wood burned and was
+        // dug right before this merge) to verify `heat.forget(p)` clears it so
+        // non-flammable molten steel is never burned into the FIRE sink.
+        r.world.queue_transfer(voxel::Edit::put(target[0], target[1], target[2], 4));
+        r.world.flush_transfers();
+        r.heat.add(&r.world, target, 1000);
+        r.heat
+            .step(&mut r.world, &r.matter.economy.mats, &r.heat_tuning, |_| false);
+        assert!(r.heat.cell(target).burn > 0);
+        r.world.queue_transfer(voxel::Edit::put(target[0], target[1], target[2], 0));
+        r.world.flush_transfers();
+        let ground_before = r.matter.economy.ledger.held(r.matter.economy.ground);
+        r.step();
+        assert!(
+            r.matter.debris.molten_heat(frag_id).is_none(),
+            "merged full-voxel molten droplet must retire from ballistic debris"
+        );
+        assert_eq!(
+            r.world.material(target[0], target[1], target[2]),
+            liquid_mat,
+            "merged droplet must become cellular terrain melt material"
+        );
+        assert_eq!(
+            r.heat.cell(target).burn,
+            0,
+            "stale burning state must be cleared when merging molten metal"
+        );
+        assert!(
+            r.heat.has_molten() && r.heat.cell(target).heat > 0,
+            "merged droplet must transfer heat into world melt field"
+        );
+        assert_eq!(
+            r.matter.economy.ledger.held(r.matter.economy.ground),
+            ground_before + full_vol
+        );
+        assert!(r.matter.economy.balanced());
+        // Verify snapshot roundtrip AND multi-tick live-vs-restored hash parity
+        // (catches any missing `world_changed` / `collapse_backlog` / observer notification).
+        let mut restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        assert_eq!(r.state_hash(), restored.state_hash());
+        for tick in 0..5 {
+            r.step();
+            restored.step();
+            assert_eq!(
+                r.state_hash(),
+                restored.state_hash(),
+                "live vs restored diverged at post-merge tick {tick}"
+            );
+        }
+    }
+
+    #[test]
+    fn submerged_unit_cells_quench_in_water_without_melting_and_emit_conserved_vapor() {
+        let mut r = range();
+        r.thermal_tuning.conduction_milli = 0;
+        let p = cell(&r, Part::Armour);
+        let wp = p.world(&r.units).expect("live armour cell").map(Fx::to_int_trunc);
+        assert!(wp.iter().all(|&v| v > 0));
+        let wpos = wp.map(|v| v as u32);
+        r.world.queue_transfer(voxel::Edit::put(wpos[0], wpos[1], wpos[2], 0));
+        r.world.flush_transfers();
+        assert!(r.water.edit_volume(wpos, true));
+        let initial_water = r.water.stats().initial_units;
+
+        // Deposit lethal softening heat onto the submerged armour voxel.
+        r.thermals.deposit_direct(p, 500, &r.thermal_tuning);
+        r.step_unit_heat();
+
+        assert_eq!(
+            r.units[usize::from(p.unit)].detached,
+            0,
+            "submerged unit armour quenched by water must not melt off"
+        );
+        assert_eq!(r.thermals.heat(p), 0, "water must absorb submerged cell heat");
+        assert!(
+            r.water.stats().vapor_units > 0,
+            "quenching submerged unit cell must boil water into steam"
+        );
+        assert!(
+            !r.water.vapor_events.is_empty(),
+            "quenching must emit presentation vapor_events for steam plumes"
+        );
+        assert_eq!(r.water.stats().units, initial_water, "total water ledger must stay conserved");
+        assert!(r.matter.economy.balanced());
     }
 }

@@ -85,7 +85,7 @@ impl BlastRange {
     }
 
     fn economic_face(&self, id: usize) -> Option<[i32; 3]> {
-        let at = self.units[id].motion.pos.map(|v| v.to_int_trunc());
+        let at = self.units[id].motion.ground_pos().map(|v| v.to_int_trunc());
         // Do not undermine the actor or any building. Visit nearby columns in
         // fixed order and search below the surface for an actual solid cell.
         for [dx, dz] in [

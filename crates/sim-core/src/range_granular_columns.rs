@@ -14,6 +14,7 @@ impl Flow {
         checks: &mut u32,
         remaining: &mut u32,
         visited: &mut Positions,
+        moved_pairs: &mut Option<Vec<(Pos, Pos, u16)>>,
     ) -> bool {
         if p[1] <= 1 || w.on_frame(p[0], p[1], p[2]) {
             return false;
@@ -94,13 +95,13 @@ impl Flow {
         };
         for &(q, _) in &cells {
             visited.insert(q);
-            if self.active_positions.remove(&q) {
+            if self.active_motion.remove(&q).is_some() {
                 self.active_dirty = true;
             }
             if commit {
                 let target = [q[0], q[1] - distance, q[2]];
                 visited.insert(target);
-                if self.active_positions.remove(&target) {
+                if self.active_motion.remove(&target).is_some() {
                     self.active_dirty = true;
                 }
             }
@@ -109,6 +110,13 @@ impl Flow {
             *remaining -= cost;
             self.moved += u64::from(cost);
             let size = [w.nx, w.ny, w.nz];
+            if let Some(pairs) = moved_pairs.as_mut() {
+                // Bottom-to-top order ensures each shifted cell vacates its
+                // target before the cell above moves into it.
+                for &(q, mat) in &cells {
+                    pairs.push((q, [q[0], q[1] - distance, q[2]], mat));
+                }
+            }
             for (q, mat) in plan {
                 changes.insert(q, mat);
                 self.wake(q, size);
@@ -117,9 +125,9 @@ impl Flow {
             next.fraction = next.fraction.min(Fx::ONE);
         }
         if !commit || !landed {
-            self.active_positions.insert(to);
-            self.active
-                .push_back((to, if commit { next } else { grain }));
+            let entry = if commit { next } else { grain };
+            self.active_motion.insert(to, (entry.speed, entry.fraction));
+            self.active.push_back((to, entry));
         }
         true
     }

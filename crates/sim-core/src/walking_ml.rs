@@ -8,12 +8,20 @@ use crate::damage::Frame;
 use crate::gait::{Contact, Foot, LegRig};
 use fx::{angle, Fx};
 use modding::walking_ml::{
-    Tuning, FOOT_IN, LEG_EMB, LEG_IN, LIMP_HULL_IN, LIMP_LEG_IN, MOTOR_IN,
+    Tuning, FOOT_IN, LEG_EMB, LEG_IN, LIMP_HULL_IN, LIMP_LEG_IN, MOTOR_IN, NAV_IN,
 };
 use nav::vehicle::transition::Reason as TransitionReason;
 use phys::V3;
+use voxel::World;
 
 const STACK_LEGS: usize = 16;
+
+/// Effective safety caps applied inside `MotorPrefs::adjust_*_cost` and `score_foothold_candidate`
+/// (kept separate from `modding::walking_ml::Tuning::validate` bounds so legacy/modded RON weights
+/// remain valid while runtime perturbation stays strictly bounded).
+pub const MAX_ARC_TRIAL_WEIGHT_MILLI: i32 = 180;
+pub const MAX_ARC_BIAS_WEIGHT_MILLI: i32 = 120;
+pub const MAX_FOOTHOLD_WEIGHT_MILLI: i32 = 80;
 
 #[inline]
 pub fn fx_ratio_i8(num: Fx, den: Fx) -> i8 {
@@ -332,12 +340,37 @@ pub struct MotorPrefs {
     pub veer_weight: Fx,
     pub turn_vs_vel_mix: Fx,
     pub hold_bias: Fx,
+    /// Active weight for `window_limits` pruning and `proactive_speed_scale` (`motor_weight_milli`).
     pub weight: Fx,
+    /// Active morphology-conditioned weight for trial/hold arc scoring (`2`, `4`, `5..=7`, `8+` legs).
+    /// Never overwritten by `with_nav_bias` so biped `motor_l2` outputs never leak into 4/8-leg gaits.
+    pub arc_weight: Fx,
+    /// Active weight for `adjust_veer_cost` (initialized to `arc_weight`; may be raised independently
+    /// by `with_nav_bias` / `nav_only` so Level-2 `NavHead` veer bias works without leaking Level-1 trial costs).
+    pub veer_arc_weight: Fx,
     pub biped: bool,
     pub full_ml: bool,
     pub allow_fast_unready: bool,
     pub octopod_unready: bool,
     pub multipod_unready: bool,
+}
+
+/// Morphology-conditioned Level-1 `MotorHead` arc weight in thousandths (`0..=2000`).
+#[inline]
+pub fn morphology_motor_weight_milli(ml: &Tuning, total_legs: usize) -> i32 {
+    if ml.is_classical() {
+        0
+    } else if total_legs < 4 {
+        ml.motor_weight_milli
+    } else if total_legs == 4 {
+        ml.quad_motor_weight_milli
+    } else if total_legs >= 8 {
+        ml.octo_motor_weight_milli
+    } else {
+        // Linearly interpolate 5..=7 leg morphologies between quad (4) and octo (8).
+        let t = (total_legs - 4) as i32;
+        (ml.quad_motor_weight_milli * (4 - t) + ml.octo_motor_weight_milli * t) / 4
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -371,6 +404,8 @@ pub fn eval_motor_prefs(
 
     let a = ml.eval_motor(&x);
     let mut xm = x;
+    // Odd z-parity inputs: balance[3]=healthy_hip_z (11), balance[5]=ready_com_z (13),
+    // yaw_diff (18), yaw_rate (19), up_l[1] (21), stance_tilt_z (22).
     for idx in [11usize, 13, 18, 19, 21, 22] {
         xm[idx] = xm[idx].saturating_neg();
     }
@@ -389,9 +424,14 @@ pub fn eval_motor_prefs(
     let veer_weight = Fx::from_ratio(o3 + 127, 254);
     let turn_vs_vel_mix = Fx::from_ratio(o4 + 127, 254);
     let hold_bias = Fx::from_ratio(o5, 127);
-    let weight = Fx::from_ratio(ml.motor_weight_milli, 1000);
+    let weight = if ml.is_classical() {
+        Fx::ZERO
+    } else {
+        Fx::from_ratio(ml.motor_weight_milli, 1000)
+    };
     let biped = summary.total_legs < 4;
     let multipod = summary.total_legs > 4;
+    let arc_weight = Fx::from_ratio(morphology_motor_weight_milli(ml, summary.total_legs), 1000);
     let allow_fast_unready = biped && summary.balance[1] < 0;
     let octopod_unready = summary.total_legs >= 8 && summary.balance[1] <= 64;
     let multipod_unready = multipod && summary.balance[1] <= 44;
@@ -404,6 +444,8 @@ pub fn eval_motor_prefs(
         turn_vs_vel_mix,
         hold_bias,
         weight,
+        arc_weight,
+        veer_arc_weight: arc_weight,
         biped,
         full_ml: ml.is_full_ml(),
         allow_fast_unready,
@@ -413,7 +455,7 @@ pub fn eval_motor_prefs(
 }
 
 impl MotorPrefs {
-    /// Proactive cruise-speed pacing in [`LocomotionMode::Ml`] when navigating
+    /// Proactive cruise-speed pacing in [`modding::walking_ml::LocomotionMode::Ml`] when navigating
     /// uneven terrain or steep turns (`[0.88..=1.00]`).
     #[inline]
     pub fn proactive_speed_scale(&self) -> Fx {
@@ -425,6 +467,55 @@ impl MotorPrefs {
             .clamp(Fx::from_ratio(88, 100), Fx::ONE);
         let alpha = self.weight.min(Fx::from_ratio(75, 100));
         Fx::ONE.sub(Fx::ONE.sub(target).mul(alpha))
+    }
+
+    /// Construct a veer-only preference carrying Level-2 `NavSteering` bias when Level-1
+    /// `MotorHead` is inactive for this morphology (leaves trial/hold/window_limits untouched).
+    #[inline]
+    pub fn nav_only(nav: NavSteering) -> Self {
+        let veer_arc_weight = if nav.active && nav.veer_pref_bias != 0 {
+            nav.turn_caution
+                .mul(Fx::from_ratio(MAX_ARC_BIAS_WEIGHT_MILLI, 1000))
+        } else {
+            Fx::ZERO
+        };
+        Self {
+            speed_share_pref: Fx::from_ratio(1, 2),
+            yaw_share_pref: Fx::from_ratio(1, 2),
+            veer_sign_pref: nav.veer_pref_bias.clamp(-127, 127),
+            veer_weight: nav.turn_caution,
+            turn_vs_vel_mix: Fx::from_ratio(1, 2),
+            hold_bias: Fx::ZERO,
+            weight: Fx::ZERO,
+            arc_weight: Fx::ZERO,
+            veer_arc_weight,
+            biped: false,
+            full_ml: false,
+            allow_fast_unready: false,
+            octopod_unready: false,
+            multipod_unready: false,
+        }
+    }
+
+    /// Blend Level-2 exteroceptive steering bias into Level-1 `MotorPrefs` when a step refusal
+    /// still occurs, aligning footwork recovery with what the terrain/traffic eyes saw ahead
+    /// without altering `arc_weight` or leaking biped `motor_l2` into 4/8-leg trial/hold costs.
+    #[inline]
+    pub fn with_nav_bias(mut self, nav: NavSteering) -> Self {
+        if nav.active && nav.veer_pref_bias != 0 {
+            if self.arc_weight > Fx::ZERO {
+                self.veer_sign_pref = (self.veer_sign_pref + nav.veer_pref_bias).clamp(-127, 127);
+                self.veer_weight = self.veer_weight.max(nav.turn_caution);
+            } else {
+                self.veer_sign_pref = nav.veer_pref_bias.clamp(-127, 127);
+                self.veer_weight = nav.turn_caution;
+            }
+            self.veer_arc_weight = self.veer_arc_weight.max(
+                nav.turn_caution
+                    .mul(Fx::from_ratio(MAX_ARC_BIAS_WEIGHT_MILLI, 1000)),
+            );
+        }
+        self
     }
 
     #[inline]
@@ -444,10 +535,12 @@ impl MotorPrefs {
 
     #[inline]
     pub fn adjust_trial_cost(&self, speed_share: Fx, yaw_share: Fx, base_cost: Fx) -> Fx {
-        if self.weight <= Fx::ZERO || !self.biped {
+        if self.arc_weight <= Fx::ZERO {
             return base_cost;
         }
-        let w = self.weight.min(Fx::from_ratio(180, 1000));
+        let w = self
+            .arc_weight
+            .min(Fx::from_ratio(MAX_ARC_TRIAL_WEIGHT_MILLI, 1000));
         let ds = speed_share.sub(self.speed_share_pref).abs();
         let dy = yaw_share.sub(self.yaw_share_pref).abs();
         let mix_s = Fx::ONE.add(self.turn_vs_vel_mix.neg().mul(Fx::from_ratio(1, 2)));
@@ -458,29 +551,378 @@ impl MotorPrefs {
 
     #[inline]
     pub fn adjust_hold_cost(&self, base_cost: Fx) -> Fx {
-        if self.weight <= Fx::ZERO || !self.biped {
+        if self.arc_weight <= Fx::ZERO {
             return base_cost;
         }
         let c = self.adjust_trial_cost(Fx::ONE, Fx::ZERO, base_cost);
         let hb = self.hold_bias.clamp(Fx::from_ratio(-8, 127), Fx::ONE);
-        c.add(hb.mul(self.weight.min(Fx::from_ratio(120, 1000))))
-            .max(Fx::ZERO)
+        c.add(
+            hb.mul(
+                self.arc_weight
+                    .min(Fx::from_ratio(MAX_ARC_BIAS_WEIGHT_MILLI, 1000)),
+            ),
+        )
+        .max(Fx::ZERO)
     }
 
     #[inline]
     pub fn adjust_veer_cost(&self, deg: i32, base_cost: Fx) -> Fx {
-        if self.weight <= Fx::ZERO || !self.biped {
+        if self.veer_arc_weight <= Fx::ZERO {
             return base_cost;
         }
         let same_side =
             (deg > 0 && self.veer_sign_pref > 0) || (deg < 0 && self.veer_sign_pref < 0);
         let mag = Fx::from_ratio(self.veer_sign_pref.abs(), 127).mul(self.veer_weight);
-        let bonus = mag.mul(self.weight.min(Fx::from_ratio(120, 1000)));
+        let bonus = mag.mul(
+            self.veer_arc_weight
+                .min(Fx::from_ratio(MAX_ARC_BIAS_WEIGHT_MILLI, 1000)),
+        );
         if same_side {
             base_cost.sub(bonus).max(Fx::ZERO)
         } else {
             base_cost.add(bonus)
         }
+    }
+}
+
+/// Phase-local quantized traffic observation for one nearby moving/blocking neighbor
+/// in the walker's local heading frame (`4` bytes, exact `SE(2) x C2` parity).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NeighborEye {
+    /// Forward distance `+x` in heading frame (`[-127..=127]`, EVEN under `z <-> -z`).
+    pub dx: i8,
+    /// Lateral offset `+z` in heading frame (`[-127..=127]`, ODD under `z <-> -z`).
+    pub dz: i8,
+    /// Relative closing speed along heading (`[-127..=127]`, EVEN under `z <-> -z`).
+    pub closing_vx: i8,
+    /// Relative lateral crossing speed (`[-127..=127]`, ODD under `z <-> -z`).
+    pub cross_vz: i8,
+}
+
+/// Output of Level-2 exteroceptive terrain + traffic steering (`NavHead: 32 -> 20 -> 4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavSteering {
+    pub active: bool,
+    pub speed_scale: Fx,
+    /// Proactive yaw steering offset in `angle::FULL` units (`ODD` under `z <-> -z`).
+    pub steer_yaw_delta: i32,
+    /// Lateral veer preference passed down to Level-1 `MotorPrefs` (`ODD` under `z <-> -z`).
+    pub veer_pref_bias: i32,
+    /// Caution / turning readiness weight `[0..=1]` (`EVEN` under `z <-> -z`).
+    pub turn_caution: Fx,
+}
+
+impl Default for NavSteering {
+    fn default() -> Self {
+        Self {
+            active: false,
+            speed_scale: Fx::ONE,
+            steer_yaw_delta: 0,
+            veer_pref_bias: 0,
+            turn_caution: Fx::ZERO,
+        }
+    }
+}
+
+#[inline]
+pub fn nav_ml_active(ml: &Tuning) -> bool {
+    !ml.is_classical()
+        && ml.nav_weight_milli > 0
+        && (ml.nav_b2.iter().any(|&b| b != 0) || ml.nav_w2.iter().any(|&w| w != 0))
+}
+
+/// Fast deterministic integer terrain height probe (`dh = surface_top - floor_y`) in a bounded
+/// vertical window `[floor_y - 8 ..= floor_y + 12]` (`<= 13` reads, zero floats/allocs).
+/// Follows ground continuity from `floor_y` (ignoring yielding vegetation in `yielding` that the
+/// hull fells instead of treating as a wall, matching `nav::vehicle::Probe`).
+#[inline]
+fn sample_terrain_dh(
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    wx: i32,
+    wz: i32,
+    floor_y: i32,
+) -> i32 {
+    if wx < 0 || wz < 0 || wx >= w.nx as i32 || wz >= w.nz as i32 {
+        return 12;
+    }
+    let ux = wx as u32;
+    let uz = wz as u32;
+    let is_solid = |y: i32| -> bool {
+        if yielding.is_empty() {
+            w.solid(ux, y as u32, uz)
+        } else {
+            let m = w.material(ux, y as u32, uz);
+            m != voxel::store::AIR && !yielding.contains(&m)
+        }
+    };
+    let max_y = w.ny as i32 - 1;
+    let hi = (floor_y + 12).clamp(0, max_y);
+    let lo = (floor_y - 8).clamp(0, hi);
+    let start_y = floor_y.clamp(lo, hi);
+    if is_solid(start_y) {
+        let mut y = start_y;
+        while y < hi && is_solid(y + 1) {
+            y += 1;
+        }
+        (y + 1) - floor_y
+    } else {
+        let mut y = start_y - 1;
+        while y >= lo {
+            if is_solid(y) {
+                return (y + 1) - floor_y;
+            }
+            y -= 1;
+        }
+        lo - floor_y
+    }
+}
+
+/// Extract the `32`-element `i8` exteroceptive + traffic feature vector for `NavHead`:
+/// - `[0..15]` : `3 rows (ahead 1.0x, 2.0x, 3.2x span) × 5 cols (lateral -1.6, -0.8, 0, +0.8, +1.6 span)`
+/// - `[15..27]`: `3` nearest neighbors (`dx, dz, closing_vx, cross_vz`)
+/// - `[27..32]`: `vel/max_speed`, `yaw_diff`, `yaw_rate`, `leg_class`, `blocked_pressure`
+///
+/// Returns `(features, any_rough_or_traffic)` so `Hybrid` mode can skip `NavHead` (`0.00 us`)
+/// on completely flat open terrain with zero nearby traffic!
+#[allow(clippy::too_many_arguments)]
+pub fn build_nav_features(
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    pos: [Fx; 3],
+    head: i32,
+    body_span: Fx,
+    step_height: i32,
+    neighbors: &[NeighborEye; 3],
+    vel: Fx,
+    max_speed: Fx,
+    yaw_diff: i32,
+    yaw_rate: i32,
+    turn_limit: i32,
+    total_legs: usize,
+    blocked_ticks: u32,
+) -> ([i8; NAV_IN], bool) {
+    let mut x = [0i8; NAV_IN];
+    let (hc, hs) = crate::ride::heading_of(head);
+    // Right vector in world XZ (`heading = (hc, hs)`, right = (-hs, hc) matching `to_local`).
+    let floor_y = pos[1].to_int_trunc();
+    let span = body_span.max(Fx::from_int(8));
+    let dh_scale = step_height.max(2) * 2;
+    let fwd_mults = [
+        Fx::from_ratio(10, 10),
+        Fx::from_ratio(20, 10),
+        Fx::from_ratio(32, 10),
+    ];
+    let lat_mults = [
+        Fx::from_ratio(-16, 10),
+        Fx::from_ratio(-8, 10),
+        Fx::ZERO,
+        Fx::from_ratio(8, 10),
+        Fx::from_ratio(16, 10),
+    ];
+
+    let mut any_hazard = false;
+    // Detect genuine forward-corridor obstacles directly ahead (`c == 2`) while staying
+    // transparent on smooth dunes, hills, craters, stairs, and side trees/scarps:
+    // 1. Steep unclimbable wall/pillar (`> step_height` AND steeper than 1:2 across `span`)
+    //    directly ahead in the center lane (`c == 2`);
+    // 2. Protruding >= 2-voxel boulder directly ahead in center lane (`c == 2`, `r in 0..=1`):
+    //    strict positive 3D peak above BOTH lateral (`c = 1, 3`) and longitudinal (`r-1, r+1`)
+    //    neighbors (vanishes on smooth dunes, hills, stairs, craters, and parallel walls).
+    let span_i = span.to_int_trunc().max(8);
+    let steep_jump = (step_height.max(4) + 1).max(span_i / 2 + 1);
+    let mut prev_dh = [0i32; 5];
+    let mut dh_grid = [[0i32; 5]; 3];
+    for (r, &fm) in fwd_mults.iter().enumerate() {
+        let df = span.mul(fm);
+        for (c, &lm) in lat_mults.iter().enumerate() {
+            let dl = span.mul(lm);
+            let wx = pos[0].add(df.mul(hc)).sub(dl.mul(hs)).to_int_trunc();
+            let wz = pos[2].add(df.mul(hs)).add(dl.mul(hc)).to_int_trunc();
+            let dh = sample_terrain_dh(w, yielding, wx, wz, floor_y);
+            dh_grid[r][c] = dh;
+            if c == 2 && (dh - prev_dh[c]).abs() >= steep_jump {
+                any_hazard = true;
+            }
+            prev_dh[c] = dh;
+            let q = ((i64::from(dh) * 127) / i64::from(dh_scale.max(1))).clamp(-127, 127) as i8;
+            x[r * 5 + c] = q;
+        }
+    }
+    let bump_thresh = (span_i / 3).max(4);
+    for r in 0..2 {
+        let cur = dh_grid[r][2];
+        let d_left = cur - dh_grid[r][1];
+        let d_right = cur - dh_grid[r][3];
+        if d_left >= 2 && d_right >= 2 && d_left + d_right >= bump_thresh {
+            let dh_prev = if r == 0 { 0 } else { dh_grid[r - 1][2] };
+            let dh_next = dh_grid[r + 1][2];
+            let d_back = cur - dh_prev;
+            let d_fwd = cur - dh_next;
+            if d_back >= 2 && d_fwd >= 2 && d_back + d_fwd >= bump_thresh {
+                any_hazard = true;
+            }
+        }
+    }
+
+    for (k, nb) in neighbors.iter().enumerate() {
+        let base = 15 + k * 4;
+        x[base] = nb.dx;
+        x[base + 1] = nb.dz;
+        x[base + 2] = nb.closing_vx;
+        x[base + 3] = nb.cross_vz;
+        if nb.dx != 0 || nb.dz != 0 || nb.closing_vx != 0 || nb.cross_vz != 0 {
+            any_hazard = true;
+        }
+    }
+
+    let spd_den = max_speed.max(Fx::ONE);
+    x[27] = fx_ratio_i8(vel, spd_den);
+    x[28] = ((i64::from(yaw_diff) * 127 / i64::from((angle::FULL / 4).max(1))).clamp(-127, 127))
+        as i8;
+    x[29] = ((i64::from(yaw_rate) * 127 / i64::from(turn_limit.max(1))).clamp(-127, 127)) as i8;
+    x[30] = if total_legs <= 2 {
+        -127
+    } else if total_legs <= 4 {
+        0
+    } else {
+        127
+    };
+    x[31] = ((i64::from(blocked_ticks.min(30)) * 127) / 30).clamp(0, 127) as i8;
+
+    (x, any_hazard)
+}
+
+/// Mirror a `NavHead` `32`-dim input under `z <-> -z` (`C2` bilateral reflection):
+/// - Terrain grid columns swap `0 <-> 4` and `1 <-> 3` in each of the 3 rows;
+/// - Neighbor lateral offsets `dz` and lateral speeds `cross_vz` negate;
+/// - `yaw_diff` (`x[28]`) and `yaw_rate` (`x[29]`) negate.
+#[inline]
+pub fn mirror_nav_features(x: &[i8; NAV_IN]) -> [i8; NAV_IN] {
+    let mut xm = *x;
+    for r in 0..3 {
+        let b = r * 5;
+        xm.swap(b, b + 4);
+        xm.swap(b + 1, b + 3);
+    }
+    for k in 0..3 {
+        let b = 15 + k * 4;
+        xm[b + 1] = xm[b + 1].saturating_neg();
+        xm[b + 3] = xm[b + 3].saturating_neg();
+    }
+    xm[28] = xm[28].saturating_neg();
+    xm[29] = xm[29].saturating_neg();
+    xm
+}
+
+/// Evaluate Level-2 exteroceptive steering with exact `SE(2) x C2` bilateral equivariance.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_nav_steering(
+    ml: &Tuning,
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    pos: [Fx; 3],
+    head: i32,
+    body_span: Fx,
+    step_height: i32,
+    neighbors: &[NeighborEye; 3],
+    vel: Fx,
+    max_speed: Fx,
+    yaw_diff: i32,
+    yaw_rate: i32,
+    turn_limit: i32,
+    total_legs: usize,
+    blocked_ticks: u32,
+) -> NavSteering {
+    if !nav_ml_active(ml) {
+        return NavSteering::default();
+    }
+    let (x, any_hazard) = build_nav_features(
+        w,
+        yielding,
+        pos,
+        head,
+        body_span,
+        step_height,
+        neighbors,
+        vel,
+        max_speed,
+        yaw_diff,
+        yaw_rate,
+        turn_limit,
+        total_legs,
+        blocked_ticks,
+    );
+    // In `Hybrid` mode, stay 100% transparent (`0` neural work, zero trajectory perturbation)
+    // on completely flat, traffic-free open ground!
+    if ml.is_hybrid() && !any_hazard {
+        return NavSteering::default();
+    }
+
+    let xm = mirror_nav_features(&x);
+    let a = ml.eval_nav(&x);
+    let b = ml.eval_nav(&xm);
+
+    // Exact C2 parity: `o0` (speed_scale) & `o3` (turn_caution) are EVEN;
+    // `o1` (steer_yaw_delta) & `o2` (veer_pref_bias) are ODD -> zero drift on symmetric ground!
+    let o0 = (i32::from(a[0]) + i32::from(b[0])) / 2;
+    let o1 = (i32::from(a[1]) - i32::from(b[1])) / 2;
+    let o2 = (i32::from(a[2]) - i32::from(b[2])) / 2;
+    let o3 = (i32::from(a[3]) + i32::from(b[3])) / 2;
+
+    let has_neighbor = neighbors
+        .iter()
+        .any(|nb| nb.dx != 0 || nb.dz != 0 || nb.closing_vx != 0 || nb.cross_vz != 0);
+    // Only apply the right-hand passing symmetry breaker when truly dead-center head-on
+    // (`|dz| <= 4`); for any off-center neighbor (`|dz| > 4`), exact `C2` antisymmetric `o1`
+    // steers away from `dz` without ever steering right into a neighbor already at `dz > 4`.
+    let head_on_center = neighbors[0].dx > 0
+        && neighbors[0].closing_vx > 8
+        && neighbors[0].dz.abs() <= 4;
+
+    let weight = Fx::from_ratio(ml.nav_weight_milli, 1000);
+    // Preserve 100% climbing pace on solo uneven terrain (steer around rocks instead of braking);
+    // apply learned speed moderation specifically for multi-walker traffic yield/zipper crossings.
+    let min_spd = Fx::from_ratio(ml.nav_speed_min_pct, 100);
+    let speed_scale = if has_neighbor && o0 < 0 {
+        let slow = Fx::from_ratio(-o0, 127).mul(weight);
+        Fx::ONE.sub(Fx::ONE.sub(min_spd).mul(slow)).max(min_spd)
+    } else {
+        Fx::ONE
+    };
+
+    // Right-hand passing symmetry breaker: when two walkers approach dead-center head-on,
+    // exact C2 odd antisymmetry would yield `o1 == 0`; `o3 > 0` commits to a clean right-shoulder pass!
+    let pass_break = if head_on_center && o3 > 0 {
+        (o3 / 2).clamp(0, 64)
+    } else {
+        0
+    };
+    let steer_signal = (o1 + pass_break).clamp(-127, 127);
+    // For solo protruding-boulder avoidance (`!has_neighbor`, where `Hybrid` only activates on
+    // sharp center obstacles), guarantee enough deflection to clear boulders even when traffic
+    // `nav_weight_milli` is gentle; keep multi-walker traffic at exact `ml.nav_weight_milli`.
+    let eff_steer_weight = if !any_hazard {
+        0
+    } else if !has_neighbor {
+        ml.nav_weight_milli.max(125)
+    } else {
+        ml.nav_weight_milli
+    };
+    let max_yaw = ml.nav_steer_max_deg * angle::FULL / 360;
+    let steer_yaw_delta = (i64::from(steer_signal)
+        * i64::from(max_yaw)
+        * i64::from(eff_steer_weight)
+        / (127 * 1000)) as i32;
+    let veer_pref_bias = ((o2 + pass_break) * eff_steer_weight / 1000).clamp(-127, 127);
+    let turn_caution = Fx::from_ratio((o3 + 127).clamp(0, 254), 254).mul(weight);
+
+    NavSteering {
+        active: true,
+        speed_scale,
+        steer_yaw_delta,
+        veer_pref_bias,
+        turn_caution,
     }
 }
 
@@ -628,9 +1070,11 @@ pub fn score_foothold_candidate(
     let raw = ml.eval_foothold_raw(&x);
     let norm = (raw >> 6).clamp(-256, 256);
     let w_eff = if ml.is_full_ml() {
-        ml.foothold_weight_milli.saturating_mul(2).min(160)
+        ml.foothold_weight_milli
+            .saturating_mul(2)
+            .min(MAX_FOOTHOLD_WEIGHT_MILLI * 2)
     } else {
-        ml.foothold_weight_milli.min(80)
+        ml.foothold_weight_milli.min(MAX_FOOTHOLD_WEIGHT_MILLI)
     };
     let frac = Fx::from_ratio(w_eff, 2000).mul(Fx::from_ratio(norm, 256));
     base_cost

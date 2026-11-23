@@ -32,6 +32,7 @@ mod shot_probe;
 mod task_trace;
 pub mod turret;
 pub mod walking_ml;
+pub mod battle_ai_ml;
 
 use drive::{Drive, Limits, NO_WAY};
 use fx::angle;

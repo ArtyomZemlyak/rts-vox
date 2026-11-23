@@ -14,6 +14,7 @@
 
 pub mod attack_ranges;
 pub mod battle_ai;
+pub mod battle_ai_ml;
 pub mod clock;
 pub mod data;
 pub mod explosion;
@@ -24,6 +25,7 @@ pub mod integrity;
 pub mod kinds;
 pub mod lab_tools;
 pub mod laboratory;
+pub mod ml_gpu;
 pub mod navigation;
 pub mod tracked_motion;
 pub mod terrain_motion;

@@ -1,0 +1,876 @@
+//! Pure-Rust deterministic rollout worker & benchmark for Locomotion `v5` (`L2` exteroceptive
+//! terrain + multi-walker traffic eyes `NavHead: 32->20->4`, plus `4/8`-leg `MotorHead`).
+//!
+//! Modes:
+//! - `--serve` : Stdin/stdout batch rollout server for `scripts/train_walking_v5.py` (`PyTorch QAT + sep-CMA-ES`).
+//! - `--benchmark <ron_path> <report_csv>` : 3-way A/B/C comparison (`Classical` vs `v4` vs `v5`)
+//!   across multi-walker bridges/squads/crossings, boulder slaloms, and unseen holdout arenas.
+
+use fx::Fx;
+use modding::range::{RangeBlock, RangeLayout, RangeMound, RangeUnitDef, RangeUnitKind};
+use modding::walking_ml::{
+    LocomotionMode, Tuning, MAX_BIAS, MOTOR_HID, MOTOR_IN, MOTOR_OUT, NAV_HID, NAV_IN, NAV_OUT,
+};
+use rayon::prelude::*;
+use sim_core::blast::{battle::Order, BlastRange};
+use std::fs;
+use std::io::{self, BufRead, BufWriter, Write};
+use std::sync::Arc;
+
+const FLOOR: i32 = 16;
+
+fn fx_f64(v: Fx) -> f64 {
+    v.raw() as f64 / ((1u64 << 32) as f64)
+}
+
+fn config() -> modding::explosion::ExplosionConfig {
+    let mut c =
+        modding::explosion::ExplosionConfig::from_ron(include_str!("../../../../data/explosion.ron"))
+            .expect("explosion.ron");
+    c.energy = 1800;
+    c
+}
+
+fn base_layout(
+    size: [u32; 3],
+    units: Vec<RangeUnitDef>,
+    blocks: Vec<RangeBlock>,
+    mounds: Vec<RangeMound>,
+) -> RangeLayout {
+    let mut l =
+        RangeLayout::from_ron(include_str!("../../../../data/range-motion-yard.ron")).unwrap();
+    l.battle = true;
+    l.endless_battle = true;
+    l.gun_point = true;
+    l.gun_kind = RangeUnitKind::Tank;
+    l.gun = [size[0] as i32 - 64, FLOOR, size[2] as i32 - 64];
+    l.target = [size[0] as i32 - 96, FLOOR, 96];
+    l.size = size;
+    l.clear_min = [0, 0];
+    l.clear_max = [size[0] as i32, size[2] as i32];
+    l.shields.clear();
+    l.roads.clear();
+    l.initial_debris.clear();
+    l.zones.clear();
+    l.economy = None;
+    l.ready = None;
+    l.unit_yaws.clear();
+    l.units = units;
+    l.blocks = blocks;
+    l.mounds = mounds;
+    if let Some(c) = l.course.as_mut() {
+        c.min = [32, 32];
+        c.max = [size[0] as i32 - 32, size[2] as i32 - 32];
+        c.ramps.clear();
+        c.patrols.clear();
+    }
+    l
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Split {
+    TrainTraffic,
+    TrainEyes,
+    Holdout,
+}
+
+struct Arena {
+    name: &'static str,
+    split: Split,
+    snapshot: Vec<u8>,
+    goals: Vec<[i32; 2]>,
+    ticks: u32,
+    sever_unit0_leg: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+struct ArenaMetrics {
+    score: f64,
+    reached: u32,
+    total_units: u32,
+    mean_arrival: f64,
+    stalls: u32,
+    rejections: u32,
+    contacts: u32,
+    mean_tilt_deg: f64,
+}
+
+fn boulder_blocks(
+    pad: i32,
+    avoid: &[[i32; 2]],
+    seed: u32,
+    pillars: &[([i32; 2], [i32; 2])],
+) -> Vec<RangeBlock> {
+    let mut blocks = Vec::new();
+    for &(lo, hi) in pillars {
+        blocks.push(RangeBlock {
+            min: [lo[0] + pad, FLOOR, lo[1] + pad],
+            max: [hi[0] + pad, FLOOR + 18, hi[1] + pad],
+            material: 6,
+        });
+    }
+    for gx in 8..=23i32 {
+        for gz in 8..=15i32 {
+            let hash = (gx as u32)
+                .wrapping_mul(73856093)
+                .wrapping_add((gz as u32).wrapping_mul(19349663))
+                .wrapping_add(seed.wrapping_mul(83492791));
+            let wx = gx * 20 + 6 + (hash % 8) as i32 + pad;
+            let wz = gz * 20 + 6 + ((hash >> 5) % 8) as i32 + pad;
+            if avoid.iter().any(|p| {
+                let dx = wx - p[0];
+                let dz = wz - p[1];
+                dx * dx + dz * dz < 116 * 116
+            }) {
+                continue;
+            }
+            match hash % 5 {
+                0 => {
+                    blocks.push(RangeBlock {
+                        min: [wx - 4, FLOOR, wz - 4],
+                        max: [wx + 5, FLOOR + 1, wz + 5],
+                        material: 6,
+                    });
+                    blocks.push(RangeBlock {
+                        min: [wx - 2, FLOOR + 1, wz - 2],
+                        max: [wx + 3, FLOOR + 3, wz + 3],
+                        material: 6,
+                    });
+                }
+                1 => {
+                    blocks.push(RangeBlock {
+                        min: [wx - 3, FLOOR, wz - 3],
+                        max: [wx + 4, FLOOR + 2, wz + 4],
+                        material: 6,
+                    });
+                }
+                2 => {
+                    blocks.push(RangeBlock {
+                        min: [wx - 3, FLOOR, wz - 3],
+                        max: [wx + 4, FLOOR + 1, wz + 4],
+                        material: 2,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    blocks
+}
+
+fn narrow_bridge_blocks(size: [u32; 3], z_mid: i32, half_gap: i32) -> Vec<RangeBlock> {
+    // Two rock canyon walls squeezing traffic through a narrow `2 * half_gap` bridge corridor
+    // centered at `z_mid` across `x in [270..490]`.
+    vec![
+        RangeBlock {
+            min: [270, FLOOR, 64],
+            max: [490, FLOOR + 20, z_mid - half_gap],
+            material: 6,
+        },
+        RangeBlock {
+            min: [270, FLOOR, z_mid + half_gap],
+            max: [490, FLOOR + 20, size[2] as i32 - 64],
+            material: 6,
+        },
+        // Low bumpy stone curb inside the bridge so both terrain + traffic eyes fire
+        RangeBlock {
+            min: [345, FLOOR, z_mid - 14],
+            max: [365, FLOOR + 2, z_mid + 14],
+            material: 2,
+        },
+        RangeBlock {
+            min: [405, FLOOR, z_mid - 12],
+            max: [425, FLOOR + 2, z_mid + 12],
+            material: 2,
+        },
+    ]
+}
+
+fn build_snapshot(
+    name: &str,
+    layout: RangeLayout,
+    goals: &[[i32; 2]],
+    craters: &[[i32; 3]],
+) -> Vec<u8> {
+    let mut r = BlastRange::with_layout(config(), layout)
+        .unwrap_or_else(|e| panic!("build v5 arena {name}: {e}"));
+    assert!(r.set_navigation_workers(1));
+    assert!(r.set_physics_workers(1));
+    r.start_free_control().unwrap();
+    for &cpos in craters {
+        assert!(r.scenario_charge(cpos, 750));
+        for _ in 0..14 {
+            r.step();
+        }
+    }
+    for (id, &g) in goals.iter().enumerate() {
+        assert!(r.battle_order(id, Order::Move, Some(g)));
+    }
+    r.snapshot()
+}
+
+fn build_arenas() -> Vec<Arena> {
+    let mut out = Vec::new();
+
+    // 1. Train Traffic: 2v2 Striders head-on across narrow bridge
+    {
+        let size = [768, 192, 768];
+        let units = vec![
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [144, FLOOR, 336], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [212, FLOOR, 432], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [556, FLOOR, 336], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [624, FLOOR, 432], allied: true, weapon: None },
+        ];
+        let goals = vec![[588, 368], [588, 402], [176, 368], [176, 402]];
+        let layout = base_layout(size, units, narrow_bridge_blocks(size, 384, 52), vec![]);
+        out.push(Arena {
+            name: "traffic_bridge_2v2_striders",
+            split: Split::TrainTraffic,
+            snapshot: build_snapshot("traffic_bridge_2v2_striders", layout, &goals, &[]),
+            goals,
+            ticks: 210,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 2. Train Traffic: 2v2 Commanders head-on across narrow causeway
+    {
+        let size = [896, 192, 896];
+        let units = vec![
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [120, FLOOR, 340], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [220, FLOOR, 500], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [660, FLOOR, 340], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [760, FLOOR, 500], allied: true, weapon: None },
+        ];
+        let goals = vec![[690, 400], [690, 444], [170, 400], [170, 444]];
+        let layout = base_layout(size, units, narrow_bridge_blocks(size, 420, 76), vec![]);
+        out.push(Arena {
+            name: "traffic_bridge_2v2_commanders",
+            split: Split::TrainTraffic,
+            snapshot: build_snapshot("traffic_bridge_2v2_commanders", layout, &goals, &[]),
+            goals,
+            ticks: 440,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 3. Train Traffic: Mixed 4-walker squad overtaking column in rocky canyon
+    {
+        let size = [896, 192, 896];
+        let units = vec![
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [232, FLOOR, 420], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [132, FLOOR, 360], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [132, FLOOR, 480], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Spider, at: [136, FLOOR, 232], allied: true, weapon: None },
+        ];
+        let goals = vec![[680, 420], [720, 400], [720, 440], [650, 464]];
+        let layout = base_layout(size, units, narrow_bridge_blocks(size, 420, 78), vec![]);
+        out.push(Arena {
+            name: "traffic_squad_overtake_mixed",
+            split: Split::TrainTraffic,
+            snapshot: build_snapshot("traffic_squad_overtake_mixed", layout, &goals, &[]),
+            goals,
+            ticks: 320,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 4. Train Traffic: 4-way 90-deg intersection (2 Spider + 2 Strider)
+    {
+        let size = [768, 192, 768];
+        let units = vec![
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [190, FLOOR, 384], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [576, FLOOR, 384], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Spider, at: [384, FLOOR, 190], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Spider, at: [384, FLOOR, 576], allied: true, weapon: None },
+        ];
+        let goals = vec![[576, 384], [190, 384], [384, 576], [384, 190]];
+        let mounds = vec![RangeMound {
+            min: [316, FLOOR, 316],
+            max: [452, FLOOR + 6, 452],
+        }];
+        let layout = base_layout(size, units, vec![], mounds);
+        out.push(Arena {
+            name: "traffic_crossing_4way",
+            split: Split::TrainTraffic,
+            snapshot: build_snapshot("traffic_crossing_4way", layout, &goals, &[]),
+            goals,
+            ticks: 290,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 5. Train Eyes: Commander weaving dense boulders & rock pillars
+    {
+        let pad = 128;
+        let spawn = [112 + pad, FLOOR, 208 + pad];
+        let goal = [512 + pad, 264 + pad];
+        let blocks = boulder_blocks(
+            pad,
+            &[[spawn[0], spawn[2]], goal],
+            0,
+            &[
+                ([220, 220], [230, 230]),
+                ([386, 248], [398, 260]),
+                ([296, 76], [306, 86]),
+                ([312, 404], [324, 416]),
+            ],
+        );
+        let units = vec![RangeUnitDef { kind: RangeUnitKind::Commander, at: spawn, allied: true, weapon: None }];
+        let layout = base_layout([896, 192, 896], units, blocks, vec![]);
+        out.push(Arena {
+            name: "eyes_commander_boulders",
+            split: Split::TrainEyes,
+            snapshot: build_snapshot("eyes_commander_boulders", layout, &[goal], &[]),
+            goals: vec![goal],
+            ticks: 410,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 6. Train Eyes: Strider (4-leg) boulder slalom + craters (`quad_motor` + `L2` eyes)
+    {
+        let pad = 128;
+        let spawn = [112 + pad, FLOOR, 224 + pad];
+        let goal = [520 + pad, 248 + pad];
+        let blocks = boulder_blocks(
+            pad,
+            &[[spawn[0], spawn[2]], goal],
+            7,
+            &[
+                ([224, 214], [240, 234]),
+                ([320, 240], [336, 260]),
+                ([410, 218], [426, 238]),
+            ],
+        );
+        let units = vec![RangeUnitDef { kind: RangeUnitKind::Strider, at: spawn, allied: true, weapon: None }];
+        let layout = base_layout([896, 192, 896], units, blocks, vec![]);
+        out.push(Arena {
+            name: "eyes_strider_boulder_slalom",
+            split: Split::TrainEyes,
+            snapshot: build_snapshot("eyes_strider_boulder_slalom", layout, &[goal], &[[300 + pad, FLOOR, 232 + pad]]),
+            goals: vec![goal],
+            ticks: 210,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 7. Train Eyes: Spider (8-leg) hills + boulder field (`octo_motor` + `L2` eyes)
+    {
+        let pad = 128;
+        let spawn = [112 + pad, FLOOR, 232 + pad];
+        let goal = [520 + pad, 264 + pad];
+        let blocks = boulder_blocks(
+            pad,
+            &[[spawn[0], spawn[2]], goal],
+            13,
+            &[
+                ([240, 220], [256, 236]),
+                ([368, 252], [384, 268]),
+            ],
+        );
+        let mounds = vec![RangeMound {
+            min: [248 + pad, FLOOR, 176 + pad],
+            max: [430 + pad, FLOOR + 8, 320 + pad],
+        }];
+        let units = vec![RangeUnitDef { kind: RangeUnitKind::Spider, at: spawn, allied: true, weapon: None }];
+        let layout = base_layout([896, 192, 896], units, blocks, mounds);
+        out.push(Arena {
+            name: "eyes_spider_hills_boulders",
+            split: Split::TrainEyes,
+            snapshot: build_snapshot("eyes_spider_hills_boulders", layout, &[goal], &[]),
+            goals: vec![goal],
+            ticks: 350,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 8. Train Eyes: Walker04 diagonal terraced mounds & rocks
+    {
+        let spawn = [224, FLOOR, 240];
+        let goal = [656, 440];
+        let blocks = boulder_blocks(
+            128,
+            &[[spawn[0], spawn[2]], goal],
+            21,
+            &[],
+        );
+        let mounds = vec![
+            RangeMound { min: [340, FLOOR, 290], max: [484, FLOOR + 9, 434] },
+            RangeMound { min: [452, FLOOR, 326], max: [604, FLOOR + 10, 466] },
+        ];
+        let units = vec![RangeUnitDef { kind: RangeUnitKind::Walker04, at: spawn, allied: true, weapon: None }];
+        let layout = base_layout([896, 448, 896], units, blocks, mounds);
+        out.push(Arena {
+            name: "eyes_walker04_hills",
+            split: Split::TrainEyes,
+            snapshot: build_snapshot("eyes_walker04_hills", layout, &[goal], &[]),
+            goals: vec![goal],
+            ticks: 240,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 9. HOLDOUT: Unseen mixed 2v2 bridge (Commander + Strider vs Commander + Strider)
+    {
+        let size = [896, 192, 896];
+        let units = vec![
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [132, FLOOR, 344], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [216, FLOOR, 492], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Strider, at: [660, FLOOR, 344], allied: true, weapon: None },
+            RangeUnitDef { kind: RangeUnitKind::Commander, at: [748, FLOOR, 492], allied: true, weapon: None },
+        ];
+        let goals = vec![[690, 400], [690, 444], [170, 400], [170, 444]];
+        let layout = base_layout(size, units, narrow_bridge_blocks(size, 420, 70), vec![]);
+        out.push(Arena {
+            name: "holdout_bridge_2v2_mixed",
+            split: Split::Holdout,
+            snapshot: build_snapshot("holdout_bridge_2v2_mixed", layout, &goals, &[]),
+            goals,
+            ticks: 440,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 10. HOLDOUT: Unseen Strider boulder maze + crater
+    {
+        let pad = 128;
+        let spawn = [112 + pad, FLOOR, 240 + pad];
+        let goal = [520 + pad, 224 + pad];
+        let blocks = boulder_blocks(
+            pad,
+            &[[spawn[0], spawn[2]], goal],
+            47,
+            &[
+                ([250, 224], [266, 240]),
+                ([360, 212], [376, 228]),
+                ([436, 232], [452, 248]),
+            ],
+        );
+        let units = vec![RangeUnitDef { kind: RangeUnitKind::Strider, at: spawn, allied: true, weapon: None }];
+        let layout = base_layout([896, 192, 896], units, blocks, vec![]);
+        out.push(Arena {
+            name: "holdout_strider_boulder_maze",
+            split: Split::Holdout,
+            snapshot: build_snapshot("holdout_strider_boulder_maze", layout, &[goal], &[[316 + pad, FLOOR, 232 + pad]]),
+            goals: vec![goal],
+            ticks: 210,
+            sever_unit0_leg: None,
+        });
+    }
+
+    // 11. HOLDOUT: Unseen 3-legged Strider over craters (must keep v4 limp dominance!)
+    {
+        let spawn = [220, FLOOR, 384];
+        let goal = [540, 384];
+        let units = vec![RangeUnitDef { kind: RangeUnitKind::Strider, at: spawn, allied: true, weapon: None }];
+        let layout = base_layout([768, 192, 768], units, vec![], vec![]);
+        out.push(Arena {
+            name: "holdout_strider_3leg_craters",
+            split: Split::Holdout,
+            snapshot: build_snapshot(
+                "holdout_strider_3leg_craters",
+                layout,
+                &[goal],
+                &[[320, FLOOR, 378], [420, FLOOR, 390]],
+            ),
+            goals: vec![goal],
+            ticks: 130,
+            sever_unit0_leg: Some(0),
+        });
+    }
+
+    out
+}
+
+fn eval_arena(arena: &Arena, ml: Arc<Tuning>) -> ArenaMetrics {
+    let mut r = BlastRange::restore(config(), &arena.snapshot).expect("restore arena");
+    assert!(r.set_navigation_workers(1));
+    assert!(r.set_physics_workers(1));
+    if let Some(leg_idx) = arena.sever_unit0_leg {
+        r.units[0].motion.legs_lost[leg_idx] = true;
+    }
+    for u in &mut r.units {
+        u.motion.set_walking_ml_override(Some(ml.clone()));
+    }
+    let n = arena.goals.len();
+    let mut prev: Vec<[f64; 2]> = r.units[..n]
+        .iter()
+        .map(|u| [fx_f64(u.motion.pos[0]), fx_f64(u.motion.pos[2])])
+        .collect();
+    let start = prev.clone();
+    let mut reached = vec![false; n];
+    let mut arrival = vec![arena.ticks; n];
+    let mut stalls = 0u32;
+    let mut rejections = 0u32;
+    let mut contacts = 0u32;
+    let mut tilt_sum = 0.0f64;
+    let mut tilt_n = 0u32;
+
+    for t in 0..arena.ticks {
+        r.step();
+        let mut all_done = true;
+        for i in 0..n {
+            let m = &r.units[i].motion;
+            let cur = [fx_f64(m.pos[0]), fx_f64(m.pos[2])];
+            let disp = ((cur[0] - prev[i][0]).powi(2) + (cur[1] - prev[i][1]).powi(2)).sqrt();
+            prev[i] = cur;
+            if reached[i] {
+                continue;
+            }
+            all_done = false;
+            let gdist = ((cur[0] - arena.goals[i][0] as f64).powi(2)
+                + (cur[1] - arena.goals[i][1] as f64).powi(2))
+            .sqrt();
+            rejections += m.last_window_rejections;
+            if m.blocked {
+                contacts += 1;
+            }
+            tilt_sum += fx_f64(m.hull.up.y).clamp(-1.0, 1.0).acos().to_degrees();
+            tilt_n += 1;
+            if gdist <= 26.0 {
+                reached[i] = true;
+                arrival[i] = t + 1;
+            } else if t >= 12 {
+                let cruise = m.speed.max(1) as f64;
+                let cruise_step = cruise / (sim_core::TICKS_PER_SECOND as f64);
+                let vel = fx_f64(m.drive.vel.abs());
+                if vel < cruise * 0.15 || disp < cruise_step * 0.10 {
+                    stalls += 1;
+                }
+            }
+        }
+        if all_done {
+            break;
+        }
+    }
+
+    let mut progress_sum = 0.0f64;
+    let mut reached_cnt = 0u32;
+    let mut arr_sum = 0.0f64;
+    for i in 0..n {
+        let d0 = ((start[i][0] - arena.goals[i][0] as f64).powi(2)
+            + (start[i][1] - arena.goals[i][1] as f64).powi(2))
+        .sqrt();
+        let d1 = ((prev[i][0] - arena.goals[i][0] as f64).powi(2)
+            + (prev[i][1] - arena.goals[i][1] as f64).powi(2))
+        .sqrt();
+        progress_sum += (d0 - d1).max(0.0);
+        if reached[i] {
+            reached_cnt += 1;
+        }
+        arr_sum += arrival[i] as f64;
+    }
+
+    let mean_arr = arr_sum / (n as f64);
+    let mean_tilt = tilt_sum / (tilt_n.max(1) as f64);
+    let nf = n as f64;
+    let score = (progress_sum / nf) * 0.65
+        + (reached_cnt as f64 / nf) * 90.0
+        + ((arena.ticks as f64 - mean_arr).max(0.0)) * 0.45
+        - (stalls as f64 / nf) * 0.85
+        - (rejections as f64 / nf) * 0.12
+        - (contacts as f64 / nf) * 0.70
+        - (mean_tilt - 3.0).max(0.0) * 6.0;
+
+    ArenaMetrics {
+        score,
+        reached: reached_cnt,
+        total_units: n as u32,
+        mean_arrival: mean_arr,
+        stalls,
+        rejections,
+        contacts,
+        mean_tilt_deg: mean_tilt,
+    }
+}
+
+/// Apply parameter vector `[nav_w1, nav_b1, nav_w2, nav_b2, nav_weight, quad_motor_w, octo_motor_w, motor_w2_delta]`
+/// onto a base `v4` `Tuning`.
+fn apply_v5_params(base: &Tuning, vals: &[i32]) -> Result<Tuning, String> {
+    const N_NAV_W1: usize = NAV_HID * NAV_IN;
+    const N_NAV_B1: usize = NAV_HID;
+    const N_NAV_W2: usize = NAV_OUT * NAV_HID;
+    const N_NAV_B2: usize = NAV_OUT;
+    const N_MOT_W2: usize = MOTOR_OUT * MOTOR_HID;
+    const N_MOT_B2: usize = MOTOR_OUT;
+    const TOTAL: usize = N_NAV_W1 + N_NAV_B1 + N_NAV_W2 + N_NAV_B2 + 3 + N_MOT_W2 + N_MOT_B2;
+    if vals.len() != TOTAL {
+        return Err(format!("expected {TOTAL} v5 ints, got {}", vals.len()));
+    }
+    let mut t = base.clone();
+    t.enabled = true;
+    t.mode = LocomotionMode::Hybrid;
+    t.nav_steer_max_deg = 28;
+    t.nav_speed_min_pct = 45;
+    let mut p = 0usize;
+    for slot in &mut t.nav_w1 {
+        *slot = vals[p].clamp(-127, 127) as i8;
+        p += 1;
+    }
+    for slot in &mut t.nav_b1 {
+        *slot = vals[p].clamp(-i32::from(MAX_BIAS), i32::from(MAX_BIAS)) as i16;
+        p += 1;
+    }
+    for slot in &mut t.nav_w2 {
+        *slot = vals[p].clamp(-127, 127) as i8;
+        p += 1;
+    }
+    for slot in &mut t.nav_b2 {
+        *slot = vals[p].clamp(-i32::from(MAX_BIAS), i32::from(MAX_BIAS)) as i16;
+        p += 1;
+    }
+    t.nav_weight_milli = vals[p].clamp(0, 600);
+    p += 1;
+    t.quad_motor_weight_milli = vals[p].clamp(0, 180);
+    p += 1;
+    t.octo_motor_weight_milli = vals[p].clamp(0, 180);
+    p += 1;
+    for slot in &mut t.motor_w2 {
+        *slot = vals[p].clamp(-127, 127) as i8;
+        p += 1;
+    }
+    for slot in &mut t.motor_b2 {
+        *slot = vals[p].clamp(-i32::from(MAX_BIAS), i32::from(MAX_BIAS)) as i16;
+        p += 1;
+    }
+    // Keep unused MOTOR_IN reference clean
+    let _ = MOTOR_IN;
+    t.validate()?;
+    Ok(t)
+}
+
+fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
+    let arenas = build_arenas();
+    let plain = Arc::new(Tuning::disabled_zero());
+    let v4 = Arc::new(Tuning::from_ron(&fs::read_to_string(v4_path).expect("read v4")).expect("parse v4"));
+    let v5 = Arc::new(Tuning::from_ron(&fs::read_to_string(v5_path).expect("read v5")).expect("parse v5"));
+
+    let mut csv = String::from(
+        "arena,split,plain_score,v4_score,v5_score,plain_reach,v4_reach,v5_reach,plain_stalls,v4_stalls,v5_stalls,plain_rej,v4_rej,v5_rej,plain_contacts,v4_contacts,v5_contacts,plain_tilt,v4_tilt,v5_tilt\n",
+    );
+    println!(
+        "{:<30} | {:<7} | {:>7} -> {:>7} -> {:>7} | stalls {:>3}->{:>3}->{:>3} | rej {:>4}->{:>4}->{:>4} | reach",
+        "arena", "split", "plain", "v4", "v5", "pl", "v4", "v5", "pl", "v4", "v5"
+    );
+
+    let mut sum_p = 0.0;
+    let mut sum_4 = 0.0;
+    let mut sum_5 = 0.0;
+    let mut st_p = 0u32;
+    let mut st_4 = 0u32;
+    let mut st_5 = 0u32;
+    let mut rj_p = 0u32;
+    let mut rj_4 = 0u32;
+    let mut rj_5 = 0u32;
+
+    for a in &arenas {
+        let mp = eval_arena(a, plain.clone());
+        let m4 = eval_arena(a, v4.clone());
+        let m5 = eval_arena(a, v5.clone());
+        let sp = match a.split {
+            Split::TrainTraffic => "TRAFFIC",
+            Split::TrainEyes => "EYES",
+            Split::Holdout => "HOLDOUT",
+        };
+        println!(
+            "{:<30} | {:<7} | {:>7.2} -> {:>7.2} -> {:>7.2} | stalls {:>3}->{:>3}->{:>3} | rej {:>4}->{:>4}->{:>4} | arr {:>5.1}->{:>5.1}->{:>5.1} | {}/{}/{}/{}",
+            a.name,
+            sp,
+            mp.score,
+            m4.score,
+            m5.score,
+            mp.stalls,
+            m4.stalls,
+            m5.stalls,
+            mp.rejections,
+            m4.rejections,
+            m5.rejections,
+            mp.mean_arrival,
+            m4.mean_arrival,
+            m5.mean_arrival,
+            mp.reached,
+            m4.reached,
+            m5.reached,
+            m5.total_units,
+        );
+        csv.push_str(&format!(
+            "{},{},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2}\n",
+            a.name,
+            sp,
+            mp.score,
+            m4.score,
+            m5.score,
+            mp.reached,
+            m4.reached,
+            m5.reached,
+            mp.stalls,
+            m4.stalls,
+            m5.stalls,
+            mp.rejections,
+            m4.rejections,
+            m5.rejections,
+            mp.contacts,
+            m4.contacts,
+            m5.contacts,
+            mp.mean_tilt_deg,
+            m4.mean_tilt_deg,
+            m5.mean_tilt_deg,
+        ));
+        sum_p += mp.score;
+        sum_4 += m4.score;
+        sum_5 += m5.score;
+        st_p += mp.stalls;
+        st_4 += m4.stalls;
+        st_5 += m5.stalls;
+        rj_p += mp.rejections;
+        rj_4 += m4.rejections;
+        rj_5 += m5.rejections;
+    }
+    let nf = arenas.len() as f64;
+    println!(
+        "\nMEAN SCORE: plain={:.2} -> v4={:.2} -> v5={:.2} (delta vs v4: {:+.2}) | total stalls: {} -> {} -> {} | total rej: {} -> {} -> {}",
+        sum_p / nf,
+        sum_4 / nf,
+        sum_5 / nf,
+        (sum_5 - sum_4) / nf,
+        st_p,
+        st_4,
+        st_5,
+        rj_p,
+        rj_4,
+        rj_5
+    );
+    if let Some(parent) = std::path::Path::new(report_csv).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(report_csv, csv).expect("write v5 report csv");
+}
+
+fn serve_loop(base_ron_path: &str) {
+    let base = Tuning::from_ron(&fs::read_to_string(base_ron_path).expect("read base v4"))
+        .expect("parse base v4");
+    let arenas = build_arenas();
+    let train_arenas: Vec<&Arena> = arenas
+        .iter()
+        .filter(|a| a.split != Split::Holdout)
+        .collect();
+    let holdout_arenas: Vec<&Arena> = arenas
+        .iter()
+        .filter(|a| a.split == Split::Holdout)
+        .collect();
+
+    // Precompute v4 reference per train arena for zero-regression hinge penalty!
+    let base_arc = Arc::new(base.clone());
+    let base_scores: Vec<f64> = train_arenas
+        .par_iter()
+        .map(|a| eval_arena(a, base_arc.clone()).score)
+        .collect();
+    let base_mean = base_scores.iter().sum::<f64>() / (base_scores.len() as f64);
+
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = BufWriter::new(stdout.lock());
+    writeln!(
+        out,
+        "READY train={} holdout={} base_mean={:.4}",
+        train_arenas.len(),
+        holdout_arenas.len(),
+        base_mean
+    )
+    .unwrap();
+    out.flush().unwrap();
+
+    for line in stdin.lock().lines() {
+        let line = line.expect("read line");
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed == "QUIT" {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("SAVE ") {
+            let mut parts = rest.splitn(2, ' ');
+            let path = parts.next().unwrap();
+            let raw_nums = parts.next().unwrap_or("");
+            let vals: Vec<i32> = raw_nums
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<i32>().expect("int"))
+                .collect();
+            let t = apply_v5_params(&base, &vals).expect("valid v5 params");
+            fs::write(path, t.to_ron_string()).expect("write ron");
+            writeln!(out, "SAVED {path}").unwrap();
+            out.flush().unwrap();
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("EVAL_BATCH ") {
+            let candidates: Vec<Vec<i32>> = rest
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .map(|c| {
+                    c.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.parse::<i32>().expect("int"))
+                        .collect()
+                })
+                .collect();
+            let scores: Vec<(f64, f64)> = candidates
+                .par_iter()
+                .map(|vals| {
+                    let t = match apply_v5_params(&base, vals) {
+                        Ok(t) => Arc::new(t),
+                        Err(_) => return (-1e6, -1e6),
+                    };
+                    let mut sum = 0.0f64;
+                    let mut reg_pen = 0.0f64;
+                    for (idx, a) in train_arenas.iter().enumerate() {
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            eval_arena(a, t.clone())
+                        }));
+                        let m = match res {
+                            Ok(m) => m,
+                            Err(_) => return (-1e5, -1e5),
+                        };
+                        sum += m.score;
+                        let drop = (base_scores[idx] - m.score).max(0.0);
+                        reg_pen += drop * 1.5;
+                    }
+                    let mean = sum / (train_arenas.len() as f64);
+                    let fitness = mean - reg_pen / (train_arenas.len() as f64);
+                    (fitness, mean)
+                })
+                .collect();
+            let line_out: Vec<String> = scores
+                .iter()
+                .map(|(f, m)| format!("{f:.4}:{m:.4}"))
+                .collect();
+            writeln!(out, "SCORES {}", line_out.join(";")).unwrap();
+            out.flush().unwrap();
+        }
+    }
+}
+
+fn main() {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build_global()
+        .ok();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--serve") {
+        let base_ron = args.get(2).map(|s| s.as_str()).unwrap_or("data/walking-ml.ron");
+        serve_loop(base_ron);
+    } else if args.get(1).map(|s| s.as_str()) == Some("--benchmark") {
+        let v4 = args
+            .get(2)
+            .map(|s| s.as_str())
+            .unwrap_or("out/walking-ml-v4-20261121/walking-ml-v4.ron");
+        let v5 = args.get(3).map(|s| s.as_str()).unwrap_or("data/walking-ml.ron");
+        let csv = args
+            .get(4)
+            .map(|s| s.as_str())
+            .unwrap_or("out/walking-ml-v5/benchmark-v5.csv");
+        run_benchmark(v4, v5, csv);
+    } else {
+        eprintln!("Usage:\n  train_walking_v5 --serve <base_v4.ron>\n  train_walking_v5 --benchmark <v4.ron> <v5.ron> <out.csv>");
+        std::process::exit(2);
+    }
+}

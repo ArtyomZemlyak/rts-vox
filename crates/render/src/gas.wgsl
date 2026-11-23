@@ -113,7 +113,8 @@ fn step(@builtin(global_invocation_id) gid: vec3<u32>) {
     let burn=min(m.y,m.z)*min(1.0,dt*p.chemistry.x*smoothstep(0.35,0.9,m.x));
     m.y=max(0.0,m.y-burn);m.z=max(0.0,m.z-burn);
     m.x=min(4.0,m.x+burn*2.2);m.w+=burn*(0.65+0.7*(1.0-m.z));
-    m.x*=exp(-dt*p.chemistry.y);m.w*=exp(-dt*select(0.16,0.4,p.weapon.x>0.5));
+    let soot_decay=select(select(0.16,0.4,p.weapon.x>0.5),0.55,p.weapon.x<-0.5);
+    m.x*=exp(-dt*p.chemistry.y);m.w*=exp(-dt*soot_decay);
     m.z=min(1.0,m.z+dt*0.035);
     let pos=vec3<f32>(gid)*0.63;
     // Analytic divergence-free stirring. Driven by heat, it dies with the plume.

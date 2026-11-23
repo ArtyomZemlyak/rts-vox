@@ -14,6 +14,66 @@ impl Heat {
         self.molten.insert(p);
     }
 
+    /// Contact quenching of molten terrain cells against adjacent water.
+    /// `quench(pos, available_heat)` transfers heat into neighbouring water
+    /// (producing conserved steam) and returns the heat absorbed. Molten cells
+    /// cooled below `flow.freeze` solidify immediately into crust/slag.
+    pub(crate) fn quench_molten(
+        &mut self,
+        w: &mut World,
+        t: &HeatTuning,
+        mut quench: impl FnMut([u32; 3], u32) -> u32,
+    ) {
+        if self.molten.is_empty() {
+            return;
+        }
+        let limit = t.cells_per_tick.min(self.molten.len());
+        let cursor = self.cursor.unwrap_or([0; 3]);
+        let batch: Vec<_> = self
+            .molten
+            .range(cursor..)
+            .chain(self.molten.range(..cursor))
+            .copied()
+            .take(limit)
+            .collect();
+        let mut frozen = Vec::new();
+        for p in batch {
+            if w.has_pending_dig(p[0], p[1], p[2]) {
+                continue;
+            }
+            let mat = w.material(p[0], p[1], p[2]);
+            let Some(flow) = t.melt_flow.iter().flatten().find(|f| f.liquid == mat) else {
+                self.molten.remove(&p);
+                continue;
+            };
+            let cur_heat = self.cell(p).heat;
+            if cur_heat == 0 {
+                continue;
+            }
+            let quenched = quench(p, cur_heat).min(cur_heat);
+            if quenched == 0 {
+                continue;
+            }
+            let remaining = cur_heat.saturating_sub(quenched);
+            if let Some(cell) = self.cells.get_mut(&p) {
+                cell.heat = remaining;
+            }
+            if remaining < flow.freeze {
+                frozen.push((p, flow.solid));
+                self.molten.remove(&p);
+                if remaining == 0 {
+                    self.cells.remove(&p);
+                }
+            }
+        }
+        if !frozen.is_empty() {
+            for (p, solid) in frozen {
+                w.queue_transfer(Edit::put(p[0], p[1], p[2], solid));
+            }
+            w.flush_transfers();
+        }
+    }
+
     /// Work is restricted to known molten cells and the thermal work budget.
     /// World material remains authoritative; the set is reconstructed on load.
     pub(crate) fn step_molten(
@@ -82,9 +142,7 @@ impl Heat {
                     && !blocked(q)
                     && changes
                         .get(&q)
-                        .copied()
-                        .unwrap_or_else(|| w.material(q[0], q[1], q[2]))
-                        == AIR
+                        .map_or_else(|| !w.solid(q[0], q[1], q[2]), |&m| m == AIR)
             };
             let down = [p[0], p[1].saturating_sub(1), p[2]];
             let mut dest = (p[1] > 0 && empty(down, &changes)).then_some(down);

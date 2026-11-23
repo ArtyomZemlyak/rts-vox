@@ -563,7 +563,7 @@ pub fn camera(
                 write_window_for(&scene.sim, scene.generation, &mut gas, want, Some(had))
             });
             work.measure(4, || moving::occupancy(&scene.sim, &mut gas, &mut visual));
-            work.measure(5, || gas.advance(scene.sim.tick * 2));
+            work.measure(5, || gas.advance(render::gas::gas_clock(scene.sim.tick)));
         }
         stream.displayed = Some((*transform, projection.clone()));
         if let Some(start) = started {
@@ -638,7 +638,7 @@ pub fn camera(
             moving::replace_terrain(&mut visual);
         });
         work.measure(4, || moving::occupancy(&scene.sim, &mut gas, &mut visual));
-        work.measure(5, || gas.advance(scene.sim.tick * 2));
+        work.measure(5, || gas.advance(render::gas::gas_clock(scene.sim.tick)));
         stream.invalid = false;
         stream.displayed = Some((*transform, projection.clone()));
     } else if scene.sim.size()[0] <= TERRAIN_WINDOW[0] && scene.sim.size()[2] <= TERRAIN_WINDOW[2] {

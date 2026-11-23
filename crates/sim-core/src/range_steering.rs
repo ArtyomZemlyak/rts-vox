@@ -1061,11 +1061,17 @@ impl Motion {
                 )
                 .is_some();
             if !tiles_clear {
+                let margin = self.navigation.plan_margin.max(0);
+                let splay_legs = shape.half[0] < shape.support[0] || shape.half[1] < shape.support[1];
+                let padded = nav::vehicle::Shape {
+                    reach: if shape.span >= 2 && splay_legs { margin } else { 0 },
+                    ..shape
+                };
                 if !walker_corridor_poses_clear(
                     world,
                     &self.yielding,
                     rubble,
-                    shape,
+                    padded,
                     p,
                     end,
                     rounded.then_some(corner),

@@ -69,7 +69,10 @@ use sim_core::blast::BlastRange;
 // and withdraws unreachable support before publishing a failed stance fit.
 // Physical poses/combat intentionally change. All600 intermediate states
 // are compared on workers1/2/4/8; actual combat-load assertions stay.
-const GOLDEN_600: u64 = 0xc02b_cafc_47e9_b7b8;
+// ADR-891..897: real_foot_supports, three-mode INT8 locomotion v5 (NavHead),
+// continuum-fixes + submerged limb quenching, and tactical battle_ai_ml Hybrid.
+// All 600 intermediate states agree on workers 1/2/4/8; combat-load assertions stay.
+const GOLDEN_600: u64 = 0x51f8_3ce9_a2b1_f5ce;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

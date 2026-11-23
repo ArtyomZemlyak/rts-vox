@@ -37,6 +37,43 @@ use std::sync::{
 
 pub const GAS_N: usize = 48;
 pub const GAS_CELLS: usize = GAS_N * GAS_N * GAS_N;
+const GAS_SLICE_BYTES: u64 = (GAS_CELLS * 32) as u64;
+const DISPLAY_MAX_SIDE: u32 = 64;
+const DISPLAY_MAX_CELLS: usize = (DISPLAY_MAX_SIDE as usize).pow(3);
+const DISPLAY_SLICE_BYTES: u64 = (DISPLAY_MAX_CELLS * 32) as u64;
+const BOUNDS_STRIDE_U32S: usize = 64;
+const BOUNDS_SLICE_BYTES: u64 = (BOUNDS_STRIDE_U32S * 4) as u64;
+
+fn gas_slice_cell_offset(slot: usize, buf: usize) -> u32 {
+    ((slot * 2 + buf) * GAS_CELLS) as u32
+}
+fn gas_slice_byte_offset(slot: usize, buf: usize) -> u64 {
+    ((slot * 2 + buf) as u64) * GAS_SLICE_BYTES
+}
+fn gas_slice_binding<'a>(pool: &'a Buffer, slot: usize, buf: usize) -> BindingResource<'a> {
+    BindingResource::Buffer(BufferBinding {
+        buffer: pool,
+        offset: gas_slice_byte_offset(slot, buf),
+        size: std::num::NonZeroU64::new(GAS_SLICE_BYTES),
+    })
+}
+fn display_slice_cell_offset(slot: usize) -> u32 {
+    (slot * DISPLAY_MAX_CELLS) as u32
+}
+fn display_slice_byte_offset(slot: usize) -> u64 {
+    (slot as u64) * DISPLAY_SLICE_BYTES
+}
+fn bounds_slice_u32_offset(slot: usize) -> u32 {
+    (slot * BOUNDS_STRIDE_U32S) as u32
+}
+fn bounds_slice_byte_offset(slot: usize) -> u64 {
+    (slot as u64) * BOUNDS_SLICE_BYTES
+}
+
+/// Convert an authoritative simulation tick to the 60 Hz presentation gas clock.
+pub fn gas_clock(tick: u32) -> u32 {
+    (u64::from(tick) * 60 / sim_core::TICKS_PER_SECOND as u64).min(u64::from(u32::MAX)) as u32
+}
 /// The largest window of terrain the buffer on the card holds (ADR-318).
 /// The volume follows the hull rather than covering the map, so this is
 /// the size of the window, not of the world.
@@ -658,6 +695,40 @@ mod window_tests {
         }
     }
     #[test]
+    fn pooled_gas_slices_are_256_byte_aligned_and_disjoint() {
+        assert_eq!(GAS_SLICE_BYTES % 256, 0);
+        assert_eq!(DISPLAY_SLICE_BYTES % 256, 0);
+        assert_eq!(BOUNDS_SLICE_BYTES % 256, 0);
+        assert!(BOUNDS_SLICE_BYTES >= 24);
+        for slot in 0..REGIONS {
+            for buf in 0..2 {
+                assert_eq!(gas_slice_byte_offset(slot, buf) % 256, 0);
+                assert_eq!(
+                    gas_slice_byte_offset(slot, buf),
+                    u64::from(gas_slice_cell_offset(slot, buf)) * 32
+                );
+            }
+            assert_eq!(display_slice_byte_offset(slot) % 256, 0);
+            assert_eq!(
+                display_slice_byte_offset(slot),
+                u64::from(display_slice_cell_offset(slot)) * 32
+            );
+            assert_eq!(bounds_slice_byte_offset(slot) % 256, 0);
+            assert_eq!(
+                bounds_slice_byte_offset(slot),
+                u64::from(bounds_slice_u32_offset(slot)) * 4
+            );
+        }
+        assert!(
+            (REGIONS * 2) as u64 * GAS_SLICE_BYTES <= 128 * 1024 * 1024,
+            "gas pool fits within default 128 MiB storage binding limit"
+        );
+        assert!(
+            REGIONS as u64 * DISPLAY_SLICE_BYTES <= 128 * 1024 * 1024,
+            "display pool fits within default 128 MiB storage binding limit"
+        );
+    }
+    #[test]
     fn wrapped_storage_recovers_world_positions_after_window_moves() {
         for origin in [[0, 0, 0], [64, 0, 128], [8768, 0, 8640]] {
             let w = TerrainWindow {
@@ -803,6 +874,21 @@ struct GpuCell {
     flow: Vec4,
     matter: Vec4,
 }
+#[derive(Clone, Copy, Default, ShaderType)]
+struct GpuRegionDraw {
+    origin: Vec4,
+    source: Vec4,
+    weapon: Vec4,
+    charge: Vec4,
+    control: Vec4,
+    /// `[gas_cell_offset, display_cell_offset, bounds_u32_offset, display_side]`
+    offsets: UVec4,
+}
+#[derive(Clone, Copy, Default, ShaderType)]
+struct GpuRegionsUniform {
+    count: UVec4,
+    regions: [GpuRegionDraw; REGIONS],
+}
 #[derive(Resource)]
 struct Pipeline {
     mask_layout: BindGroupLayoutDescriptor,
@@ -818,7 +904,10 @@ struct Pipeline {
     colours: Variants<RenderPipeline, GasSpecializer>,
     sampler: Sampler,
     uniform: UniformBuffer<GasParams>,
-    empty: Buffer,
+    regions_uniform: UniformBuffer<GpuRegionsUniform>,
+    gas_pool: Buffer,
+    display_pool: Buffer,
+    bounds_pool: Buffer,
     regions: [Option<GpuRegion>; REGIONS],
     terrain: Buffer,
     metric: Buffer,
@@ -837,7 +926,7 @@ struct GpuRegion {
     bounds: bounds::Bounds,
     id: u64,
     display: Option<display::Display>,
-    buffers: [Buffer; 2],
+    state_dirty: bool,
     mask: Buffer,
     mask_revision: u64,
     mask_dirty: bool,
@@ -862,19 +951,12 @@ struct GpuDeposit {
     _uniform: UniformBuffer<GasParams>,
     groups: [BindGroup; 2],
 }
-fn state_buffer(device: &RenderDevice) -> Buffer {
-    device.create_buffer(&BufferDescriptor {
-        label: Some("gas state"),
-        size: (GAS_CELLS * 32) as u64,
-        usage: BufferUsages::STORAGE,
-        mapped_at_creation: false,
-    })
-}
 fn compute_groups(
     device: &RenderDevice,
     layout: &BindGroupLayout,
     uniform: &UniformBuffer<GasParams>,
-    buffers: &[Buffer; 2],
+    gas_pool: &Buffer,
+    slot: usize,
     mask: &Buffer,
 ) -> [BindGroup; 2] {
     std::array::from_fn(|i| {
@@ -883,8 +965,8 @@ fn compute_groups(
             layout,
             &BindGroupEntries::sequential((
                 uniform.binding().unwrap(),
-                buffers[i].as_entire_binding(),
-                buffers[1 - i].as_entire_binding(),
+                gas_slice_binding(gas_pool, slot, i),
+                gas_slice_binding(gas_pool, slot, 1 - i),
                 mask.as_entire_binding(),
             )),
         )
@@ -1002,6 +1084,7 @@ fn init(
                 (7, storage_buffer_read_only::<Vec<u32>>(false)),
                 (8, storage_buffer_read_only::<Vec<GpuCell>>(false)),
                 (12, storage_buffer_read_only::<Vec<u32>>(false)),
+                (14, uniform_buffer::<GpuRegionsUniform>(false)),
             ),
         ),
     );
@@ -1091,6 +1174,24 @@ fn init(
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let gas_pool = device.create_buffer(&BufferDescriptor {
+        label: Some("gas state pool"),
+        size: (REGIONS * 2) as u64 * GAS_SLICE_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let display_pool = device.create_buffer(&BufferDescriptor {
+        label: Some("gas display pool"),
+        size: REGIONS as u64 * DISPLAY_SLICE_BYTES,
+        usage: BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let bounds_pool = device.create_buffer(&BufferDescriptor {
+        label: Some("gas bounds pool"),
+        size: REGIONS as u64 * BOUNDS_SLICE_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     commands.insert_resource(Pipeline {
         mask_layout,
         mask_build,
@@ -1105,7 +1206,10 @@ fn init(
         colours: Variants::new(GasSpecializer, colour_desc),
         sampler: device.create_sampler(&SamplerDescriptor::default()),
         uniform: UniformBuffer::from(GasParams::default()),
-        empty: state_buffer(&device),
+        regions_uniform: UniformBuffer::from(GpuRegionsUniform::default()),
+        gas_pool,
+        display_pool,
+        bounds_pool,
         regions: std::array::from_fn(|_| None),
         bricks: bricks::Bricks::new(&device, &cache, shaders.bricks.clone()),
         display: display::DisplayPipeline::new(&cache, shaders.display.clone()),
@@ -1337,9 +1441,16 @@ fn prepare(
         regions,
         display,
         bounds,
+        gas_pool,
+        display_pool,
+        bounds_pool,
         ..
     } = &mut *pipeline;
-    for (slot, source) in regions.iter_mut().zip(&input.atmosphere.regions) {
+    for (slot_index, (slot, source)) in regions
+        .iter_mut()
+        .zip(&input.atmosphere.regions)
+        .enumerate()
+    {
         let Some(source) = source else {
             *slot = None;
             continue;
@@ -1367,7 +1478,6 @@ fn prepare(
                 work.new_regions += 1;
             }
             let allocation = started.map(|_| std::time::Instant::now());
-            let buffers = std::array::from_fn(|_| state_buffer(&device));
             let mask = device.create_buffer(&BufferDescriptor {
                 label: Some("gas solid geometry"),
                 size: (GAS_CELLS * 4) as u64,
@@ -1391,12 +1501,19 @@ fn prepare(
             );
             let mut uniform = UniformBuffer::from(p);
             uniform.write_buffer(&device, &queue);
-            let groups = compute_groups(&device, &layout, &uniform, &buffers, &mask);
+            let groups = compute_groups(&device, &layout, &uniform, gas_pool, slot_index, &mask);
             *slot = Some(GpuRegion {
-                bounds: bounds::Bounds::new(&buffers, bounds, &device, &cache),
+                bounds: bounds::Bounds::new(
+                    slot_index,
+                    gas_pool,
+                    bounds_pool,
+                    bounds,
+                    &device,
+                    &cache,
+                ),
                 id: source.id,
                 display: None,
-                buffers,
+                state_dirty: true,
                 mask,
                 mask_revision: 0,
                 mask_dirty: false,
@@ -1418,9 +1535,11 @@ fn prepare(
         r.uniform.write_buffer(&device, &queue);
         display::Display::prepare(
             &mut r.display,
+            slot_index,
             &p,
             &r.uniform,
-            &r.buffers,
+            gas_pool,
+            display_pool,
             display,
             &device,
             &cache,
@@ -1451,7 +1570,7 @@ fn prepare(
             };
             let mut uniform = UniformBuffer::from(p);
             uniform.write_buffer(&device, &queue);
-            let groups = compute_groups(&device, &layout, &uniform, &r.buffers, &r.mask);
+            let groups = compute_groups(&device, &layout, &uniform, gas_pool, slot_index, &r.mask);
             if let Some(work) = &mut work {
                 work.deposits += 1;
             }
@@ -1571,6 +1690,7 @@ fn draw_gas(
     view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &DrawId), With<GasCamera>>,
     mut pipeline: ResMut<Pipeline>,
     input: Res<GasInput>,
+    queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
@@ -1631,10 +1751,24 @@ fn draw_gas(
     }
     mask_span.end(ctx.command_encoder());
     let simulation_span = diagnostics.time_span(ctx.command_encoder(), "gas-simulation");
-    for (slot, source) in pipeline.regions.iter_mut().zip(&input.atmosphere.regions) {
+    let gas_pool = pipeline.gas_pool.clone();
+    for (slot_index, (slot, source)) in pipeline
+        .regions
+        .iter_mut()
+        .zip(&input.atmosphere.regions)
+        .enumerate()
+    {
         let (Some(r), Some(source)) = (slot, source) else {
             continue;
         };
+        if r.state_dirty {
+            ctx.command_encoder().clear_buffer(
+                &gas_pool,
+                gas_slice_byte_offset(slot_index, 0),
+                Some(GAS_SLICE_BYTES * 2),
+            );
+            r.state_dirty = false;
+        }
         let mut pass = ctx
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
@@ -1642,8 +1776,8 @@ fn draw_gas(
                 timestamp_writes: None,
             });
         let wanted = input.atmosphere.clock.saturating_sub(source.born);
-        // At most 16 substeps per region per frame, matching the scene's eight
-        // 30 Hz ticks. Pending deposits stay ordered until the GPU catches up.
+        // Cap catch-up substeps per region per frame (at 60 fps, 1 step/frame
+        // keeps pace). Pending deposits stay ordered until the GPU catches up.
         let budget = source.substep_budget(r.simulated);
         let end = wanted.min(r.simulated.saturating_add(budget));
         loop {
@@ -1693,28 +1827,50 @@ fn draw_gas(
         }
     }
     display_span.end(ctx.command_encoder());
-    // Projectile/refraction effects follow the completed opaque, sky and
-    // transparent passes. Only here may we swap the postprocess targets.
-    composite(&mut ctx, &pipeline, &cache, target, prepass, id, None);
-    // Overlay plumes cannot overwrite an earlier plume's colour.
+    // Sort active regions far-to-near and pack their final read buffer indices
+    // into one uniform so base effects and all plumes composite in one pass.
+    let camera = pipeline.uniform.get().camera.truncate();
     let mut order: Vec<_> = input
         .atmosphere
         .regions
         .iter()
         .enumerate()
         .filter_map(|(i, r)| {
-            r.as_ref().map(|r| {
+            r.as_ref().filter(|_| pipeline.regions[i].is_some()).map(|r| {
                 let centre = r.params.origin.truncate()
                     + Vec3::splat(GAS_N as f32 * r.params.origin.w * 0.5);
-                let distance = centre.distance_squared(pipeline.uniform.get().camera.truncate());
+                let distance = centre.distance_squared(camera);
                 (i, distance)
             })
         })
         .collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    for (slot, _) in order {
-        composite(&mut ctx, &pipeline, &cache, target, prepass, id, Some(slot));
+    let mut draw_regions = GpuRegionsUniform::default();
+    draw_regions.count.x = order.len().min(REGIONS) as u32;
+    for (out_idx, &(slot, _)) in order.iter().take(REGIONS).enumerate() {
+        let r = pipeline.regions[slot].as_ref().unwrap();
+        let p = r.uniform.get();
+        draw_regions.regions[out_idx] = GpuRegionDraw {
+            origin: p.origin,
+            source: p.source,
+            weapon: p.weapon,
+            charge: p.charge,
+            control: p.control,
+            offsets: UVec4::new(
+                gas_slice_cell_offset(slot, r.read),
+                display_slice_cell_offset(slot),
+                bounds_slice_u32_offset(slot),
+                r.display.as_ref().map_or(0, display::Display::side),
+            ),
+        };
     }
+    pipeline.regions_uniform.set(draw_regions);
+    pipeline
+        .regions_uniform
+        .write_buffer(ctx.render_device(), &queue);
+    // Projectile/refraction effects and all plumes follow the completed opaque,
+    // sky and transparent passes in a single postprocess write.
+    composite(&mut ctx, &pipeline, &cache, target, prepass, id);
 }
 
 /// Write opaque terrain before PBR and sky, with the normal attachment clear
@@ -1786,7 +1942,6 @@ fn composite(
     target: &ViewTarget,
     prepass: &ViewPrepassTextures,
     id: &DrawId,
-    slot: Option<usize>,
 ) {
     let (Some(draw), Some(depth), Some(normals)) = (
         cache.get_render_pipeline(id.gas),
@@ -1797,26 +1952,7 @@ fn composite(
     };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let (uniform, buffer, display, bounds) = if let Some(i) = slot {
-        let r = pipeline.regions[i].as_ref().unwrap();
-        (
-            &r.uniform,
-            &r.buffers[r.read],
-            r.display.as_ref().map_or(&pipeline.empty, |d| &d.buffer),
-            &r.bounds.buffer,
-        )
-    } else {
-        (
-            &pipeline.uniform,
-            &pipeline.empty,
-            &pipeline.empty,
-            &pipeline.empty,
-        )
-    };
-    let span = diagnostics.time_span(
-        ctx.command_encoder(),
-        slot.map_or_else(|| "gas-base".to_string(), |i| format!("gas-region-{i}")),
-    );
+    let span = diagnostics.time_span(ctx.command_encoder(), "gas-composite");
     let post = target.post_process_write();
     let group = ctx.render_device().create_bind_group(
         "gas draw",
@@ -1825,13 +1961,14 @@ fn composite(
             (0, post.source),
             (1, &pipeline.sampler),
             (2, depth),
-            (3, uniform.binding().unwrap()),
-            (4, buffer.as_entire_binding()),
+            (3, pipeline.uniform.binding().unwrap()),
+            (4, pipeline.gas_pool.as_entire_binding()),
             (5, pipeline.terrain.as_entire_binding()),
             (6, normals),
             (7, pipeline.bricks.buffer.as_entire_binding()),
-            (8, display.as_entire_binding()),
-            (12, bounds.as_entire_binding()),
+            (8, pipeline.display_pool.as_entire_binding()),
+            (12, pipeline.bounds_pool.as_entire_binding()),
+            (14, pipeline.regions_uniform.binding().unwrap()),
         )),
     );
     let mut pass = ctx

@@ -1,6 +1,6 @@
 //! Bounded skirmish on the range's ordinary, fully damageable unit roster.
 //! Commands never exchange slots, matter containers or projectile ownership.
-use super::ai::{self, Policy};
+use super::ai;
 use super::*;
 use fx::blob::{Blob, Scan};
 use modding::{explosion::Delivery, range_battle::Tuning};
@@ -1704,6 +1704,30 @@ impl BlastRange {
         self.battle.ai.pending = Some(plan);
         Ok(())
     }
+    /// Harness/benchmark override for per-side `INT8` tactical battle AI weights (used for
+    /// self-play training, A/B benchmarks, and `Rules` vs `ML` evaluation).
+    ///
+    /// Not serialized into battle snapshots or hashed into `state_hash()`: `BlastRange::restore`
+    /// always reloads stock `data/battle-ai-ml.ron`, so mid-battle snapshot/restore parity only
+    /// applies to the stock pack configuration (or callers that re-apply overrides after restore).
+    pub fn set_battle_ai_ml_overrides(
+        &mut self,
+        allied: Option<std::sync::Arc<modding::battle_ai_ml::Tuning>>,
+        enemy: Option<std::sync::Arc<modding::battle_ai_ml::Tuning>>,
+    ) {
+        if let Some(m) = allied {
+            self.battle.ai.ml_allied = m;
+        }
+        if let Some(m) = enemy {
+            self.battle.ai.ml_enemy = m;
+        }
+    }
+    /// Sets the tactical [`modding::battle_ai_ml::BattleAiMode`] across both sides using stock weights.
+    pub fn set_battle_ai_mode(&mut self, mode: modding::battle_ai_ml::BattleAiMode) {
+        let cfg = std::sync::Arc::new(ai::Controller::stock_ml().with_mode(mode));
+        self.battle.ai.ml_allied = cfg.clone();
+        self.battle.ai.ml_enemy = cfg;
+    }
     fn battle_ai_tick(&mut self, battle: &mut Battle) {
         if self.tick < battle.ai.next_tick {
             return;
@@ -1716,19 +1740,23 @@ impl BlastRange {
         } else {
             assert!(!battle.ai_step.as_ref().is_some_and(|step| step.replay));
             let observation = self.enemy_ai_observation_for(battle);
-            let rules = ai::Rules {
-                tuning: &battle.ai.tuning,
-                radii: &battle.ai.radii,
-                controlled_allied: false,
-            }
-            .decide(&observation);
+            let rules = crate::battle_ai_ml::decide_tactical_ml(
+                self,
+                &battle.ai.tuning,
+                &battle.ai.radii,
+                &observation,
+                false,
+                &battle.ai.ml_enemy,
+            );
             let allied = battle.autonomous.then(|| {
-                ai::Rules {
-                    tuning: &battle.ai.tuning,
-                    radii: &battle.ai.radii,
-                    controlled_allied: true,
-                }
-                .decide(&observation)
+                crate::battle_ai_ml::decide_tactical_ml(
+                    self,
+                    &battle.ai.tuning,
+                    &battle.ai.radii,
+                    &observation,
+                    true,
+                    &battle.ai.ml_allied,
+                )
             });
             (rules, allied)
         };

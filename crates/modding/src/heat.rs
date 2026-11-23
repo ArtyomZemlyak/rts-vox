@@ -30,8 +30,16 @@ pub struct HeatTuning {
     pub melt_moves_per_tick: usize,
     #[serde(default = "legacy_vapor_heat_multiple")]
     pub vapor_heat_multiple: u32,
+    /// Energy-conserving heat conduction fraction per tick across 6 solid faces
+    /// for hot non-burning cells (thousandths, 0 disables conduction).
+    #[serde(default)]
+    pub conduction_milli: u32,
+    /// Minimum cell heat required to conduct into neighbouring solid voxels.
+    #[serde(default = "default_conduction_threshold")]
+    pub conduction_threshold: u32,
 }
 fn legacy_vapor_heat_multiple() -> u32 { 3 }
+fn default_conduction_threshold() -> u32 { 180 }
 impl HeatTuning {
     pub fn from_ron(text: &str) -> Result<Self, String> {
         let t: Self = ron::from_str(text).map_err(|e| e.to_string())?;
@@ -44,6 +52,7 @@ impl HeatTuning {
                 .any(|p| p.from == 0 || p.to == 0 || p.from == p.to)
             || t.melt_moves_per_tick > 512
             || !(1..=100).contains(&t.vapor_heat_multiple)
+            || t.conduction_milli > 250
             || t.melt_flow
                 .iter()
                 .flatten()

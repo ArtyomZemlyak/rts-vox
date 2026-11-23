@@ -1195,7 +1195,7 @@ impl BlastRange {
             let Some(battle::Order::Build(site)) = self.battle.actors.get(id).map(|a| a.order) else { continue; };
             if !self.can_commander_build(id, site) { continue; }
             let Some(s) = self.mining.as_ref().and_then(|m| m.construction.as_ref()).and_then(|c| c.sites.get(site)) else { continue; };
-            let pos = u.motion.pos.map(Fx::to_int_trunc);
+            let pos = u.motion.ground_pos().map(Fx::to_int_trunc);
             let reach = self.mining.as_ref().and_then(|m| m.data().kind(RangeUnitKind::Commander)).map_or(0, |k| i64::from(k.dig_reach));
             let distance: i64 = (0..3).map(|a| { let d = i64::from(pos[a]) - i64::from(s.at[a]); d * d }).sum();
             if distance > reach * reach { continue; }
@@ -1218,7 +1218,7 @@ impl BlastRange {
             if !self.units[id].status.alive || self.unit_under_construction(id) { continue; }
             if let Some(battle::Order::Repair(target)) = self.battle.actors.get(id).map(|a| a.order) {
                 if self.can_commander_repair(id, target) && self.tank_held(id).unwrap_or(0) >= self.matter.body_min_quantum(target) {
-                    let at = self.units[target].motion.pos.map(Fx::to_int_trunc);
+                    let at = self.units[target].motion.ground_pos().map(Fx::to_int_trunc);
                     if self.commander_tool_in_reach(id, at) { requests[id] = rules.repair_power; }
                 }
             }
@@ -1232,7 +1232,7 @@ impl BlastRange {
         requests
     }
     fn commander_tool_in_reach(&self, id: usize, at: [i32; 3]) -> bool {
-        let pos = self.units[id].motion.pos.map(Fx::to_int_trunc);
+        let pos = self.units[id].motion.ground_pos().map(Fx::to_int_trunc);
         let reach = self.mining.as_ref().and_then(|m| m.data().kind(RangeUnitKind::Commander)).map_or(0, |k| i64::from(k.dig_reach));
         let distance: i64 = (0..3).map(|axis| { let d=i64::from(at[axis])-i64::from(pos[axis]); d*d }).sum();
         let angle = fx::angle::atan2(Fx::from_int(at[2]-pos[2]).raw(), Fx::from_int(at[0]-pos[0]).raw());
@@ -1459,7 +1459,7 @@ impl BlastRange {
             {
                 return None;
             }
-            let pos = self.units[commander].motion.pos.map(Fx::to_int_trunc);
+            let pos = self.units[commander].motion.ground_pos().map(Fx::to_int_trunc);
             let distance: i64 = (0..3)
                 .map(|a| {
                     let d = i64::from(pos[a]) - i64::from(s.at[a]);
@@ -1806,7 +1806,7 @@ impl BlastRange {
                 .map_or(0, |k| k.dig_reach) as i32;
             let target = self.mining.as_ref().and_then(|m| m.construction.as_ref())
                 .expect("validated construction").sites[site].at;
-            let pos = self.units[id].motion.pos.map(Fx::to_int_trunc);
+            let pos = self.units[id].motion.ground_pos().map(Fx::to_int_trunc);
             let dx = i64::from(target[0] - pos[0]);
             let dz = i64::from(target[2] - pos[2]);
             let dy = i64::from(target[1] - pos[1]);
@@ -1854,8 +1854,8 @@ impl BlastRange {
             }
             let reach = self.mining.as_ref().and_then(|m| m.data().kind(RangeUnitKind::Commander))
                 .map_or(0, |k| k.dig_reach) as i32;
-            let at = self.units[target].motion.pos.map(Fx::to_int_trunc);
-            let pos = self.units[id].motion.pos.map(Fx::to_int_trunc);
+            let at = self.units[target].motion.ground_pos().map(Fx::to_int_trunc);
+            let pos = self.units[id].motion.ground_pos().map(Fx::to_int_trunc);
             let dx = i64::from(at[0] - pos[0]);
             let dy = i64::from(at[1] - pos[1]);
             let dz = i64::from(at[2] - pos[2]);

@@ -3392,6 +3392,7 @@ impl Foot {
         self.base = root.base;
     }
 
+    #[allow(dead_code)]
     pub(crate) fn last_step_len_sq(&self) -> Fx {
         self.contact
             .map_or(ZERO, |c| c.pos.sub(self.from.pos).len_sq())
@@ -3417,6 +3418,7 @@ impl Foot {
         self.ledge_mode
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn v_swing_max(rig: &LegRig, stride: Fx) -> Fx {
         Self::v_swing_max_mode(rig, stride, false)
     }
@@ -3840,6 +3842,13 @@ impl Foot {
         self.stance_age = 0;
         self.cadence=self.cadence.max(Fx::from_ratio(1,80));
         self.swing=true;
+    }
+    #[cfg(test)]
+    pub(crate) fn set_ready_for_test(&mut self, contact: Contact) {
+        self.contact = Some(contact);
+        self.anchor = Some(contact);
+        self.swing = false;
+        self.support.readiness = Readiness::Ready;
     }
     /// Revalidate only a sole whose supporting columns changed. Losing ground
     /// starts an ordinary saved swing, rather than retaining a fictitious

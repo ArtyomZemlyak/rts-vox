@@ -981,6 +981,7 @@ fn decode_genome(vals: &[i32]) -> Tuning {
         limp_leg_b1,
         limp_leg_w2,
         limp_leg_b2,
+        ..Tuning::disabled_zero()
     };
     t.validate().expect("decoded Tuning must pass validate()");
     t

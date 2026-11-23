@@ -80,7 +80,32 @@ impl Bursts {
     /// Sparse droplet state only. Geometry and settled contacts are the frozen
     /// beginning-of-phase snapshot already prepared by the ordinary debris pass.
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn step_molten(
+        &mut self,
+        world: &voxel::World,
+        e: &mut Economy,
+        t: &Blast,
+        heat: &HeatTuning,
+        gravity: Fx,
+        tick: u64,
+        hulls: &[Hull],
+    ) {
+        self.step_molten_interacting(
+            world,
+            e,
+            t,
+            heat,
+            gravity,
+            tick,
+            hulls,
+            |_, _| 0,
+            |_, _| {},
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn step_molten_interacting(
         &mut self,
         world: &voxel::World,
         _e: &mut Economy,
@@ -89,16 +114,12 @@ impl Bursts {
         gravity: Fx,
         tick: u64,
         hulls: &[Hull],
+        mut quench_water: impl FnMut([u32; 3], u32) -> u32,
+        mut heat_terrain: impl FnMut([u32; 3], u32),
     ) {
         if self.molten.cells.is_empty() {
             return;
         }
-        let indices: BTreeMap<_, _> = self
-            .fragments
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (f.id, i))
-            .collect();
         let cursor = self.molten.cursor.unwrap_or(0);
         let batch: Vec<_> = self
             .molten
@@ -112,6 +133,27 @@ impl Bursts {
             .take(heat.cells_per_tick)
             .collect();
         self.molten.cursor = batch.last().map(|p| p.0);
+        // `fragments` is not guaranteed to be sorted by `id` (loaded snapshots
+        // may carry arbitrary order with unique IDs). Collect slots only for
+        // the active molten batch in one linear pass without building a full
+        // BTreeMap over every solid fragment.
+        let mut indices = FxLookup::with_capacity(batch.len());
+        for &(id, _) in &batch {
+            indices.insert(id, usize::MAX);
+        }
+        let target = indices.len();
+        let mut found = 0usize;
+        for (i, f) in self.fragments.iter().enumerate() {
+            if let Some(slot) = indices.get_mut(&f.id) {
+                if *slot == usize::MAX {
+                    *slot = i;
+                    found += 1;
+                    if found == target {
+                        break;
+                    }
+                }
+            }
+        }
         let divisor = self
             .molten
             .cells
@@ -124,7 +166,7 @@ impl Bursts {
         motion.friction = Fx::ZERO;
         motion.liquid = true;
         for (id, energy) in batch {
-            let Some(&i) = indices.get(&id) else {
+            let Some(&i) = indices.get(&id).filter(|&&slot| slot != usize::MAX) else {
                 self.molten.cells.remove(&id);
                 continue;
             };
@@ -139,7 +181,25 @@ impl Bursts {
                 continue;
             };
             let lost = (u64::from(energy) * u64::from(heat.cooling_milli) / 1000).max(1) as u32;
-            let energy = energy.saturating_sub(lost);
+            let mut energy = energy.saturating_sub(lost);
+            // Quench immediately when a molten droplet enters water, transferring
+            // its remaining thermal energy into conserved steam.
+            let cell = [
+                f.position.x.to_int_trunc(),
+                f.position.y.to_int_trunc(),
+                f.position.z.to_int_trunc(),
+            ];
+            let in_bounds = cell[0] >= 0
+                && cell[1] >= 0
+                && cell[2] >= 0
+                && (cell[0] as u32) < world.nx
+                && (cell[1] as u32) < world.ny
+                && (cell[2] as u32) < world.nz;
+            if in_bounds && energy > 0 {
+                let p = [cell[0] as u32, cell[1] as u32, cell[2] as u32];
+                let quenched = quench_water(p, energy).min(energy);
+                energy = energy.saturating_sub(quenched);
+            }
             if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
                 f.material = flow.solid;
                 self.molten.cells.remove(&id);
@@ -170,6 +230,35 @@ impl Bursts {
             f.resting = false;
             if !landed {
                 continue;
+            }
+            // A landed molten droplet transfers contact heat into the supporting
+            // terrain cell below it (igniting dry grass/wood under burning units).
+            let post = [
+                f.position.x.to_int_trunc(),
+                f.position.y.to_int_trunc(),
+                f.position.z.to_int_trunc(),
+            ];
+            if post[0] >= 0
+                && post[1] > 0
+                && post[2] >= 0
+                && (post[0] as u32) < world.nx
+                && (post[1] as u32) < world.ny
+                && (post[2] as u32) < world.nz
+            {
+                let below = [post[0] as u32, (post[1] - 1) as u32, post[2] as u32];
+                if world.solid(below[0], below[1], below[2]) {
+                    let transfer = (lost.saturating_mul(2)).min(energy);
+                    if transfer > 0 {
+                        heat_terrain(below, transfer);
+                        energy = energy.saturating_sub(transfer);
+                        if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
+                            f.material = flow.solid;
+                            self.molten.cells.remove(&id);
+                            continue;
+                        }
+                        self.molten.cells.insert(id, energy);
+                    }
+                }
             }
             let (low, high) = f.bounds();
             let from = arr(f.position);
@@ -204,6 +293,138 @@ impl Bursts {
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
         }
+    }
+
+    pub(crate) fn has_molten(&self) -> bool {
+        !self.molten.cells.is_empty()
+    }
+    /// Merge settled full-voxel molten droplets back into cellular world melt
+    /// (`heat_melt_flow.rs`), returning `(world_pos, liquid_material, energy)`
+    /// while transferring their exact matter container back into `e.ground`.
+    pub(crate) fn drain_settled_world_melt(
+        &mut self,
+        world: &voxel::World,
+        e: &mut Economy,
+        heat: &HeatTuning,
+        occupied: impl Fn([u32; 3]) -> bool,
+    ) -> Vec<([u32; 3], u16, u32)> {
+        if self.molten.cells.is_empty() || heat.melt_moves_per_tick == 0 {
+            return Vec::new();
+        }
+        // Resolve live fragment slots for all molten ids in one O(M + N) linear
+        // scan instead of O(M * N) repeated `fragments.iter().position(...)`.
+        let mut indices = FxLookup::with_capacity(self.molten.cells.len());
+        for &id in self.molten.cells.keys() {
+            indices.insert(id, usize::MAX);
+        }
+        let target_count = indices.len();
+        let mut found = 0usize;
+        for (i, f) in self.fragments.iter().enumerate() {
+            if let Some(slot) = indices.get_mut(&f.id) {
+                if *slot == usize::MAX {
+                    *slot = i;
+                    found += 1;
+                    if found == target_count {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut merged = Vec::new();
+        let mut claimed_targets = std::collections::BTreeSet::new();
+        let mut retire_slots: Vec<(usize, u64, [u32; 3], u16, u32)> = Vec::new();
+        for (&id, &energy) in &self.molten.cells {
+            if retire_slots.len() >= heat.melt_moves_per_tick {
+                break;
+            }
+            let Some(&i) = indices.get(&id).filter(|&&slot| slot != usize::MAX) else {
+                continue;
+            };
+            let f = &self.fragments[i];
+            if f.mm != voxel::unit::WORLD_MM || f.count != 1 || f.velocity != phys::V3::ZERO {
+                continue;
+            }
+            let Some(flow) = heat
+                .melt_flow
+                .iter()
+                .flatten()
+                .find(|p| p.liquid == f.material)
+            else {
+                continue;
+            };
+            // Match `range_ground_melt.rs`: only merge into world terrain when
+            // solid and liquid share exact density so mining liquid conserves
+            // `e.ground` identically.
+            if !e
+                .mats
+                .get(flow.solid)
+                .zip(e.mats.get(flow.liquid))
+                .is_some_and(|(a, b)| a.density == b.density)
+            {
+                continue;
+            }
+            if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
+                continue;
+            }
+            let cell = [
+                f.position.x.to_int_trunc(),
+                f.position.y.to_int_trunc(),
+                f.position.z.to_int_trunc(),
+            ];
+            if cell[0] < 1
+                || cell[1] < 2
+                || cell[2] < 1
+                || (cell[0] as u32) + 1 >= world.nx
+                || (cell[1] as u32) + 1 >= world.ny
+                || (cell[2] as u32) + 1 >= world.nz
+            {
+                continue;
+            }
+            let p = [cell[0] as u32, cell[1] as u32, cell[2] as u32];
+            let below = [p[0], p[1] - 1, p[2]];
+            if world.solid(p[0], p[1], p[2])
+                || !world.solid(below[0], below[1], below[2])
+                || world.on_frame(p[0], p[1], p[2])
+                || world.has_pending_dig(p[0], p[1], p[2])
+                || self.claimed(p)
+                || occupied(p)
+                || !claimed_targets.insert(p)
+            {
+                continue;
+            }
+            let expected = e.per_voxel(flow.solid);
+            if e.ledger.held(f.held) != expected {
+                continue;
+            }
+            retire_slots.push((i, id, p, f.material, energy));
+        }
+        if retire_slots.is_empty() {
+            return merged;
+        }
+        // Retire `Ledger` containers in canonical ascending-`id` order so
+        // `Ledger::free_head` never depends on `self.fragments` physical order,
+        // then compact `self.fragments` in a single O(N) pass.
+        let mut retired = vec![false; self.fragments.len()];
+        for (i, id, p, mat, energy) in retire_slots {
+            let held = self.fragments[i].held;
+            let amount = e.ledger.held(held);
+            assert_eq!(e.ledger.transfer(held, e.ground, amount), amount);
+            assert!(e.ledger.retire_empty_debris(held));
+            e.wrecks.retain(|w| w.held != held);
+            retired[i] = true;
+            self.molten.cells.remove(&id);
+            merged.push((p, mat, energy));
+        }
+        let mut idx = 0usize;
+        self.fragments.retain(|_| {
+            let keep = !retired[idx];
+            idx += 1;
+            keep
+        });
+        if self.molten.cells.is_empty() {
+            self.molten.cursor = None;
+        }
+        merged
     }
 
     /// Exact slab entry distances, sorted by distance and persistent piece ID.

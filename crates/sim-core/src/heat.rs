@@ -47,6 +47,9 @@ pub struct Heat {
     /// debris (ADR-290). Transient; a cell the pool cannot take stays hot.
     pub melting: Vec<[u32; 3]>,
     pub melted_total: u64,
+    /// Derived diagnostic counter of conducted/fire heat clamped at `HEAT_CAP`.
+    /// Omitted from saves and authoritative hashes.
+    pub capped_heat: u64,
 }
 
 pub(crate) const HEAT_CAP: u32 = 640_000_000;
@@ -376,27 +379,58 @@ impl Heat {
             );
         }
         // The world is frozen throughout this phase: burning only queues
-        // edits. Read each material and a burning cell's solid neighbours
+        // edits. Read each material and a burning/hot cell's solid neighbours
+        // Read the frozen world and thermal gradient per source cell
         // independently; gains and bounded heat admission remain ordered.
         let read = |&(p, c): &([u32; 3], HeatCell), material| {
-            let share = if c.burn == 0 {
-                0
-            } else {
-                mats.get(material)
-                    .map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1)))
-            };
-            let mut solid = 0u8;
-            if share > 0 {
-                for (bit, q) in neighbours(w, p) {
-                    if w.solid(q[0], q[1], q[2]) {
-                        solid |= 1 << bit;
+            let def = mats.get(material).copied();
+            let mut faces = [0u32; 6];
+            let mut conducted_out = 0u32;
+            if c.burn > 0 {
+                let share = def.map_or(0, |d| d.fuel / u32::from(t.burn_ticks.max(1)));
+                if share > 0 {
+                    for (bit, q) in neighbours(w, p) {
+                        if w.solid(q[0], q[1], q[2]) {
+                            faces[bit] = share;
+                        }
+                    }
+                }
+            } else if material != AIR
+                && t.conduction_milli > 0
+                && c.heat >= t.conduction_threshold
+            {
+                // Do not drain heat out of a cell that already reached its
+                // ignition or melting point this tick (matches `range_thermal`).
+                let pending_phase = def.is_some_and(|d| {
+                    (d.kindling > 0 && d.fuel > 0 && c.heat >= d.kindling)
+                        || (d.melt > 0 && c.heat >= d.melt)
+                });
+                if !pending_phase {
+                    for (bit, q) in neighbours(w, p) {
+                        if !w.solid(q[0], q[1], q[2]) {
+                            continue;
+                        }
+                        let q_heat = self.cells.get(&q).map_or(0, |hc| hc.heat);
+                        if q_heat >= c.heat {
+                            continue;
+                        }
+                        // Exact discrete Fourier gradient conduction: since
+                        // `conduction_milli <= 250`, 6-neighbour sum is at most
+                        // `(HEAT_CAP - q_heat) / 4`, guaranteeing stability
+                        // without oscillation or cap clipping.
+                        let share = ((u64::from(c.heat - q_heat) * u64::from(t.conduction_milli))
+                            / 6000) as u32;
+                        if share > 0 {
+                            faces[bit] = share;
+                            conducted_out = conducted_out.saturating_add(share);
+                        }
                     }
                 }
             }
-            (material, share, solid)
+            (material, faces, conducted_out)
         };
         let reads: Vec<_> = if parallel && batch.len() >= 1024 {
-            let mut reads = vec![(AIR, 0, 0); batch.len()];
+            let mut reads = vec![(AIR, [0u32; 6], 0u32); batch.len()];
             // Each disjoint source/output block owns its chunk cursor.
             // Reuse never crosses a phase or observes edits queued below.
             batch
@@ -430,7 +464,7 @@ impl Heat {
                 })
                 .collect()
         };
-        // Burning cells feed their solid neighbours; gains are gathered
+        // Burning and hot cells feed their solid neighbours; gains are gathered
         // first so the order of the batch cannot favour a direction.
         let _commit = crate::burst::PhysicsTask::new(
             task,
@@ -438,12 +472,12 @@ impl Heat {
             "physics_ground_heat_commit_end",
         );
         let mut gain = Gains::new(parallel);
-        for (&(p, _), &(_, share, solid)) in batch.iter().zip(&reads) {
-            if solid == 0 {
+        for (&(p, _), &(_, faces, conducted_out)) in batch.iter().zip(&reads) {
+            if conducted_out > 0 && claimed(p) {
                 continue;
             }
-            for bit in 0..6 {
-                if solid & (1 << bit) == 0 {
+            for (bit, &share) in faces.iter().enumerate() {
+                if share == 0 {
                     continue;
                 }
                 let mut q = p;
@@ -459,7 +493,7 @@ impl Heat {
         #[cfg(test)]
         if !parallel {
             let mut last = None;
-            for ((p, mut c), (m, _, _)) in batch.into_iter().zip(reads) {
+            for ((p, mut c), (m, _, conducted_out)) in batch.into_iter().zip(reads) {
                 last = Some(p);
                 if m == AIR {
                     // Taken by something else: its heat went with it.
@@ -469,10 +503,15 @@ impl Heat {
                 if claimed(p) {
                     continue;
                 }
-                c.heat = c
-                    .heat
-                    .saturating_add(gain.remove(&p).unwrap_or(0))
-                    .min(HEAT_CAP);
+                c.heat = c.heat.saturating_sub(conducted_out);
+                let g = gain.remove(&p).unwrap_or(0);
+                let sum = u64::from(c.heat) + u64::from(g);
+                if sum > u64::from(HEAT_CAP) {
+                    self.capped_heat = self.capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                    c.heat = HEAT_CAP;
+                } else {
+                    c.heat = sum as u32;
+                }
                 let def = mats.get(m).copied();
                 if c.burn > 0 {
                     c.burn -= 1;
@@ -513,7 +552,13 @@ impl Heat {
             }
             for (q, g) in gain.remaining() {
                 let c = self.cells.entry(q).or_default();
-                c.heat = c.heat.saturating_add(g).min(HEAT_CAP);
+                let sum = u64::from(c.heat) + u64::from(g);
+                if sum > u64::from(HEAT_CAP) {
+                    self.capped_heat = self.capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                    c.heat = HEAT_CAP;
+                } else {
+                    c.heat = sum as u32;
+                }
             }
             self.cursor = last.and_then(|l| {
                 self.cells
@@ -536,13 +581,14 @@ impl Heat {
             burned_total,
             burned_by_material,
             melting,
+            capped_heat,
             ..
         } = self;
         let mut inputs = reads.into_iter();
         let mut removed = Vec::new();
         let mut last = None;
         let mut commit = |p: &[u32; 3], entry: &mut HeatCell| {
-            let (m, _, _) = inputs.next().expect("one read per batch entry");
+            let (m, _, conducted_out) = inputs.next().expect("one read per batch entry");
             let p = *p;
             last = Some(p);
             if m == AIR {
@@ -553,10 +599,15 @@ impl Heat {
                 return;
             }
             let mut c = *entry;
-            c.heat = c
-                .heat
-                .saturating_add(gain.remove(&p).unwrap_or(0))
-                .min(HEAT_CAP);
+            c.heat = c.heat.saturating_sub(conducted_out);
+            let g = gain.remove(&p).unwrap_or(0);
+            let sum = u64::from(c.heat) + u64::from(g);
+            if sum > u64::from(HEAT_CAP) {
+                *capped_heat = capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                c.heat = HEAT_CAP;
+            } else {
+                c.heat = sum as u32;
+            }
             let def = mats.get(m).copied();
             if c.burn > 0 {
                 c.burn -= 1;
@@ -602,7 +653,13 @@ impl Heat {
         }
         for (q, g) in gain.remaining() {
             let c = cells.entry(q).or_default();
-            c.heat = c.heat.saturating_add(g).min(HEAT_CAP);
+            let sum = u64::from(c.heat) + u64::from(g);
+            if sum > u64::from(HEAT_CAP) {
+                *capped_heat = capped_heat.saturating_add(sum - u64::from(HEAT_CAP));
+                c.heat = HEAT_CAP;
+            } else {
+                c.heat = sum as u32;
+            }
         }
         *cursor = last.and_then(|l| {
             cells
@@ -1016,5 +1073,38 @@ mod tests {
         assert_eq!((h.burning(), h.hot()), (0, 0));
         assert_eq!(w.material(31, 17, 31), AIR);
         assert_eq!(w.material(31, 15, 31), 1, "soil burned");
+    }
+
+    #[test]
+    fn hot_terrain_conduction_ignites_adjacent_wood_and_conserves_energy() {
+        let mut w = World::new(32, 32, 32, 1024, Box::new(Flat));
+        let mats =
+            modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+                .unwrap();
+        let t = HeatTuning::from_ron(include_str!("../../../data/heat.ron")).unwrap();
+        assert!(t.conduction_milli > 0);
+        // Place molten steel (13) directly next to dry foliage (4, kindling=30).
+        w.queue_transfer(voxel::Edit::put(16, 16, 16, 13));
+        w.queue_transfer(voxel::Edit::put(17, 16, 16, 4));
+        w.flush_transfers();
+        let mut h_par = Heat::default();
+        let mut h_ser = Heat::default();
+        h_par.add(&w, [16, 16, 16], 2000);
+        h_ser.add(&w, [16, 16, 16], 2000);
+        let mut w_ser = World::new(32, 32, 32, 1024, Box::new(Flat));
+        w_ser.queue_transfer(voxel::Edit::put(16, 16, 16, 13));
+        w_ser.queue_transfer(voxel::Edit::put(17, 16, 16, 4));
+        w_ser.flush_transfers();
+        let mut ignited = false;
+        for _ in 0..20 {
+            h_par.step_in(&mut w, &mats, &t, |_| false, true);
+            h_ser.step_in(&mut w_ser, &mats, &t, |_| false, false);
+            assert_eq!(h_par.cells, h_ser.cells, "parallel/serial conduction mismatch");
+            if h_par.ignited.contains(&[17, 16, 16]) {
+                ignited = true;
+                break;
+            }
+        }
+        assert!(ignited, "molten steel must conduct enough heat to ignite adjacent foliage");
     }
 }

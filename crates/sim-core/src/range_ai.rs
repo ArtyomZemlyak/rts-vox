@@ -678,16 +678,29 @@ pub(super) struct Controller {
     pub tuning: Tuning,
     /// Pack data, rebuilt with the controller; never serialized.
     pub radii: modding::battle_ai::Radii,
+    /// Pack INT8 tactical ML weights (`data/battle-ai-ml.ron`), rebuilt with the controller;
+    /// never serialized. Can be overridden per side for self-play and A/B benchmarking.
+    pub ml_enemy: std::sync::Arc<modding::battle_ai_ml::Tuning>,
+    pub ml_allied: std::sync::Arc<modding::battle_ai_ml::Tuning>,
     pub next_tick: u32,
     pub pending: Option<Vec<Decision>>,
 }
 
 impl Controller {
+    pub fn stock_ml() -> &'static std::sync::Arc<modding::battle_ai_ml::Tuning> {
+        static STOCK_ML: std::sync::OnceLock<std::sync::Arc<modding::battle_ai_ml::Tuning>> =
+            std::sync::OnceLock::new();
+        STOCK_ML.get_or_init(|| std::sync::Arc::new(modding::battle_ai_ml::Tuning::stock()))
+    }
+
     pub fn new() -> Self {
+        let stock_ml = Self::stock_ml().clone();
         Self {
             tuning: Tuning::from_ron(include_str!("../../../data/battle-ai.ron"))
                 .expect("battle AI tuning"),
             radii: modding::battle_ai::Radii::stock(),
+            ml_enemy: stock_ml.clone(),
+            ml_allied: stock_ml,
             next_tick: 0,
             pending: None,
         }

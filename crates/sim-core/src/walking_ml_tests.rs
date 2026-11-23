@@ -837,3 +837,455 @@ fn motor_head_c2_mirror_equivariance_holds_with_asymmetric_ready_stance_and_gate
     assert_eq!(prefs_l.hold_bias, prefs_r.hold_bias);
     assert_eq!(prefs_l.veer_sign_pref, -prefs_r.veer_sign_pref);
 }
+
+#[test]
+fn motor_prefs_mid_stride_ready_com_z_symmetry_and_5_to_7_leg_mapping() {
+    let mut ml = motion::stock_walking_ml().clone();
+    ml.quad_motor_weight_milli = 160;
+    ml.octo_motor_weight_milli = 80;
+
+    let strider = voxel::unit::strider();
+    let mut m_l = motion::Motion::new([256, FLOOR, 256], RangeUnitKind::Strider, &strider);
+    let mut m_r = motion::Motion::new([256, FLOOR, 256], RangeUnitKind::Strider, &strider);
+    let head_l = fx::angle::FULL / 6;
+    let head_r = -head_l;
+    m_l.drive.head = head_l;
+    m_r.drive.head = head_r;
+    let root_l = m_l.frame(&strider);
+    let root_r = m_r.frame(&strider);
+
+    let to_w = |root: &crate::damage::Frame, local: V3| -> V3 {
+        root.base
+            .add(root.x.scale(local.x))
+            .add(root.y.scale(local.y))
+            .add(root.z.scale(local.z))
+    };
+    let rig0_l = m_l.rigs()[0].ankle;
+    let rig1_r = m_r.rigs()[1].ankle;
+    let c_l = crate::gait::Contact {
+        pos: to_w(
+            &root_l,
+            V3::new(
+                rig0_l.x.add(Fx::from_int(3)),
+                rig0_l.y,
+                rig0_l.z.add(Fx::from_int(2)),
+            ),
+        ),
+        normal: V3::UP,
+        head: head_l,
+    };
+    let c_r = crate::gait::Contact {
+        pos: to_w(
+            &root_r,
+            V3::new(
+                rig1_r.x.add(Fx::from_int(3)),
+                rig1_r.y,
+                rig1_r.z.sub(Fx::from_int(2)),
+            ),
+        ),
+        normal: V3::UP,
+        head: head_r,
+    };
+    m_l.feet[0].set_ready_for_test(c_l);
+    m_r.feet[1].set_ready_for_test(c_r);
+
+    let sum_l = super::summarize_body(
+        &ml,
+        m_l.rigs(),
+        &m_l.feet,
+        &m_l.legs_lost,
+        &m_l.legs_buckled,
+        &root_l,
+        0,
+        &[0; 4],
+    );
+    let sum_r = super::summarize_body(
+        &ml,
+        m_r.rigs(),
+        &m_r.feet,
+        &m_r.legs_lost,
+        &m_r.legs_buckled,
+        &root_r,
+        0,
+        &[0; 4],
+    );
+    assert_ne!(
+        sum_l.balance[5], 0,
+        "mid-stride test must have non-zero ready_com_z"
+    );
+    assert_eq!(
+        sum_l.balance[5], -sum_r.balance[5],
+        "mirrored ready_com_z must have opposite sign"
+    );
+
+    let mot_l = super::eval_motor_prefs(
+        &ml,
+        &sum_l,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        Fx::from_int(14),
+        2500,
+        300,
+        2000,
+        head_l,
+        V3::UP,
+        None,
+    );
+    let mot_r = super::eval_motor_prefs(
+        &ml,
+        &sum_r,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        Fx::from_int(14),
+        -2500,
+        -300,
+        2000,
+        head_r,
+        V3::UP,
+        None,
+    );
+    assert_eq!(mot_l.speed_share_pref, mot_r.speed_share_pref);
+    assert_eq!(mot_l.yaw_share_pref, mot_r.yaw_share_pref);
+    assert_eq!(mot_l.veer_weight, mot_r.veer_weight);
+    assert_eq!(mot_l.turn_vs_vel_mix, mot_r.turn_vs_vel_mix);
+    assert_eq!(mot_l.hold_bias, mot_r.hold_bias);
+    assert_eq!(mot_l.veer_sign_pref, -mot_r.veer_sign_pref);
+
+    let mut s5 = sum_l;
+    s5.total_legs = 5;
+    let mut s6 = sum_l;
+    s6.total_legs = 6;
+    let mut s7 = sum_l;
+    s7.total_legs = 7;
+    let m5 = super::eval_motor_prefs(
+        &ml,
+        &s5,
+        Fx::ZERO,
+        Fx::ONE,
+        Fx::ONE,
+        0,
+        0,
+        1000,
+        0,
+        V3::UP,
+        None,
+    );
+    let m6 = super::eval_motor_prefs(
+        &ml,
+        &s6,
+        Fx::ZERO,
+        Fx::ONE,
+        Fx::ONE,
+        0,
+        0,
+        1000,
+        0,
+        V3::UP,
+        None,
+    );
+    let m7 = super::eval_motor_prefs(
+        &ml,
+        &s7,
+        Fx::ZERO,
+        Fx::ONE,
+        Fx::ONE,
+        0,
+        0,
+        1000,
+        0,
+        V3::UP,
+        None,
+    );
+    assert_eq!(m5.arc_weight, Fx::from_ratio(140, 1000));
+    assert_eq!(m6.arc_weight, Fx::from_ratio(120, 1000));
+    assert_eq!(m7.arc_weight, Fx::from_ratio(100, 1000));
+
+    let mut ml_zero_quad = ml.clone();
+    ml_zero_quad.quad_motor_weight_milli = 0;
+    let nav_bias = super::NavSteering {
+        active: true,
+        speed_scale: Fx::ONE,
+        steer_yaw_delta: 500,
+        veer_pref_bias: 60,
+        turn_caution: Fx::from_ratio(3, 4),
+    };
+    let quad_prefs = super::eval_motor_prefs(
+        &ml_zero_quad,
+        &sum_l,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        Fx::from_int(14),
+        2500,
+        300,
+        2000,
+        head_l,
+        V3::UP,
+        None,
+    )
+    .with_nav_bias(nav_bias);
+    assert_eq!(quad_prefs.arc_weight, Fx::ZERO);
+    assert!(quad_prefs.veer_arc_weight > Fx::ZERO);
+    let base_c = Fx::from_ratio(1, 2);
+    assert_eq!(
+        quad_prefs.adjust_trial_cost(Fx::ONE, Fx::ZERO, base_c),
+        base_c
+    );
+    assert_eq!(quad_prefs.adjust_hold_cost(base_c), base_c);
+    assert!(quad_prefs.adjust_veer_cost(15, base_c) < base_c);
+    assert!(quad_prefs.adjust_veer_cost(-15, base_c) > base_c);
+
+    let nav_only = super::MotorPrefs::nav_only(nav_bias);
+    assert_eq!(nav_only.arc_weight, Fx::ZERO);
+    assert_eq!(
+        nav_only.adjust_trial_cost(Fx::ONE, Fx::ZERO, base_c),
+        base_c
+    );
+    assert_eq!(nav_only.adjust_hold_cost(base_c), base_c);
+    assert!(nav_only.adjust_veer_cost(15, base_c) < base_c);
+    assert!(nav_only.adjust_veer_cost(-15, base_c) > base_c);
+}
+
+#[test]
+fn nav_head_se2_c2_symmetry_and_locomotion_modes() {
+    struct BoulderWorld {
+        boulder: Option<(i32, i32, i32)>,
+    }
+    impl Generator for BoulderWorld {
+        fn soil_height(&self, x: u32, z: u32) -> Option<u32> {
+            let mut h = FLOOR;
+            if let Some((bx, bz, bh)) = self.boulder {
+                if (x as i32 - bx).abs() <= 4 && (z as i32 - bz).abs() <= 4 {
+                    h += bh;
+                }
+            }
+            Some(h as u32)
+        }
+        fn batches_columns(&self) -> bool {
+            true
+        }
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            u16::from((y as i32) < self.soil_height(x, z).unwrap() as i32)
+        }
+        fn column(&self, x: u32, z: u32, y0: u32, out: &mut [u16]) {
+            out.fill(0);
+            let h = self.soil_height(x, z).unwrap() as i32;
+            for (dy, s) in out.iter_mut().enumerate() {
+                if y0 as i32 + dy as i32 >= h {
+                    break;
+                }
+                *s = 1;
+            }
+        }
+    }
+
+    let ml = motion::stock_walking_ml();
+    let flat = World::new(
+        512,
+        128,
+        512,
+        2048,
+        Box::new(BoulderWorld { boulder: None }),
+    );
+    let pos = [Fx::from_int(256), Fx::from_int(FLOOR), Fx::from_int(256)];
+    let empty_nb = [super::NeighborEye::default(); 3];
+
+    let hybrid_ml = ml.with_mode(modding::walking_ml::LocomotionMode::Hybrid);
+    let full_ml = ml.with_mode(modding::walking_ml::LocomotionMode::Ml);
+    let classical_ml = ml.with_mode(modding::walking_ml::LocomotionMode::Classical);
+
+    let nav_flat_hybrid = super::eval_nav_steering(
+        &hybrid_ml,
+        &flat,
+        &[],
+        pos,
+        0,
+        Fx::from_int(12),
+        4,
+        &empty_nb,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        0,
+        0,
+        2000,
+        4,
+        0,
+    );
+    assert!(
+        !nav_flat_hybrid.active,
+        "Hybrid must skip NavHead on flat traffic-free ground"
+    );
+
+    let nav_flat_full = super::eval_nav_steering(
+        &full_ml,
+        &flat,
+        &[],
+        pos,
+        0,
+        Fx::from_int(12),
+        4,
+        &empty_nb,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        0,
+        0,
+        2000,
+        4,
+        0,
+    );
+    assert!(
+        nav_flat_full.active,
+        "Ml mode must evaluate NavHead even on flat ground"
+    );
+    assert_eq!(
+        nav_flat_full.steer_yaw_delta, 0,
+        "symmetric flat ground must yield exact 0 steer"
+    );
+    assert_eq!(
+        nav_flat_full.veer_pref_bias, 0,
+        "symmetric flat ground must yield exact 0 veer bias"
+    );
+
+    let boulder_w = World::new(
+        512,
+        128,
+        512,
+        2048,
+        Box::new(BoulderWorld {
+            boulder: Some((268, 256, 3)),
+        }),
+    );
+    let nav_boulder = super::eval_nav_steering(
+        &hybrid_ml,
+        &boulder_w,
+        &[],
+        pos,
+        0,
+        Fx::from_int(12),
+        4,
+        &empty_nb,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        0,
+        0,
+        2000,
+        4,
+        0,
+    );
+    assert!(
+        nav_boulder.active,
+        "Hybrid NavHead must detect 3-voxel boulders directly ahead"
+    );
+
+    let head_l = fx::angle::FULL / 6;
+    let head_r = -head_l;
+    let nb_l = [
+        super::NeighborEye {
+            dx: 40,
+            dz: 24,
+            closing_vx: 64,
+            cross_vz: -18,
+        },
+        super::NeighborEye {
+            dx: 72,
+            dz: -16,
+            closing_vx: 20,
+            cross_vz: 12,
+        },
+        super::NeighborEye::default(),
+    ];
+    let nb_r = [
+        super::NeighborEye {
+            dx: 40,
+            dz: -24,
+            closing_vx: 64,
+            cross_vz: 18,
+        },
+        super::NeighborEye {
+            dx: 72,
+            dz: 16,
+            closing_vx: 20,
+            cross_vz: -12,
+        },
+        super::NeighborEye::default(),
+    ];
+    let nav_l = super::eval_nav_steering(
+        &hybrid_ml,
+        &flat,
+        &[],
+        pos,
+        head_l,
+        Fx::from_int(12),
+        4,
+        &nb_l,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        1800,
+        300,
+        2000,
+        4,
+        4,
+    );
+    let nav_r = super::eval_nav_steering(
+        &hybrid_ml,
+        &flat,
+        &[],
+        pos,
+        head_r,
+        Fx::from_int(12),
+        4,
+        &nb_r,
+        Fx::from_int(10),
+        Fx::from_int(14),
+        -1800,
+        -300,
+        2000,
+        4,
+        4,
+    );
+    assert!(nav_l.active && nav_r.active);
+    assert_eq!(nav_l.speed_scale, nav_r.speed_scale);
+    assert_eq!(nav_l.turn_caution, nav_r.turn_caution);
+    assert_eq!(nav_l.steer_yaw_delta, -nav_r.steer_yaw_delta);
+    assert_eq!(nav_l.veer_pref_bias, -nav_r.veer_pref_bias);
+
+    let hills = World::new(
+        512,
+        192,
+        512,
+        2048,
+        Box::new(TestTerrain {
+            hills: true,
+            craters: false,
+        }),
+    );
+    let strider = voxel::unit::strider();
+    let rubble = Rubble::new();
+    let changed = Changed::default();
+    let run_mode = |ovr: Arc<Tuning>| -> ([Fx; 3], i32, V3) {
+        let mut m = motion::Motion::new([256, FLOOR, 368], RangeUnitKind::Strider, &strider);
+        m.enabled = true;
+        m.set_walking_ml_override(Some(ovr));
+        let _ = m.move_to(&hills, [380, 384], &strider, &[], &rubble);
+        for t in 0..45 {
+            m.step(
+                &hills,
+                &strider,
+                true,
+                true,
+                Mobility::intact(true),
+                &[],
+                t,
+                98,
+                &rubble,
+                &changed,
+            );
+        }
+        (m.pos, m.drive.head, m.hull.up)
+    };
+    let r_zero = run_mode(Arc::new(Tuning::disabled_zero()));
+    let r_classical = run_mode(Arc::new(classical_ml));
+    assert_eq!(
+        r_zero, r_classical,
+        "LocomotionMode::Classical must match disabled_zero bit-identically"
+    );
+}
