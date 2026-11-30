@@ -67,3 +67,24 @@ impl Layout {
         &self.fields
     }
 }
+
+pub fn vulkan_gpu_for_conformance() -> Option<gpu::Gpu> {
+    let required = std::env::var("RTS_REQUIRE_GPU").is_ok_and(|value| {
+        let value = value.trim();
+        !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+    });
+    match gpu::Gpu::new(wgpu::Backends::VULKAN) {
+        Some(gpu) => {
+            eprintln!(
+                "GPU conformance: {} ({:?}, {:?})",
+                gpu.info.name, gpu.info.backend, gpu.info.device_type
+            );
+            Some(gpu)
+        }
+        None if required => panic!("RTS_REQUIRE_GPU is set, but no Vulkan adapter was acquired"),
+        None => {
+            eprintln!("GPU conformance skipped: no Vulkan adapter");
+            None
+        }
+    }
+}

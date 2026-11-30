@@ -1468,7 +1468,7 @@ class Wave1TortureGateAndInspectorTests(unittest.TestCase):
             proc = _subprocess.run(
                 [node_exe, "--check", str(js_file)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(proc.returncode, 0, f"node --check failed:\n{proc.stderr}")
@@ -1557,7 +1557,7 @@ console.log(JSON.stringify({
             dom_proc = _subprocess.run(
                 [node_exe, str(harness_js), str(js_file)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             self.assertEqual(dom_proc.returncode, 0, f"Inspector JS runtime failed:\n{dom_proc.stderr}")

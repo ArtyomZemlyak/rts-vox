@@ -8,13 +8,14 @@
 //!
 //! Regenerate golden vector manually: `REGEN_GOLDEN=1 cargo test --release -p gpu --test ml_conformance`
 
+mod common;
+
 use std::path::PathBuf;
 
 use gpu::ml_batch::{
     cpu_eval_batch, gpu_ml_verified_ok, pack_inputs_i8, unpack_outputs_i8, GpuBatchMlp, PackedMlp,
     PipelinedBatchRunner,
 };
-use gpu::Gpu;
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/ml-batch-v1.txt")
@@ -187,21 +188,21 @@ fn cpu_reference_reproduces_ml_batch_vector() {
     );
 
     let p = golden_path();
-    if std::env::var("REGEN_GOLDEN").is_ok() || !p.exists() {
+    if std::env::var("REGEN_GOLDEN").is_ok() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, &want).unwrap();
-        if std::env::var("REGEN_GOLDEN").is_ok() {
-            eprintln!("ml-batch vector regenerated: {}", p.display());
-            return;
-        }
+        eprintln!("ml-batch vector regenerated: {}", p.display());
+        return;
     }
-    let have = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+    let have = std::fs::read_to_string(&p)
+        .unwrap_or_else(|err| panic!("cannot read golden vector {}: {err}", p.display()))
+        .replace("\r\n", "\n");
     assert_eq!(have, want, "CPU reference diverged from tests/golden/ml-batch-v1.txt");
 }
 
 #[test]
 fn gpu_ml_batch_matches_cpu_bit_for_bit_across_all_shapes_and_5000_units() {
-    let Some(g) = Gpu::new(wgpu::Backends::VULKAN) else {
+    let Some(g) = common::vulkan_gpu_for_conformance() else {
         eprintln!("no Vulkan GPU adapter — skipping GPU ml_batch check");
         return;
     };
@@ -231,7 +232,7 @@ fn gpu_ml_batch_matches_cpu_bit_for_bit_across_all_shapes_and_5000_units() {
 
 #[test]
 fn pipelined_lag_1_and_2_matches_cpu_only_lockstep_schedule() {
-    let gpu = Gpu::new(wgpu::Backends::VULKAN);
+    let gpu = common::vulkan_gpu_for_conformance();
     let mlp = fixture_mlp(0x7777_1234, 32, 20, 4);
     let batch_sizes = [16usize, 128, 512, 64, 1024, 256, 2048, 32];
 
@@ -267,7 +268,7 @@ fn pipelined_lag_1_and_2_matches_cpu_only_lockstep_schedule() {
 
 #[test]
 fn stock_walking_nav_and_battle_ai_weights_match_gpu_bit_for_bit() {
-    let gpu = Gpu::new(wgpu::Backends::VULKAN);
+    let gpu = common::vulkan_gpu_for_conformance();
 
     // 1. Live stock Locomotion v5 `NavHead` (`32 -> 20 -> 4`) from `data/walking-ml.ron`
     let walk =
@@ -393,7 +394,7 @@ fn i8_min_weights_and_inputs_match_cpu_and_gpu_bit_for_bit() {
     let packed = pack_inputs_i8(units, in_dim, &raw_inputs);
     let cpu = cpu_eval_batch(&mlp, units, &packed);
 
-    if let Some(g) = Gpu::new(wgpu::Backends::VULKAN) {
+    if let Some(g) = common::vulkan_gpu_for_conformance() {
         let mut runner = GpuBatchMlp::new(&g, mlp, units, 1);
         let gpu = runner.eval_sync(&g, units, &packed);
         assert_eq!(
@@ -405,7 +406,7 @@ fn i8_min_weights_and_inputs_match_cpu_and_gpu_bit_for_bit() {
 
 #[test]
 fn pipelined_delayed_mismatch_lag_2_recomputes_inflight_batches_on_cpu() {
-    let Some(g) = Gpu::new(wgpu::Backends::VULKAN) else {
+    let Some(g) = common::vulkan_gpu_for_conformance() else {
         eprintln!("no Vulkan GPU adapter — skipping delayed mismatch fallback test");
         return;
     };
@@ -458,7 +459,7 @@ fn pipelined_delayed_mismatch_lag_2_recomputes_inflight_batches_on_cpu() {
 
 #[test]
 fn pipelined_units_exceeding_max_units_falls_back_cleanly_without_panic() {
-    let gpu = Gpu::new(wgpu::Backends::VULKAN);
+    let gpu = common::vulkan_gpu_for_conformance();
     let mlp = fixture_mlp(0xCAFE_1024, 32, 20, 4);
     let max_units = 64usize;
 
@@ -505,7 +506,7 @@ fn pipelined_units_exceeding_max_units_falls_back_cleanly_without_panic() {
 
 #[test]
 fn pipelined_verify_every_zero_runs_startup_conformance_and_handles_missing_gpu_on_pop() {
-    let Some(g) = Gpu::new(wgpu::Backends::VULKAN) else {
+    let Some(g) = common::vulkan_gpu_for_conformance() else {
         eprintln!("no Vulkan GPU adapter — skipping verify_every=0 / missing-gpu-on-pop test");
         return;
     };

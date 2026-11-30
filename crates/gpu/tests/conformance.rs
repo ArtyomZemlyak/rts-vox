@@ -21,10 +21,11 @@
 //!
 //! Обновить: `REGEN_GOLDEN=1 cargo test --release -p gpu --test conformance`
 
+mod common;
+
 use std::path::PathBuf;
 
 use gpu::eikonal::{cost_words, cpu_sector, Solver, N};
-use gpu::Gpu;
 
 /// Секторов в векторе. Восемь хватает: расхождение подмножества
 /// не бывает выборочным, а файл остаётся читаемым глазом.
@@ -73,15 +74,15 @@ fn reference() -> Vec<Vec<u16>> {
 fn cpu_reference_reproduces_the_vector() {
     let want = render(&reference());
     let p = golden_path();
-    if std::env::var("REGEN_GOLDEN").is_ok() || !p.exists() {
+    if std::env::var("REGEN_GOLDEN").is_ok() {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, &want).unwrap();
-        if std::env::var("REGEN_GOLDEN").is_ok() {
-            eprintln!("вектор перезаписан: {}", p.display());
-            return;
-        }
+        eprintln!("вектор перезаписан: {}", p.display());
+        return;
     }
-    let have = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+    let have = std::fs::read_to_string(&p)
+        .unwrap_or_else(|err| panic!("cannot read golden vector {}: {err}", p.display()))
+        .replace("\r\n", "\n");
     if have != want {
         let (a, b) = (
             have.lines().collect::<Vec<_>>(),
@@ -100,8 +101,7 @@ fn cpu_reference_reproduces_the_vector() {
 
 #[test]
 fn gpu_reproduces_the_vector() {
-    let Some(g) = Gpu::new(wgpu::Backends::VULKAN) else {
-        eprintln!("видеокарты нет — сверяемый путь не проверяется");
+    let Some(g) = common::vulkan_gpu_for_conformance() else {
         return;
     };
     let s = Solver::new(&g, SECTORS);

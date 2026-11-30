@@ -246,15 +246,17 @@ target/sim-test/bench_battle.exe --playable-world --ai-vs-ai --ticks 299 --worke
 ## Conformance-векторы и наличие GPU
 
 Эталонные `tests/golden/eikonal-v1.txt` и `tests/golden/ml-batch-v1.txt` читаются
-тестами `gpu`. Их не нужно перегенерировать при обычной проверке. Процессорные
-эталоны можно проверить отдельно:
+тестами `gpu`. Обычный прогон завершается ошибкой, если вектор нельзя прочитать.
+Запись вектора выполняется при явном `REGEN_GOLDEN`. Процессорные эталоны
+можно проверить отдельно:
 
 ```powershell
 python scripts/test-fast.py --package gpu --target test:conformance --filter cpu_reference_reproduces_the_vector --out out/conformance-eikonal-cpu
 python scripts/test-fast.py --package gpu --target test:ml_conformance --filter cpu_reference --out out/conformance-ml-cpu
 ```
 
-GPU-тест должен реально получить Vulkan adapter, исполнить ядро и сравнить ответ
-с CPU. Отсутствие адаптера или ранний return не является пройденной GPU-приёмкой.
-В `ml_conformance` `RTS_REQUIRE_GPU=1` превращает отсутствие адаптера в явный
-отказ. Наличие этих файлов не является доказательством выполненного GPU-прогона.
+Для GPU-приёмки нужны Vulkan-адаптер и исполненное сравнение с CPU. В обеих
+целях (`conformance` и `ml_conformance`) `RTS_REQUIRE_GPU=1` превращает
+отсутствие адаптера в явный отказ. Для аппаратного доказательства сохраните
+вывод с `--nocapture`: он содержит имя, бэкенд и тип адаптера. Отдельно
+укажите, какие GPU-сравнения исполнялись.

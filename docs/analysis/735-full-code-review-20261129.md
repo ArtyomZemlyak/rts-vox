@@ -277,7 +277,7 @@ lint не покрывает буквальный запрет глобальн�
 | `fragment_gpu::` | 6/6, 0 skipped | Layouts, WGSL/naga, журнал, MegaMesh; `render-fragment-gpu` |
 | UI/replay/terrain, финальный прогон | 54 passed, 0 failed, 1 ignored benchmark | `ui-replay-terrain-final`; стабильный fingerprint |
 | Весь выбранный `modding` | 118 passed, 1 failed | Известный №23: `340 != 220`; новый дефект не присваивается |
-| GPU eikonal conformance | 2/2 | CPU и реальный Vulkan, 0.244 s; `gpu-eikonal` |
+| GPU eikonal conformance | 2/2 по runner | `gpu-eikonal`, 0.244 s; журнал не содержит имени адаптера или числа исполненных сравнений. Аппаратная сверка с обязательным адаптером записана в отчёте 740 |
 | Отдельные repro | См. логи F-01–F-09 | [`render`](../../out/full-review-20261129/repro_render.log), [`minimap`](../../out/full-review-20261129/repro_minimap.log), [`store`](../../out/full-review-20261129/repro_store.log); probes не входят в зелёные суммы |
 
 Первая попытка render gas была отклонена до запуска из-за занятого validation lock,

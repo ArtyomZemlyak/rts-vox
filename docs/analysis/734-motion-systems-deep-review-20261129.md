@@ -69,7 +69,7 @@
 
 ## 4. Подтверждённые улучшения и проблемы
 
-### ML-01 · P2 · Прямой запуск двух тренеров может перезаписать stock до holdout
+### ML-01 · P2 · Два прямых тренера записывают stock без отдельного допуска
 
 **Доказательство: текущий код; тренировка в этом ревью не запускалась.**
 
@@ -343,9 +343,9 @@ Snap, Goal, Meet, Approach, Found и Recheck ([`coarse.rs:1000`](../../crates/na
 маршрутом ([`coarse.rs:1131`](../../crates/nav/src/vehicle/coarse.rs#L1131)).
 
 Это **не HPA***: отдельный coarse-путь не следует путать с историческим `NavLayer`
-из начала канона 06. Внешний ориентир — официальный архив
-[University of Alberta pathfinding](https://webdocs.cs.ualberta.ca/~games/pathfind/),
-содержащий первичную работу «Near Optimal Hierarchical Path-finding». Наличие
+из начала канона 06. Внешний ориентир — первичная работа
+[Botea, Müller, Schaeffer, Near Optimal Hierarchical Path-Finding](https://webdocs.cs.ualberta.ca/~mmueller/ps/2004/hpastar.pdf).
+Наличие
 известной иерархической техники не означает, что она совместима с текущей формой
 тел и непрерывной копкой без нового A/B и ADR. Замены алгоритма по одному названию
 не предлагается.
