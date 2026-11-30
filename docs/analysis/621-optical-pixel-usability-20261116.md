@@ -1,6 +1,6 @@
 # 621 — отдельная приёмка удобства optical/pixel UI, 2026-11-16
 
-Проверен текущий native UI. Исправлены шесть видимых дефектов; итоговые проверки и release выполнены после исправлений. Метод: [product-design:audit](C:/Users/artyo/.codex/plugins/cache/openai-curated-remote/product-design/0.1.56/skills/audit/SKILL.md). Проверка не ограничивалась наличием материалов.
+Проверен текущий native UI. Исправлены шесть видимых дефектов; итоговые проверки и release выполнены после исправлений. Использован `product-design:audit` версии `0.1.56`. Проверка не ограничивалась наличием материалов.
 
 ## Проход по задачам пользователя
 
@@ -35,17 +35,17 @@
 
 Размеры здесь — TextFont×UiScale, не измеренная высота глифа. Кадры просмотрены как companion JPEG; полноразмерные PNG сохранены. Текст не расщепляется на цветовые каналы. Ручной осмотр включает меню, комнату, настройки, лабораторию, HUD, раскрытую очередь, hover и смену выбора. Нулевые пересечения измеряются по видимым dock/deck bounds, а не выводятся только из скриншотов.
 
-![Меню960×540 после увеличения мелких подписей](C:/Users/artyo/Documents/rts-vox/out/ui621/native-release2-nav540/00-audit.preview.jpg)
+![Меню960×540 после увеличения мелких подписей](../../out/ui621/native-release2-nav540/00-audit.preview.jpg)
 
-![Лаборатория960×540: отдельные ограниченные островки](C:/Users/artyo/Documents/rts-vox/out/ui621/native-release2-nav540/05-audit.preview.jpg)
+![Лаборатория960×540: отдельные ограниченные островки](../../out/ui621/native-release2-nav540/05-audit.preview.jpg)
 
-Development: 6 сценариев/75 ключевых кадров. Release: 6 сценариев/75 кадров. Native layout/input результаты: [сводка](C:/Users/artyo/Documents/rts-vox/out/ui621/release2-usability.json); подробные geometry.tsv/input.tsv лежат в native-release2-*.
+Development: 6 сценариев/75 ключевых кадров. Release: 6 сценариев/75 кадров. Native layout/input результаты: [сводка](../../out/ui621/release2-usability.json); подробные geometry.tsv/input.tsv лежат в native-release2-*.
 
 Три realtime-фрагмента по11 секунд:
 
-- [1080p: открытие, hover, выбор, сворачивание, настоящая очередь и выпуск](C:/Users/artyo/Documents/rts-vox/out/ui621/native-finalfix-motion1080/video/realtime-1x.mp4)
-- [960×540: тот же рабочий сценарий](C:/Users/artyo/Documents/rts-vox/out/ui621/native-finalfix-motion540/video/realtime-1x.mp4)
-- [1080p: главное меню, комната, настройки, лаборатория и возвраты](C:/Users/artyo/Documents/rts-vox/out/ui621/native-finalfix-nav1080/video/realtime-1x.mp4)
+- [1080p: открытие, hover, выбор, сворачивание, настоящая очередь и выпуск](../../out/ui621/native-finalfix-motion1080/video/realtime-1x.mp4)
+- [960×540: тот же рабочий сценарий](../../out/ui621/native-finalfix-motion540/video/realtime-1x.mp4)
+- [1080p: главное меню, комната, настройки, лаборатория и возвраты](../../out/ui621/native-finalfix-nav1080/video/realtime-1x.mp4)
 
 Это запись render-clock с native-кадрами, ffconcat и wall timestamps; пропущенные samples удерживаются, время не ускоряется. MP4 проверены декодированием. Запись30FPS не является замером FPS боя. Ролики сняты в оптимизированном development с тем же source hash; настоящий release отдельно прошёл полный сценарий с геометрией и ключевыми кадрами во всех трёх разрешениях. 4K не записывался в непрерывную PNG-последовательность.
 
@@ -87,7 +87,7 @@ ABBA0/100/100/0, по30s измеряемого времени на прогон
 
 Пиковые сэмплы процесса: private19.20GiB, working set15.90GiB. Частота1Hz, только интервал profile epoch; это не точный OS peak и не VRAM. Скорость SIM приведена явно: ограниченный background-профиль не выдаётся за сертифицированный20Hz бой, если его realtime ratio ниже98%. PerformanceQualified не выставлен. Ни пауза, ни меню, ни пилот development в итоговые числа не включены.
 
-Полные доказательства: [сводка A/B](C:/Users/artyo/Documents/rts-vox/out/ui621/battle-final-summary.json); bench-final-release-*/world-battle.csv, *.ui.tsv, manifest, execution.json, логи и cpu-process-samples.csv. Пробный10s прогон pilot-optimized проверял только исправность измерительного пути и не участвует в сравнении.
+Полные доказательства: [сводка A/B](../../out/ui621/battle-final-summary.json); bench-final-release-*/world-battle.csv, *.ui.tsv, manifest, execution.json, логи и cpu-process-samples.csv. Пробный10s прогон pilot-optimized проверял только исправность измерительного пути и не участвует в сравнении.
 
 ## Проверки, поставка и границы
 

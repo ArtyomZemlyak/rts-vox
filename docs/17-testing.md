@@ -20,7 +20,7 @@
 |---|---|
 | `smoke` | Базовый быстрый прогон по умолчанию при вызове без `--suite` |
 | `architecture` | Механические проверки границ крейтов, пинов версий и детерминизма (`harness/tests/architecture.rs`) |
-| `docs` | Целостность реестра ADR, нумерации документов, ссылок и открытых вопросов `Q-NN` (`harness/tests/docs.rs`) |
+| `docs` | Реестр ADR, нумерация, локальные ссылки и якоря, открытые вопросы `Q-NN`, полнота архивного индекса и его счётчики (`harness/tests/docs.rs`) |
 | `movement-quick` | Быстрая проверка походки, старта, лесного склона, малых ступеней, нового кратера и опорной сетки |
 | `movement` | Полный набор движения: удаление грунта под стопой, реклейм, неровный пол, тонкие рельсы, инерция корпуса и клиренс ног |
 | `supports` | Живые источники опоры (`SupportRef`/`Ready`), частичная подошва, `wake`/`reclaim`/`remove`, замена на той же высоте, `restore` и `nav`-опоры |
@@ -30,8 +30,14 @@
 | `walking-gate` | Единый дедуплицированный приёмочный шлюз шагающих машин: `movement-quick`, `supports`, `walking-blasts`, `walking-render`, `walking-surfaces` и `architecture` |
 | `craters` | Повторные и пересекающиеся воронки, ядерная геометрия, вместимость пула обломков, `drain`, баланс материи и объезд ямы |
 | `ai` | Боевой и экономический ИИ, целеуказание и планирование |
+| `ml` | Контроллеры походки и тактического ИИ, их Rust/данные и ограничения GPU-конфигурации |
 | `scenes` | Проверка штатных сцен и фикстур |
 | `ui-animation` | Изолированный контракт `ui_motion`, `optical_ui` и `production_hud` на фиксированном `Time` без GPU |
+
+Набор `docs` проверяет обычные относительные Markdown-ссылки из корневых
+руководств и `docs/`, включая заголовки и явные якоря. Локальные артефакты
+из `out/` могут отсутствовать в чистой копии. Их наличие проверяется по
+манифестам соответствующих прогонов.
 
 Основные команды:
 
@@ -57,7 +63,14 @@ python scripts/test-fast.py --suite movement --no-build
 
 # Просмотр точного перечня тестов без выполнения:
 python scripts/test-fast.py --suite movement --list
+
+# Отдельная проверка штатных порогов walking-lab (не входит в --suite walking-gate):
+python scripts/test-fast.py --package modding --filter stock_walking_gate_parses_and_enforces_bounds
 ```
+
+Текущее несоответствие порога в `walking-gate.ron` и тесте — №23
+[ревью 732](analysis/732-mega-code-review-20261128.md). Оно не скрывается пропуском
+и не заменяется inventory шлюза.
 
 Доступна также обёртка `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-fast.ps1` с теми же аргументами. Ключ `--suite` можно повторять: фильтры объединяются по паре `(package, target)`, каждый бинарник собирается и перечисляется один раз, каждый выбранный тест запускается ровно один раз. Совмещать `--suite` с ручными `--package` / `--filter` запрещено. Короткий набор `movement-quick` не заменяет полный `movement` при изменении взаимодействия соседей, сроков шага, `body_inertia`, `leg_clearance` или порядка фаз тика (`Commander` и `Walker04` проверяются на неизменность принятой позиции корпуса при отложенной постановке стоп).
 
@@ -125,7 +138,29 @@ python scripts/walking-lab.py --no-build --walkers strider --surfaces stairs --s
 
 - **Пресеты, сценарии и адаптивная привязка ядер CPU:** `--preset quick` запускает `4` представительные арены (`forest-hills`, `craters`, `stairs`, `canyon`), `--preset hard` — `4` тяжёлые арены контакта и манёвра (`molten`, `boulders`, `rubble`, `canyon`), `--preset all` — все `12` штатных поверхностей (`48` прогонов), `--preset torture` — расширенный набор со специальными аренами `metronome`, `split-stair` и `side-slope`. Ключ `--scenario` выбирает режим прогона (`solo`, `squad`, `crossing`, `retarget`, `metronome`, `pivot`, `strafe-aim`, `slalom`, `stop-reverse-spam`, `shove-midswing`, `bridge-2v2`), а ключ `--locomotion-mode classical|hybrid|ml` переключает режим контроллера походки поверх выбранного пакета весов. Ключ `--jobs 1..4` распараллеливает независимые задачи внутри `walking_lab`; на Windows `bounded_lab_environment(jobs)` выставляет приоритет `BelowNormal` и формирует чётную маску физических ядер под `2..4` задания (`0x5`, `0x15`, `0x55`) с безопасным пересечением системной маски `GetProcessAffinityMask`.
 - **Кэш отпечатков файлов и штампа сборки (`target/walking-lab-filecache.json`, `target/walking-lab-stamp.json`):** `walking_compile_fingerprints` кэширует SHA-256 и список вложений `include_str!`/`include_bytes!` каждого файла `.rs`/`.toml`/`.ron` по паре `(mtime_ns, size)`, пересчитывая хеш исполняемого файла напрямую. Штамп сборки отслеживает `crates_sha256`, индивидуальные `ron_hashes`, `rust_source_sha256`, `binary_sha256` и переменные окружения сборки. При совпадении штампа (в том числе когда изменены только `.ron`-файлы, явно перекрытые в рантайме) `walking-lab.py` пропускает вызов Cargo; флаг `--no-build` требует валидного штампа без обращения к компилятору, `--force-build` принудительно вызывает Cargo.
-- **Шесть целей рантайм-перекрытий `.ron`, N-мерный `--sweep`, `--eval-candidates` и пакетный `--batch`:** `BlastRange::apply_full_walking_overrides` и `Motion::apply_chassis_overrides` принимают внешние конфиги без перекомпиляции по шести целям: `--walking-terrain` (`data/walking-terrain.ron`), `--walking-ml` (`data/walking-ml.ron`), `--navigation` / `range-navigation` (`data/range-navigation.ron`), `--sim` (`data/sim.ron`), `--spider` (`data/spider.ron`) и `--walker-rig` (`data/walker-rig.ron`). Повторяемый ключ `--sweep <target>:<path>=<v1,v2,...>` поддерживает пути глубины `1..3` (включая вложенные блоки `Some((...))`), проверяет существование секций/полей и тип скаляра с сохранением комментариев до захвата блокировки и формирует одномерную серию либо многомерную декартову сетку по одной или нескольким целям `.ron`. Ключ `--eval-candidates <target>:<dir_or_comma_paths>` оценивает набор готовых `.ron`-файлов из каталога или списка путей. Все точки сетки или кандидаты исполняются за один вызов процесса `walking_lab.exe --batch <batch.json> --batch-out <batch-results.json>` с кэшированием разобранных конфигов (`OverrideCache`) и пулом потоков `std::thread::scope`. Функция `score_summary` проверяет допустимость точки (`reached`, нулевые простои и аварийные выходы, баланс материи, `replay`), вычисляет `quality_score` и помечает лучшую конфигурацию `★ BEST` (`best_point_id`, `best_label`, `best_score`) в таблице и `sweep.json`; ключ `--write-best <path>` сохраняет победившие `.ron`-файлы.
+- **Семь целей рантайм-перекрытий `.ron`, N-мерный `--sweep`, `--eval-candidates` и пакетный `--batch`:**
+  `BlastRange::apply_full_walking_overrides` и `Motion::apply_chassis_overrides`
+  принимают без перекомпиляции шесть конфигов движения: `--walking-terrain`
+  (`data/walking-terrain.ron`), `--walking-ml` (`data/walking-ml.ron`),
+  `--navigation` / `range-navigation` (`data/range-navigation.ron`), `--sim`
+  (`data/sim.ron`), `--spider` (`data/spider.ron`) и `--walker-rig`
+  (`data/walker-rig.ron`). Седьмая цель, `--walking-gate`
+  (`data/walking-gate.ron`), загружается через `OverrideCache` и задаёт пороги
+  `evaluate_gate_violations`, а не параметры контроллера движения.
+
+  Повторяемый ключ `--sweep <target>:<path>=<v1,v2,...>` поддерживает пути глубины
+  `1..3` (включая вложенные блоки `Some((...))`), проверяет существование секций/полей
+  и тип скаляра с сохранением комментариев до захвата блокировки и формирует
+  одномерную серию либо многомерную декартову сетку по одной или нескольким целям
+  `.ron`. Ключ `--eval-candidates <target>:<dir_or_comma_paths>` оценивает набор
+  готовых `.ron`-файлов из каталога или списка путей. Все точки сетки или кандидаты
+  исполняются за один вызов процесса `walking_lab.exe --batch <batch.json> --batch-out
+  <batch-results.json>` с кэшированием разобранных конфигов (`OverrideCache`) и пулом
+  потоков `std::thread::scope`. Функция `score_summary` проверяет допустимость точки
+  (`reached`, нулевые простои и аварийные выходы, баланс материи, `replay`), вычисляет
+  `quality_score` и помечает лучшую конфигурацию `★ BEST` (`best_point_id`,
+  `best_label`, `best_score`) в таблице и `sweep.json`; ключ `--write-best <path>`
+  сохраняет победившие `.ron`-файлы.
 - **Живой клиренс подошвы, трафик, A/B-дифф и шлюз (`--gate`):** сводка `summary.json` (`schema_version: 1`) агрегируется по `7` компонентам (`1-Route`, `2-Steering`, `3-Suspension/CoM`, `4-Gait/Foothold`, `5-FootAnchor`, `6-2BoneIK`, `7-CPU/SubTick`) с прямой привязкой аномалий к исходным модулям крейтов `nav`, `sim-core` и `render`. Расчёт высоты несущего пола `non_yielding_floor` (игнорирующий нависающую листву, стволы и капли шлака) и ориентированных 3D-проб подошвы записывает в `RunSummary` поля `scenario`, `hull_contacts`, `retarget_orders`, `min_retarget_spd_pct`, `min_foot_gap_mm` и `max_swing_clearance_mm`, а в покадровую трассу — `ground_y_mm`, `foot_floor_mm` и `foot_gap_mm` (`diagnose_summary` относит `min_foot_gap_mm < -15 мм` к `5-FootAnchor`, скученность `hull_contacts` в `squad`/`crossing` — к `2-Steering`, просадку скорости при перенацеливании в `retarget` — к `1-Route`). Ключ `--replay-check` на тике `45` снимает снимок и в отдельном потоке на `2` воркерах сверяет потиковые `state_hash_with_scratch` и баланс материи до финиша (включая зеркалирование активных перекрытий и контроллера `retarget`). Пара `--save-baseline` / `--diff-baseline` пишет `diff.json` (дельты простоев, тика прибытия, скорости, `motor_p99_us`, `max_pelvis_dy_u`, `max_tilt_step_deg`, `riser_wait_ticks`, углов колена и флаг `hash_same`); `--gate` возвращает код `2` при нарушении инвариантов или превышении допусков (`--stall-tol`, `--pelvis-tol`, `--tilt-tol`).
 - **Боевая деградация (`--sever-legs`, `--shove`, `--fault-tick`):** на тике `--fault-tick` (по умолчанию `90`) отключает указанные индексы конечностей в `legs_lost` и прикладывает горизонтальный импульс `shove` для проверки хромоты и восстановления опоры без отдельного тестового бинарника.
 - **Ghost A/B биомеханический инспектор `20 Гц + 200 FPS` (`--html`, `--from-trace`, `--compare-trace`):** формирует самодостаточные `index.html` и `biomechanics.svg` без сетевых зависимостей. Инспектор строит монотонную кубическую интерполяцию Эрмита Фритча–Карлсона положения корпуса `root_mm`, квинтическую дугу переноса стопы и аналитический двухзвенный `Soft-IK` (`hip_mm → knee_mm → ankle_mm`) с шагом субтика `5 мс` (`alpha = 0.00..1.00`), отображает вид сверху `X/Z` с выпуклым многоугольником готовых опор `support_poly_xz_mm` и запасом проекции центра масс `com_margin_mm`, сагиттальный вид сбоку `S/Y` со ступенчатым силуэтом воксельного рельефа (`ground_y_mm`, `foot_floor_mm`), текущим зазором подошвы `foot_gap_mm` и нормалями `sole_up`, интерактивную диаграмму поступи Хильдебранда с метками `AnchorTrace` и синхронные графики фаз CPU (`route`, `motor`, `feet`, `world`). Ключ `--compare-trace <base.json>` встраивает эталонную трассу (`COMPARE_TRACE`) с переключателем `Ghost A/B` (клавиша `G`), накладывая полупрозрачный скелет, траекторию таза и пунктирные графики в совпадающей фазе `(tick, alpha)`. Верхняя панель переходов мгновенно перематывает к пиковым аномалиям (`Peak Tilt`, `Min CoM`, `Max ΔPelvis`, `Max Knee °/s`, `Peak CPU`, `Next Event`) и копирует команду `blast.exe --load`; поддерживаются горячие клавиши (`Space`, `←/→` на `±5 мс`, `Shift+←/→` на `±1` тик, `G`).
@@ -138,6 +173,12 @@ python scripts/walking-lab.py --no-build --walkers strider --surfaces stairs --s
 4. Проверка устойчивости к боевой потере конечности и боковому импульсу (`--sever-legs`, `--shove`) на рельефе и кратерах.
 5. Полная матрица `48` прогонов (`--preset all --jobs 4 --replay-check --diff-baseline <base.json> --gate`) с проверкой нулевых простоев, `all_hashes_same`, `all_replays_passed` и `all_matter_balanced`.
 6. Единый приёмочный прогон `python scripts/test-fast.py --suite walking-gate --timeout 300` перед сборкой `release`.
+
+Актуальный результат и пределы приёмки отделены от исторических 48/48. В обзоре 736
+набор sim-core этого шлюза дал 92 passed / 2 failed: Commander не завершил маршрут на
+`DebrisRubbleHeaps` и превысил порог простоев на `CratersDynamic`. Поэтому текущий
+`walking-gate` не считается пройденным; подробности — SURF-01 в
+[736](analysis/736-motion-evolution-and-documentation-diff-review-20261130.md).
 
 ## Походка: `motion-lab.py`, `gait_report.py` и границы диагностики
 
@@ -201,3 +242,19 @@ target/sim-test/bench_battle.exe --playable-world --ai-vs-ai --ticks 299 --worke
 ```
 
 При сборке через `sim-test` для тяжёлых полноразмерных карт допускается `--config profile.sim-test.debug-assertions=false` с обязательным сохранением `overflow-checks`. Число воркеров Rayon, физики и навигации задаётся явно; начальные входы и финальный авторитетный хеш совпадают с нативным сценарием на том же числе тиков. Интервалы тиков этого режима характеризуют только CPU-тик симуляции; боевой FPS измеряется отдельно в активном `release`-окне.
+
+## Conformance-векторы и наличие GPU
+
+Эталонные `tests/golden/eikonal-v1.txt` и `tests/golden/ml-batch-v1.txt` читаются
+тестами `gpu`. Их не нужно перегенерировать при обычной проверке. Процессорные
+эталоны можно проверить отдельно:
+
+```powershell
+python scripts/test-fast.py --package gpu --target test:conformance --filter cpu_reference_reproduces_the_vector --out out/conformance-eikonal-cpu
+python scripts/test-fast.py --package gpu --target test:ml_conformance --filter cpu_reference --out out/conformance-ml-cpu
+```
+
+GPU-тест должен реально получить Vulkan adapter, исполнить ядро и сравнить ответ
+с CPU. Отсутствие адаптера или ранний return не является пройденной GPU-приёмкой.
+В `ml_conformance` `RTS_REQUIRE_GPU=1` превращает отсутствие адаптера в явный
+отказ. Наличие этих файлов не является доказательством выполненного GPU-прогона.

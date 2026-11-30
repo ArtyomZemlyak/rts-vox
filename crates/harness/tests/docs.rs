@@ -1,6 +1,6 @@
 //! Связность документов — **проверкой, а не перечитыванием**.
 //!
-//! Три правила `CLAUDE.md` держались на внимательности:
+//! Базовые правила `CLAUDE.md` и полнота архивного индекса проверяются здесь:
 //!
 //! - каждое решение имеет строку в реестре `docs/12-decisions.md`
 //!   **и** полный текст в `docs/analysis/10-decisions-full.md`;
@@ -13,7 +13,7 @@
 //! Проверял их человек, перечитывая оба файла целиком. Одна такая
 //! ссылка и висела — `Q-64` в строке реестра ADR-145 (ADR-186).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -21,8 +21,11 @@ fn root() -> PathBuf {
 }
 
 fn read(rel: &str) -> String {
-    let p = root().join(rel);
-    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    read_path(&root().join(rel))
+}
+
+fn read_path(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// Все файлы канона — `docs/*.md`, без подкаталога анализа.
@@ -58,10 +61,9 @@ fn numbers_after(text: &str, prefix: &str) -> Vec<u32> {
     out
 }
 
-/// Номера ADR из реестра: строка таблицы вида `| 145 | ... |`.
-fn registry() -> Vec<u32> {
-    read("docs/12-decisions.md")
-        .lines()
+/// Номера ADR: строка таблицы вида `| 145 | ... |`.
+fn decision_rows(text: &str) -> Vec<u32> {
+    text.lines()
         .filter_map(|l| {
             let t = l.trim();
             let cell = t.strip_prefix('|')?.split('|').next()?.trim();
@@ -72,6 +74,10 @@ fn registry() -> Vec<u32> {
             }
         })
         .collect()
+}
+
+fn registry() -> Vec<u32> {
+    decision_rows(&read("docs/12-decisions.md"))
 }
 
 /// Номера ADR из полного текста: заголовок `## ADR-145 — ...`.
@@ -253,7 +259,9 @@ fn canon_docs_are_numbered_and_titled_consistently() {
             bad.push(format!("docs/{name}: ненумерованный файл в корне канона"));
             continue;
         };
-        if prefix.len() != 2 || !prefix.chars().all(|c| c.is_ascii_digit()) || !rest.ends_with(".md")
+        if prefix.len() != 2
+            || !prefix.chars().all(|c| c.is_ascii_digit())
+            || !rest.ends_with(".md")
         {
             bad.push(format!("docs/{name}: ожидается формат NN-slug.md"));
             continue;
@@ -276,7 +284,11 @@ fn canon_docs_are_numbered_and_titled_consistently() {
             nums.len()
         ));
     }
-    assert!(bad.is_empty(), "несогласованность канона:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "несогласованность канона:\n{}",
+        bad.join("\n")
+    );
 }
 
 /// **В `docs/analysis/` нет дублей номеров и ненумерованных `.md`-отчётов.**
@@ -286,7 +298,7 @@ fn analysis_docs_have_unique_numbers_and_no_unnumbered_reports() {
     let rd = std::fs::read_dir(&dir).expect("docs/analysis/");
     let mut items: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     items.sort();
-    let mut by_num: std::collections::BTreeMap<u32, Vec<String>> = std::collections::BTreeMap::new();
+    let mut by_num: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     let mut bad: Vec<String> = Vec::new();
     for p in items {
         if !p.is_file() || p.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -297,11 +309,15 @@ fn analysis_docs_have_unique_numbers_and_no_unnumbered_reports() {
             continue;
         }
         let Some((prefix, _)) = name.split_once('-') else {
-            bad.push(format!("docs/analysis/{name}: отчёт без числового префикса"));
+            bad.push(format!(
+                "docs/analysis/{name}: отчёт без числового префикса"
+            ));
             continue;
         };
         if prefix.is_empty() || !prefix.chars().all(|c| c.is_ascii_digit()) {
-            bad.push(format!("docs/analysis/{name}: неверный числовой префикс '{prefix}'"));
+            bad.push(format!(
+                "docs/analysis/{name}: неверный числовой префикс '{prefix}'"
+            ));
             continue;
         }
         let n: u32 = prefix.parse().expect("номер отчёта");
@@ -347,14 +363,12 @@ fn decisions_registry_tables_are_unbroken() {
     );
 }
 
-/// **Относительные ссылки между документами ведут на существующие файлы.**
-#[test]
-fn every_relative_markdown_link_resolves() {
+fn documentation_paths() -> Vec<PathBuf> {
     fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut items: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+        let mut items: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .map(|e| e.expect("запись каталога документации").path())
+            .collect();
         items.sort();
         for p in items {
             if p.is_dir() {
@@ -373,62 +387,108 @@ fn every_relative_markdown_link_resolves() {
         }
     }
     collect_md(&root().join("docs"), &mut files);
+    files
+}
 
+fn markdown_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut fence = None;
+    text.lines().enumerate().filter(move |&(_, line)| {
+        let trimmed = line.trim_start();
+        if let Some((marker, width)) = fence {
+            let run = trimmed.bytes().take_while(|&c| c == marker).count();
+            if run >= width && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+            return false;
+        }
+        if let Some(marker @ (b'`' | b'~')) = trimmed.bytes().next() {
+            let width = trimmed.bytes().take_while(|&c| c == marker).count();
+            if width >= 3 {
+                fence = Some((marker, width));
+                return false;
+            }
+        }
+        true
+    })
+}
+
+// Ссылки вида [подпись](относительный-путь#якорь), используемые в каноне.
+fn markdown_links(line: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut rest = line;
+    let mut label = false;
+    std::iter::from_fn(move || {
+        while let Some(index) = rest.find(['`', '\\', '[', ']']) {
+            let marker = rest.as_bytes()[index];
+            rest = &rest[index + 1..];
+            match marker {
+                b'`' => {
+                    let width = rest.bytes().take_while(|&c| c == b'`').count() + 1;
+                    rest = &rest[width - 1..];
+                    let mut candidate = rest;
+                    while let Some(i) = candidate.find('`') {
+                        let run = candidate[i..].bytes().take_while(|&c| c == b'`').count();
+                        candidate = &candidate[i + run..];
+                        if run == width {
+                            rest = candidate;
+                            break;
+                        }
+                    }
+                }
+                b'\\' => {
+                    if rest.starts_with(|c: char| c.is_ascii_punctuation()) {
+                        rest = &rest[1..];
+                    }
+                }
+                b'[' => label = true,
+                b']' if std::mem::take(&mut label) => {
+                    let Some((target, tail)) =
+                        rest.strip_prefix('(').and_then(|s| s.split_once(')'))
+                    else {
+                        continue;
+                    };
+                    rest = tail;
+                    let target = target.trim();
+                    if target.is_empty() || target.contains("://") || target.starts_with("mailto:")
+                    {
+                        continue;
+                    }
+                    return Some(target.split_once('#').unwrap_or((target, "")));
+                }
+                _ => {}
+            }
+        }
+        None
+    })
+}
+
+fn relative_links(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+    markdown_lines(text).flat_map(|(index, line)| {
+        markdown_links(line).map(move |(path, anchor)| (index + 1, path, anchor))
+    })
+}
+
+fn generated_artifact(path: &str) -> bool {
+    path.trim_start_matches("../").starts_with("out/")
+}
+
+/// **Относительные ссылки между документами ведут на существующие файлы.**
+#[test]
+fn every_relative_markdown_link_resolves() {
     let mut bad: Vec<String> = Vec::new();
-    for file in files {
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
+    for file in documentation_paths() {
+        let text = read_path(&file);
         let parent = file.parent().unwrap_or_else(|| Path::new("."));
         let rel_src = file
             .strip_prefix(root())
             .unwrap_or(&file)
             .to_string_lossy()
             .replace('\\', "/");
-        let mut in_fence = false;
-        for (line_idx, line) in text.lines().enumerate() {
-            if line.trim_start().starts_with("```") {
-                in_fence = !in_fence;
+        for (line, path, _) in relative_links(&text) {
+            if path.is_empty() || generated_artifact(path) {
                 continue;
             }
-            if in_fence {
-                continue;
-            }
-            // Убираем инлайн-код `...`, чтобы примеры синтаксиса не считались ссылками.
-            let mut stripped = String::with_capacity(line.len());
-            let mut in_code = false;
-            for ch in line.chars() {
-                if ch == '`' {
-                    in_code = !in_code;
-                } else if !in_code {
-                    stripped.push(ch);
-                }
-            }
-            let bytes = stripped.as_bytes();
-            let mut pos = 0;
-            while pos < bytes.len() {
-                let Some(close_br) = stripped[pos..].find("](") else {
-                    break;
-                };
-                let start = pos + close_br + 2;
-                let Some(end_par) = stripped[start..].find(')') else {
-                    break;
-                };
-                let target = stripped[start..start + end_par].trim();
-                pos = start + end_par + 1;
-                if target.is_empty()
-                    || target.starts_with('#')
-                    || target.starts_with("http://")
-                    || target.starts_with("https://")
-                    || target.starts_with("mailto:")
-                {
-                    continue;
-                }
-                let path_part = target.split('#').next().unwrap_or("").trim();
-                if path_part.is_empty() || path_part.contains("out/") {
-                    continue;
-                }
-                if !parent.join(path_part).exists() {
-                    bad.push(format!("{rel_src}:{}: {target}", line_idx + 1));
-                }
+            if !parent.join(path).exists() {
+                bad.push(format!("{rel_src}:{line}: {path}"));
             }
         }
     }
@@ -436,5 +496,395 @@ fn every_relative_markdown_link_resolves() {
         bad.is_empty(),
         "битые относительные ссылки в документации:\n{}",
         bad.join("\n")
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct AnalysisIndexRow {
+    number: u32,
+    filename: String,
+    link: String,
+    lines: usize,
+}
+
+fn analysis_index_rows(text: &str) -> Vec<AnalysisIndexRow> {
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.trim().split('|').map(str::trim).collect();
+            if fields.len() < 5 {
+                return None;
+            }
+            let number = fields[1]
+                .strip_prefix('`')?
+                .strip_suffix('`')?
+                .parse()
+                .ok()?;
+            let cell = fields[2];
+            let filename = cell.strip_prefix('[')?.split_once(']')?.0.to_owned();
+            let link = cell.split_once("](")?.1.split(')').next()?.to_owned();
+            let lines = fields[3].parse().ok()?;
+            Some(AnalysisIndexRow {
+                number,
+                filename,
+                link,
+                lines,
+            })
+        })
+        .collect()
+}
+
+fn numbered_analysis_files() -> BTreeMap<u32, PathBuf> {
+    let mut result = BTreeMap::new();
+    for entry in std::fs::read_dir(root().join("docs/analysis")).expect("docs/analysis/") {
+        let path = entry.expect("analysis entry").path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let name = path.file_name().expect("имя").to_string_lossy();
+        if let Some((prefix, _)) = name.split_once('-') {
+            if !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit()) {
+                let number = prefix.parse().expect("номер отчёта");
+                assert!(
+                    result.insert(number, path).is_none(),
+                    "дубль номера {number}"
+                );
+            }
+        }
+    }
+    assert!(!result.is_empty(), "архив не найден");
+    result
+}
+
+#[test]
+fn analysis_index_matches_the_actual_archive() {
+    let files = numbered_analysis_files();
+    let text = read("docs/analysis/README.md");
+    let rows = analysis_index_rows(&text);
+    let mut by_number = BTreeMap::new();
+    let mut bad = Vec::new();
+    for row in &rows {
+        if by_number.insert(row.number, row).is_some() {
+            bad.push(format!("повторная строка индекса {}", row.number));
+        }
+        let Some(path) = files.get(&row.number) else {
+            bad.push(format!("лишняя строка индекса {}", row.number));
+            continue;
+        };
+        let filename = path.file_name().expect("имя").to_string_lossy();
+        if row.filename != filename || row.link != filename {
+            bad.push(format!(
+                "ADR-архив {}: имя '{}' и ссылка '{}' не совпадают с '{}'",
+                row.number, row.filename, row.link, filename
+            ));
+        }
+        let actual = read_path(path).lines().count();
+        if row.lines != actual {
+            bad.push(format!(
+                "{filename}: в индексе {} строк, фактически {actual}",
+                row.lines
+            ));
+        }
+    }
+    for (number, path) in &files {
+        if !by_number.contains_key(number) {
+            bad.push(format!("нет в индексе: {}", path.display()));
+        }
+    }
+
+    let min = *files.keys().next().expect("первый отчёт");
+    let max = *files.keys().next_back().expect("последний отчёт");
+    for expected in [
+        format!("Полный числовой реестр отчётов ({min:02}–{max})"),
+        format!("диапазон `{min:02}–{max}`"),
+        format!("Всего в каталоге: **{}**", files.len()),
+    ] {
+        if !text.contains(&expected) {
+            bad.push(format!("устаревшая сводка индекса: ожидается '{expected}'"));
+        }
+    }
+
+    let summary = text
+        .lines()
+        .find(|l| l.starts_with("Всего в каталоге:"))
+        .expect("сводка числа отчётов");
+    let gaps = summary
+        .split("пропуски номеров `")
+        .nth(1)
+        .and_then(|s| s.split_once('`').map(|(gaps, _)| gaps))
+        .unwrap_or("");
+    let mut listed_gaps = BTreeSet::new();
+    for item in gaps.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (first, last) = item.split_once('–').map_or((item, item), |v| v);
+        let first: u32 = first.parse().expect("начало пропуска");
+        let last: u32 = last.parse().expect("конец пропуска");
+        assert!(first <= last, "обратный диапазон пропусков: {item}");
+        listed_gaps.extend(first..=last);
+    }
+    let actual_gaps: BTreeSet<u32> = (min..=max).filter(|n| !files.contains_key(n)).collect();
+    if listed_gaps != actual_gaps {
+        bad.push(format!(
+            "пропуски в индексе {listed_gaps:?}, фактические {actual_gaps:?}"
+        ));
+    }
+    assert!(
+        bad.is_empty(),
+        "индекс архива разошёлся с деревом:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn analysis_index_section_counts_and_ranges_match_their_rows() {
+    let text = read("docs/analysis/README.md");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut bad = Vec::new();
+    let mut covered_rows = 0;
+    let mut previous_end = 0;
+    for (start, heading) in lines.iter().enumerate() {
+        let Some(title) = heading.strip_prefix("### ") else {
+            continue;
+        };
+        let Some(open) = title.rfind(" (") else {
+            continue;
+        };
+        let Some(expected) = title[open + 2..]
+            .strip_suffix(')')
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let range = title[..open].split(':').next().unwrap_or("");
+        let Some((first, last)) = range.split_once('–') else {
+            continue;
+        };
+        let (Ok(first), Ok(last)) = (first.parse::<u32>(), last.parse::<u32>()) else {
+            continue;
+        };
+        let end = (start + 1..lines.len())
+            .find(|&i| lines[i].starts_with("### ") || lines[i].starts_with("## "))
+            .unwrap_or(lines.len());
+        let section = lines[start + 1..end].join("\n");
+        let rows = analysis_index_rows(&section);
+        covered_rows += rows.len();
+        if first <= previous_end || first > last {
+            bad.push(format!("пересекающийся или неверный диапазон {range}"));
+        }
+        previous_end = last;
+        if rows.len() != expected {
+            bad.push(format!("{range}: указано {expected}, строк {}", rows.len()));
+        }
+        for row in rows {
+            if !(first..=last).contains(&row.number) {
+                bad.push(format!(
+                    "отчёт {} находится вне раздела {range}",
+                    row.number
+                ));
+            }
+        }
+    }
+    assert_eq!(
+        covered_rows,
+        analysis_index_rows(&text).len(),
+        "в индексе есть записи вне разобранных диапазонов"
+    );
+    assert!(
+        bad.is_empty(),
+        "разделы архива не согласованы:\n{}",
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn decision_domain_counts_match_their_tables() {
+    let text = read("docs/12-decisions.md");
+    let mut sections = text
+        .split("\n## ")
+        .skip(1)
+        .filter_map(|s| s.split_once('\n'))
+        .map(|(title, body)| (title.trim_end(), body));
+    let (title, toc) = sections.next().expect("содержание доменов");
+    assert_eq!(title, "Содержание");
+    let tables: BTreeMap<_, _> = sections
+        .map(|(title, body)| (title, decision_rows(body).len()))
+        .filter(|&(_, count)| count != 0)
+        .collect();
+    let mut listed = BTreeSet::new();
+    let mut bad = Vec::new();
+    for line in toc.lines().filter(|line| line.starts_with("- [")) {
+        let Some((title, rest)) = line[3..].split_once("](#") else {
+            bad.push(format!("неверная строка содержания: {line}"));
+            continue;
+        };
+        if !listed.insert(title) {
+            bad.push(format!("повтор домена в содержании: {title}"));
+        }
+        let Some(expected) = rest
+            .rsplit_once(") (")
+            .and_then(|(_, n)| n.strip_suffix(')')?.parse::<usize>().ok())
+        else {
+            bad.push(format!("не указан счётчик домена: {title}"));
+            continue;
+        };
+        let Some(&actual) = tables.get(title) else {
+            bad.push(format!("нет таблицы домена: {title}"));
+            continue;
+        };
+        if actual != expected {
+            bad.push(format!("{title}: указано {expected}, фактически {actual}"));
+        }
+    }
+    for title in tables.keys() {
+        if !listed.contains(title) {
+            bad.push(format!("нет в содержании: {title}"));
+        }
+    }
+    assert_eq!(
+        tables.values().sum::<usize>(),
+        decision_rows(&text).len(),
+        "в реестре есть решения вне уникальных доменов"
+    );
+    assert!(
+        bad.is_empty(),
+        "счётчики доменов ADR устарели:\n{}",
+        bad.join("\n")
+    );
+}
+
+fn markdown_slug(title: &str) -> String {
+    let mut text = String::new();
+    let mut chars = title.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '<' => {
+                for c in chars.by_ref() {
+                    if c == '>' {
+                        break;
+                    }
+                }
+            }
+            ']' if chars.peek() == Some(&'(') => {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c == ')' {
+                        break;
+                    }
+                }
+            }
+            '[' | '`' | '*' | '~' => {}
+            '\\' => {
+                if let Some(c) = chars.next() {
+                    text.push(c);
+                }
+            }
+            _ => text.push(c),
+        }
+    }
+    text.trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter_map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                Some(c)
+            } else if c.is_whitespace() {
+                Some('-')
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn markdown_anchors(text: &str) -> BTreeSet<String> {
+    let mut explicit = BTreeSet::new();
+    let mut generated = BTreeSet::new();
+    let mut next_suffix = BTreeMap::new();
+    for (_, line) in markdown_lines(text) {
+        let trimmed = line.trim_start();
+        for marker in ["<a id=\"", "<a name=\""] {
+            let mut rest = line;
+            while let Some((_, after)) = rest.split_once(marker) {
+                if let Some((id, _)) = after.split_once('"') {
+                    explicit.insert(id.to_owned());
+                }
+                rest = after;
+            }
+        }
+        let level = trimmed.chars().take_while(|c| *c == '#').count();
+        if !(1..=6).contains(&level) || !trimmed[level..].starts_with(char::is_whitespace) {
+            continue;
+        }
+        let title = trimmed[level..].trim();
+        let slug = markdown_slug(title);
+        if generated.insert(slug.clone()) {
+            continue;
+        }
+        let suffix = next_suffix.entry(slug.clone()).or_insert(1);
+        while !generated.insert(format!("{slug}-{suffix}")) {
+            *suffix += 1;
+        }
+        *suffix += 1;
+    }
+    generated.extend(explicit);
+    generated
+}
+
+#[test]
+fn local_markdown_anchors_resolve() {
+    let mut cache = BTreeMap::<PathBuf, BTreeSet<String>>::new();
+    let mut bad = Vec::new();
+    for file in documentation_paths() {
+        let text = read_path(&file);
+        let parent = file.parent().expect("родитель документа");
+        let source = file
+            .strip_prefix(root())
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (line, path, anchor) in relative_links(&text) {
+            if anchor.is_empty() || generated_artifact(path) {
+                continue;
+            }
+            let destination = if path.is_empty() {
+                file.clone()
+            } else {
+                parent.join(path)
+            };
+            if destination.extension().and_then(|e| e.to_str()) != Some("md")
+                || !destination.is_file()
+            {
+                continue;
+            }
+            let anchors = cache
+                .entry(destination.clone())
+                .or_insert_with(|| markdown_anchors(&read_path(&destination)));
+            if !anchors.contains(anchor) {
+                bad.push(format!("{source}:{line}: {path}#{anchor}"));
+            }
+        }
+    }
+    bad.sort();
+    bad.dedup();
+    assert!(bad.is_empty(), "битые Markdown-якоря:\n{}", bad.join("\n"));
+}
+
+#[test]
+fn markdown_checks_ignore_examples_and_handle_colliding_anchors() {
+    let text = concat!(
+        "~~~~md\n",
+        "~~~\n# Hidden\n[example](#missing)\n```\n~~~~\n",
+        "# Раздел\n# Раздел-1\n# Раздел\n",
+        "<a id=\"explicit\"></a>\n",
+        "``[code](#missing) ` `` [ссылка с `кодом`](#раздел-2)\n",
+        "\\[escaped](#missing) [other](other.md#explicit)\n",
+    );
+    assert_eq!(
+        relative_links(text).collect::<Vec<_>>(),
+        [(11, "", "раздел-2"), (12, "other.md", "explicit")]
+    );
+    assert_eq!(
+        markdown_anchors(text),
+        ["explicit", "раздел", "раздел-1", "раздел-2"]
+            .map(String::from)
+            .into()
     );
 }
