@@ -1289,3 +1289,750 @@ fn nav_head_se2_c2_symmetry_and_locomotion_modes() {
         "LocomotionMode::Classical must match disabled_zero bit-identically"
     );
 }
+
+#[test]
+fn nav_probe_distinguishes_step_8_from_cliff_32_side_cliff_and_wall_across_all_4_frames() {
+    struct CliffGen {
+        mode: u8, // 0: flat 48, 1: step -8 at x>53, 2: cliff -32 at x>53, 3: side cliff -32 at z>133, 4: wall +36 at x>53
+    }
+    impl Generator for CliffGen {
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            let h: u32 = match self.mode {
+                0 => 48,
+                1 => if x <= 53 { 48 } else { 40 },
+                2 => if x <= 53 { 48 } else { 16 },
+                3 => if z <= 133 { 48 } else { 16 },
+                _ => if x <= 53 { 48 } else { 84 },
+            };
+            u16::from(y < h)
+        }
+    }
+
+    let make_world = |mode: u8| World::new(256, 128, 256, 4096, Box::new(CliffGen { mode }));
+    let w_flat = make_world(0);
+    let w_step8 = make_world(1);
+    let w_cliff32 = make_world(2);
+    let w_side_cliff = make_world(3);
+    let w_wall = make_world(4);
+
+    let ml = motion::stock_walking_ml();
+    let pos = [Fx::from_int(48), Fx::from_int(48), Fx::from_int(128)];
+    let empty_nb = [super::NeighborEye::default(); 3];
+
+    let frames: [(RangeUnitKind, UnitBody); 4] = [
+        (RangeUnitKind::Commander, voxel::unit::commander()),
+        (RangeUnitKind::Strider, voxel::unit::strider()),
+        (RangeUnitKind::Walker04, voxel::unit::walker04()),
+        (RangeUnitKind::Spider, voxel::unit::spider()),
+    ];
+
+    for (kind, body) in &frames {
+        let m = motion::Motion::new([48, 48, 128], *kind, body);
+        let shape = m.probe_shape(body);
+        let mut body_span = Fx::from_int(8);
+        for rig in m.rigs() {
+            body_span = body_span.max(rig.hip.x.abs()).max(rig.hip.z.abs());
+        }
+        let step_h = shape.step;
+        let leg_count = m.rigs().len();
+
+        // 0. Flat plain: exactly 30 voxel reads (2 per probe * 15 probes) and zero hazard.
+        let (_, dh_flat, bot_flat, _, haz_flat, reads_flat) =
+            super::inspect_nav_grid_detailed(&w_flat, &[], pos, 0, body_span, step_h);
+        assert_eq!(
+            reads_flat, 30,
+            "{kind:?} flat plain must spend exactly 2 voxel reads per probe (30 total)"
+        );
+        assert!(!haz_flat, "{kind:?} flat plain must not trigger hazard");
+        assert_eq!(dh_flat, [[0; 5]; 3]);
+        assert_eq!(bot_flat, [[true; 5]; 3]);
+
+        // 1 & 2. Step -8 vs Cliff -32 ahead (`x > 53`):
+        let (_, dh_8, bot_8, _, haz_8, _) =
+            super::inspect_nav_grid_detailed(&w_step8, &[], pos, 0, body_span, step_h);
+        let (_, dh_32, bot_32, _, haz_32, _) =
+            super::inspect_nav_grid_detailed(&w_cliff32, &[], pos, 0, body_span, step_h);
+        assert!(
+            bot_8.iter().all(|row| row[2]),
+            "{kind:?} 8-voxel step must find bottom on all 3 center rows: {bot_8:?}"
+        );
+        assert!(
+            !haz_8,
+            "{kind:?} (step={step_h}) 8-voxel step must remain steppable non-hazard"
+        );
+        assert!(
+            bot_32.iter().all(|row| !row[2]),
+            "{kind:?} 32-voxel cliff must report bottom_found=false on center rows: {bot_32:?}"
+        );
+        assert!(
+            haz_32,
+            "{kind:?} 32-voxel cliff must trigger any_hazard=true"
+        );
+        assert_ne!(
+            dh_8, dh_32,
+            "{kind:?} raw dh_grid must distinguish -8 step from -32 cliff"
+        );
+
+        let (feat_8, f_haz_8) = super::build_nav_features(
+            &w_step8,
+            &[],
+            pos,
+            0,
+            body_span,
+            step_h,
+            &empty_nb,
+            Fx::from_int(10),
+            Fx::from_int(14),
+            0,
+            0,
+            2000,
+            leg_count,
+            0,
+        );
+        let (feat_32, f_haz_32) = super::build_nav_features(
+            &w_cliff32,
+            &[],
+            pos,
+            0,
+            body_span,
+            step_h,
+            &empty_nb,
+            Fx::from_int(10),
+            Fx::from_int(14),
+            0,
+            0,
+            2000,
+            leg_count,
+            0,
+        );
+        assert!(!f_haz_8 && f_haz_32, "{kind:?} build_nav_features hazard mismatch");
+        assert_ne!(
+            &feat_8[..15],
+            &feat_32[..15],
+            "{kind:?} INT8 terrain features must distinguish -8 step from -32 cliff"
+        );
+        for r in 0..3 {
+            assert!(
+                feat_8[r * 5 + 2] > -127,
+                "{kind:?} steppable -8 drop must stay above -127 cliff sentinel, got {}",
+                feat_8[r * 5 + 2]
+            );
+            assert_eq!(
+                feat_32[r * 5 + 2], -127,
+                "{kind:?} -32 cliff must saturate to -127 cliff sentinel"
+            );
+        }
+
+        let nav_32 = super::eval_nav_steering(
+            ml,
+            &w_cliff32,
+            &[],
+            pos,
+            0,
+            body_span,
+            step_h,
+            &empty_nb,
+            Fx::from_int(10),
+            Fx::from_int(14),
+            0,
+            0,
+            2000,
+            leg_count,
+            0,
+        );
+        assert!(nav_32.active, "{kind:?} NavHead must activate on -32 cliff");
+
+        // 3. Side cliff (`z > 133` drops 32 while center `z == 128` stays flat at 48):
+        let (_, _, bot_side, _, haz_side, _) =
+            super::inspect_nav_grid_detailed(&w_side_cliff, &[], pos, 0, body_span, step_h);
+        assert!(
+            bot_side.iter().any(|row| !row[3] || !row[4]),
+            "{kind:?} lateral probes must detect side cliff bottom_found=false: {bot_side:?}"
+        );
+        assert!(haz_side, "{kind:?} side cliff must trigger any_hazard=true");
+
+        // 4. Solid wall (`x > 53` rises +36 above floor 48):
+        let (feat_wall, haz_wall) = super::build_nav_features(
+            &w_wall,
+            &[],
+            pos,
+            0,
+            body_span,
+            step_h,
+            &empty_nb,
+            Fx::from_int(10),
+            Fx::from_int(14),
+            0,
+            0,
+            2000,
+            leg_count,
+            0,
+        );
+        assert!(haz_wall, "{kind:?} solid wall must trigger any_hazard=true");
+        assert_eq!(feat_wall[2], 127, "{kind:?} solid wall must saturate to +127");
+    }
+
+    // Live `BlastRange::step` verification: solo Strider on elevated plateau with a 32-voxel
+    // sheer drop ahead and a safe southern land bridge detours safely without falling off.
+    let mut layout =
+        RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron")).unwrap();
+    layout.battle = true;
+    layout.endless_battle = true;
+    layout.gun_point = true;
+    layout.gun_kind = RangeUnitKind::Tank;
+    layout.gun = [440, FLOOR, 440];
+    layout.target = [400, FLOOR, 120];
+    layout.size = [512, 128, 512];
+    layout.clear_min = [0, 0];
+    layout.clear_max = [512, 512];
+    layout.shields.clear();
+    layout.roads.clear();
+    layout.blocks = vec![
+        // Elevated plateau y=16..48 on west + southern land bridge + eastern landing plateau,
+        // leaving a 32-voxel cliff chasm at x=220..280, z=120..264 directly on the straight line!
+        modding::range::RangeBlock {
+            min: [100, FLOOR, 120],
+            max: [220, 48, 380],
+            material: 1,
+        },
+        modding::range::RangeBlock {
+            min: [220, FLOOR, 264],
+            max: [280, 48, 380],
+            material: 1,
+        },
+        modding::range::RangeBlock {
+            min: [280, FLOOR, 120],
+            max: [390, 48, 380],
+            material: 1,
+        },
+    ];
+    if let Some(c) = layout.course.as_mut() {
+        c.min = [32, 32];
+        c.max = [480, 480];
+        c.ramps.clear();
+        c.patrols.clear();
+    }
+    layout.units = vec![RangeUnitDef {
+        kind: RangeUnitKind::Strider,
+        at: [180, 48, 220],
+        allied: true,
+        weapon: None,
+    }];
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut r = BlastRange::with_layout(config, layout).unwrap();
+    assert!(r.set_navigation_workers(1));
+    assert!(r.set_physics_workers(1));
+    r.start_free_control().unwrap();
+    for _ in 0..4 {
+        r.step();
+    }
+    assert!(r.battle_order(0, Order::Move, Some([336, 220])));
+    let mut nav_activated = false;
+    for _ in 0..320 {
+        r.units[0].motion.trace_anchors(true);
+        r.units[0].motion.clear_anchor_trace();
+        r.step();
+        if let Some(tr) = r.units[0].motion.anchor_trace() {
+            nav_activated |= tr.ml.nav.active;
+        }
+        assert!(
+            r.units[0].motion.pos[1] >= Fx::from_int(44),
+            "Strider fell off the 32-voxel cliff: pos={:?}",
+            r.units[0].motion.pos
+        );
+        if crate::blast::walking_arenas::evaluate_unit_arrival(&r.units[0].motion, [336, 220])
+            .arrived()
+        {
+            break;
+        }
+    }
+    assert!(nav_activated, "NavHead must activate near the 32-voxel plateau rim");
+    assert!(
+        crate::blast::walking_arenas::evaluate_unit_arrival(&r.units[0].motion, [336, 220])
+            .arrived(),
+        "Strider must safely detour around the 32-voxel chasm onto the eastern plateau, ended at {:?}",
+        r.units[0].motion.pos
+    );
+}
+
+#[test]
+fn solo_straight_walker_evaluates_nav_head_on_obstacle_while_yielding_to_classical_pass() {
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let base_yard =
+        |units: Vec<RangeUnitDef>, blocks: Vec<modding::range::RangeBlock>| -> BlastRange {
+            let mut l =
+                RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron")).unwrap();
+            l.battle = true;
+            l.endless_battle = true;
+            l.gun_point = true;
+            l.gun_kind = RangeUnitKind::Tank;
+            l.gun = [580, FLOOR, 580];
+            l.target = [560, FLOOR, 96];
+            l.size = [640, 128, 640];
+            l.clear_min = [0, 0];
+            l.clear_max = [640, 640];
+            l.shields.clear();
+            l.roads.clear();
+            l.blocks = blocks;
+            if let Some(c) = l.course.as_mut() {
+                c.min = [32, 32];
+                c.max = [608, 608];
+                c.ramps.clear();
+                c.patrols.clear();
+            }
+            l.units = units;
+            let mut r = BlastRange::with_layout(config, l).unwrap();
+            assert!(r.set_navigation_workers(1));
+            assert!(r.set_physics_workers(1));
+            r.start_free_control().unwrap();
+            r
+        };
+
+    // 1. Solo straight walk on flat ground: `traffic_advice` has `following=true`,
+    //    `NavHead` is evaluated (`evaluated=true`), and stays quiet (`active=false`).
+    let mut r_flat = base_yard(
+        vec![RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [180, FLOOR, 320],
+            allied: true,
+            weapon: None,
+        }],
+        vec![],
+    );
+    assert!(r_flat.battle_order(0, Order::Move, Some([440, 320])));
+    let mut flat_evals = 0u32;
+    let mut flat_actives = 0u32;
+    for _ in 0..30 {
+        r_flat.units[0].motion.trace_anchors(true);
+        r_flat.units[0].motion.clear_anchor_trace();
+        r_flat.step();
+        let tr = r_flat.units[0].motion.anchor_trace().unwrap();
+        if tr.ml.nav.evaluated {
+            flat_evals += 1;
+        }
+        if tr.ml.nav.active {
+            flat_actives += 1;
+        }
+    }
+    assert!(
+        flat_evals > 0,
+        "solo straight walker must evaluate NavHead despite traffic_advice following=true"
+    );
+    assert_eq!(
+        flat_actives, 0,
+        "solo straight walker on flat plain must keep NavHead inactive"
+    );
+
+    // 2. Solo straight walk alongside an asymmetric right-hand side cliff (`z = 333..368` dug
+    //    to `y = 2`): the centerline `[200, 320] -> [380, 320]` stays flat & clear (`320 + 9 < 333`,
+    //    `following=true`), lateral `NavHead` probes (`wz = 334`) read `-127` cliff (`any_hazard=true`,
+    //    `evaluated=true`, `active=true`), and `C2`-odd steering deflects Hybrid away from the drop!
+    let run_ridge = |mode: modding::walking_ml::LocomotionMode| -> (u32, u32, [Fx; 3]) {
+        let mut r = base_yard(
+            vec![RangeUnitDef {
+                kind: RangeUnitKind::Strider,
+                at: [200, FLOOR, 320],
+                allied: true,
+                weapon: None,
+            }],
+            vec![],
+        );
+        for x in 220..300u32 {
+            for z in 333..368u32 {
+                for y in 2..(FLOOR as u32) {
+                    r.world.queue_dig(x, y, z);
+                }
+            }
+        }
+        while r.world.queued() > 0 {
+            r.world.flush();
+        }
+        let mut mode_ml = motion::stock_walking_ml().clone();
+        mode_ml.mode = mode;
+        r.set_walking_ml_override(Some(Arc::new(mode_ml)));
+        assert!(r.battle_order(0, Order::Move, Some([380, 320])));
+        let mut evals = 0u32;
+        let mut actives = 0u32;
+        for _ in 0..36 {
+            r.units[0].motion.trace_anchors(true);
+            r.units[0].motion.clear_anchor_trace();
+            r.step();
+            let tr = r.units[0].motion.anchor_trace().unwrap();
+            if tr.ml.nav.evaluated {
+                evals += 1;
+            }
+            if tr.ml.nav.active {
+                actives += 1;
+            }
+        }
+        (evals, actives, r.units[0].motion.pos)
+    };
+    let (hyb_evals, hyb_actives, pos_hyb) =
+        run_ridge(modding::walking_ml::LocomotionMode::Hybrid);
+    let (_, cls_actives, pos_cls) = run_ridge(modding::walking_ml::LocomotionMode::Classical);
+    assert!(
+        hyb_evals > 0 && hyb_actives > 0,
+        "solo straight walker approaching uneven step must evaluate and activate NavHead (evals={hyb_evals}, actives={hyb_actives})"
+    );
+    assert_eq!(cls_actives, 0);
+    assert_ne!(
+        pos_hyb, pos_cls,
+        "NavHead activation on straight uneven approach must affect actual trajectory"
+    );
+
+    // 3. Head-on narrow pass between two Striders: when classical traffic controller
+    //    intervenes in heading/speed, `NavHead` yields (`evaluated == false`).
+    let mut r_pass = base_yard(
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Strider,
+                at: [220, FLOOR, 320],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Strider,
+                at: [340, FLOOR, 320],
+                allied: true,
+                weapon: None,
+            },
+        ],
+        vec![],
+    );
+    assert!(r_pass.battle_order(0, Order::Move, Some([420, 320])));
+    assert!(r_pass.battle_order(1, Order::Move, Some([140, 320])));
+    let mut pre_pass_evals = 0u32;
+    let mut suppressed_during_pass = 0u32;
+    for _ in 0..55 {
+        for u in &mut r_pass.units {
+            u.motion.trace_anchors(true);
+            u.motion.clear_anchor_trace();
+        }
+        r_pass.step();
+        for u in &r_pass.units {
+            let tr = u.motion.anchor_trace().unwrap();
+            if tr.ml.nav.sampled {
+                if tr.ml.nav.evaluated {
+                    pre_pass_evals += 1;
+                } else {
+                    suppressed_during_pass += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        pre_pass_evals > 0,
+        "walkers must evaluate NavHead before classical passing engages"
+    );
+    assert!(
+        suppressed_during_pass > 0,
+        "NavHead must yield (evaluated=false) on ticks where classical passing/yielding intervenes"
+    );
+}
+
+#[test]
+fn strider_escapes_diagonal_rim_with_four_intact_legs_and_zero_rejected_feet_across_save() {
+    // Review #3: Strider with 4 intact legs, zero `Readiness::Rejected` feet, and
+    // `TransitionReason::Diagonal` as the sole refusal reason over 6 blocked ticks
+    // must trigger unwedge replan on tick 6 (including after snapshot/restore at tick 5).
+    let mut layout =
+        RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron")).unwrap();
+    layout.battle = true;
+    layout.endless_battle = true;
+    layout.gun_point = true;
+    layout.gun_kind = RangeUnitKind::Tank;
+    layout.gun = [580, FLOOR, 580];
+    layout.target = [560, FLOOR, 96];
+    layout.size = [640, 128, 640];
+    layout.clear_min = [0, 0];
+    layout.clear_max = [640, 640];
+    layout.shields.clear();
+    layout.roads.clear();
+    layout.blocks.clear();
+    if let Some(c) = layout.course.as_mut() {
+        c.min = [32, 32];
+        c.max = [608, 608];
+        c.ramps.clear();
+        c.patrols.clear();
+    }
+    layout.units = vec![RangeUnitDef {
+        kind: RangeUnitKind::Strider,
+        at: [240, FLOOR, 320],
+        allied: true,
+        weapon: None,
+    }];
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut r = BlastRange::with_layout(config, layout).unwrap();
+    assert!(r.set_navigation_workers(1));
+    assert!(r.set_physics_workers(1));
+    r.start_free_control().unwrap();
+    for _ in 0..6 {
+        r.step();
+    }
+    // Issue straight +X order while ground is flat and step once so `coarse::Search`
+    // installs the straight route `[[420, 320]]`.
+    assert!(r.battle_order(0, Order::Move, Some([420, 320])));
+    r.step();
+
+    // Excavate a pit directly under the future right-front (`+x, +z`) & right-rear landing
+    // strip ahead (`x = 246..340, z = 318..360`) while keeping current 4 planted feet at
+    // `x ~ 240` untouched (`0` `Readiness::Rejected` feet, `4/4` intact legs!) AND without
+    // triggering coarse route invalidation inside `near`, so the motor window itself hits
+    // `TransitionReason::Diagonal` on the braking preview!
+    // Put both `-z` legs (`1` and `3`, same lateral side `hip.z < 0`) in `Ready` while
+    // lifting `+z` legs (`0` and `2`) into a non-rejected `Pending` swing over the pit lip,
+    // OR let's verify via live excavation just ahead of the right-side stride!
+    for x in 230..336u32 {
+        for z in 327..368u32 {
+            for y in 2..16u32 {
+                r.world.queue_dig(x, y, z);
+            }
+        }
+    }
+    while r.world.queued() > 0 {
+        r.world.flush();
+    }
+    // Refresh derived rubble/coarse-tile caches after out-of-band `world.flush()` so `r`
+    // and any later `BlastRange::restore` see identical live world geometry.
+    r = BlastRange::restore(config, &r.snapshot()).unwrap();
+    assert!(r.set_navigation_workers(1));
+    assert!(r.set_physics_workers(1));
+    // Pick the exact gait phase maximizing stance headroom for both `-z` legs (`hip.z < 0`)
+    // so they stay `Planted + Ready` throughout `walking_motion_fits` and `braking_support_window`,
+    // while both `+z` legs (`hip.z >= 0`) are in a clean `Pending` swing (`!planted()`,
+    // `Readiness::Pending` — zero `Rejected`!) over the `y = 2` pit (`count == 2` same-side
+    // `Ready` legs -> `TransitionReason::Diagonal`!).
+    let hold_diagonal_swing = |u: &mut crate::blast::RangeUnit| {
+        let g = crate::gait::Gait::of(u.motion.chassis.gait.as_ref().unwrap());
+        let neg_z: Vec<usize> = u
+            .motion
+            .rigs()
+            .iter()
+            .enumerate()
+            .filter(|(_, rig)| rig.hip.z < Fx::ZERO)
+            .map(|(i, _)| i)
+            .collect();
+        let pos_z: Vec<usize> = u
+            .motion
+            .rigs()
+            .iter()
+            .enumerate()
+            .filter(|(_, rig)| rig.hip.z >= Fx::ZERO)
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(neg_z.len(), 2);
+        assert_eq!(pos_z.len(), 2);
+        let mut best_ph = 0i32;
+        let mut best_max_p = Fx::MAX;
+        for k in 0..64i32 {
+            let ph = (fx::angle::FULL / 64) * k;
+            let max_p = neg_z
+                .iter()
+                .map(|&i| {
+                    let rig = &u.motion.rigs()[i];
+                    let off = g.offset[rig.support.min(3)].wrapping_add(rig.phase_shift);
+                    Fx::from_ratio(fx::angle::norm(ph.wrapping_sub(off)), fx::angle::FULL)
+                })
+                .fold(Fx::ZERO, Fx::max);
+            if max_p < best_max_p {
+                best_max_p = max_p;
+                best_ph = ph;
+            }
+        }
+        u.motion.phase = best_ph;
+        let root = u.motion.frame(&u.body);
+        let head = u.motion.drive.head;
+        for &leg_idx in &neg_z {
+            let rig = &u.motion.rigs()[leg_idx];
+            let local_rest = rig.ankle;
+            let world_rest = root
+                .base
+                .add(root.x.scale(local_rest.x))
+                .add(root.y.scale(local_rest.y))
+                .add(root.z.scale(local_rest.z));
+            if let Some(old_c) = u.motion.feet[leg_idx].contact {
+                let c = crate::gait::Contact {
+                    pos: V3::new(world_rest.x, old_c.pos.y, world_rest.z),
+                    head,
+                    normal: V3::UP,
+                };
+                u.motion.feet[leg_idx].set_ready_for_test(c);
+                u.motion.feet[leg_idx].rebase(&root, head);
+            }
+        }
+        for &leg_idx in &pos_z {
+            if let Some(c) = u.motion.feet[leg_idx].contact {
+                let goal = crate::gait::Contact {
+                    pos: V3::new(Fx::from_int(242), Fx::from_int(2), Fx::from_int(330)),
+                    ..c
+                };
+                u.motion.feet[leg_idx].set_swing_for_test(goal);
+                u.motion.feet[leg_idx].rebase(&root, head);
+            }
+        }
+        u.motion.invalidate_support_fresh_for_test();
+    };
+    hold_diagonal_swing(&mut r.units[0]);
+
+    let initial_path = r.units[0].motion.path.clone();
+    assert_eq!(initial_path, vec![[420, 320]]);
+
+    let mut snap_at_5: Option<Vec<u8>> = None;
+    let mut restored_branch: Option<BlastRange> = None;
+
+    for tick in 1..=6u32 {
+        for branch in std::iter::once(&mut r).chain(restored_branch.as_mut()) {
+            let u = &branch.units[0];
+            assert_eq!(u.motion.legs_lost, vec![false; 4]);
+            assert_eq!(u.motion.legs_buckled, vec![false; 4]);
+            assert!(
+                u.motion
+                    .feet
+                    .iter()
+                    .all(|f| f.support.readiness != crate::gait::Readiness::Rejected),
+                "tick {tick}: zero feet may have Readiness::Rejected"
+            );
+        }
+
+        r.units[0].motion.trace_anchors(true);
+        r.units[0].motion.clear_anchor_trace();
+        r.step();
+        if let Some(rep) = restored_branch.as_mut() {
+            rep.units[0].motion.trace_anchors(true);
+            rep.units[0].motion.clear_anchor_trace();
+            rep.step();
+        }
+
+        let tr = r.units[0].motion.anchor_trace().unwrap();
+        assert_eq!(
+            tr.window_reason,
+            Some("future_diagonal"),
+            "tick {tick}: refusal reason must be Diagonal, got {:?}",
+            tr.window_reason
+        );
+        assert!(
+            r.units[0]
+                .motion
+                .feet
+                .iter()
+                .all(|f| f.support.readiness != crate::gait::Readiness::Rejected),
+            "tick {tick}: post-step feet must still have zero Readiness::Rejected"
+        );
+
+        if tick < 6 {
+            assert_eq!(
+                r.units[0].motion.search_pending().2,
+                tick,
+                "tick {tick}: blocked_ticks must accumulate toward 6"
+            );
+            hold_diagonal_swing(&mut r.units[0]);
+            if tick == 5 {
+                let bytes = r.snapshot();
+                let mut rep = BlastRange::restore(config, &bytes).unwrap();
+                assert!(rep.set_navigation_workers(1));
+                assert!(rep.set_physics_workers(1));
+                assert_eq!(r.state_hash(), rep.state_hash());
+                snap_at_5 = Some(bytes);
+                restored_branch = Some(rep);
+            }
+        }
+    }
+
+    assert!(snap_at_5.is_some());
+    let mut rep = restored_branch.unwrap();
+    assert_eq!(
+        r.state_hash(),
+        rep.state_hash(),
+        "restored branch at tick 5 must fire identical Diagonal unwedge on tick 6"
+    );
+    assert_ne!(
+        r.units[0].motion.path, initial_path,
+        "tick 6 Diagonal unwedge must switch Strider off the blocked rim path"
+    );
+    assert_eq!(
+        r.units[0].motion.search_pending().2,
+        0,
+        "tick 6 Diagonal unwedge must clear blocked_ticks once new route is installed"
+    );
+
+    // Continue stepping both branches to verify the Strider actually walks clear of the rim,
+    // detours safely past `x = 230..336, z = 327..368`, reaches `[420, 320]`, and settles with
+    // all 4 Ready feet identically across both branches!
+    let mut min_z = r.units[0].motion.pos[2];
+    // Two safe recovery cycles arrive on step 550; retain a small assertion margin.
+    for _ in 0..600 {
+        r.step();
+        rep.step();
+        assert_eq!(r.state_hash(), rep.state_hash());
+        min_z = min_z.min(r.units[0].motion.pos[2]);
+        if crate::blast::walking_arenas::evaluate_unit_arrival(&r.units[0].motion, [420, 320])
+            .arrived()
+        {
+            break;
+        }
+    }
+    assert!(
+        min_z < Fx::from_int(319),
+        "Strider must step clear of the z=327 rim onto the -Z plateau, min_z={min_z:?}"
+    );
+    assert!(
+        crate::blast::walking_arenas::evaluate_unit_arrival(&r.units[0].motion, [420, 320])
+            .arrived(),
+        "Strider must walk clear of the rim and reach goal, ended at {:?}",
+        r.units[0].motion.pos
+    );
+    for _ in 0..30 {
+        r.step();
+        rep.step();
+        assert_eq!(r.state_hash(), rep.state_hash());
+    }
+    assert!(
+        r.units[0]
+            .motion
+            .feet
+            .iter()
+            .all(|f| f.planted() && f.support.readiness == crate::gait::Readiness::Ready),
+        "all 4 Strider feet must settle Planted + Ready at goal"
+    );
+}
+
+#[test]
+fn shared_arrival_predicate_distinguishes_offsets_24_25_26_and_completed_orders() {
+    let body = voxel::unit::strider();
+    let goal = [300, 300];
+
+    // Active order (`destination = Some(goal)`):
+    let mut m_active = motion::Motion::new([324, FLOOR, 300], RangeUnitKind::Strider, &body);
+    m_active.destination = Some(goal);
+    let v24 = crate::blast::walking_arenas::evaluate_unit_arrival(&m_active, goal);
+    assert!(v24.within_goal_radius && !v24.order_completed && v24.arrived());
+
+    m_active.pos[0] = Fx::from_int(325);
+    let v25_active = crate::blast::walking_arenas::evaluate_unit_arrival(&m_active, goal);
+    assert!(
+        !v25_active.within_goal_radius && !v25_active.order_completed && !v25_active.arrived(),
+        "offset (25, 0) with an active order must NOT be counted as arrived"
+    );
+
+    m_active.pos[0] = Fx::from_int(326);
+    let v26_active = crate::blast::walking_arenas::evaluate_unit_arrival(&m_active, goal);
+    assert!(
+        !v26_active.within_goal_radius && !v26_active.order_completed && !v26_active.arrived(),
+        "offset (26, 0) with an active order must NOT be counted as arrived"
+    );
+
+    // Completed order (`destination = None`, `!searching()`, inside `completed_order_ring()`):
+    let mut m_done = motion::Motion::new([325, FLOOR, 300], RangeUnitKind::Strider, &body);
+    m_done.destination = None;
+    let ring = m_done.completed_order_ring();
+    assert!(ring >= 25, "Strider completed_order_ring ({ring}) must cover 25");
+    let v25_done = crate::blast::walking_arenas::evaluate_unit_arrival(&m_done, goal);
+    assert!(
+        !v25_done.within_goal_radius && v25_done.order_completed && v25_done.arrived(),
+        "offset (25, 0) with completed order inside ring must count via order_completed"
+    );
+
+    m_done.pos[0] = Fx::from_int(300 + ring + 1);
+    let v_outside_ring = crate::blast::walking_arenas::evaluate_unit_arrival(&m_done, goal);
+    assert!(!v_outside_ring.arrived());
+}

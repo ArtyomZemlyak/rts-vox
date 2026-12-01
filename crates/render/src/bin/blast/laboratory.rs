@@ -5,6 +5,12 @@ use modding::laboratory::{Definition, Recipe};
 use modding::range::RangeBlock;
 use panel::theme::service as theme;
 use sim_core::blast::battle::commands::{Command, GunCommand, MaterialField};
+#[path = "laboratory/battle_ai.rs"]
+mod battle_ai;
+pub use battle_ai::draw as battle_ai_draw;
+pub use battle_ai::transport::update as battle_ai_transport;
+pub use battle_ai::inspector::sync as battle_ai_inspector;
+pub use battle_ai::comparison::sync as battle_ai_comparison;
 #[path = "laboratory/collectors.rs"]
 mod collectors;
 #[path = "laboratory/constructor.rs"]
@@ -27,6 +33,10 @@ mod scrolling;
 mod sources;
 #[path = "laboratory/tools.rs"]
 pub(super) mod tools;
+#[path = "laboratory/training.rs"]
+mod training;
+pub use training::{register_spatial as training_spatial_register, spatial_draw as training_spatial_draw};
+pub use training::update as training_ui;
 #[path = "laboratory/ui.rs"]
 mod ui;
 #[path = "laboratory/visuals.rs"]
@@ -37,7 +47,13 @@ pub use first_person::{
 };
 #[path = "laboratory/live_tools.rs"]
 mod live_tools;
+#[path = "laboratory/locomotion.rs"]
+pub(super) mod locomotion;
+pub use locomotion::{draw_gizmos as locomotion_draw, update_camera as locomotion_camera};
 pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
+    if !lab.active() {
+        return true;
+    }
     if lab.replay.playing {
         if let Err(e) = lab.replay.before_tick(&mut scene.sim) {
             scene.paused = true;
@@ -45,10 +61,38 @@ pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
             lab.notice = e;
             return false;
         }
+        locomotion::before_tick(lab, &mut scene.sim);
     } else {
-        scenario::advance(lab, scene);
+        if !scenario::advance(lab, scene) {
+            return false;
+        }
         live_tools::tick(lab, scene);
+        locomotion::before_tick(lab, &mut scene.sim);
     }
+    true
+}
+pub fn after_tick(lab: &mut Laboratory, scene: &mut Scene, us: u128) -> bool {
+    if !lab.active() {
+        return false;
+    }
+    locomotion::after_tick(lab, &scene.sim, us);
+    if !battle_ai::active(lab) || lab.replay.playing || lab.replay.position.is_some() {
+        return false;
+    }
+    let deadline = lab.deadline.filter(|_| lab.observing && lab.launch.is_empty());
+    let Some(stop) = lab.battle_ai.observe(&scene.sim, deadline) else {
+        return false;
+    };
+    scene.paused = true;
+    scene.acc = 0.0;
+    lab.notice = match stop {
+        battle_ai::TickStop::Result(result) => {
+            lab.observing = false;
+            lab.sampled = None;
+            result.caption()
+        }
+        battle_ai::TickStop::Decision(tick) => format!("Пауза после решения на тике {tick}."),
+    };
     true
 }
 pub fn replay_playing(lab: &Laboratory) -> bool {
@@ -135,6 +179,7 @@ mod voxel_editor_tests;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub enum LabAction {
+    ToolbarPage(i8),
     SectionToggle,
     SectionShift(i32),
     SectionFocus,
@@ -264,6 +309,34 @@ pub enum LabAction {
     ApplySize,
     Experiments,
     Experiment(usize),
+    TimeScale(u16),
+    TimeScaleStep(i8),
+    LocoMode(u8),
+    AiSetting(usize, u8),
+    AiSwap,
+    AiFocus(usize),
+    AiActor(usize, usize),
+    AiNext,
+    AiCandidate(usize),
+    AiStepDecision,
+    AiPlay,
+    AiSeek(u32),
+    AiHistory(i8),
+    AiChange(i8),
+    AiOverlay,
+    AiOverview,
+    AiSave,
+    Training,
+    LocoHead(u8),
+    LocoResetTuning,
+    LocoXray(u8),
+    LocoFocusCycle,
+    LocoFollowCamera,
+    LocoSwapUnit(u8),
+    LocoDamageLeg,
+    LocoRepairLegs,
+    LocoShove(i8),
+    LocoKeepBaseline,
 }
 #[derive(Component)]
 pub struct Root;
@@ -314,14 +387,27 @@ pub struct Laboratory {
     experiments: Vec<modding::laboratory::experiments::Experiment>,
     events: Vec<modding::laboratory::events::Event>,
     browser: bool,
+    training_open: bool,
+    training_battle: Option<training::BattleRequest>,
+    training_battle_follow: Option<training::BattleFollow>,
+    training_capture: bool,
+    training_capture_ready: bool,
     metrics: String,
     replay: replay::Replay,
     ui: ui::State,
     tools: tools::State,
+    pub locomotion: locomotion::State,
+    battle_ai: battle_ai::State,
 }
 impl Laboratory {
+    pub fn time_scale(&self) -> f32 {
+        self.locomotion.time_scale()
+    }
+    pub fn time_scale_label(&self) -> &'static str {
+        self.locomotion.time_scale_label()
+    }
     pub(super) fn escape_cancels_edit(&self) -> bool {
-        self.active() && (self.ui.help || self.browser || self.constructor.voxel_editing()
+        self.active() && (self.training_open || self.ui.help || self.browser || self.constructor.voxel_editing()
             || self.tools.live || self.constructor.mode != constructor::Mode::Select
             || self.constructor.selected.is_some())
     }
@@ -366,7 +452,14 @@ impl Laboratory {
             metrics: String::new(),
             replay: replay::Replay::default(),
             ui: ui::State::default(),
+            training_open: false,
+            training_battle: None,
+            training_battle_follow: None,
+            training_capture: false,
+            training_capture_ready: false,
             tools: tools::State::default(),
+            locomotion: locomotion::State::default(),
+            battle_ai: battle_ai::State::default(),
         }
     }
     pub fn active(&self) -> bool {
@@ -483,8 +576,17 @@ impl Laboratory {
         self.deadline = None;
         self.launch.clear();
         self.step_requested = false;
+        let trace = locomotion::tracing_needed(self)
+            || layout
+                .units
+                .iter()
+                .any(|u| !matches!(u.kind, RangeUnitKind::Base));
+        self.locomotion.apply_to_sim(&mut sim, trace);
+        self.locomotion
+            .reset_run(&sim, self.constructor.experiment.as_ref());
+        self.battle_ai.reset();
         let mut edit = Workshop::new(Some(layout), false);
-        edit.zoom = 0.9;
+        edit.zoom = if battle_ai::active(self) { battle_ai::CAMERA_ZOOM } else { 0.9 };
         Ok((sim, edit))
     }
     fn row(&self, sim: &BlastRange) -> ResultRow {
@@ -505,6 +607,11 @@ impl Laboratory {
             self.notice = "Сначала разместите воздействие кликом; Esc — отмена".into();
             return;
         }
+        let comparison = battle_ai::active(self);
+        if comparison && scene.sim.battle.phase != sim_core::blast::battle::Phase::Setup {
+            self.notice = "F5 запускает новый бой А/Б с исходной расстановки.".into();
+            return;
+        }
         if let Some(plan) = &self.constructor.experiment {
             if !self.launch.is_empty() {
                 self.notice = "Сценарий ещё выполняет предыдущие команды".into();
@@ -521,6 +628,12 @@ impl Laboratory {
                     self.notice = e;
                     return;
                 }
+            }
+            if comparison {
+                if !self.replay.recording {
+                    self.battle_ai.prepare_run(&mut scene.sim);
+                }
+                self.ui.tab = battle_ai::DECISIONS;
             }
             self.begin_observation(scene, duration);
             return;
@@ -551,8 +664,68 @@ impl Laboratory {
         self.deadline = Some(scene.sim.tick.saturating_add(duration));
         self.sampled = None;
         scene.paused = false;
-        self.notice = "Опыт запущен через общие команды движка".into();
+        self.notice = if battle_ai::active(self) {
+            String::new()
+        } else {
+            "Опыт запущен через общие команды движка".into()
+        };
     }
+}
+
+fn open_training_battle(
+    lab: &mut Laboratory,
+    scene: &mut Scene,
+    edit: &mut Workshop,
+    request: training::BattleRequest,
+) -> Result<(), String> {
+    if scene.generation >= u64::MAX - 1 {
+        return Err("Scene generation exhausted".into());
+    }
+    let capture_out = if lab.training_capture {
+        scene.out.clone()
+    } else {
+        None
+    };
+    let index = lab
+        .experiments
+        .iter()
+        .position(|experiment| battle_ai::is_scenario(&experiment.plan))
+        .ok_or("В библиотеке нет сценария сравнения ИИ")?;
+    experiments::select(lab, index)?;
+    let (mut sim, mut workshop) = lab.prepare()?;
+    lab.battle_ai
+        .load_model_path(&request.weights, request.label.clone())?;
+    let mut profiles = lab.battle_ai.profiles();
+    profiles[0].model = false;
+    profiles[1].model = true;
+    for profile in &mut profiles {
+        profile.ranking = true;
+        profile.occlusion = true;
+    }
+    lab.battle_ai.load_profiles(profiles);
+    sim.set_physics_workers(1);
+    sim.set_navigation_workers(1);
+    lab.battle_ai.prepare_run(&mut sim);
+    let plan = lab.constructor.experiment.clone().unwrap();
+    experiments::launch(&plan, &mut sim)?;
+    workshop.pan = edit.pan;
+    workshop.zoom = battle_ai::CAMERA_ZOOM;
+    workshop.orbit = 0.;
+    workshop.pitch = 0.;
+    *scene = fresh_scene(sim, scene);
+    scene.out = capture_out;
+    *edit = workshop;
+    lab.start = None;
+    lab.shots = 0;
+    lab.begin_observation(scene, plan.duration_ticks);
+    lab.ui.category = battle_ai::CATEGORY;
+    lab.ui.tab = battle_ai::DECISIONS;
+    lab.notice = format!("3D бой · {} · А Rules / Б модель", request.label);
+    lab.training_battle_follow = request.follow.then(|| training::BattleFollow {
+        run: request.run.clone(),
+        loaded: request.weights.clone(),
+    });
+    Ok(())
 }
 
 fn fresh_scene(sim: BlastRange, old: &Scene) -> Scene {
@@ -634,6 +807,8 @@ fn root(node: Node, camera: Entity) -> impl Bundle {
 }
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     ui::build(commands, camera, font);
+    training::build(commands, camera, font);
+    battle_ai::build_map(commands, camera, font);
     let mut live_font = font.clone();
     live_font.font_size = 14.0.into();
     first_person::build_ui(commands, camera, &live_font);
@@ -676,6 +851,15 @@ pub fn actions(
             .any(|(a, i)| *i == Interaction::Pressed && *a == panel::Action::Laboratory);
     lab.requested = false;
     let mut transition = false;
+    if let Some(request) = lab.training_battle.take() {
+        match open_training_battle(&mut lab, &mut scene, &mut edit, request) {
+            Ok(()) => transition = true,
+            Err(error) => {
+                lab.notice = error;
+                lab.training_open = true;
+            }
+        }
+    }
     if enter && !lab.active() {
         if (scene.out.is_some() && !startup) || scene.generation >= u64::MAX - 1 {
             scene.notice = "Лаборатория доступна в интерактивной сессии".into();
@@ -690,6 +874,66 @@ pub fn actions(
             Ok((mut sim, workshop)) => {
                 if capture_fixture {
                     let case = std::env::var("RTS_LAB_CAPTURE_CASE").unwrap_or_default();
+                    let ai_case = case.strip_suffix("-target").unwrap_or(&case);
+                    if battle_ai::active(&lab) && !ai_case.ends_with("-profiles") && !ai_case.ends_with("-ready") {
+                        if let Some(path) = std::env::var_os("RTS_BATTLE_MODEL") {
+                            let path = std::path::PathBuf::from(path);
+                            let label = format!(
+                                "Чекпойнт · {}",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            );
+                            lab.battle_ai
+                                .load_model_path(&path, label)
+                                .expect("RTS_BATTLE_MODEL must be a valid battle AI RON");
+                        }
+                        sim.set_physics_workers(1);
+                        sim.set_navigation_workers(1);
+                        lab.battle_ai.prepare_run(&mut sim);
+                        let plan = lab.constructor.experiment.clone().unwrap();
+                        experiments::launch(&plan, &mut sim).expect("AI comparison fixture");
+                        let history = ai_case.ends_with("-history") || ai_case.ends_with("-history-overview");
+                        let changes = ai_case.ends_with("-changes");
+                        let stop = ai_case.ends_with("-complete") || ai_case.ends_with("-limit");
+                        let cadence = sim.enemy_ai_tuning().decision_ticks;
+                        let ticks = if ai_case.ends_with("-complete") {
+                            plan.duration_ticks
+                        } else if changes {
+                            cadence * 3 + 1
+                        } else if history || stop {
+                            cadence + 1
+                        } else {
+                            2
+                        };
+                        for _ in 0..ticks {
+                            sim.step();
+                            if lab.battle_ai.observe(&sim, stop.then_some(ticks)).is_some() {
+                                break;
+                            }
+                        }
+                        assert!(sim.battle_ai_trace().is_some(), "AI fixture made no decision");
+                        lab.shots = 1;
+                        if history {
+                            lab.battle_ai.action(LabAction::AiHistory(-1));
+                        }
+                        if changes {
+                            lab.battle_ai.action(LabAction::AiSeek(cadence));
+                        }
+                        if ai_case.ends_with("-overview") {
+                            lab.battle_ai.action(LabAction::AiOverview);
+                        }
+                        if case.ends_with("-target") {
+                            let target = lab.battle_ai.alternative_target().expect("AI fixture alternative");
+                            lab.battle_ai.action(LabAction::AiCandidate(target));
+                        }
+                        if stop || history || changes {
+                            let path = lab.battle_ai.save_to(
+                                &sim, &plan,
+                                std::path::Path::new(scene.out.as_deref().unwrap()),
+                            ).expect("AI fixture journal");
+                            println!("AI_JOURNAL {}", path.display());
+                        }
+                        lab.ui.tab = battle_ai::DECISIONS;
+                    }
                     if matches!(
                         case.as_str(),
                         "section-unit"
@@ -889,7 +1133,15 @@ pub fn actions(
                 }
                 lab.constructor.pending.clear();
                 lab.browser = false;
-                lab.notice = "Лаборатория готова. Соберите сцену и выберите воздействие.".into();
+                if !battle_ai::active(&lab) {
+                    lab.notice = "Лаборатория готова. Соберите сцену, выберите воздействие и нажмите Пуск · F.".into();
+                } else if let Some(result) = lab.battle_ai.result() {
+                    lab.notice = result.caption();
+                } else if lab.battle_ai.archived() {
+                    lab.notice = "Архив решений ИИ".into();
+                } else if lab.ui.tab == battle_ai::DECISIONS {
+                    lab.notice = "Сравнение А/Б. F5 повторяет бой с выбранными профилями.".into();
+                }
                 if capture_fixture
                     && std::env::var("RTS_LAB_CAPTURE_CASE")
                         .is_ok_and(|s| s.starts_with("collector-"))
@@ -1062,6 +1314,49 @@ pub fn actions(
                     scene.skip_delta = true;
                 }
                 if capture_fixture
+                    && std::env::var("RTS_LAB_CAPTURE_CASE")
+                        .is_ok_and(|s| s.starts_with("walk-xray-"))
+                {
+                    let case = std::env::var("RTS_LAB_CAPTURE_CASE").unwrap_or_default();
+                    scene.sim.set_physics_workers(1);
+                    scene.sim.set_navigation_workers(1);
+                    experiments::launch(
+                        lab.constructor.experiment.as_ref().unwrap(),
+                        &mut scene.sim,
+                    )
+                    .expect("walk-xray scenario");
+                    let run_ticks = match case.as_str() {
+                        "walk-xray-wrecks" => 155,
+                        "walk-xray-bridge" => 145,
+                        "walk-xray-limp" => 115,
+                        _ => 125,
+                    };
+                    for _ in 0..run_ticks {
+                        locomotion::before_tick(&mut lab, &mut scene.sim);
+                        let t0 = std::time::Instant::now();
+                        scene.sim.step();
+                        locomotion::after_tick(&mut lab, &scene.sim, t0.elapsed().as_micros());
+                    }
+                    if case == "walk-xray-bridge" {
+                        let centre = Vec3::new(480.0, 42.0, 324.0);
+                        lab.tools.camera = Some(
+                            Transform::from_translation(centre + Vec3::new(-145.0, 108.0, 156.0))
+                                .looking_at(centre, Vec3::Y),
+                        );
+                        lab.tools.flying = true;
+                        lab.tools.flight.preview = true;
+                    } else if let Some(u) = scene.sim.units.first() {
+                        let (eye, centre) = locomotion::ideal_camera_frame(u);
+                        lab.tools.camera = Some(Transform::from_translation(eye).looking_at(centre, Vec3::Y));
+                        lab.tools.flying = true;
+                        lab.tools.flight.preview = true;
+                    }
+                    scene.paused = true;
+                    scene.realtime = true;
+                    scene.acc = 0.0;
+                    scene.skip_delta = true;
+                }
+                if capture_fixture
                     && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("surround")
                 {
                     scene.view = 6;
@@ -1214,6 +1509,15 @@ pub fn actions(
     if !lab.active() {
         return;
     }
+    if lab_navigation == Some(LabAction::Back) {
+        lab.training_open = false;
+    } else if lab.training_open {
+        return;
+    } else if keys.just_pressed(KeyCode::F9) || inputs.iter().any(|(action, interaction)| *action == LabAction::Training && *interaction == Interaction::Pressed) {
+        keys.reset(KeyCode::F9);
+        lab.training_open = true;
+        return;
+    }
     let mut replay_effects = None;
     let mut replay_restored = false;
     match if menu.as_ref().is_some_and(|m| m.shown()) { Ok(None) } else { lab.replay.advance() } {
@@ -1277,7 +1581,11 @@ pub fn actions(
         ),
         (KeyCode::NumpadDecimal, LabAction::Frame),
         (KeyCode::F5, LabAction::Repeat),
-        (KeyCode::Space, LabAction::Pause),
+        (KeyCode::Space, if battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS {
+            LabAction::AiPlay
+        } else {
+            LabAction::Pause
+        }),
         (KeyCode::KeyV, LabAction::Tool(0)),
         (KeyCode::KeyI, LabAction::Tool(4)),
         (KeyCode::KeyG, LabAction::Tool(1)),
@@ -1293,6 +1601,10 @@ pub fn actions(
         (KeyCode::Home, LabAction::Frame),
         (KeyCode::F6, LabAction::StandView),
         (KeyCode::F7, LabAction::SectionToggle),
+        (KeyCode::F8, LabAction::Tab(locomotion::TAB_LOCOMOTION)),
+        (KeyCode::BracketLeft, LabAction::TimeScaleStep(-1)),
+        (KeyCode::BracketRight, LabAction::TimeScaleStep(1)),
+        (KeyCode::Backslash, LabAction::TimeScale(1000)),
         (KeyCode::F2, LabAction::LiveTools),
     ] {
         if keys.just_pressed(key) {
@@ -1306,6 +1618,19 @@ pub fn actions(
         }
         if keys.just_pressed(KeyCode::KeyS) {
             actions.push(LabAction::SaveScene);
+        }
+    }
+    if lab.ui.tab == battle_ai::DECISIONS && !lab.ui.help && !lab.browser {
+        for (key, delta) in [(KeyCode::ArrowLeft, -1), (KeyCode::ArrowRight, 1)] {
+            if keys.just_pressed(key) {
+                let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+                actions.push(if delta == 1 && shift {
+                    LabAction::AiStepDecision
+                } else {
+                    LabAction::AiHistory(delta)
+                });
+            }
+            keys.reset(key);
         }
     }
     // Consume editor shortcuts before the range/weapon handlers.
@@ -1362,10 +1687,12 @@ pub fn actions(
                 };
             }
             lab.step_requested = false;
+            lab.launch.clear();
+            lab.battle_ai.cancel_step();
             transition = true;
             break;
         }
-        if !lab.constructor.voxel_allowed(action) {
+        if !lab.constructor.voxel_allowed(action) && !matches!(action, LabAction::ToolbarPage(_)) {
             lab.notice = "Завершите редактирование детали кнопкой «Готово» или «Отмена»".into();
             continue;
         }
@@ -1373,10 +1700,16 @@ pub fn actions(
             action,
             LabAction::Tab(31)
                 | LabAction::Tab(30)
+                | LabAction::Tab(32)
                 | LabAction::Tab(14)
                 | LabAction::Tab(3)
                 | LabAction::Tab(16)
                 | LabAction::Tab(21)
+                | LabAction::TimeScale(_)
+                | LabAction::TimeScaleStep(_)
+                | LabAction::LocoXray(_)
+                | LabAction::LocoFocusCycle
+                | LabAction::LocoFollowCamera
                 | LabAction::Frame
                 | LabAction::Camera
                 | LabAction::Help
@@ -1387,6 +1720,7 @@ pub fn actions(
                 | LabAction::SectionSide
                 | LabAction::Metric(_)
                 | LabAction::MetricScale
+                | LabAction::ToolbarPage(_)
                 | LabAction::Tool(4)
                 | LabAction::ProbeMove(_, _)
                 | LabAction::ClearProbe
@@ -1422,7 +1756,7 @@ pub fn actions(
             lab.notice = "Режим записи: используйте «Воспроизвести» или «Продолжить отсюда»".into();
             continue;
         }
-        if !live_tools::allowed(&lab, action) {
+        if !matches!(action, LabAction::ToolbarPage(_)) && !live_tools::allowed(&lab, action) {
             lab.notice = "Завершите режим «Живые инструменты» кнопкой «Готово» или Esc".into();
             continue;
         }
@@ -1453,7 +1787,15 @@ pub fn actions(
         let mut rebuild = false;
         let mut fire = false;
         match action {
-            LabAction::ReplayStart => match lab.replay.start(&mut scene.sim) {
+            LabAction::ReplayStart => match {
+                if battle_ai::active(&lab)
+                    && scene.sim.battle.phase == sim_core::blast::battle::Phase::Setup
+                    && lab.launch.is_empty()
+                {
+                    lab.battle_ai.prepare_run(&mut scene.sim);
+                }
+                lab.replay.start(&mut scene.sim)
+            } {
                 Ok(()) => lab.notice = "Запись начата".into(),
                 Err(e) => lab.notice = e,
             },
@@ -1504,6 +1846,10 @@ pub fn actions(
             },
             LabAction::ReplayLeave => {
                 lab.replay.leave();
+                lab.battle_ai.cancel_step();
+                if battle_ai::active(&lab) && scene.sim.battle_ai_trace().is_none() {
+                    lab.battle_ai.reset();
+                }
                 scene.paused = true;
                 lab.notice = "Можно продолжить симуляцию с текущего состояния".into();
             }
@@ -1787,6 +2133,13 @@ pub fn actions(
             LabAction::Category(category) => {
                 lab.ui.category = category;
                 lab.ui.page = 0;
+                lab.notice = match category {
+                    7 => "Выберите воздействие и точку в сцене. F — запуск.".into(),
+                    8 => "Выберите сценарий. F — запуск.".into(),
+                    9 => "Выберите трассу, затем шасси в инспекторе. F — запуск.".into(),
+                    battle_ai::CATEGORY => "Выберите бой. Сравнение сторон откроется справа.".into(),
+                    _ => format!("Выберите карточку и поставьте объект в сцене. Шаг сетки {}.", lab.definition.editor_step),
+                };
             }
             LabAction::Page(delta) => {
                 lab.ui.page = (lab.ui.page as i32 + delta).max(0) as usize;
@@ -1801,8 +2154,83 @@ pub fn actions(
                     let l = &mut *lab;
                     l.constructor.open_materials(&l.definition);
                 }
+                if tab == locomotion::TAB_LOCOMOTION {
+                    scene.sim.set_locomotion_trace(true);
+                }
+                if tab == battle_ai::TAB && lab.ui.category != battle_ai::CATEGORY {
+                    lab.ui.category = battle_ai::CATEGORY;
+                    lab.ui.page = 0;
+                }
                 lab.ui.tab = tab;
             }
+            LabAction::AiSetting(_, _) | LabAction::AiSwap => {
+                lab.training_battle_follow = None;
+                let was_pending = lab.battle_ai.pending_profiles();
+                lab.battle_ai.action(action);
+                if lab.battle_ai.pending_profiles() {
+                    lab.notice = if lab.replay.recording && lab.shots == 0 {
+                        "Запись сохранит исходные профили. F5 запустит бой с выбранными.".into()
+                    } else {
+                        "Профили изменены. F5 применит их к исходной расстановке.".into()
+                    };
+                } else if was_pending {
+                    lab.notice = "Выбраны действующие профили боя.".into();
+                }
+            }
+            LabAction::AiFocus(_)
+            | LabAction::AiActor(_, _)
+            | LabAction::AiNext
+            | LabAction::AiCandidate(_)
+            | LabAction::AiOverlay
+            | LabAction::AiOverview => lab.battle_ai.action(action),
+            LabAction::AiHistory(_) | LabAction::AiChange(_) | LabAction::AiSeek(_) => {
+                lab.battle_ai.action(action);
+                if lab.battle_ai.archived() {
+                    lab.battle_ai.cancel_step();
+                    lab.step_requested = false;
+                    scene.acc = 0.0;
+                    scene.paused = true;
+                }
+            }
+            LabAction::AiStepDecision => {
+                if lab.shots == 0 {
+                    lab.fire(&mut scene);
+                }
+                if lab.battle_ai.enabled(LabAction::AiStepDecision) {
+                    lab.battle_ai.step_to_decision();
+                    lab.step_requested = false;
+                    scene.acc = 0.0;
+                    scene.paused = false;
+                    lab.notice = "До следующего решения ИИ.".into();
+                }
+            }
+            LabAction::AiSave => {
+                if let Some(plan) = &lab.constructor.experiment {
+                    lab.notice = lab.battle_ai.save(&scene.sim, plan).unwrap_or_else(|e| e);
+                }
+            }
+            LabAction::TimeScale(_)
+            | LabAction::TimeScaleStep(_)
+            | LabAction::LocoMode(_)
+            | LabAction::LocoHead(_)
+            | LabAction::LocoResetTuning
+            | LabAction::LocoXray(_)
+            | LabAction::LocoFocusCycle
+            | LabAction::LocoFollowCamera
+            | LabAction::LocoSwapUnit(_)
+            | LabAction::LocoDamageLeg
+            | LabAction::LocoRepairLegs
+            | LabAction::LocoShove(_)
+            | LabAction::LocoKeepBaseline => {
+                match locomotion::action(&mut lab, action, &mut scene, &mut edit) {
+                    Ok(changed) => rebuild = changed,
+                    Err(e) => {
+                        lab.notice = e;
+                        continue;
+                    }
+                }
+            }
+            LabAction::ToolbarPage(delta) => lab.ui.toolbar_page += i64::from(delta),
             LabAction::Grid => lab.ui.grid = !lab.ui.grid,
             LabAction::Help => lab.ui.help = !lab.ui.help,
             LabAction::ParameterDetails => lab.ui.parameter_details = !lab.ui.parameter_details,
@@ -1882,21 +2310,42 @@ pub fn actions(
             }
             LabAction::Fire => lab.fire(&mut scene),
             LabAction::Experiments => lab.browser = !lab.browser,
-            LabAction::Experiment(index) => match experiments::select(&mut lab, index) {
-                Ok(()) => {
-                    edit.pan = Vec2::ZERO;
-                    edit.zoom = 0.9;
-                    edit.orbit = 0.0;
-                    edit.pitch = 0.0;
-                    rebuild = true;
+            LabAction::Experiment(index) => {
+                lab.training_battle_follow = None;
+                match experiments::select(&mut lab, index) {
+                    Ok(()) => {
+                        edit.pan = Vec2::ZERO;
+                        edit.zoom = if battle_ai::active(&lab) { battle_ai::CAMERA_ZOOM } else { 0.9 };
+                        edit.orbit = 0.0;
+                        edit.pitch = 0.0;
+                        rebuild = true;
+                    }
+                    Err(e) => {
+                        lab.notice = e;
+                        continue;
+                    }
                 }
-                Err(e) => {
-                    lab.notice = e;
-                    continue;
+            }
+            LabAction::Pause | LabAction::AiPlay => {
+                if action == LabAction::AiPlay && lab.shots == 0 {
+                    lab.fire(&mut scene);
+                } else {
+                    lab.battle_ai.cancel_step();
+                    if battle_ai::active(&lab) {
+                        if scene.paused {
+                            lab.battle_ai.action(LabAction::AiHistory(0));
+                        }
+                        scene.acc = 0.0;
+                    }
+                    scene.paused = !scene.paused;
                 }
-            },
-            LabAction::Pause => scene.paused = !scene.paused,
+            }
             LabAction::Step => {
+                lab.battle_ai.cancel_step();
+                if battle_ai::active(&lab) {
+                    lab.battle_ai.action(LabAction::AiHistory(0));
+                    scene.acc = 0.0;
+                }
                 scene.paused = true;
                 lab.step_requested = true;
             }
@@ -2287,19 +2736,22 @@ fn save_report(lab: &Laboratory, sim: &BlastRange) -> Result<(), String> {
         lab.definition.strength_milli[recipe.strength], sources::active(lab).map_or(lab.definition.layout.power_milli[recipe.power],|s|s.power_milli),
         sources::active(lab).and_then(|s|s.effect).unwrap_or(recipe.effect), lab.shots, sim.tick, sim.state_hash(), readout(lab, sim), comparison(lab));
     let report = format!(
-        "{}\nexperiment={}\n{}\n{}\n",
+        "{}\nexperiment={}\n{}\n{}\n\n--- LOCOMOTION TELEMETRY ---\n{}\n{}\n{}\n",
         report,
         lab.constructor
             .experiment
             .as_ref()
             .map_or("free", |p| p.name.as_str()),
         lab.metrics,
-        sources::readout(lab)
+        sources::readout(lab),
+        locomotion::scoreboard_text(lab, sim),
+        locomotion::baseline_comparison_text(lab, sim),
+        locomotion::ml_inspector_text(lab, sim),
     );
     std::fs::write("out/material-lab/latest.txt", report).map_err(|e| e.to_string())
 }
 
-fn save_scene(lab: &Laboratory, sim: &BlastRange) -> Result<(), String> {
+fn scene_file(lab: &Laboratory, sim: &BlastRange) -> Result<modding::laboratory::catalog::SceneFile, String> {
     use modding::laboratory::catalog::SceneFile;
     let material = lab.definition.materials[lab.recipe.material].id;
     let strength = lab.constructor.strength.or_else(|| {
@@ -2326,7 +2778,7 @@ fn save_scene(lab: &Laboratory, sim: &BlastRange) -> Result<(), String> {
     if let Some(at) = lab.constructor.aim {
         base.target = at;
     }
-    let file = SceneFile {
+    Ok(SceneFile {
         version: 1,
         base,
         elements: lab.constructor.placed.clone(),
@@ -2334,8 +2786,16 @@ fn save_scene(lab: &Laboratory, sim: &BlastRange) -> Result<(), String> {
         strength,
         visual,
         experiment: lab.constructor.experiment.clone(),
-        workspace: lab.constructor.workspace.clone(),
-    };
+        workspace: {
+            let mut workspace = lab.constructor.workspace.clone();
+            workspace.battle_ai_profiles = battle_ai::active(lab).then(|| lab.battle_ai.profiles());
+            workspace
+        },
+    })
+}
+
+fn save_scene(lab: &Laboratory, sim: &BlastRange) -> Result<(), String> {
+    let file = scene_file(lab, sim)?;
     let text = file.to_ron()?;
     let path = std::path::Path::new(constructor::PROJECT);
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -2401,6 +2861,12 @@ fn load_scene(lab: &mut Laboratory) -> Result<(), String> {
         lab.definition.editor_step = step;
     }
     lab.constructor.experiment = file.experiment;
+    if battle_ai::active(lab) {
+        if let Some(profiles) = lab.constructor.workspace.battle_ai_profiles {
+            lab.battle_ai.load_profiles(profiles);
+        }
+        lab.ui.tab = battle_ai::TAB;
+    }
     lab.constructor.placed = file.elements;
     lab.constructor.stand = false;
     lab.constructor.selected = lab.constructor.placed.len().checked_sub(1);
@@ -2428,19 +2894,22 @@ pub fn refresh(
     mut lab: ResMut<Laboratory>,
     scene: Res<Scene>,
     mut roots: Query<
-        (&mut Node, Option<&experiments::Menu>, Option<&ui::Help>),
+        (&mut Node, Option<&experiments::Menu>, Option<&ui::Help>, Option<&ui::Dock>),
         (With<Root>, Without<panel::PanelRoot>),
     >,
     mut chrome: Query<(Entity, &mut Node), (With<panel::PanelRoot>, Without<Root>)>,
     mut labels: Query<(&Label, &mut Text)>,
-    mut buttons: Query<(&LabAction, &Interaction, &mut BackgroundColor)>,
+    mut buttons: Query<(&LabAction, &Interaction, &mut BackgroundColor, Option<&mut BorderColor>, Has<ui::Card>, Option<&ui::GroupChoice>)>,
 ) {
     let active = lab.active();
-    for (mut n, menu, help) in &mut roots {
+    let decisions = battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS;
+    for (mut n, menu, help, dock) in &mut roots {
         let value = if active
             && !first_person::immersive(&lab)
             && (menu.is_none() || lab.browser)
             && (help.is_none() || lab.ui.help)
+            && !(decisions && matches!(dock, Some(ui::Dock(1 | 3 | 4 | 8))))
+            && (decisions || !matches!(dock, Some(ui::Dock(9 | 10 | 11))))
         {
             Display::Flex
         } else {
@@ -2467,14 +2936,35 @@ pub fn refresh(
         }
         return;
     }
-    for (action, interaction, mut background) in &mut buttons {
-        let value = if ui::enabled(&lab, *action) {
-            theme::button_background(*interaction, ui::selected(&lab, *action))
-        } else {
-            theme::DISABLED
-        };
-        if background.0 != value {
-            background.0 = value;
+    for (action, interaction, mut background, border, card, group) in &mut buttons {
+        let enabled = ui::enabled(&lab, *action);
+        let selected = enabled && group.map_or_else(|| ui::selected(&lab, *action), |g| ui::inspector_group(lab.ui.tab) == g.0);
+        let input = if enabled { *interaction } else { Interaction::None };
+        let accent = ui::action_ink(*action).or_else(|| {
+            (selected && matches!(action, LabAction::AiCandidate(_))).then_some(battle_ai::INSPECTED)
+        });
+        let value = if card {
+            // Cards float directly over the world, unlike buttons inside a sheet.
+            if selected || input != Interaction::None { theme::button_background(input, selected).with_alpha(0.94) }
+            else { panel::theme::PANEL_SHEET }
+        } else if enabled {
+            if let Some(ink) = accent {
+                let alpha = match input { Interaction::Pressed=>0.28, Interaction::Hovered=>0.19, Interaction::None=>0.085 };
+                let emphasis = match (selected, action) {
+                    (true, LabAction::AiFocus(_)) => 0.16,
+                    (true, LabAction::AiCandidate(_)) => 0.07,
+                    _ => 0.0,
+                };
+                ink.with_alpha(alpha + emphasis)
+            } else { theme::button_background(input, selected) }
+        } else { theme::DISABLED };
+        if background.0 != value { background.0 = value; }
+        if let Some(mut border) = border {
+            let ink = if enabled {
+                accent.map(|c| c.with_alpha(if input==Interaction::None && !selected {0.48} else {0.85}))
+            } else {None};
+            let edge = BorderColor::all(ink.unwrap_or_else(||panel::theme::Style::Service.interactive_border(input, selected)));
+            if *border != edge { *border = edge; }
         }
     }
     if active {
@@ -2559,14 +3049,31 @@ pub fn refresh(
                 }
             ),
             14 => format!(
-                "{} · тик {}",
+                "{} · {} · тик {}",
                 if scene.paused {
                     "ПАУЗА"
                 } else {
                     "ОПЫТ ИДЁТ"
                 },
+                lab.locomotion.time_scale_label(),
                 scene.sim.tick
             ),
+            31 => locomotion::scoreboard_text(&lab, &scene.sim),
+            32 => locomotion::baseline_comparison_text(&lab, &scene.sim),
+            33 => locomotion::ml_inspector_text(&lab, &scene.sim),
+            34 if battle_ai::active(&lab) => battle_ai::summary(&lab, &scene.sim),
+            35 if battle_ai::active(&lab) => battle_ai::detail(&lab, &scene.sim),
+            36 if battle_ai::active(&lab) => battle_ai::model_info(&lab, &scene.sim),
+            38 if battle_ai::active(&lab) => battle_ai::headline(&lab, &scene.sim),
+            39 if battle_ai::active(&lab) => battle_ai::timeline(&lab),
+            40 if battle_ai::active(&lab) => battle_ai::legend(&lab),
+            41 if battle_ai::active(&lab) => battle_ai::play_caption(&lab, scene.paused).into(),
+            42..=43 if battle_ai::active(&lab) => battle_ai::team_caption(&lab, &scene.sim, usize::from(*kind - 42)),
+            44 => if decisions { "БОИ ИИ" } else { "ЛАБОРАТОРИЯ" }.into(),
+            45 => lab.constructor.experiment.as_ref().map_or_else(String::new, |plan| plan.name.clone()),
+            13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
+                locomotion::hud_banner_text(&lab, &scene.sim)
+            }
             12..=20 => ui::text(&lab, *kind),
             _ => constructor::text(&lab, *kind),
         };

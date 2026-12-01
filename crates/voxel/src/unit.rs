@@ -105,6 +105,9 @@ impl ResampleFail {
 
 #[derive(Clone)]
 pub struct UnitBody {
+    /// Exposed piston with full-width end fittings. The render surface may
+    /// taper inside its outer cells; damage and support still use those cells.
+    pub piston_rod: bool,
     /// Immutable material-grade work factors by Part; 1000 is ordinary steel.
     pub ablation_milli: [u32; 5],
     pub fracture_milli: [u32; 5],
@@ -211,6 +214,9 @@ pub const FINISH_STEEL: u8 = 6;
 pub const FINISH_ENERGY: u8 = 7;
 /// Светлая броня цвета слоновой кости из утверждённого набора юнитов.
 pub const FINISH_IVORY: u8 = 8;
+/// A shallow raised panel on the exposed local +Y face of the backing cell.
+/// The finish and the relief share the same copy-on-write art map.
+pub const RAISED_TOP: u8 = 0x80;
 
 /// Полный оборот двоичного угла крепления — тот же, что у курса
 /// (`fx::angle::FULL`): один оборот, одна единица.
@@ -345,6 +351,7 @@ impl UnitBody {
         // из чужой колонки (ADR-179).
         let words = nx.div_ceil(64) as usize;
         UnitBody {
+            piston_rod: false,
             ablation_milli: [1000; 5],
             fracture_milli: [1000; 5],
             vol: UnitVol::new(nx, ny, nz),
@@ -441,6 +448,10 @@ impl UnitBody {
 
     /// Отделка воксела кодом; ноль — по роли.
     pub fn finish_at(&self, x: usize, y: usize, z: usize) -> u8 {
+        self.surface_at(x, y, z) & !RAISED_TOP
+    }
+
+    pub fn surface_at(&self, x: usize, y: usize, z: usize) -> u8 {
         self.finish[self.idx(x, y, z)]
     }
 
@@ -519,6 +530,7 @@ impl UnitBody {
         // посчитанный умножением, перестаёт быть сплошным ядром —
         // ровно так не садилось ядро у трёх машин из четырнадцати.
         let mut out = UnitBody::new_scaled(nx, ny, nz, 1, mm);
+        out.piston_rod = self.piston_rod;
         out.ablation_milli = self.ablation_milli;
         out.fracture_milli = self.fracture_milli;
         out.turret_y = ((self.turret_y as u32 * src) / mm as u32).min(255) as u8;
@@ -554,7 +566,7 @@ impl UnitBody {
                         x as usize,
                         y as usize,
                         z as usize,
-                        self.finish_at(ix, iy, iz),
+                        self.surface_at(ix, iy, iz),
                     );
                 }
             }
@@ -1970,6 +1982,13 @@ pub fn artillery_turret_t2() -> UnitBody {
         FINISH_OPTIC,
     );
     pack(&mut u, (19, 42), (17, 19), (9, 32));
+    // Paired locker lids and their catches remain visible behind the sights.
+    for z in [12, 26] {
+        for x in [16, 24, 32] {
+            mark(&mut u, (x, x + 6), (35, 36), (z, z + 2), FINISH_IVORY);
+            mark(&mut u, (x + 2, x + 4), (35, 36), (z, z + 2), FINISH_GUN);
+        }
+    }
     let mut u = seat(u, "артиллерийская турель T2");
     u.turret_y = 18;
     u.push_weapon_path(WeaponPath {
@@ -2044,6 +2063,15 @@ pub fn nuclear_silo() -> UnitBody {
         Part::Sensor,
         FINISH_OPTIC,
     );
+    // Four collar plates around the vertical well; keep the access bunker clear.
+    for edge in [(18, 21), (43, 46)] {
+        mark(&mut u, edge, (21, 22), (18, 46), FINISH_IVORY);
+        mark(&mut u, (21, 43), (21, 22), edge, FINISH_IVORY);
+    }
+    for y in [26, 42] {
+        mark(&mut u, (20, 44), (y, y + 2), (20, 44), FINISH_STEEL);
+    }
+    mark(&mut u, (26, 38), (55, 59), (26, 38), FINISH_IVORY);
     let mut u = seat(u, "ядерная ракетная шахта");
     u.turret_y = 72; // Entire building stays fixed while targeting.
     u.push_weapon_path(WeaponPath {
@@ -2209,6 +2237,16 @@ pub fn artillery_turret_t3_legacy() -> UnitBody {
         Part::Sensor,
         FINISH_STEEL,
     );
+    // Light outer shoes separate the four anchors from the central bearing.
+    for x in [30, 65] {
+        for z in [2, 37] {
+            mark(&mut u, (x + 3, x + 14), (4, 5), (z + 6, z + 13), FINISH_IVORY);
+            mark(&mut u, (x + 7, x + 10), (4, 5), (z + 6, z + 13), FINISH_GUN);
+        }
+    }
+    for x in [81, 99] {
+        mark(&mut u, (x, x + 3), (11, 16), (22, 34), FINISH_GUN);
+    }
     let mut u = seat(u, "осадная артиллерийская турель T3");
     u.turret_y = 8;
     u.push_weapon_path(WeaponPath {
@@ -2366,6 +2404,10 @@ pub fn razlom_t3() -> UnitBody {
         fill_f(&mut u, (34, 35), (18, 19), (z, z + 2), a, FINISH_GUN);
     }
 
+    // Index the emitter banks on the top cover, above their working faces.
+    for z in (11..36).step_by(4) {
+        mark(&mut u, (20, 26), (17, 18), (z, z + 2), FINISH_STEEL);
+    }
     let mut u = seat(u, "T3 Разлом · волновая турель");
     u.turret_y = 9;
     u.push_weapon_path(WeaponPath {
@@ -2526,6 +2568,32 @@ fn greben_storage_shape(modules: u8, full: bool) -> UnitBody {
                 (centre - 16, centre + 16),
                 FINISH_GUN,
             );
+        }
+        // The transfer hall has two stacked access doors per bay.
+        for side in [(centre - 16, centre - 15), (centre + 15, centre + 16)] {
+            mark(&mut u, (44, 172), (8, 21), side, FINISH_GUN);
+            mark(&mut u, (44, 172), (21, 25), side, FINISH_STEEL);
+            for x in [49usize, 89, 129] {
+                mark(&mut u, (x, x + 36), (31, 92), side, FINISH_PLATE);
+                for y in [36, 63] {
+                    mark(&mut u, (x + 3, x + 33), (y, y + 23), side, FINISH_STEEL);
+                    mark(&mut u, (x + 5, x + 31), (y + 16, y + 19), side, FINISH_GUN);
+                    mark(&mut u, (x + 24, x + 30), (y + 5, y + 9), side, FINISH_IVORY);
+                }
+                mark(&mut u, (x + 5, x + 15), (93, 97), side, FINISH_GUN);
+            }
+        }
+        for y in [29, 55, 81] {
+            mark(&mut u, (175, 176), (y, y + 15), (centre - 11, centre + 11), FINISH_PLATE);
+            for dy in [3, 8] {
+                mark(&mut u, (175, 176), (y + dy, y + dy + 2), (centre - 8, centre + 8), FINISH_STEEL);
+            }
+        }
+        for x in [84usize, 116, 148] {
+            mark(&mut u, (x, x + 18), (103, 104), (centre - 11, centre + 11), FINISH_PLATE);
+            for dx in [3, 8, 13] {
+                mark(&mut u, (x + dx, x + dx + 2), (103, 104), (centre - 8, centre + 8), FINISH_GUN);
+            }
         }
     }
     // Four raised pads on the loading hub, four outlined pads on the roof.
@@ -2861,6 +2929,13 @@ pub fn kil_factory(tier: u8) -> UnitBody {
             FINISH_IVORY,
         );
     }
+    // Glazed strips across the assembly hall. Its steel roof ribs continue
+    // over the edge as mullions on both side walls.
+    let eave = 2 + height;
+    for side in [(30 - gate_width / 2 - wall, 30 - gate_width / 2),
+                 (30 + gate_width / 2, 30 + gate_width / 2 + wall)] {
+        mark(&mut u, (front + 2, back - 2), (eave - 5, eave - 2), side, FINISH_OPTIC);
+    }
     for x in (front + 2..back - 2).step_by(4) {
         mark(
             &mut u,
@@ -2869,6 +2944,7 @@ pub fn kil_factory(tier: u8) -> UnitBody {
             (30 - gate_width / 2, 30 + gate_width / 2),
             FINISH_STEEL,
         );
+        mark(&mut u, (x, x + 1), (eave - 5, eave), (30 - gate_width / 2 - wall, 30 + gate_width / 2 + wall), FINISH_STEEL);
     }
     let ribs = match tier {
         1 => vec![front + depth / 2],
@@ -2942,6 +3018,11 @@ pub fn kil_factory(tier: u8) -> UnitBody {
         a,
         FINISH_GUN,
     );
+    // Lit tier markers sit on the lintel above the sliding doors.
+    for bar in 0..usize::from(tier) {
+        let z = 30 - gate_width / 2 + 1 + 3 * bar;
+        mark(&mut u, (1, 5), (2 + gate_height, 3 + gate_height), (z, z + 2), FINISH_CORE);
+    }
     for x in [front + 1, back - 3] {
         fill_f(
             &mut u,
@@ -2965,8 +3046,19 @@ pub fn kil_factory(tier: u8) -> UnitBody {
         (rotor_y, rotor_y + 1),
         (50, 48),
         rotor_radius,
-        FINISH_ENERGY,
+        FINISH_STEEL,
     );
+    // Wound collector around a darker hub, with four insulated contacts.
+    for x in 50 - rotor_radius..=50 + rotor_radius {
+        for z in 48 - rotor_radius..=(48 + rotor_radius).min(i32::from(u.vol.nz) - 1) {
+            let dx = (x - 50).abs();
+            let dz = (z - 48).abs();
+            let rim = dx * dx + dz * dz >= (rotor_radius - 2).pow(2);
+            if rim && dx > 1 && dz > 1 {
+                u.set_finish(x as usize, rotor_y, z as usize, FINISH_ENERGY);
+            }
+        }
+    }
     disc(
         &mut u,
         (50, 48),
@@ -3043,6 +3135,10 @@ pub fn turret_t1() -> UnitBody {
         FINISH_OPTIC,
     );
     pack(&mut u, (11, 26), (12, 14), (11, 26));
+    for z in [(11, 15), (21, 25)] {
+        mark(&mut u, (10, 23), (24, 25), z, FINISH_IVORY);
+    }
+    mark(&mut u, (33, 35), (18, 23), (15, 21), FINISH_GUN);
     let mut u = seat(u, "турель T1");
     u.turret_y = 13;
     u.push_weapon_path(WeaponPath {
@@ -3113,6 +3209,13 @@ pub fn turret_t2() -> UnitBody {
         fill_f(&mut u, (16, 20), (33, 35), (z, z + 6), a, FINISH_CORE);
     }
     pack(&mut u, (13, 36), (17, 18), (13, 36));
+    for z in [8, 34] {
+        mark(&mut u, (14, 22), (36, 38), (z, z + 6), FINISH_GUN);
+    }
+    for z in [(14, 18), (30, 34)] {
+        mark(&mut u, (14, 33), (33, 34), z, FINISH_IVORY);
+        mark(&mut u, (22, 25), (33, 34), z, FINISH_PLATE);
+    }
     let mut u = seat(u, "турель T2");
     u.turret_y = 17;
     u.push_weapon_path(WeaponPath {
@@ -3184,6 +3287,31 @@ pub fn command_base() -> UnitBody {
             Part::Sensor,
             FINISH_STEEL,
         );
+    }
+    // A continuous observation gallery wraps the elevated command floor.
+    // The vertical ivory end plates tie each bastion into the gallery.
+    for side in [(16, 17), (63, 64)] {
+        mark(&mut u, side, (36, 40), (19, 61), FINISH_IVORY);
+        mark(&mut u, (19, 61), (36, 40), side, FINISH_IVORY);
+        for window in [(21, 31), (33, 47), (49, 59)] {
+            mark(&mut u, side, (30, 36), window, FINISH_OPTIC);
+            mark(&mut u, window, (30, 36), side, FINISH_OPTIC);
+            mark(&mut u, side, (29, 30), window, FINISH_STEEL);
+            mark(&mut u, window, (29, 30), side, FINISH_STEEL);
+        }
+    }
+    for x in [7, 61] {
+        for z in [7, 61] {
+            mark(&mut u, (x, x + 12), (28, 36), (z, z + 12), FINISH_IVORY);
+            mark(&mut u, (x, x + 12), (25, 28), (z, z + 12), FINISH_GUN);
+        }
+    }
+    // Thermal shutters flank the roof sensor, clear of both aerials.
+    for x in [27, 47] {
+        mark(&mut u, (x, x + 6), (50, 51), (33, 47), FINISH_GUN);
+        for z in [35, 40, 45] {
+            mark(&mut u, (x, x + 6), (50, 51), (z, z + 1), FINISH_STEEL);
+        }
     }
     seat(u, "командная база")
 }
@@ -3742,7 +3870,9 @@ fn build_power_plant_t1() -> UnitBody {
             if r2 > 225 { continue; }
             for z in 6usize..10 {
                 u.set(x, y, z, a);
-                let finish = if (100..=143).contains(&r2) { FINISH_CORE }
+                let finish = if (dx.abs() - dy.abs()).abs() <= 1 && r2 > 64 { FINISH_PLATE }
+                    else if (100..=143).contains(&r2) { FINISH_CORE }
+                    else if r2 < 25 { FINISH_OPTIC }
                     else if r2 >= 144 { FINISH_STEEL } else { FINISH_GUN };
                 u.set_finish(x, y, z, finish);
             }
@@ -3760,6 +3890,20 @@ fn build_power_plant_t1() -> UnitBody {
 pub fn power_plant_t2() -> UnitBody {
     static TEMPLATE: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
     TEMPLATE.get_or_init(build_power_plant_t2).clone()
+}
+
+/// Top-facing conductors stay visible above the station. Dark radial clamps
+/// split them into sectors; the lowest course is the structural backing.
+fn reactor_ring_finish(dx: i32, dz: i32, r2: i32, layer: usize) -> u8 {
+    if (dx.abs() - dz.abs()).abs() <= 1 {
+        FINISH_PLATE
+    } else if layer > 0 && (144..=183).contains(&r2) {
+        FINISH_CORE
+    } else if r2 > 196 {
+        FINISH_IVORY
+    } else {
+        FINISH_GUN
+    }
 }
 
 fn build_power_plant_t2() -> UnitBody {
@@ -3795,9 +3939,7 @@ fn build_power_plant_t2() -> UnitBody {
             if !(100..=225).contains(&r2) { continue; }
             for yy in y..y + 3 {
                 u.set(x, yy, z, a);
-                u.set_finish(x, yy, z, if (144..=196).contains(&r2) && yy == y + 1 {
-                    FINISH_CORE
-                } else if r2 > 196 { FINISH_IVORY } else { FINISH_GUN });
+                u.set_finish(x, yy, z, reactor_ring_finish(dx, dz, r2, yy - y));
             }
         }}
         fill_f(&mut u, (39, 42), (y, y + 3), (8, 33), a, FINISH_STEEL);
@@ -3808,7 +3950,9 @@ fn build_power_plant_t2() -> UnitBody {
         for y in 5usize..43 {
             let x = (40 + side * (29 - (y as i32 - 5) * 20 / 37)) as usize;
             fill_f(&mut u, (x - 2, x + 3), (y, y + 1), (z, z + 3), a, FINISH_GUN);
-            mark(&mut u, (x - 1, x + 2), (y, y + 1), (z, z + 1), FINISH_IVORY);
+            let outer_z = if z < 20 { z } else { z + 2 };
+            let finish = if (17..22).contains(&y) || (34..38).contains(&y) { FINISH_STEEL } else { FINISH_IVORY };
+            mark(&mut u, (x - 1, x + 2), (y, y + 1), (outer_z, outer_z + 1), finish);
         }
     }}
     seat(u, "T2 power plant").resampled(BODY_MM).expect("T2 power plant scale")
@@ -3841,9 +3985,7 @@ fn build_power_plant_t3() -> UnitBody {
             if !(100..=225).contains(&r2) { continue; }
             for yy in y..y + 3 {
                 u.set(x, yy, z, a);
-                u.set_finish(x, yy, z, if (144..=196).contains(&r2) && yy == y + 1 {
-                    FINISH_CORE
-                } else if r2 > 196 { FINISH_IVORY } else { FINISH_GUN });
+                u.set_finish(x, yy, z, reactor_ring_finish(dx, dz, r2, yy - y));
             }
         }}
         fill_f(&mut u, (39, 42), (y, y + 3), (27, 54), a, FINISH_STEEL);
@@ -3858,8 +4000,16 @@ fn build_power_plant_t3() -> UnitBody {
             let z = (40 + dz * radius / 10) as usize;
             fill_f(&mut u, (x - 4, x + 5), (y, y + 1), (z - 4, z + 5), a, FINISH_GUN);
             fill_f(&mut u, (x - 3, x + 4), (y, y + 1), (z - 3, z + 4), a, FINISH_IVORY);
-            if y >= 9 && y < 54 {
-                mark(&mut u, (x - 4, x - 3), (y, y + 1), (z - 2, z + 3), FINISH_CORE);
+            if (9..54).contains(&y) {
+                let finish = if (18..22).contains(&y) || (40..44).contains(&y) { FINISH_STEEL } else { FINISH_CORE };
+                if dx != 0 {
+                    let face = if dx < 0 { x - 4 } else { x + 4 };
+                    mark(&mut u, (face, face + 1), (y, y + 1), (z - 1, z + 2), finish);
+                }
+                if dz != 0 {
+                    let face = if dz < 0 { z - 4 } else { z + 4 };
+                    mark(&mut u, (x - 1, x + 2), (y, y + 1), (face, face + 1), finish);
+                }
             }
         }
     }
@@ -3929,10 +4079,18 @@ fn power_station_templates_keep_damage_per_instance() {
 
 /// Heavy Walker 04 with four independently aimed arms.
 pub fn walker04() -> UnitBody {
-    walker04_with_arm_layout(true)
+    walker04_with_arm_layout(WalkerArmLayout::Stacked)
 }
 
-fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WalkerArmLayout {
+    Stacked,
+    Commander,
+    LegacyCommander,
+}
+
+fn walker04_with_arm_layout(layout: WalkerArmLayout) -> UnitBody {
+    let stacked_arms = layout == WalkerArmLayout::Stacked;
     fn at(p: (i32, i32, i32)) -> (i16, i16, i16) {
         (p.0 as i16, p.1 as i16, p.2 as i16)
     }
@@ -3994,6 +4152,13 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
         mark(&mut thigh, (8, 10), (0, 10), (0, 12), FINISH_GUN);
         mark(&mut thigh, (2, 4), (9, 10), (2, 10), FINISH_PLATE);
         mark(&mut thigh, (7, 8), (1, 9), (1, 11), FINISH_GUN);
+        if stacked_arms {
+            // Ivory armour above a continuous team-coloured hip yoke.
+            for x in 2..8 {
+                mark(&mut thigh, (x, x + 1), (0, 3 + x / 3), (0, 12), FINISH_PLATE);
+            }
+            mark(&mut thigh, (3, 7), (9, 10), (3, 9), FINISH_IVORY | RAISED_TOP);
+        }
         u.push_segment(
             Attach::aimed(
                 at(hip),
@@ -4007,6 +4172,12 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
         ball(&mut hub, (5, 5, 5), 5, a);
         mark_ball(&mut hub, (5, 5, 5), 5, FINISH_GUN);
         fill_f(&mut hub, (8, 11), (2, 9), (2, 9), a, FINISH_IVORY);
+        if stacked_arms {
+            let outer = if sx < 0 { (0, 3) } else { (8, 11) };
+            mark(&mut hub, (2, 9), (2, 9), outer, FINISH_STEEL);
+            mark(&mut hub, (3, 8), (3, 8), outer, FINISH_PLATE);
+            mark(&mut hub, (4, 7), (4, 7), outer, FINISH_STEEL);
+        }
         u.push_segment(Attach::flat(at(knee), (5, 5, 5)), hub);
 
         let mut shin = UnitBody::new_scaled(11, 8, 12, 1, BODY_MM);
@@ -4020,6 +4191,13 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
         fill_f(&mut shin, (3, 7), (2, 6), (4, 8), a, FINISH_PLATE);
         fill_f(&mut shin, (5, 11), (3, 5), (5, 7), a, FINISH_STEEL);
         fill_f(&mut shin, (3, 5), (2, 6), (4, 8), a, FINISH_GUN);
+        if stacked_arms {
+            for z in [(0, 3), (9, 12)] {
+                mark(&mut shin, (2, 9), (0, 3), z, FINISH_PLATE);
+                mark(&mut shin, (2, 8), (7, 8), z, FINISH_IVORY | RAISED_TOP);
+                mark(&mut shin, (8, 10), (0, 8), z, FINISH_STEEL);
+            }
+        }
         u.push_segment(
             Attach::aimed(
                 at(knee),
@@ -4039,6 +4217,12 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
         mark(&mut foot, (8, 11), (2, 3), (2, 11), FINISH_PLATE);
         for z in [(1, 4), (9, 12)] {
             mark(&mut foot, (15, 18), (1, 3), z, FINISH_GUN);
+        }
+        if stacked_arms {
+            mark(&mut foot, (11, 17), (1, 3), (2, 11), FINISH_GUN);
+            for toe in [(2, 5), (8, 11)] {
+                mark(&mut foot, (11, 16), (2, 3), toe, FINISH_IVORY | RAISED_TOP);
+            }
         }
         u.push_segment(Attach::flat(at(ankle), (7, 2, 6)), foot);
         u.push_leg(Leg {
@@ -4072,11 +4256,18 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
                 ((40 - sy * 9, 42, 40 + sx * if sy > 0 { 22 } else { 9 }),
                  (40 - sy * 22, 35, 40 + sx * 13))
             };
-            if !stacked_arms && sy > 0 {
-                let z = if sx < 0 { (18, 32) } else { (49, 63) };
-                fill_f(&mut u, (28, 35), (39, 45), z, a, FINISH_STEEL);
-            }
-            if !stacked_arms {
+            if layout == WalkerArmLayout::Commander && sy > 0 {
+                // The commander's rear equipment pods enclose the feeds.
+                // Only the two working arms need external ball joints.
+                let z = if sx < 0 { (16, 32) } else { (49, 65) };
+                fill_f(&mut u, (29, 35), (40, 44), z, a, FINISH_GUN);
+                fill_f(&mut u, (28, 35), (42, 45), (z.0 + 2, z.1 - 2), a, FINISH_PLATE);
+                mark(&mut u, (30, 32), (44, 45), (z.0 + 3, z.1 - 3), FINISH_IVORY);
+            } else if !stacked_arms {
+                if sy > 0 {
+                    let z = if sx < 0 { (18, 32) } else { (49, 63) };
+                    fill_f(&mut u, (28, 35), (39, 45), z, a, FINISH_STEEL);
+                }
                 ball(&mut u, shoulder, 3, a);
                 mark_ball(&mut u, shoulder, 3, FINISH_STEEL);
             }
@@ -4153,6 +4344,9 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
             }
             if stacked_arms {
                 for z in 0..5 { for y in 0..4 { for x in 0..3 { forearm.remove(x, y, z); }}}
+                for rail in [(0, 2), (3, 5)] {
+                    mark(&mut forearm, (4, 9), (3, 4), rail, FINISH_IVORY | RAISED_TOP);
+                }
             }
             u.push_segment(
                 Attach {
@@ -4246,10 +4440,61 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
             let z = if arm % 2 == 0 { 4 } else { 40 };
             ball(&mut mount, (22, 3, z), 3, a);
             mark_ball(&mut mount, (22, 3, z), 3, FINISH_GUN);
+            // Four removable-looking guard sections sit above a continuous
+            // dark bearing race. Leave the bore and the arm socket exposed.
+            for zz in 10usize..=34 {
+                for xx in 10usize..=34 {
+                    let dx = xx.abs_diff(22usize);
+                    let dz = zz.abs_diff(22usize);
+                    let r2 = dx * dx + dz * dz;
+                    if !(64..=144).contains(&r2) {
+                        continue;
+                    }
+                    let seam = dx.abs_diff(dz) < 2;
+                    let enamel = if dx > dz { FINISH_PLATE } else { FINISH_IVORY };
+                    let side = if seam { FINISH_GUN } else { enamel };
+                    mark(&mut mount, (xx, xx + 1), (2, 4), (zz, zz + 1), side);
+                    let top = if seam || r2 < 81 { FINISH_GUN } else { enamel | RAISED_TOP };
+                    mount.set_finish(xx, 4, zz, top);
+                }
+            }
+            let shoulder = if arm % 2 == 0 { (6, 11) } else { (34, 39) };
+            // The projecting shoulder box doubles as a pointer for this ring.
+            mark(&mut mount, (19, 25), (0, 4), shoulder, FINISH_PLATE);
+            mark(&mut mount, (20, 24), (5, 6), shoulder, FINISH_PLATE | RAISED_TOP);
             u.push_segment(Attach::flat((40, y as i16, 40), (22, 3, 22)), mount);
         }
         fill_f(&mut u, (37, 44), (72, 75), (37, 44), a, FINISH_IVORY);
         fill_f(&mut u, (44, 45), (73, 75), (38, 43), Part::Sensor, FINISH_OPTIC);
+        mark(&mut u, (44, 45), (73, 74), (38, 43), FINISH_ENERGY);
+        mark(&mut u, (37, 44), (72, 74), (37, 44), FINISH_GUN);
+        for side in [(37, 38), (43, 44)] {
+            mark(&mut u, (41, 44), (73, 74), side, FINISH_OPTIC);
+        }
+        for brow in [(37, 39), (42, 44)] {
+            mark(&mut u, (38, 44), (74, 75), brow, FINISH_IVORY | RAISED_TOP);
+        }
+        // The vertical rails belong to the fixed spine and show through the
+        // gaps between collars as the four arms traverse independently.
+        for z in [(36, 38), (43, 45)] {
+            mark(&mut u, (36, 45), (35, 72), z, FINISH_PLATE);
+            mark(&mut u, (43, 45), (35, 72), z, FINISH_STEEL);
+        }
+        for z in [(34, 36), (45, 47)] {
+            mark(&mut u, (36, 40), (23, 33), z, FINISH_GUN);
+            for y in [24, 27, 30] {
+                mark(&mut u, (36, 40), (y, y + 1), z, FINISH_STEEL);
+            }
+        }
+        // The hips carry a broad belt. Sweep the side plates up toward
+        // the chest light so the torso has a readable front at map scale.
+        mark(&mut u, (35, 46), (16, 20), (32, 49), FINISH_PLATE);
+        for x in 39..46 {
+            let base = 21 + (x - 39) / 2;
+            for z in [(34, 36), (45, 47)] {
+                mark(&mut u, (x, x + 1), (base, base + 4), z, FINISH_PLATE);
+            }
+        }
     }
     let mut u = seat(u, "Walker 04 · силовые рамы");
     u.mm = 500;
@@ -4266,14 +4511,32 @@ fn walker04_with_arm_layout(stacked_arms: bool) -> UnitBody {
 /// Reuse the proven articulated leg/shoulder rig, but give it its own
 /// silhouette and keep the final simulation grid at 100 mm.
 pub fn commander() -> UnitBody {
-    let mut u = walker04_with_arm_layout(false);
+    commander_model(WalkerArmLayout::Commander)
+}
+
+/// Original geometry for snapshots whose damage is indexed into the old model.
+pub fn commander_legacy() -> UnitBody {
+    commander_model(WalkerArmLayout::LegacyCommander)
+}
+
+fn commander_model(layout: WalkerArmLayout) -> UnitBody {
+    let legacy = layout == WalkerArmLayout::LegacyCommander;
+    let mut u = walker04_with_arm_layout(layout);
     let a = Part::Armour;
     // Broad shoulder armour, stepped at the outer edges. The inner strips
     // join the torso without covering its weapon feeds or engine.
     for (inner, outer) in [((30, 34), (23, 30)), ((47, 51), (51, 58))] {
         fill_f(&mut u, (34, 46), (30, 40), inner, a, FINISH_GUN);
-        fill_f(&mut u, (33, 47), (32, 43), outer, a, FINISH_IVORY);
-        mark(&mut u, (35, 45), (42, 43), (outer.0 + 1, outer.1 - 1), FINISH_STEEL);
+        if legacy {
+            fill_f(&mut u, (33, 47), (32, 43), outer, a, FINISH_IVORY);
+            mark(&mut u, (35, 45), (42, 43), (outer.0 + 1, outer.1 - 1), FINISH_STEEL);
+        } else {
+            // The stepped shoulder shells taper towards the wrist bearings.
+            fill_f(&mut u, (33, 47), (32, 38), outer, a, FINISH_GUN);
+            fill_f(&mut u, (32, 47), (38, 41), outer, a, FINISH_IVORY);
+            fill_f(&mut u, (34, 45), (41, 43), outer, a, FINISH_PLATE);
+            mark(&mut u, (36, 38), (41, 43), outer, FINISH_IVORY);
+        }
         fill_f(&mut u, (46, 48), (34, 40), (outer.0 + 2, outer.1 - 2), a, FINISH_GUN);
         fill_f(&mut u, (48, 49), (35, 39), (outer.0 + 3, outer.1 - 3), a, FINISH_CORE);
     }
@@ -4287,9 +4550,34 @@ pub fn commander() -> UnitBody {
     for y in [27, 30, 33, 36] {
         mark(&mut u, (51, 52), (y, y + 1), (38, 43), FINISH_GUN);
     }
-    // A short sensor mast, backed by a dark mechanical housing.
-    fill_f(&mut u, (38, 45), (48, 52), (36, 45), a, FINISH_GUN);
-    fill_f(&mut u, (44, 46), (48, 51), (38, 43), Part::Sensor, FINISH_CORE);
+    if legacy {
+        // A short sensor mast, backed by a dark mechanical housing.
+        fill_f(&mut u, (38, 45), (48, 52), (36, 45), a, FINISH_GUN);
+        fill_f(&mut u, (44, 46), (48, 51), (38, 43), Part::Sensor, FINISH_CORE);
+    } else {
+        // A wide bridge overhangs the inherited neck. The lenses turn the two
+        // corners so the facing remains legible from an oblique RTS camera.
+        fill_f(&mut u, (38, 46), (47, 51), (33, 48), a, FINISH_GUN);
+        fill_f(&mut u, (40, 46), (50, 52), (34, 47), a, FINISH_IVORY);
+        fill_f(&mut u, (46, 48), (48, 51), (35, 46), a, FINISH_GUN);
+        fill_f(&mut u, (47, 49), (48, 51), (38, 45), Part::Sensor, FINISH_OPTIC);
+        mark(&mut u, (48, 49), (49, 50), (38, 45), FINISH_CORE);
+        for side in [(33, 35), (46, 48)] {
+            mark(&mut u, (42, 46), (48, 50), side, FINISH_OPTIC);
+            mark(&mut u, (44, 46), (49, 50), side, FINISH_CORE);
+        }
+        mark(&mut u, (42, 44), (51, 52), (36, 45), FINISH_PLATE);
+
+        // Folding aerial on the rear of one shoulder; radiator on the other.
+        // Both stay below the bridge roof and clear the swept volume of the arms.
+        fill_f(&mut u, (33, 41), (43, 45), (25, 29), a, FINISH_GUN);
+        fill_f(&mut u, (33, 38), (45, 47), (26, 28), a, FINISH_STEEL);
+        fill_f(&mut u, (33, 35), (47, 51), (26, 28), a, FINISH_IVORY);
+        for x in [35, 39, 43] {
+            fill_f(&mut u, (x, x + 2), (43, 45), (52, 57), a, FINISH_GUN);
+            mark(&mut u, (x, x + 1), (44, 45), (53, 56), FINISH_STEEL);
+        }
+    }
 
     // Two front assemblies remain. Empty the rear pair in place so leg and
     // arm segment indices remain stable for damage and articulation.
@@ -4322,24 +4610,51 @@ pub fn commander() -> UnitBody {
         u.segments[first + 2].body = forearm;
         u.segments[first + 3].attach.at.0 = 9;
     }
-    let mut cannon = UnitBody::new_scaled(13, 6, 6, 1, BODY_MM);
-    fill_f(&mut cannon, (0, 13), (0, 6), (0, 6), Part::Weapon, FINISH_GUN);
-    fill_f(&mut cannon, (1, 11), (1, 5), (0, 1), Part::Weapon, FINISH_IVORY);
-    fill_f(&mut cannon, (1, 11), (1, 5), (5, 6), Part::Weapon, FINISH_IVORY);
-    fill_f(&mut cannon, (2, 11), (4, 6), (1, 5), Part::Weapon, FINISH_IVORY);
-    fill_f(&mut cannon, (3, 11), (1, 2), (0, 1), Part::Weapon, FINISH_CORE);
-    fill_f(&mut cannon, (12, 13), (1, 5), (1, 5), Part::Weapon, FINISH_CORE);
-    u.segments[13].body = cannon;
+    if legacy {
+        let mut cannon = UnitBody::new_scaled(13, 6, 6, 1, BODY_MM);
+        fill_f(&mut cannon, (0, 13), (0, 6), (0, 6), Part::Weapon, FINISH_GUN);
+        fill_f(&mut cannon, (1, 11), (1, 5), (0, 1), Part::Weapon, FINISH_IVORY);
+        fill_f(&mut cannon, (1, 11), (1, 5), (5, 6), Part::Weapon, FINISH_IVORY);
+        fill_f(&mut cannon, (2, 11), (4, 6), (1, 5), Part::Weapon, FINISH_IVORY);
+        fill_f(&mut cannon, (3, 11), (1, 2), (0, 1), Part::Weapon, FINISH_CORE);
+        fill_f(&mut cannon, (12, 13), (1, 5), (1, 5), Part::Weapon, FINISH_CORE);
+        u.segments[13].body = cannon;
 
-    let mut claw = UnitBody::new_scaled(10, 7, 7, 1, BODY_MM);
-    fill_f(&mut claw, (0, 5), (0, 7), (0, 7), a, FINISH_GUN);
-    fill_f(&mut claw, (1, 4), (1, 6), (1, 6), a, FINISH_IVORY);
-    for z in [(0, 2), (5, 7)] {
-        fill_f(&mut claw, (4, 9), (1, 6), z, a, FINISH_STEEL);
-        fill_f(&mut claw, (8, 10), (1, 6), z, a, FINISH_IVORY);
+        let mut claw = UnitBody::new_scaled(10, 7, 7, 1, BODY_MM);
+        fill_f(&mut claw, (0, 5), (0, 7), (0, 7), a, FINISH_GUN);
+        fill_f(&mut claw, (1, 4), (1, 6), (1, 6), a, FINISH_IVORY);
+        for z in [(0, 2), (5, 7)] {
+            fill_f(&mut claw, (4, 9), (1, 6), z, a, FINISH_STEEL);
+            fill_f(&mut claw, (8, 10), (1, 6), z, a, FINISH_IVORY);
+        }
+        fill_f(&mut claw, (4, 5), (2, 5), (2, 5), a, FINISH_CORE);
+        u.segments[17].body = claw;
+    } else {
+        // Carry the barrel's displaced weapon cells in the breech cheeks.
+        let mut cannon = UnitBody::new_scaled(13, 6, 8, 1, BODY_MM);
+        fill_f(&mut cannon, (0, 13), (1, 5), (2, 6), Part::Weapon, FINISH_GUN);
+        fill_f(&mut cannon, (0, 8), (0, 6), (1, 7), Part::Weapon, FINISH_PLATE);
+        fill_f(&mut cannon, (0, 8), (1, 5), (0, 8), Part::Weapon, FINISH_IVORY);
+        mark(&mut cannon, (2, 6), (2, 3), (0, 8), FINISH_PLATE);
+        fill_f(&mut cannon, (8, 9), (0, 6), (0, 8), Part::Weapon, FINISH_STEEL);
+        fill_f(&mut cannon, (11, 12), (0, 6), (1, 7), Part::Weapon, FINISH_STEEL);
+        mark(&mut cannon, (12, 13), (2, 4), (3, 5), FINISH_CORE);
+        u.segments[13].attach.pivot.2 += 1;
+        u.segments[13].body = cannon;
+
+        let mut claw = UnitBody::new_scaled(10, 7, 11, 1, BODY_MM);
+        fill_f(&mut claw, (0, 5), (1, 6), (2, 9), a, FINISH_GUN);
+        fill_f(&mut claw, (2, 5), (1, 6), (1, 10), a, FINISH_PLATE);
+        for (hinge, tine, tip) in [((1, 3), (0, 2), (1, 3)), ((8, 10), (9, 11), (8, 10))] {
+            fill_f(&mut claw, (3, 7), (0, 7), hinge, a, FINISH_STEEL);
+            fill_f(&mut claw, (5, 9), (1, 5), tine, a, FINISH_IVORY);
+            fill_f(&mut claw, (8, 10), (2, 4), tip, a, FINISH_STEEL);
+        }
+        fill_f(&mut claw, (5, 6), (2, 5), (4, 7), a, FINISH_CORE);
+        // Widen the fork symmetrically about its existing wrist.
+        u.segments[17].attach.pivot.2 += 2;
+        u.segments[17].body = claw;
     }
-    fill_f(&mut claw, (4, 5), (2, 5), (2, 5), a, FINISH_CORE);
-    u.segments[17].body = claw;
 
     fn warm_energy(body: &mut UnitBody) {
         for z in 0..usize::from(body.vol.nz) {
@@ -4459,9 +4774,9 @@ pub fn spider() -> UnitBody {
             ball(&mut u, (hx, 31, hz), 5, Part::Armour);
             mark_ball(&mut u, (hx, 31, hz), 5, FINISH_STEEL);
             let first = u.segments.len() as u8;
-            for (origin, end, length, width) in [
-                ((hx, 31, hz), (kx, 18, kz), 22usize, 6usize),
-                ((kx, 18, kz), (ax, 4, az), 16usize, 5usize),
+            for (origin, end, length, width, piston) in [
+                ((hx, 31, hz), (kx, 18, kz), 22usize, 6usize, false),
+                ((kx, 18, kz), (ax, 4, az), 16usize, 5usize, true),
             ] {
                 let mut link = UnitBody::new_scaled(length as u8, width as u8, width as u8, 1, 200);
                 fill_f(
@@ -4472,27 +4787,21 @@ pub fn spider() -> UnitBody {
                     Part::Armour,
                     FINISH_PLATE,
                 );
-                mark(&mut link, (0, 3), (0, width), (0, width), FINISH_GUN);
-                mark(
-                    &mut link,
-                    (length - 3, length),
-                    (0, width),
-                    (0, width),
-                    FINISH_STEEL,
-                );
-                mark(
-                    &mut link,
-                    (4, length - 3),
-                    (width - 1, width),
-                    (2, 3),
-                    FINISH_STEEL,
-                );
-                // Recessed actuator bands and the long hydraulic channel are
-                // part of the moving link, not separate animated meshes.
-                for x in [5, length / 2, length - 5] {
-                    mark(&mut link, (x, x + 1), (0, width), (0, width), FINISH_GUN);
+                let side = (0, width);
+                if piston {
+                    link.piston_rod = true;
+                    mark(&mut link, (4, length - 4), side, side, FINISH_STEEL);
+                    for x in [3, length - 4] {
+                        mark(&mut link, (x, x + 1), side, side, FINISH_GUN);
+                    }
+                } else {
+                    // A long enamel shoulder fades into a team-coloured cuff.
+                    for x in 3..length - 3 {
+                        let lip = 2 + x / 8;
+                        mark(&mut link, (x, x + 1), (lip, width), side, FINISH_IVORY);
+                    }
+                    mark(&mut link, (4, length - 4), (0, 1), (2, 4), FINISH_GUN);
                 }
-                mark(&mut link, (4, length - 3), (1, 2), (0, 1), FINISH_STEEL);
                 u.push_segment(
                     Attach::aimed(
                         (origin.0 as i16, origin.1, origin.2 as i16),
@@ -4511,6 +4820,13 @@ pub fn spider() -> UnitBody {
                 let mut joint = UnitBody::new_scaled(edge as u8, edge as u8, edge as u8, 1, 200);
                 ball(&mut joint, (radius, radius, radius), radius, Part::Armour);
                 mark_ball(&mut joint, (radius, radius, radius), radius, FINISH_STEEL);
+                if radius == 4 {
+                    for cap in [(0, 3), (edge - 3, edge)] {
+                        mark(&mut joint, (1, edge - 1), (1, edge - 1), cap, FINISH_GUN);
+                        mark(&mut joint, (2, edge - 2), (2, edge - 2), cap, FINISH_IVORY);
+                        mark(&mut joint, (4, 5), (3, 6), cap, FINISH_GUN);
+                    }
+                }
                 u.push_segment(
                     Attach::flat(
                         (p.0 as i16, p.1, p.2 as i16),
@@ -4536,8 +4852,8 @@ pub fn spider() -> UnitBody {
                 Part::Armour,
                 FINISH_PLATE,
             );
-            for x in [2, 5, 8] {
-                mark(&mut foot, (x, x + 1), (3, 4), (1, 7), FINISH_STEEL);
+            for x in [(2, 4), (8, 10)] {
+                mark(&mut foot, x, (2, 4), (1, 7), FINISH_IVORY);
             }
             u.push_segment(Attach::flat((ax as i16, 4, az as i16), (6, 4, 4)), foot);
             // Opposite phases inside each quadrant match the spatially safe
@@ -4590,6 +4906,7 @@ pub fn spider() -> UnitBody {
         );
     }
     ball(&mut u, (48, 40, 40), 9, Part::Armour);
+    let first_side = u.segments.len();
     plated_turret(
         &mut u,
         (34, 65),
@@ -4603,6 +4920,15 @@ pub fn spider() -> UnitBody {
         Part::Armour,
         FINISH_PLATE,
     );
+    // The long turret side plates have opposed local X axes. Keep their
+    // service recesses symmetric around the middle of each plate.
+    for panel in &mut u.segments[first_side..first_side + 2] {
+        let p = &mut panel.body;
+        let len = usize::from(p.vol.nx);
+        for x in [len / 2 - 4, len / 2 + 2] {
+            mark(p, (x, x + 2), (0, 2), (2, 5), FINISH_GUN);
+        }
+    }
     cyl_f(
         &mut u,
         0,
@@ -4670,6 +4996,7 @@ pub fn spider() -> UnitBody {
                 FINISH_PLATE,
             );
             mark(&mut u, (x + 1, x + 3), (33, 34), (z, z + 2), FINISH_GUN);
+            mark(&mut u, (x, x + 4), (35, 37), (z, z + 2), FINISH_IVORY);
         }
     }
     // Paired sight housings flank the main laser; dark surrounds make the
@@ -4692,6 +5019,30 @@ pub fn spider() -> UnitBody {
             FINISH_OPTIC,
         );
     }
+    // Mirrored enamel cheeks widen towards the rear, leaving a continuous
+    // centre panel in the owner's colour under the sight.
+    mark(&mut u, (34, 65), (48, 49), (28, 52), FINISH_PLATE);
+    for x in 36..60 {
+        let offset = (x - 36) / 5;
+        for cheek in [(29 + offset, 34 + offset), (46 - offset, 51 - offset)] {
+            mark(&mut u, (x, x + 1), (47, 49), cheek, FINISH_IVORY);
+        }
+    }
+    // A dark vent bed frames three crosswise cooling louvres on the aft deck.
+    mark(&mut u, (35, 44), (48, 49), (35, 45), FINISH_GUN);
+    for x in [36, 39, 42] {
+        mark(&mut u, (x, x + 1), (48, 49), (36, 44), FINISH_STEEL);
+    }
+    for lens in [(35, 37), (43, 45)] {
+        mark(&mut u, (60, 62), (50, 51), lens, FINISH_ENERGY);
+    }
+    for zz in [(28, 33), (47, 52)] {
+        mark(&mut u, (70, 77), (36, 40), zz, FINISH_IVORY);
+    }
+    for z in [30, 46] {
+        mark(&mut u, (67, 68), (46, 47), (z + 1, z + 3), FINISH_ENERGY);
+    }
+    mark(&mut u, (87, 88), (44, 47), (39, 42), FINISH_ENERGY);
     // Broad reactor stays below the laser turntable and inside the armour.
     fill(&mut u, (38, 51), (27, 40), (33, 47), Part::Core);
     // No sealed air behind the laser-head shoulder.
@@ -4804,8 +5155,17 @@ mod tests {
         assert!((c.extent_mm().1 as i64 - 3 * i64::from(t.extent_mm().1)).abs() <= 1000);
         assert_eq!(c.legs.len(), 2);
         assert_eq!(c.segments.len(), 26);
-        assert!(c.segments[13].body.subsystem_count(Part::Weapon) > 0);
-        assert!(c.segments[17].body.solid_count() > 0);
+        let cannon = &c.segments[13].body;
+        // Damage budgets of the original 100 mm commander.
+        assert_eq!(cannon.subsystem_count(Part::Weapon), 2783);
+        assert_eq!(c.subsystem_count(Part::Sensor), 234);
+        let claw = &c.segments[17].body.vol;
+        let tip = usize::from(claw.nx) - 2;
+        let mid_y = usize::from(claw.ny) / 2;
+        let mid_z = usize::from(claw.nz) / 2;
+        assert!(!claw.get(tip, mid_y, mid_z));
+        assert!((0..mid_z).any(|z| claw.get(tip, mid_y, z)));
+        assert!((mid_z + 1..usize::from(claw.nz)).any(|z| claw.get(tip, mid_y, z)));
         assert!(c.segments[18..26].iter().all(|s| s.body.solid_count() == 0));
         assert!(c.seat_core());
     }

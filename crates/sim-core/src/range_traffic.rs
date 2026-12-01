@@ -159,7 +159,7 @@ impl CollisionCandidates {
         let radius = own.half[0].add(own.half[1]).add(travel).add(Fx::ONE);
         self.ids.extend(others.iter().enumerate().filter(|(_, other)| {
             let reach = radius.add(other.half[0]).add(other.half[1]);
-            own.overlaps_height(other.pos[1], other.height)
+            own.overlaps_obstacle(other)
                 && other.pos[0].sub(own.pos[0]).abs() <= reach
                 && other.pos[2].sub(own.pos[2]).abs() <= reach
         }).map(|(id, _)| id));

@@ -1021,6 +1021,14 @@ pub fn pointer(
     let Ok((camera, transform)) = cameras.single() else {
         return;
     };
+    if battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS
+        && lab.replay.position.is_none() && !first_person::immersive(&lab)
+    {
+        if mouse.just_pressed(MouseButton::Left) {
+            battle_ai::pick_actor(&mut lab.battle_ai, &scene.sim, camera, transform, cursor);
+        }
+        return;
+    }
     let ray = if first_person::immersive(&lab) {
         let pose = lab.tools.camera.unwrap();
         Ok(Ray3d::new(pose.translation, pose.forward()))

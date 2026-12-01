@@ -617,3 +617,158 @@ fn walker04_hilly_forest_move_matches_across_cold_worker_restores() {
         }
     }
 }
+
+#[test]
+fn walker04_forest_debris_stays_local_to_real_legs_and_never_flies_alongside() {
+    let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+    let mut l = RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron")).unwrap();
+    l.size = [2048, 512, 2048];
+    l.clear_min = [64, 64];
+    l.clear_max = [1984, 1984];
+    l.zones.clear();
+    l.roads.clear();
+    l.mounds.clear();
+    l.shields.clear();
+    l.blocks.clear();
+    l.course = None;
+    l.battle = true;
+    for x in (860..=1020).step_by(32) {
+        for z in [988, 1012, 1036, 1060] {
+            l.blocks.push(RangeBlock {
+                min: [x, 16, z],
+                max: [x + 2, 36, z + 2],
+                material: 5,
+            });
+            l.blocks.push(RangeBlock {
+                min: [x - 3, 28, z - 3],
+                max: [x + 5, 42, z + 5],
+                material: 4,
+            });
+        }
+    }
+    l.units = vec![RangeUnitDef {
+        kind: RangeUnitKind::Walker04,
+        at: [720, 16, 1024],
+        allied: true,
+        weapon: None,
+    }];
+    let mut sim = BlastRange::with_layout(config, l).unwrap();
+    assert!(sim.set_navigation_workers(4));
+    assert!(sim.set_physics_workers(4));
+    sim.start_free_control().unwrap();
+
+    // Place resting 4x4x4 and 6x6x6 forest debris piles inside Walker04's
+    // [200, 200] Obstacle::half and directly under its elevated upper coil
+    // rings (z = 1024 +- 96 and +- 145), well outside its actual boots.
+    let mut bystander_ids = Vec::new();
+    let mut bystander_pos = Vec::new();
+    for (idx, &(z, mm, half_h, mat)) in [
+        (928, 100u16, 2i32, 4u16),
+        (1120, 100u16, 2i32, 5u16),
+        (879, 150u16, 3i32, 4u16),
+        (1169, 150u16, 3i32, 5u16),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let count = 64u32;
+        let held = sim
+            .matter
+            .economy
+            .ledger
+            .create(crate::matter::Kind::Debris, 0, u64::MAX);
+        let amount = sim.matter.economy.per_voxel(mat) * u64::from(count);
+        let ground = sim.matter.economy.ground;
+        sim.matter.economy.ledger.reveal(ground, amount);
+        sim.matter.economy.ledger.transfer(ground, held, amount);
+        let id = 900_000 + idx as u64;
+        let pos = phys::V3::new(
+            Fx::from_int(900),
+            Fx::from_int(16 + half_h),
+            Fx::from_int(z),
+        );
+        sim.matter.debris.fragments.push(crate::burst::Fragment {
+            id,
+            position: pos,
+            velocity: phys::V3::ZERO,
+            material: mat,
+            paint: None,
+            mm,
+            basis: crate::burst::IDENTITY,
+            mass_g: 800 * u64::from(count),
+            count,
+            shape: u64::MAX,
+            side: 4,
+            chunk: None,
+            held,
+            resting: true,
+        });
+        bystander_ids.push(id);
+        bystander_pos.push(pos);
+    }
+
+    assert!(sim.battle_order(0, Order::Move, Some([1160, 1024])));
+    let mut airborne_origin_x = std::collections::BTreeMap::<u64, Fx>::new();
+    let mut max_airborne_drift = Fx::ZERO;
+    for _ in 0..260 {
+        sim.step();
+        assert!(sim.matter.economy.ledger.balanced());
+        for f in &sim.matter.debris.fragments {
+            if bystander_ids.contains(&f.id) {
+                continue;
+            }
+            if !matches!(f.material, 4 | 5) {
+                continue;
+            }
+            // No tree fragment from z in 985..1065 may be teleported out to
+            // Walker04's +-200 Obstacle::half boundary (~824 or ~1224).
+            let dz = f.position.z.sub(Fx::from_int(1024)).abs();
+            assert!(
+                dz < Fx::from_int(120),
+                "forest fragment {} teleported laterally to {:?} (dz={dz:?})",
+                f.id,
+                f.position
+            );
+            if !f.resting && f.position.y > Fx::from_int(22) {
+                let start_x = *airborne_origin_x.entry(f.id).or_insert(f.position.x);
+                let drift = f.position.x.sub(start_x).abs();
+                max_airborne_drift = max_airborne_drift.max(drift);
+                assert!(
+                    drift < Fx::from_int(48),
+                    "forest fragment {} flew parallel with Walker04 in mid-air: start_x={start_x:?} now={:?} vel={:?}",
+                    f.id,
+                    f.position,
+                    f.velocity
+                );
+            } else {
+                airborne_origin_x.remove(&f.id);
+            }
+        }
+        if sim.units[0].motion.pos[0] > Fx::from_int(1080) {
+            break;
+        }
+    }
+    assert!(
+        sim.units[0].motion.pos[0] > Fx::from_int(1080),
+        "Walker04 did not cross the grove: {:?}",
+        sim.units[0].motion.pos
+    );
+    assert!(
+        sim.removed_materials[5] > 0 && sim.removed_materials[4] > 0,
+        "Walker04 must fell both wood trunks and foliage crowns"
+    );
+    for (id, expected_pos) in bystander_ids.into_iter().zip(bystander_pos) {
+        let f = sim
+            .matter
+            .debris
+            .fragments
+            .iter()
+            .find(|f| f.id == id)
+            .expect("bystander forest pile must remain intact");
+        assert!(
+            f.resting && f.position == expected_pos,
+            "bystander pile {id} outside Walker04's feet was plowed by a phantom box: was={expected_pos:?} now={:?}",
+            f.position
+        );
+    }
+}

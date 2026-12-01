@@ -26,7 +26,7 @@ impl Motion {
             4 * (shape.half[0].max(shape.half[1]) + self.navigation.cell_units));
         if (0..2).any(|a| end[a].sub(from[a]).abs() > Fx::from_int(range)) { return false; }
         let way = angle::atan2(end[1].sub(from[1]).raw(), end[0].sub(from[0]).raw());
-        if !self.leg_side_guard
+        if !self.omnidirectional_walk()
             && angle::cos(angle::diff(way, self.drive.head))
                 < angle::cos(self.navigation.recovery_turn_deg * angle::FULL / 360) {
             return false;
@@ -36,7 +36,7 @@ impl Motion {
             .add(Fx::from_int(self.navigation.plan_margin));
         // Includes moving hulls too, at their serially accepted position.
         // A swept circumscribed circle covers every intermediate hull yaw.
-        if others.iter().any(|o| o.overlaps_height(own.pos[1], own.height)
+        if others.iter().any(|o| own.overlaps_obstacle(o)
             && steering::near_preview_box(o, [angle::cos(o.head), angle::sin(o.head)],
                 from, end, radius)) { return false; }
         let wide_belly = shape.wide_high_belly();

@@ -1,5 +1,5 @@
 //! Persistent render identities and exact pose reuse. Physics owns every piece.
-use super::{Entity, Transform, Vec3, Handle, Mesh, StandardMaterial};
+use super::{Entity, Handle, Mesh, Quat, StandardMaterial, Transform, Vec3};
 use sim_core::{burst::Fragment, damage::V3};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,7 @@ pub(super) struct Slot {
     pub appearance: Option<Box<Appearance>>,
     mesh: Option<render::model::FragmentMeshKey>,
     stamp: Stamp,
+    prev_rot: Quat,
     current: Transform,
     shown: Transform,
 }
@@ -55,6 +56,7 @@ impl Slot {
             appearance: None,
             mesh: mesh_key(f),
             stamp: Stamp::of(f),
+            prev_rot: current.rotation,
             current,
             shown,
         }
@@ -74,13 +76,26 @@ impl Slot {
     ) -> Option<Transform> {
         let stamp = Stamp::of(f);
         if self.stamp != stamp {
+            let prior_rot = self.current.rotation;
             self.current = make();
+            self.prev_rot = if !f.resting && f.chunk.is_some() {
+                prior_rot
+            } else {
+                self.current.rotation
+            };
             self.stamp = stamp;
+        } else if alpha >= 1.0 || f.resting || f.chunk.is_none() {
+            self.prev_rot = self.current.rotation;
         }
-        if self.shown == self.current && previous.is_none_or(|p| p == self.current.translation) {
+        let rot_stationary = self.prev_rot == self.current.rotation;
+        if self.shown == self.current
+            && rot_stationary
+            && previous.is_none_or(|p| p == self.current.translation)
+        {
             return None;
         }
-        let next = interpolate(self.current, previous, alpha);
+        let prev_rot = (!f.resting && f.chunk.is_some()).then_some(self.prev_rot);
+        let next = interpolate_pose(self.current, previous, prev_rot, alpha);
         if next == self.shown {
             None
         } else {
@@ -94,11 +109,32 @@ fn mesh_key(f: &Fragment) -> Option<render::model::FragmentMeshKey> {
         .is_none()
         .then_some((f.material, f.shape, f.side, f.paint))
 }
-pub(super) fn interpolate(mut current: Transform, previous: Option<Vec3>, alpha: f32) -> Transform {
+pub(super) fn nlerp_quat(prev: Quat, curr: Quat, alpha: f32) -> Quat {
+    let aligned_prev = if prev.dot(curr) < 0.0 { -prev } else { prev };
+    let mixed = aligned_prev.lerp(curr, alpha);
+    let len_sq = mixed.length_squared();
+    if len_sq > 1e-12 {
+        mixed / len_sq.sqrt()
+    } else {
+        curr
+    }
+}
+pub(super) fn interpolate_pose(
+    mut current: Transform,
+    previous: Option<Vec3>,
+    prev_rot: Option<Quat>,
+    alpha: f32,
+) -> Transform {
     current.translation = previous
         .unwrap_or(current.translation)
         .lerp(current.translation, alpha);
+    if let Some(q0) = prev_rot {
+        current.rotation = nlerp_quat(q0, current.rotation, alpha);
+    }
     current
+}
+pub(super) fn interpolate(current: Transform, previous: Option<Vec3>, alpha: f32) -> Transform {
+    interpolate_pose(current, previous, None, alpha)
 }
 
 #[cfg(test)]
@@ -232,5 +268,42 @@ mod tests {
         }
         assert!(!s.matches((123, false), &f));
         assert!(!s.matches((0, true), &f));
+    }
+    #[test]
+    fn airborne_detached_section_nlerps_rotation_across_hemisphere_sign_flips() {
+        use sim_core::{
+            burst::chunk::{Chunk, Shape},
+            damage::Frame,
+        };
+        let template = voxel::unit::tank();
+        let cell = [template.core.0, template.core.1, template.core.2];
+        let mut shape = Shape::default();
+        shape.add(cell, template.turret_y);
+        let frame = Frame::new(&template, V3::ZERO, 0, V3::UP);
+        let mut f = piece();
+        f.resting = false;
+        f.chunk = Some(Box::new(Chunk::new(0, 1, vec![cell], [frame; 2], shape)));
+
+        let q0 = Quat::IDENTITY;
+        let start = Transform::from_xyz(0.0, 10.0, 0.0).with_rotation(q0);
+        let mut s = slot(&f, start);
+
+        // Opposite-hemisphere representation (-q1) of a +60 deg yaw must take the short arc.
+        let q1_pos = Quat::from_rotation_y(std::f32::consts::FRAC_PI_3);
+        let q1_neg = -q1_pos;
+        f.basis.swap(0, 2);
+        f.position.x = Fx::from_int(4);
+        let end = Transform::from_xyz(4.0, 10.0, 0.0).with_rotation(q1_neg);
+
+        let mid = s
+            .sample(&f, Some(start.translation), 0.5, || end)
+            .expect("interpolated section frame");
+        assert!((mid.translation - Vec3::new(2.0, 10.0, 0.0)).length() < 1e-5);
+        let expected_mid = Quat::from_rotation_y(std::f32::consts::FRAC_PI_6);
+        assert!(
+            mid.rotation.dot(expected_mid).abs() > 0.999,
+            "hemisphere flip caused reverse spin: got {:?}",
+            mid.rotation
+        );
     }
 }

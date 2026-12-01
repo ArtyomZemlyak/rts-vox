@@ -495,7 +495,7 @@ fn main() {
             "--object-catalog" => object_catalog=true,
             "--object-sequence" => object_sequence=true,
             "--material-sequence" => material_sequence=true,
-            "--ui-motion-sequence" => {i+=1;let mode=args[i].as_str();assert!(matches!(mode,"work"|"nav"));motion_sequence=Some(mode);},
+            "--ui-motion-sequence" => {i+=1;let mode=args[i].as_str();assert!(matches!(mode,"work"|"nav"|"nav-clip"));motion_sequence=Some(mode);},
             "--ui-acceptance" => {i+=1;ui_acceptance_mode=Some(args[i].as_str());},
             "--ui-effects" => {i+=1;let level=args[i].parse::<u8>().expect("--ui-effects 0..100");assert!(level<=100);ui_effects=Some(level);},
             "--production-details" => production_details=true,
@@ -1292,7 +1292,11 @@ fn main() {
             initial_knobs
         })
         .insert_resource(pilot::Pilot::requested(view == 7))
-        .init_resource::<moving::Visual>()
+        .insert_resource({
+            let mut visual = moving::Visual::default();
+            visual.gpu_fragments = true;
+            visual
+        })
         .init_resource::<fragments::batches::Enabled>()
         .init_resource::<fire::Effects>()
         .init_resource::<workbench::ShieldFlashes>()
@@ -1307,7 +1311,15 @@ fn main() {
         .init_resource::<streaming::Streaming>()
         .init_resource::<overview::Distant>()
         .init_resource::<ui_snapshot::UiSnapshot>()
-        .add_plugins((GasPlugin, OcclusionPlugin, render::splat::SplatPlugin, optical_ui::OpticalUiPlugin, ui_motion::MotionPlugin,ui_acceptance::AcceptancePlugin))
+        .add_plugins((
+            GasPlugin,
+            render::fragment_gpu::FragmentGpuPlugin,
+            OcclusionPlugin,
+            render::splat::SplatPlugin,
+            optical_ui::OpticalUiPlugin,
+            ui_motion::MotionPlugin,
+            ui_acceptance::AcceptancePlugin,
+        ))
         .add_systems(Startup, (setup, workbench::setup, panel::setup))
         .add_systems(
             Update,
@@ -1327,7 +1339,7 @@ fn main() {
                     )
                         .chain(),
                     panel::minimap::input.run_if(frontend::in_session),
-                    panel::scroll.run_if(frontend::can_scroll),
+                    (panel::scroll.run_if(frontend::can_scroll), panel::scrolling::update).chain(),
                     knobs::actions,
                     pilot::input.run_if(frontend::in_session),
                     (
@@ -1346,7 +1358,7 @@ fn main() {
                     profile::stamp,
                     (
                         moving::animate,
-                        moving::factory_gates,
+                        moving::buildings::animate,
                         moving::crawler_mechanisms,
                         moving::skoba_thrusters,
                         laboratory::section_clip_units,
@@ -1366,6 +1378,7 @@ fn main() {
                     .chain(),
                 (
                     (
+                        laboratory::locomotion_camera,
                         framing,
                         laboratory::section_camera,
                         laboratory::metrics_terrain_offset,
@@ -1380,7 +1393,7 @@ fn main() {
                     workbench::camera.run_if(frontend::in_session),
                     surround::update,
                     laboratory::first_person_draw,
-                    laboratory::collectors_draw,
+                    (laboratory::collectors_draw, laboratory::locomotion_draw, laboratory::battle_ai_draw).chain(),
                     (workbench::ghost::update,construction::plans::update).chain(),
                     (workbench::overlay, strategic_icons::update).chain(),
                     (
@@ -1388,17 +1401,22 @@ fn main() {
                         panel::refresh,
                         panel::minimap::refresh_markers,
                         panel::minimap::update_view,
-                        (panel::hud::refresh, construction::refresh, construction::responsive).chain(),
+                        (panel::hud::refresh, panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
                         knobs::refresh,
                         pilot::hud,
                         (
+                            laboratory::battle_ai_inspector,
+                            laboratory::battle_ai_comparison,
                             laboratory::refresh,
                             laboratory::sync_ui,
+                            laboratory::training_ui,
+                            laboratory::training_spatial_draw,
                             laboratory::responsive_ui,
                             laboratory::sync_parameters,
                             laboratory::sync_scenario,
                             laboratory::scroll_ui.run_if(frontend::in_session),
                             laboratory::replay_input.run_if(frontend::in_session),
+                            laboratory::battle_ai_transport.run_if(frontend::in_session),
                         )
                             .chain(),
                     )
@@ -1413,8 +1431,9 @@ fn main() {
                     .chain(),
             )
                 .chain(),
-        )
-        .run();
+        );
+    laboratory::training_spatial_register(&mut app);
+    app.run();
 }
 fn surface_material(sim: &BlastRange, p: [i32; 3], m: u16) -> u32 {
     // Only these materials have a damaged presentation palette. Air, soil,
@@ -1885,6 +1904,7 @@ fn setup(
         MuzzleFlash,
         NoFrustumCulling,
     ));
+    commands.insert_resource(moving::buildings::BuildingArt::new(&mut meshes, &mut materials));
     commands.insert_resource(Art {
         cube,
         rock,
@@ -2220,30 +2240,32 @@ fn advance(
         laboratory.as_mut().unwrap().step_requested = false;
         scene.skip_delta = false;
     }
+    let lab_scale = laboratory
+        .as_ref()
+        .filter(|l| l.active())
+        .map_or(1.0, |l| l.time_scale());
     let steps = if single_step {
         1
     } else if scene.realtime {
         // Retain the fractional remainder and run every elapsed fixed tick.
         // At low FPS the old single-step path silently slowed the whole scene.
-        scene.acc += time.delta_secs();
+        scene.acc += time.delta_secs() * lab_scale;
+        let max_debt = render::realtime::MAX_DEBT_TICKS as f32 * lab_scale.max(1.0)
+            / sim_core::TICKS_PER_SECOND as f32;
         profile.record_dropped_ticks(
-            (scene.acc
-                - render::realtime::MAX_DEBT_TICKS as f32 / sim_core::TICKS_PER_SECOND as f32)
-                .max(0.0)
-                * sim_core::TICKS_PER_SECOND as f32,
+            (scene.acc - max_debt).max(0.0) * sim_core::TICKS_PER_SECOND as f32,
         );
         // Bounded debt (analysis 240, B5): a long overload slows the scene
         // rather than replaying the backlog as a later fast-forward.
-        scene.acc = scene
-            .acc
-            .min(render::realtime::MAX_DEBT_TICKS as f32 / sim_core::TICKS_PER_SECOND as f32);
+        scene.acc = scene.acc.min(max_debt);
         scene.live_elapsed += time.delta_secs();
         if scene.acc * sim_core::TICKS_PER_SECOND as f32 + f32::EPSILON * 8.0 < 1.0 {
             return;
         }
+        let max_catchup = (8.0 * lab_scale.max(1.0)).min(16.0);
         (scene.acc * sim_core::TICKS_PER_SECOND as f32 + f32::EPSILON * 8.0)
             .floor()
-            .min(8.0) as u32
+            .min(max_catchup) as u32
     } else {
         1
     };
@@ -2253,11 +2275,12 @@ fn advance(
     // A long tick must not be multiplied by an eight-tick catch-up burst.
     // Debt is subtracted only for completed work and stays for later frames.
     let batch_started = std::time::Instant::now();
+    let batch_budget = std::time::Duration::from_millis(if lab_scale > 1.0 { 10 } else { 4 });
     let mut completed = 0;
     for batch_step in 0..steps {
         if scene.realtime
             && batch_step > 0
-            && batch_started.elapsed() >= std::time::Duration::from_millis(4)
+            && batch_started.elapsed() >= batch_budget
         {
             break;
         }
@@ -2347,6 +2370,9 @@ fn advance(
         }
         fire_fx.capture(&scene.sim);
         let us = started.elapsed().as_micros();
+        let lab_stopped = laboratory
+            .as_mut()
+            .is_some_and(|lab| laboratory::after_tick(lab, &mut scene, us));
         profile.measure(0, started.elapsed());
         scene.step_us = if scene.frame.is_multiple_of(30) {
             us
@@ -2680,6 +2706,9 @@ fn advance(
             });
         }
         completed += 1;
+        if lab_stopped {
+            break;
+        }
         if let Some(lab) = laboratory.as_mut() {
             if laboratory::finish_replay_tick(lab, &mut scene) {
                 break;
@@ -2761,6 +2790,7 @@ fn animate_energy(
     mut scene: ResMut<Scene>,
     visual: Res<moving::Visual>,
     workshop: Res<Workshop>,
+    lab: Option<Res<laboratory::Laboratory>>,
     mut gas: ResMut<GasInput>,
     time: Res<Time<Real>>,
     mut windows: Query<&mut Window>,
@@ -2785,6 +2815,10 @@ fn animate_energy(
         let next = Vec3::from(b.map(|v| v.raw() as f32 / 4294967296.0));
         gas.params.energy = a.lerp(next, fraction).extend(2.8);
     }
+    let speed_str = lab
+        .as_ref()
+        .filter(|l| l.active())
+        .map_or("LIVE 1x".to_string(), |l| format!("LAB {}", l.time_scale_label()));
     for mut w in &mut windows {
         w.title = format!(
             "RTS VOX / FOREST RANGE | {} | {:.0} FPS",
@@ -2793,7 +2827,7 @@ fn animate_energy(
             } else if scene.paused {
                 "PAUSED"
             } else {
-                "LIVE 1x"
+                speed_str.as_str()
             },
             scene.fps
         );

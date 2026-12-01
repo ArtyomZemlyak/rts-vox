@@ -102,6 +102,9 @@ pub fn source_list(p: &mut ChildSpawnerCommands, f: &TextFont) {
     }
 }
 pub fn get(l: &Laboratory, id: u8) -> i64 {
+    if id >= 90 {
+        return locomotion::get_number(l, id);
+    }
     if id >= 60 {
         return scenario::get_number(l, id);
     }
@@ -168,6 +171,9 @@ pub fn get(l: &Laboratory, id: u8) -> i64 {
     }
 }
 fn step(id: u8) -> i64 {
+    if id >= 90 {
+        return locomotion::step_number(id);
+    }
     match id {
         0 => 100,
         1 => 100,
@@ -198,6 +204,9 @@ fn live_value(l: &Laboratory, scene: &Scene, id: u8) -> i64 {
     get(l, id)
 }
 pub fn apply(l: &mut Laboratory, id: u8, value: i64, scene: &mut Scene) -> Result<bool, String> {
+    if id >= 90 {
+        return locomotion::set_number(l, id, value, scene);
+    }
     if id >= 60 {
         return scenario::set_number(l, id, value, scene);
     }
@@ -437,8 +446,13 @@ fn parse_number(id: u8, text: &str) -> Result<i64, String> {
         .replace(',', ".")
         .parse::<f64>()
         .map_err(|_| "Введите число")?;
-    if !n.is_finite() || (n < 0.0 && !matches!(id, 64 | 65)) || n < -1.0 || n > u32::MAX as f64 {
-        return Err("Нужно неотрицательное конечное число".into());
+    if !n.is_finite()
+        || (n < 0.0 && !matches!(id, 64 | 65 | 98 | 99))
+        || (matches!(id, 64 | 65) && n < -1.0)
+        || (matches!(id, 98 | 99) && n < -50.0)
+        || n > u32::MAX as f64
+    {
+        return Err("Нужно допустимое конечное число".into());
     }
     let value = n * if id == 0 { 1000.0 } else { 1.0 };
     if (value - value.round()).abs() > 0.000001 {
@@ -501,7 +515,7 @@ pub fn sync(
     lab: Res<Laboratory>,
     scene: Res<Scene>,
     mut numbers: Query<(&Number, &mut Text), (Without<SourceName>, Without<Info>)>,
-    mut rows: Query<(&SourceRow, &mut Node, &mut BorderColor)>,
+    mut rows: Query<(&SourceRow, &mut Node)>,
     mut names: Query<(&SourceName, &mut Text), (Without<Number>, Without<Info>)>,
     mut infos: Query<(&Info, &mut Text, &mut TextColor), (Without<Number>, Without<SourceName>)>,
 ) {
@@ -537,7 +551,7 @@ pub fn sync(
             **text = value;
         }
     }
-    for (SourceRow(i), mut node, mut border) in &mut rows {
+    for (SourceRow(i), mut node) in &mut rows {
         let display = if *i < lab.constructor.workspace.sources.len() {
             Display::Flex
         } else {
@@ -546,14 +560,7 @@ pub fn sync(
         if node.display != display {
             node.display = display;
         }
-        let color = if *i == lab.constructor.workspace.selected {
-            theme::ACCENT
-        } else {
-            theme::FRAME
-        };
-        if *border != BorderColor::all(color) {
-            *border = BorderColor::all(color);
-        }
+
     }
     for (SourceName(i), mut text) in &mut names {
         let value = lab

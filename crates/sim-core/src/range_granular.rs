@@ -334,6 +334,7 @@ impl Flow {
     }
     /// A falling cohesive body's pressure displaces neighbouring loose cells.
     /// A bounded push chain preserves all material instead of deleting a crater.
+    #[cfg(test)]
     pub fn impact(
         &mut self,
         w: &mut World,
@@ -342,8 +343,23 @@ impl Flow {
         tick: u32,
         blocked: impl Fn(Pos) -> bool,
     ) {
+        let _ = self.impact_carrying(w, bodies, mats, tick, blocked, false);
+    }
+    /// Displaces loose cells under falling cohesive bodies, optionally returning
+    /// accepted `(from, to, mat)` shifts in the exact chain execution order so
+    /// pore moisture moves with each shifted grain.
+    pub fn impact_carrying(
+        &mut self,
+        w: &mut World,
+        bodies: &Bodies,
+        mats: &Registry,
+        tick: u32,
+        blocked: impl Fn(Pos) -> bool,
+        record_moves: bool,
+    ) -> Vec<(Pos, Pos, u16)> {
         let size = [w.nx, w.ny, w.nz];
         let mut changes = BTreeMap::new();
+        let mut moves = Vec::new();
         let mut contacts = self.tuning.contacts_per_tick;
         let mut remaining = self
             .tuning
@@ -459,6 +475,9 @@ impl Flow {
                     for pair in chain.windows(2).rev() {
                         let mat = read(w, &changes, pair[0]);
                         move_cell(&mut changes, pair[0], pair[1], mat);
+                        if record_moves {
+                            moves.push((pair[0], pair[1], mat));
+                        }
                         remaining -= 1;
                         self.pushed += 1;
                         self.wake(pair[0], size);
@@ -468,6 +487,7 @@ impl Flow {
             }
         }
         apply(w, changes);
+        moves
     }
     pub fn save_legacy(&self, b: &mut Blob) {
         b.u64(self.moved);

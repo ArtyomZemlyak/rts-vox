@@ -13,6 +13,38 @@ use serde::{Deserialize, Serialize};
 pub const TGT_IN: usize = 24;
 pub const TGT_HID: usize = 20;
 pub const TGT_OUT: usize = 4;
+/// A policy of this version prefers armed targets with an immediate firing solution.
+pub const FIRE_PRIORITY_VERSION: u32 = 2;
+/// A policy of this version scores flank destinations with TargetHead.
+pub const LEARNED_FLANK_VERSION: u32 = 3;
+/// A policy of this version gives diminishing focus credit for repeated target assignments.
+pub const DISTRIBUTED_FOCUS_VERSION: u32 = 4;
+/// A policy of this version may choose a lateral waypoint during the approach to a target.
+pub const APPROACH_FLANK_VERSION: u32 = 5;
+/// A policy of this version defers an early terrain flank when TargetHead predicts against it.
+pub const GATED_APPROACH_VERSION: u32 = 6;
+/// A policy of this version combines immediate fire priority and the learned approach.
+pub const FIRE_PRIORITY_APPROACH_VERSION: u32 = 7;
+/// A policy of this version uses learned orders until a field unit reaches weapon range.
+pub const PRE_CONTACT_APPROACH_VERSION: u32 = 8;
+/// A policy of this version ranks targets using the previous orders of its allies.
+pub const SNAPSHOT_FOCUS_APPROACH_VERSION: u32 = 9;
+/// A policy of this version plans orders for units closest to weapon contact first.
+pub const CONTACT_ORDER_APPROACH_VERSION: u32 = 10;
+/// A policy of this version keeps Rules target assignments and permits selected learned moves.
+pub const RULES_MOVEMENT_VERSION: u32 = 11;
+/// A policy of this version finds an artillery firing position beyond a shield boundary.
+pub const ARTILLERY_SHIELD_EXIT_VERSION: u32 = 12;
+/// A policy of this version prefers a shield exit with fewer exposed firing lines.
+pub const ARTILLERY_STANDOFF_EXIT_VERSION: u32 = 13;
+/// A policy of this version defers discretionary movement until after a clear shot.
+pub const FIRE_THEN_MOVE_VERSION: u32 = 14;
+/// A policy of this version keeps the next clear artillery shot during a base siege.
+pub const SIEGE_FIRE_THEN_MOVE_VERSION: u32 = 15;
+/// A policy of this version prices horizontal aim time in the target score.
+pub const AIM_WAIT_VERSION: u32 = 16;
+/// Same aim estimate with a larger influence on the chosen target.
+pub const STRONG_AIM_WAIT_VERSION: u32 = 17;
 pub const MAX_BIAS: i16 = 4096;
 pub const MAX_RON_BYTES: usize = 1_048_576;
 

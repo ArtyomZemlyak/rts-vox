@@ -1193,11 +1193,11 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
             action,
             panel::theme::Style::Pixel,
             Node {
-                height: px(30),
+                height: px(34),
                 flex_shrink: 0.0,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                padding: UiRect::axes(px(5.5), px(4)),
+                padding: UiRect::axes(px(8), px(5)),
                 border: UiRect::bottom(px(2)),
                 ..default()
             },
@@ -1206,7 +1206,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
             children![(
                 Text::new(label),
                 TextFont {
-                    font_size: FontSize::Px(12.5),
+                    font_size: FontSize::Px(14.0),
                     ..text_font.clone()
                 },
                 TextColor(panel::theme::TEXT),
@@ -1353,15 +1353,13 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 ui_motion::settings_control(hidden, text_font);
             });
 
-            // Single-row underlined tab strip (no solid active fill).
+            // Wrap inside the battle drawer so each settings group stays reachable.
             p.spawn((
-                super::panel::ScrollPanel,
-                ScrollPosition::default(),
-                bevy::ui::RelativeCursorPosition::default(),
                 Node {
                     width: percent(100),
                     column_gap: px(2),
-                    overflow: Overflow::scroll_x(),
+                    row_gap: px(2),
+                    flex_wrap: FlexWrap::Wrap,
                     flex_shrink: 0.0,
                     border: UiRect::bottom(px(1)),
                     ..default()
@@ -1369,9 +1367,24 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 BorderColor::all(panel::theme::FRAME),
             ))
             .with_children(|r| {
-                for g in Group::TABS {
-                    let index = Group::ALL.iter().position(|x| *x == g).unwrap_or(0);
-                    r.spawn(tab_button(g.title(), Action::Group(index as u8)));
+                for (bench, title) in [(false, "ИГРА"), (true, "СТЕНД")] {
+                    r.spawn(Node {
+                        width: percent(100), align_items: AlignItems::Center,
+                        column_gap: px(4), row_gap: px(2), flex_wrap: FlexWrap::Wrap,
+                        ..default()
+                    }).with_children(|row| {
+                        row.spawn((Text::new(title),
+                            TextFont { font_size: FontSize::Px(12.), ..text_font.clone() },
+                            TextColor(panel::theme::MUTED),
+                            Node { width: px(52), margin: UiRect::left(px(8)), flex_shrink: 0., ..default() },
+                            Pickable::IGNORE));
+                        for g in Group::TABS {
+                            let is_game = matches!(g, Group::Interface | Group::Picture);
+                            if is_game == bench { continue; }
+                            let index = Group::ALL.iter().position(|x| *x == g).unwrap_or(0);
+                            row.spawn(tab_button(g.title(), Action::Group(index as u8)));
+                        }
+                    });
                 }
             });
 
@@ -1380,6 +1393,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 SettingsPart::Interface,
                 Node {
                     width: percent(100),
+                    max_width: px(820),
                     flex_direction: FlexDirection::Column,
                     row_gap: px(10),
                     padding: UiRect::top(px(6)),
@@ -1390,7 +1404,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 ui.spawn((
                     Text::new("ПОЛЬЗОВАТЕЛЬСКИЙ РАЗДЕЛ · ИНТЕРФЕЙС"),
                     TextFont {
-                        font_size: FontSize::Px(12.0),
+                        font_size: FontSize::Px(14.0),
                         ..text_font.clone()
                     },
                     bevy::text::LetterSpacing::Px(1.8),
@@ -1402,17 +1416,18 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 ui.spawn((
                     Node {
                         width: percent(100),
-                        min_height: px(44),
+                        min_height: px(52),
                         column_gap: px(12),
                         row_gap: px(6),
                         flex_wrap: FlexWrap::Wrap,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::SpaceBetween,
-                        padding: UiRect::vertical(px(6)),
+                        padding: UiRect::axes(px(10), px(6)),
                         border: UiRect::bottom(px(1)),
                         ..default()
                     },
-                    BorderColor::all(panel::theme::FRAME.with_alpha(0.5)),
+                    BorderColor::all(panel::theme::FRAME.with_alpha(0.30)),
+                    BackgroundColor(panel::theme::PANEL_SHEET.with_alpha(0.38)),
                 ))
                 .with_children(|row| {
                     row.spawn((
@@ -1425,9 +1440,9 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                     ))
                     .with_children(|col| {
                         col.spawn((
-                            Text::new("UI эффекты"),
+                            Text::new("Движение интерфейса"),
                             TextFont {
-                                font_size: FontSize::Px(14.0),
+                                font_size: FontSize::Px(16.0),
                                 ..text_font.clone()
                             },
                             TextColor(panel::theme::TEXT),
@@ -1436,7 +1451,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                         col.spawn((
                             Text::new("Переходы панелей, импульсы сборки и оптические блики"),
                             TextFont {
-                                font_size: FontSize::Px(12.0),
+                                font_size: FontSize::Px(14.0),
                                 ..text_font.clone()
                             },
                             TextColor(panel::theme::MUTED),
@@ -1454,7 +1469,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                     ))
                     .with_children(|seg| {
                         for (idx, (pct, title)) in
-                            [(100_u8, "100%"), (35_u8, "35%"), (0_u8, "0%")].into_iter().enumerate()
+                            [(100_u8, "Полные · 100%"), (35_u8, "Сдержанные · 35%"), (0_u8, "Без анимации · 0%")].into_iter().enumerate()
                         {
                             if idx > 0 {
                                 seg.spawn((
@@ -1473,7 +1488,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                                 panel::theme::Style::Pixel,
                                 Node {
                                     min_width: px(58),
-                                    height: px(30),
+                                    height: px(36),
                                     padding: UiRect::horizontal(px(10)),
                                     align_items: AlignItems::Center,
                                     justify_content: JustifyContent::Center,
@@ -1488,7 +1503,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                                     UiEffectsLabel(pct),
                                     Text::new(title),
                                     TextFont {
-                                        font_size: FontSize::Px(14.0),
+                                        font_size: FontSize::Px(16.0),
                                         ..panel::theme::data_font(text_font)
                                     },
                                     TextColor(panel::theme::TEXT),
@@ -1503,17 +1518,18 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                 ui.spawn((
                     Node {
                         width: percent(100),
-                        min_height: px(44),
+                        min_height: px(52),
                         column_gap: px(12),
                         row_gap: px(6),
                         flex_wrap: FlexWrap::Wrap,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::SpaceBetween,
-                        padding: UiRect::vertical(px(6)),
+                        padding: UiRect::axes(px(10), px(6)),
                         border: UiRect::bottom(px(1)),
                         ..default()
                     },
-                    BorderColor::all(panel::theme::FRAME.with_alpha(0.5)),
+                    BorderColor::all(panel::theme::FRAME.with_alpha(0.30)),
+                    BackgroundColor(panel::theme::PANEL_SHEET.with_alpha(0.38)),
                     Pickable::IGNORE,
                 ))
                 .with_children(|row| {
@@ -1529,16 +1545,16 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                         col.spawn((
                             Text::new("Масштаб интерфейса"),
                             TextFont {
-                                font_size: FontSize::Px(14.0),
+                                font_size: FontSize::Px(16.0),
                                 ..text_font.clone()
                             },
                             TextColor(panel::theme::TEXT),
                             Pickable::IGNORE,
                         ));
                         col.spawn((
-                            Text::new("Автоподстройка сетки: компакт от 960×540 до 200% на 4K UHD"),
+                            Text::new("Подбирается автоматически по размеру окна; текст не уменьшается ниже 12 px"),
                             TextFont {
-                                font_size: FontSize::Px(12.0),
+                                font_size: FontSize::Px(14.0),
                                 ..text_font.clone()
                             },
                             TextColor(panel::theme::MUTED),
@@ -1561,7 +1577,7 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
                             UiScaleReadout,
                             Text::new("АВТО · 100%"),
                             TextFont {
-                                font_size: FontSize::Px(14.0),
+                                font_size: FontSize::Px(16.0),
                                 ..panel::theme::data_font(text_font)
                             },
                             TextColor(panel::theme::CYAN),
@@ -1572,10 +1588,10 @@ pub fn build(commands: &mut Commands, camera: Entity, text_font: &TextFont) {
 
                 ui.spawn((
                     Text::new(
-                        "Вкладки справа открывают стенд параметров симуляции и рендера (оружие, шасси, материалы).",
+                        "Для параметров оружия, техники и материалов выберите раздел «СТЕНД» выше.",
                     ),
                     TextFont {
-                        font_size: FontSize::Px(12.0),
+                        font_size: FontSize::Px(14.0),
                         ..text_font.clone()
                     },
                     TextColor(panel::theme::MUTED),

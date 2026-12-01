@@ -16,7 +16,7 @@ pub(super) struct Input {
 pub(super) struct Memo {
     previous: Vec<Input>,
     pub current: Vec<Input>,
-    valid: bool,
+    pub valid: bool,
     previous_sorted: bool,
     current_sorted: bool,
     #[cfg(test)]

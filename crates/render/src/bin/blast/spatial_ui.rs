@@ -12,7 +12,7 @@ mod chrome;
 pub(super) mod acceptance;
 
 const WIDTH: f32 = 332.;
-const COMPACT_WIDTH: f32 = 212.;
+const COMPACT_WIDTH: f32 = 248.;
 const DOCK_RIGHT: f32 = 226.;
 const PIPS: usize = 16;
 const CYAN: Color = panel::theme::CYAN;
@@ -367,28 +367,28 @@ pub(super) fn render_unit_icons(
 }
 
 pub(super) fn dock_anchor(viewport: Vec2) -> (Val, Val, Val, Val, f32) {
-    if viewport.x >= 1480. && viewport.y >= 780. {
-        (Val::Auto, px(DOCK_RIGHT), Val::Auto, px(16.), WIDTH)
+    if !construction::is_compact_dock(viewport) {
+        (px(186.), Val::Auto, Val::Auto, px(64.), 228.)
     } else {
-        (px(16.), Val::Auto, px(74.), Val::Auto, COMPACT_WIDTH)
+        (Val::Auto, px(16.), Val::Auto, px(114.), COMPACT_WIDTH)
     }
 }
 
 fn tooltip_anchor(viewport: Vec2, deck_height: f32) -> (Val, Val, Val, Val, f32) {
-    if viewport.x >= 1480. && viewport.y >= 780. {
+    if !construction::is_compact_dock(viewport) {
         (
+            px(186.),
             Val::Auto,
-            px(DOCK_RIGHT),
             Val::Auto,
-            px(16. + deck_height + 6.),
-            WIDTH,
+            px(64. + deck_height + 8.),
+            228.,
         )
     } else {
         (
+            Val::Auto,
             px(16.),
             Val::Auto,
-            px(74. + deck_height + 6.),
-            Val::Auto,
+            px(114. + deck_height + 6.),
             COMPACT_WIDTH,
         )
     }
@@ -608,7 +608,6 @@ fn unit_boxes<'a>(
 
 fn format_local_status(
     id: usize,
-    integrity: usize,
     loadout: Option<BattleWeapon>,
     scene: &Scene,
     snapshot: &ui_snapshot::UiSnapshot,
@@ -642,25 +641,13 @@ fn format_local_status(
     };
 
     if is_factory_kind(kind) {
-        let line = if snapshot.unfinished.get(id).copied().unwrap_or(false) {
-            "Монтаж корпуса".to_string()
+        return if snapshot.unfinished.get(id).copied().unwrap_or(false) {
+            "Монтаж корпуса".into()
+        } else if let Some(head) = scene.sim.production_front(id) {
+            format!("В производстве: {}", line_item_name(head))
         } else {
-            let queue = scene.sim.production_queue(id).unwrap_or_default();
-            if let Some(&head) = queue.first() {
-                let pct = scene
-                    .sim
-                    .production_progress(id)
-                    .map_or(0, |(ticks, build, paid, cost)| {
-                        (u64::from(ticks) * 100 / u64::from(build.max(1)))
-                            .min(paid.saturating_mul(100) / cost.max(1))
-                            .min(100)
-                    });
-                format!("Линия: {} {}%", line_item_name(head), pct)
-            } else {
-                "Линия свободна".to_string()
-            }
+            "Свободен · ожидает заказа".into()
         };
-        return format!("{line}{}", power_suffix(compact));
     }
 
     if matches!(
@@ -774,12 +761,12 @@ fn format_local_status(
             Some(sim_core::blast::battle::Order::Reclaim(_)) => "сбор",
             _ => "инженерный дрон",
         };
-        return format!("Ядро {integrity}% · {task}");
+        return task.into();
     }
 
     let chain = snapshot.electric_support.get(id).copied().unwrap_or(0);
     let weapon = combat_weapon_label(kind, unit.status.weapon, loadout, chain, compact);
-    format!("Ядро {integrity}% · {weapon}")
+    weapon.to_string()
 }
 
 pub fn update(
@@ -854,7 +841,7 @@ pub fn update(
         .retain(|(generation, _), _| *generation == scene.generation);
     let window = windows.single().ok();
     let viewport = window.map_or(Vec2::new(1920., 1080.), |w| w.size() / scale.0.max(0.01));
-    let compact_dock = viewport.x < 1480. || viewport.y < 780.;
+    let compact_dock = construction::is_compact_dock(viewport);
     let drawer_occlusion =
         compact_dock && (panel.drawer != 0 || knobs.as_ref().is_some_and(|k| k.open));
 
@@ -1188,7 +1175,6 @@ pub fn update(
             Caption::Status => selected_id.filter(|_| card_shown).map_or_else(String::new, |id| {
                 format_local_status(
                     id,
-                    integrity,
                     loadout,
                     &scene,
                     &snapshot,
@@ -1205,7 +1191,7 @@ pub fn update(
     let (thumb_w, thumb_h) = if compact_dock {
         (px(40.), px(22.))
     } else {
-        (px(60.), px(32.))
+        (px(40.), px(22.))
     };
     for (visual, node, image, text_color) in &mut visuals {
         match *visual {
@@ -1348,26 +1334,19 @@ mod tests {
             Vec2::new(1920., 1080.),
         ] {
             let (left, right, top, bottom, width) = dock_anchor(viewport);
-            if viewport.x >= 1480. && viewport.y >= 780. {
-                assert_eq!(
-                    (left, right, bottom, width),
-                    (Val::Auto, px(DOCK_RIGHT), px(16.), WIDTH)
-                );
-                let card_left = viewport.x - DOCK_RIGHT - width;
-                assert!(
-                    card_left > 186. + 720. + 8.,
-                    "desktop inspector clears bottom catalogue"
-                );
-                assert!(
-                    viewport.x - DOCK_RIGHT < viewport.x - 16. - 202. - 4.,
-                    "desktop inspector clears permanent commands"
-                );
+            if !construction::is_compact_dock(viewport) {
+                let Val::Px(left) = left else { panic!("left anchor") };
+                let Val::Px(bottom) = bottom else { panic!("bottom anchor") };
+                assert_eq!(right, Val::Auto);
+                assert!(left >= 16. + 154. + 16., "status clears radar");
+                assert!(left + width + 16. <= construction::catalogue_left(viewport), "status clears central catalogue");
+                assert!(bottom >= 16. + 38. + 8., "status clears navigation");
             } else {
-                assert_eq!((left, top, width), (px(16.), px(74.), COMPACT_WIDTH));
-                assert!(
-                    16. + width < 231.,
-                    "compact inspector clears upper notice slot"
-                );
+                assert_eq!((left, top), (Val::Auto, Val::Auto));
+                let Val::Px(right) = right else { panic!("right anchor") };
+                let Val::Px(bottom) = bottom else { panic!("bottom anchor") };
+                assert!(bottom >= 16. + 86. + 8., "inspector clears command matrix");
+                assert!(viewport.x - right - width > 186. + 440., "inspector clears compact catalogue");
             }
         }
     }
@@ -1438,13 +1417,15 @@ mod tests {
 
         let tank_mesh = box_mesh(24.0, 14.0, 16.0);
         let walker_mesh = box_mesh(9.0, 38.0, 9.0);
-        for (mesh, emplacement, walker) in [
-            (&tank_mesh, false, false),
-            (&walker_mesh, false, true),
-            (&tank_mesh, true, false),
+        for (mesh, kind) in [
+            (&tank_mesh, RangeUnitKind::Tank),
+            (&tank_mesh, RangeUnitKind::EidolonTank),
+            (&tank_mesh, RangeUnitKind::Artillery),
+            (&walker_mesh, RangeUnitKind::Strider),
+            (&tank_mesh, RangeUnitKind::Base),
         ] {
             for (pure_silhouette, w, h) in [(false, 144, 76), (true, 88, 60)] {
-                let img = chrome::rasterize_icon(mesh, emplacement, walker, pure_silhouette, w, h);
+                let img = chrome::rasterize_icon(mesh, kind, pure_silhouette, w, h);
                 let data = img.data.as_ref().unwrap();
                 let mut occupied = 0usize;
                 for y in 0..h {

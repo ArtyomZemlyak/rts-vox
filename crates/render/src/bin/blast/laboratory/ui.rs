@@ -9,6 +9,7 @@ pub struct State {
     pub edit_error: Option<String>,
     pub event: Option<usize>,
     pub parameter_details: bool,
+    pub toolbar_page: i64,
     pub category: u8,
     pub page: usize,
     pub grid: bool,
@@ -29,6 +30,7 @@ impl Default for State {
             edit_error: None,
             event: None,
             parameter_details: false,
+            toolbar_page: 0,
             category: 0,
             page: 0,
             grid: false,
@@ -61,58 +63,115 @@ pub struct ObjectName(usize);
 pub struct ControlText(LabAction);
 #[derive(Component)]
 pub struct Icon(&'static str);
-#[derive(Component, Clone, Copy)]
-pub struct InspectorTab(u8);
 // Responsive service islands keep native-size text at small viewports.
 #[derive(Component,Clone,Copy)]
 pub(crate) struct Dock(pub u8);
 #[derive(Component)]
 pub(crate) struct CompactStrip;
 #[derive(Component)]
+pub(crate) struct ToolbarTool(usize);
+#[derive(Component)]
+pub(crate) struct ToolbarPageLabel;
+#[derive(Component)]
+pub(crate) struct ClearLabel;
+#[derive(Component)]
 pub(crate) struct LibraryHeader;
 #[derive(Component)]
 pub(crate) struct CardRow;
+#[derive(Component)]
+pub(crate) struct InspectorGroup(u8);
+#[derive(Component)]
+pub(crate) struct GroupChoice(pub u8);
+
+pub(crate) fn inspector_group(tab: u8) -> u8 {
+    match tab { 9 | 10 | 24 | 25 => 1, 14 | 16 | 17 | 21 | 30 => 2, 3 | 31 | battle_ai::TAB | battle_ai::DECISIONS => 3, _ => 0 }
+}
 
 pub(crate) fn responsive(lab:Res<Laboratory>,windows:Query<&Window>,scale:Res<UiScale>,
-    mut nodes:Query<(Entity,&mut Node,Option<&Dock>,Has<LibraryHeader>,Has<CompactStrip>,Has<CardRow>,Option<&Card>,Option<&CardImage>,Option<&Label>),
-        Or<(With<Dock>,With<LibraryHeader>,With<CompactStrip>,With<CardRow>,With<Card>,With<CardImage>,With<Label>)>>,
+    mut clear_label: Query<&mut Text, (With<ClearLabel>, Without<ToolbarPageLabel>)>,
+    mut last_page: Local<Option<(usize, usize)>>,
+    mut page_labels: Query<&mut Text, With<ToolbarPageLabel>>,
+    mut tools: Query<(&ToolbarTool, &mut Node), Without<Dock>>,
+    mut nodes:Query<(Entity,&mut Node,Option<&Dock>,Has<LibraryHeader>,Has<CompactStrip>,Has<CardRow>,Option<&Card>,Option<&InspectorGroup>),
+        (Without<ToolbarTool>,Or<(With<Dock>,With<LibraryHeader>,With<CompactStrip>,With<CardRow>,With<Card>,With<InspectorGroup>)>)>,
+    mut layout_key: Local<Option<(bool, bool, bool, u8, bool, bool)>>,
     mut original:Local<std::collections::BTreeMap<Entity,Node>>) {
-    if !lab.active(){return;}let Ok(w)=windows.single()else{return;};
+    if !lab.active(){ *layout_key = None; return; }let Ok(w)=windows.single()else{return;};
     let compact=w.width()/scale.0<1400. || w.height()/scale.0<780.;
+    let tools_per_page = if compact { 1 } else { 3 };
+    let tool_count = tools.iter().count();
+    let pages = tool_count.saturating_sub(3).div_ceil(tools_per_page).max(1);
+    let page = lab.ui.toolbar_page.rem_euclid(pages as i64) as usize;
+    if *last_page != Some((page, pages)) {
+        *last_page = Some((page, pages));
+        for mut label in &mut page_labels {
+            let caption = format!("{} / {} ›", page + 1, pages);
+            if label.0 != caption { label.0 = caption; }
+        }
+    }
+    for (tool, mut node) in &mut tools {
+        let display = if tool.0 < 3 || (tool.0 - 3) / tools_per_page == page { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
     let empty_scene=lab.constructor.placed.is_empty() && !lab.constructor.creating() && !lab.constructor.can_return();
-    for (e,mut node,dock,library,strip,row,card,image,label) in &mut nodes {
+    let clear = if empty_scene && lab.constructor.experiment.is_none() && lab.constructor.stand
+        && lab.constructor.workspace.sources.is_empty() {
+        "Убрать стенд"
+    } else {
+        "Очистить сцену"
+    };
+    for mut label in &mut clear_label {
+        if label.0 != clear { label.0 = clear.into(); }
+    }
+    let empty_inspector = !compact && empty_scene && lab.ui.tab == 0
+        && lab.constructor.mode == constructor::Mode::Select && !lab.tools.live;
+    let comparison = battle_ai::active(&lab);
+    let decisions = comparison && lab.ui.tab == battle_ai::DECISIONS;
+    let key = (compact, empty_scene, empty_inspector, inspector_group(lab.ui.tab), comparison, decisions);
+    if *layout_key == Some(key) { return; }
+    *layout_key = Some(key);
+    for (e,mut node,dock,library,strip,row,card,group) in &mut nodes {
         let base=original.entry(e).or_insert_with(||node.clone());let mut next=base.clone();next.display=node.display;
+        if let Some(group) = group { next.display = if group.0 == key.3 { Display::Flex } else { Display::None }; }
         if let Some(Dock(4))=dock {
             if empty_scene {
                 next.bottom=Val::Auto;
                 next.max_height=px(if compact {184.}else{196.});
             }
         }
+        if matches!(dock, Some(Dock(5))) && empty_inspector {
+            next.max_height = px(420);
+        }
+        if matches!(dock, Some(Dock(6))) && decisions {
+            next.right = px(354);
+        }
         if compact {
             if let Some(Dock(id))=dock {
                 next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};
                 match id {
-                    0=>{next.width=px(250);next.height=px(100);next.flex_wrap=FlexWrap::Wrap;next.row_gap=px(4);},
-                    1=>{next.width=px(380);next.height=px(100);},
-                    2=>{next.width=px(260);next.height=px(180);},
-                    3=>{next.left=px(224);next.right=px(284);next.bottom=px(202);next.height=px(64);},
+                    0=>{next.width=px(250);next.height=px(60);next.flex_wrap=FlexWrap::Wrap;next.row_gap=px(4);},
+                    1=>{next.width=px(if comparison {416.}else{380.});next.height=px(60);},
+                    2=>{next.width=px(260);next.height=px(138);next.padding=UiRect::all(px(5));},
+                    // Put the tool row directly above the library, across its full width.
+                    3=>{next.left=px(12);next.right=px(284);next.bottom=px(178);next.height=px(50);},
                     4=>{
-                        next.width=px(200);next.top=px(120);
+                        next.width=px(200);next.top=px(82);
                         if empty_scene {next.bottom=Val::Auto;next.max_height=px(184.);}
-                        else {next.bottom=px(202);}
+                        else {next.bottom=px(236);}
                     },
-                    5=>{next.width=px(260);next.top=px(120);next.bottom=px(202);next.overflow=Overflow::clip();next.row_gap=px(6);},
-                    6=>{next.left=px(274);next.right=px(404);next.max_width=Val::Auto;next.height=px(100);},
-                    7=>{next.left=px(224);next.top=px(120);next.width=Val::Auto;next.right=px(284);next.height=px(46);},
-                    8=>{next.right=px(284);next.height=px(180);next.overflow=Overflow::clip();},
+                    5=>{next.width=px(260);next.top=px(82);next.bottom=px(152);next.overflow=Overflow::clip();next.row_gap=px(6);
+                        if decisions { next.padding=UiRect::axes(px(12),px(8)); }},
+                    6=>{next.left=px(274);next.right=px(if decisions {284.}else if comparison {440.}else{404.});next.max_width=Val::Auto;next.height=px(68);next.padding=UiRect::axes(px(8),px(4));},
+                    8=>{next.right=px(284);next.height=px(164);next.overflow=Overflow::clip();},
+                    9=>{next.overflow=Overflow::clip();},
+                    10=>{next.right=px(284);next.overflow=Overflow::clip();},
+                    11=>{next.width=px(260);next.overflow=Overflow::clip();},
                     _=>{}
                 }
             }
-            if library{next.height=px(62);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};}
-            if strip{next.max_height=px(76);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};next.flex_shrink=0.;}
-            if row||card.is_some(){next.height=px(106);next.flex_shrink=0.;}
-            if image.is_some(){next.height=px(64);}
-            if label.is_some_and(|Label(id)|*id==15){next.display=Display::None;}
+            if library{next.height=px(82);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};}
+            if strip{next.max_height=px(112);next.overflow=Overflow{x:OverflowAxis::Clip,y:OverflowAxis::Scroll};next.flex_shrink=0.;}
+            if row||card.is_some(){next.height=px(76);next.flex_shrink=0.;}
         }
         if *node!=next{*node=next;}
     }
@@ -124,20 +183,8 @@ pub struct Pictures {
     scenarios: Vec<(usize, Handle<Image>)>,
     event_icons: Vec<(&'static str, Handle<Image>)>,
 }
-// A service preview uses dark raster ink on paper; projection thumbnails stay luminous.
-fn service_thumbnail(image: Image) -> Image {
-    let mut image=spatial_ui::hologram_thumbnail(image);
-    let width=image.texture_descriptor.size.width as usize;
-    if let Some(data)=&mut image.data {for (i,p) in data.chunks_exact_mut(4).enumerate() {
-        if p[3]==0 {continue;}
-        let edge=p[3]>=220;
-        p[0]=if edge {31}else{62};p[1]=if edge {77}else{119};p[2]=if edge {86}else{131};
-        p[3]=if edge {240}else if width>0&&(i/width)%3==0 {92}else{178};
-    }}
-    image
-}
 const SLOTS: usize = 16;
-const CATEGORIES: [&str; 9] = [
+const CATEGORIES: [&str; 11] = [
     "Все",
     "Блоки",
     "Постройки",
@@ -147,6 +194,8 @@ const CATEGORIES: [&str; 9] = [
     "Мои элементы",
     "Воздействия",
     "Сценарии",
+    "Проходимость",
+    "Бои ИИ",
 ];
 fn category(e: &Element) -> u8 {
     match e.category {
@@ -162,8 +211,23 @@ fn filtered(lab: &Laboratory) -> Vec<usize> {
     if lab.ui.category == 7 {
         return (0..lab.events.len()).collect();
     }
-    if lab.ui.category == 8 {
-        return (0..lab.experiments.len()).collect();
+    if matches!(lab.ui.category, 8 | locomotion::CATEGORY_TRAVERSAL | battle_ai::CATEGORY) {
+        return lab
+            .experiments
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let category = if battle_ai::is_scenario(&e.plan) {
+                    battle_ai::CATEGORY
+                } else if locomotion::is_traversal_experiment(&e.id) {
+                    locomotion::CATEGORY_TRAVERSAL
+                } else {
+                    8
+                };
+                lab.ui.category == category
+            })
+            .map(|(i, _)| i)
+            .collect();
     }
     lab.constructor
         .catalog
@@ -180,7 +244,7 @@ fn font(base: &TextFont, size: f32) -> TextFont {
     }
 }
 fn caption(p: &mut ChildSpawnerCommands, f: &TextFont, text: &str) {
-    p.spawn((Text::new(text), font(f, 12.0), TextColor(theme::MUTED)));
+    p.spawn((Text::new(text), font(f, 14.0), TextColor(theme::MUTED)));
 }
 fn heading(p: &mut ChildSpawnerCommands, f: &TextFont, text: &str) {
     p.spawn((
@@ -206,13 +270,25 @@ fn icon(p: &mut ChildSpawnerCommands, name: &'static str) {
         },
     ));
 }
+// Roles share the optical palette, while primary and destructive actions remain distinct.
+pub(super) fn action_ink(action: LabAction) -> Option<Color> {
+    match action {
+        LabAction::Fire | LabAction::Create | LabAction::AiPlay => Some(panel::theme::CYAN),
+        LabAction::AiFocus(side) | LabAction::AiActor(side, _) => Some(battle_ai::COLORS[side]),
+        LabAction::AiChange(_) => Some(battle_ai::CHANGE_INK),
+        LabAction::Clear => Some(panel::theme::DANGER_TEXT),
+        LabAction::Reset => Some(panel::theme::AMBER),
+        _ => None,
+    }
+}
+
 pub(super) fn control(
     p: &mut ChildSpawnerCommands,
     f: &TextFont,
     name: &str,
     image: &'static str,
     a: LabAction,
-) {
+) -> Entity {
     p.spawn((
         Button,
         a,
@@ -222,28 +298,33 @@ pub(super) fn control(
             padding: UiRect::axes(px(9), px(7)),
             column_gap: px(7),
             align_items: AlignItems::Center,
-            border: UiRect::all(px(1)),
+            border: UiRect::bottom(px(2)),
             border_radius: BorderRadius::ZERO,
             ..default()
         },
         BackgroundColor(theme::BUTTON),
-        BorderColor::all(theme::FRAME),
+        BorderColor::all(Color::NONE),
     ))
     .with_children(|p| {
-        icon(p, image);
+        if !image.is_empty() && !matches!(a, LabAction::Category(_)) { icon(p, image); }
         let mut text = p.spawn((
             ControlText(a),
             Text::new(name),
             f.clone(),
             TextColor(theme::TEXT),
         ));
+        if a == LabAction::Clear { text.insert(ClearLabel); }
+        if a == LabAction::ToolbarPage(1) { text.insert(ToolbarPageLabel); }
         if a == LabAction::Pause {
             text.insert(parameters::Info::Pause);
         }
-    });
+        if a == LabAction::AiPlay {
+            text.insert(Label(41));
+        }
+    }).id()
 }
 fn controls(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, &'static str, LabAction)]) {
-    p.spawn((panel::HitIsland,ui_motion::Target::panel(ui_motion::Role::Service),bevy::ui::RelativeCursorPosition::default(),BackgroundColor(theme::PANEL),Node {
+    p.spawn((panel::HitIsland,bevy::ui::RelativeCursorPosition::default(),Node {
         padding:UiRect::all(px(6)),flex_shrink:0.0,
         column_gap: px(6),
         row_gap: px(6),
@@ -256,36 +337,53 @@ fn controls(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, &'static
         }
     });
 }
+pub(super) fn ai_controls(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, LabAction)]) {
+    p.spawn(Node { column_gap: px(2), ..default() })
+        .with_children(|p| {
+            for &(name, action) in items {
+                let id = control(p, f, name, "", action);
+                p.commands().entity(id).insert(Node {
+                    min_height: px(26),
+                    min_width: px(24),
+                    flex_shrink: 0.0,
+                    padding: UiRect::axes(px(3), px(3)),
+                    align_items: AlignItems::Center,
+                    border: UiRect::bottom(px(2)),
+                    ..default()
+                });
+            }
+        });
+}
 fn inspector_tabs(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, &'static str, u8)]) {
     p.spawn((
         panel::HitIsland,
-        ui_motion::Target::panel(ui_motion::Role::Service),
         bevy::ui::RelativeCursorPosition::default(),
-        BackgroundColor(theme::PANEL),
         Node {
             width: percent(100),
             padding: UiRect::all(px(4)),
-            flex_direction: FlexDirection::Column,
+            flex_wrap: FlexWrap::Wrap,
+            flex_shrink: 0.,
             row_gap: px(2),
+            column_gap: px(2),
             ..default()
         },
     ))
     .with_children(|p| {
-        for &(name, image, tab) in items {
+        for &(name, _image, tab) in items {
             let a = LabAction::Tab(tab);
             p.spawn((
                 Button,
                 a,
-                InspectorTab(tab),
                 Node {
-                    width: percent(100),
+                    width: percent(24),
+                    min_width: px(0),
                     min_height: px(30),
                     flex_shrink: 0.0,
-                    padding: UiRect::axes(px(8), px(4)),
+                    padding: UiRect::axes(px(3), px(4)),
                     column_gap: px(8),
                     align_items: AlignItems::Center,
-                    justify_content: JustifyContent::FlexStart,
-                    border: UiRect::left(px(2)),
+                    justify_content: JustifyContent::Center,
+                    border: UiRect::bottom(px(2)),
                     border_radius: BorderRadius::ZERO,
                     ..default()
                 },
@@ -294,20 +392,9 @@ fn inspector_tabs(p: &mut ChildSpawnerCommands, f: &TextFont, items: &[(&str, &'
             ))
             .with_children(|row| {
                 row.spawn((
-                    Icon(image),
-                    ImageNode::default(),
-                    Node {
-                        width: px(16),
-                        height: px(16),
-                        flex_shrink: 0.0,
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ));
-                row.spawn((
                     ControlText(a),
                     Text::new(name),
-                    font(f, 13.0),
+                    font(f, 12.0),
                     TextColor(theme::TEXT),
                     Pickable::IGNORE,
                 ));
@@ -321,7 +408,7 @@ fn panel_node() -> Node {
         padding: UiRect::all(px(12)),
         row_gap: px(10),
         flex_direction: FlexDirection::Column,
-        border: UiRect::all(px(1)),
+        border: UiRect::top(px(1)),
         border_radius: BorderRadius::ZERO,
         display: Display::None,
         ..default()
@@ -359,7 +446,11 @@ fn single_block(lab: &Laboratory) -> bool {
 }
 fn section_visible(lab: &Laboratory, id: u8) -> bool {
     match id {
-        0..=3 | 9 | 10 | 14 | 16 | 17 | 21 | 24 | 25 | 30 | 31 => lab.ui.tab == id,
+        0..=3 | 9 | 10 | 14 | 16 | 17 | 21 | 24 | 25 | 30 | 31 | 32 => lab.ui.tab == id,
+        battle_ai::TAB | battle_ai::DECISIONS => lab.ui.tab == id && battle_ai::active(lab),
+        35 => battle_ai::active(lab),
+        36 => lab.ui.tab != battle_ai::DECISIONS,
+        38 => battle_ai::active(lab) && lab.ui.tab == battle_ai::DECISIONS,
         4 => lab.constructor.creating(),
         5 => editing(lab).is_some(),
         6 => matches!(
@@ -397,12 +488,13 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     header.flex_direction=FlexDirection::Row;header.align_items=AlignItems::Center;
     header.justify_content=JustifyContent::SpaceBetween;header.padding=UiRect::axes(px(12),px(8));
     header.column_gap=px(8);
-    commands.spawn((root(header,camera),Dock(0),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
+    commands.spawn((root(header,camera),Dock(0),panel::ScrollPanel,ScrollPosition::default())).insert(BackgroundColor(panel::theme::PANEL_GLASS)).with_children(|p| {
+        panel::theme::corners(p);
         p.spawn((Node{align_items:AlignItems::Center,column_gap:px(8),..default()},Pickable::IGNORE)).with_children(|p| {
             icon(p,"flask-conical");
-            p.spawn((Text::new("ЛАБОРАТОРИЯ"),font(&f,16.0),bevy::text::LetterSpacing::Px(1.4),TextColor(theme::TEXT),Pickable::IGNORE));
+            p.spawn((Label(44),Text::new("ЛАБОРАТОРИЯ"),font(&f,16.0),bevy::text::LetterSpacing::Px(1.4),TextColor(panel::theme::LAVENDER),Pickable::IGNORE));
         });
-        p.spawn((Node{padding:UiRect::axes(px(8),px(3)),border:UiRect::all(px(1)),align_items:AlignItems::Center,..default()},
+        p.spawn((Node{padding:UiRect::axes(px(8),px(3)),border:UiRect::left(px(1)),align_items:AlignItems::Center,..default()},
             BackgroundColor(theme::BUTTON),BorderColor::all(theme::FRAME),Pickable::IGNORE)).with_children(|p| {
             label(p,&font(&f,12.0),"",Some(14));
         });
@@ -410,44 +502,71 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let mut transport=panel_node();
     transport.right=px(12);transport.top=px(10);transport.width=px(440);
     transport.padding=UiRect::all(px(4));
-    commands.spawn((root(transport,camera),Dock(1),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| controls(p,&f,&[
-        ("Пуск · F","play",LabAction::Fire),("Пауза","pause",LabAction::Pause),
-        ("Тик","step-forward",LabAction::Step),("Сброс","undo-2",LabAction::Reset)]));
+    commands.spawn((root(transport,camera),Dock(1),panel::ScrollPanel,ScrollPosition::default())).insert(BackgroundColor(panel::theme::PANEL_GLASS)).with_children(|p| {
+        p.spawn((panel::HitIsland,bevy::ui::RelativeCursorPosition::default(),Node {width:percent(100),column_gap:px(4),align_items:AlignItems::Center,justify_content:JustifyContent::SpaceBetween,..default()})).with_children(|p| {
+            for (title,image,action) in [("Пуск · F","play",LabAction::Fire),("Пауза","pause",LabAction::Pause),("Тик","step-forward",LabAction::Step),("До решения","",LabAction::AiStepDecision),("Сброс","undo-2",LabAction::Reset)] {
+                let e=control(p,&font(&f,14.),title,image,action);
+                let ai_step = action == LabAction::AiStepDecision;
+                p.commands().entity(e).insert(Node {display:if ai_step {Display::None}else{Display::Flex},min_height:px(37),flex_shrink:0.,padding:UiRect::axes(px(5),px(5)),column_gap:px(4),align_items:AlignItems::Center,border:UiRect::bottom(px(2)),..default()});
+                if ai_step {
+                    p.commands().entity(e).insert(Inspector(35));
+                }
+            }
+        });
+    });
     let mut auxiliary=panel_node();
     auxiliary.right=px(12);auxiliary.bottom=px(10);auxiliary.width=px(330);
     commands.spawn((root(auxiliary,camera),Dock(2),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
         frontend::entry_styled(p,&f,panel::theme::Style::Service);
-        controls(p,&f,&[("Опыты","flask-conical",LabAction::Experiments),
-            ("Стенд · F6","camera",LabAction::StandView),("Сохранить","save",LabAction::SaveScene),
-            ("Открыть","folder-open",LabAction::LoadScene),("Помощь","circle-help",LabAction::Help),
-            ("Полигон","x",LabAction::Back)]);
+        p.spawn(Node{width:percent(100),flex_wrap:FlexWrap::Wrap,column_gap:px(3),row_gap:px(3),..default()}).with_children(|p| {
+            for (title,image,action) in [("Опыты","flask-conical",LabAction::Experiments),
+                ("Стенд","camera",LabAction::StandView),("Сохранить","save",LabAction::SaveScene),
+                ("Открыть","folder-open",LabAction::LoadScene),("Помощь","circle-help",LabAction::Help),("Полигон","x",LabAction::Back),
+                ("Обучение ML · F9","activity",LabAction::Training)] {
+                let id=control(p,&font(&f,12.),title,image,action);
+                p.commands().entity(id).insert(Node{width:percent(if action == LabAction::Training {100.} else {32.}),min_height:px(29),padding:UiRect::axes(px(2),px(3)),column_gap:px(3),align_items:AlignItems::Center,border:UiRect::bottom(px(2)),..default()});
+            }
+        });
     });
     let mut toolbar=panel_node();
-    toolbar.left=px(262);toolbar.right=px(354);toolbar.bottom=px(308);
+    toolbar.left=px(262);toolbar.right=px(354);toolbar.bottom=px(230);
     toolbar.flex_direction=FlexDirection::Row;toolbar.flex_wrap=FlexWrap::Wrap;
     toolbar.border=UiRect::ZERO;toolbar.padding=UiRect::ZERO;
     commands.spawn((root(toolbar,camera),Dock(3),panel::ScrollPanel,ScrollPosition::default())).insert((panel::LayoutOnly,Pickable::IGNORE,BackgroundColor(Color::NONE)))
-        .with_children(|p| controls(p,&f,&[
+        .with_children(|p| {
+            let actions = [
             ("Выбор · V","mouse-pointer-2",LabAction::Tool(0)),("Пипетка · I","pipette",LabAction::Tool(4)),
             ("Перенос · G","move",LabAction::Tool(1)),("Деталь · B","box",LabAction::AddPart),
             ("Цель · T","crosshair",LabAction::Aim),("−90° · Q","rotate-ccw",LabAction::Turn(-1)),
             ("+90° · E","rotate-cw",LabAction::Turn(1)),("Сетка","grid-3x3",LabAction::Grid),
-            ("Разрез · F7","layers",LabAction::Tab(30)),("Реплей · запись","circle",LabAction::Tab(31)),
-            ("Общий вид · Home","camera",LabAction::Frame),("Живые · F2","hammer",LabAction::LiveTools)]));
+            ("Разрез · F7","layers",LabAction::Tab(30)),("Ходовая · F8","move",LabAction::Tab(32)),
+            ("Темп · [ ]","step-forward",LabAction::TimeScaleStep(0)),("Реплей · запись","circle",LabAction::Tab(31)),
+            ("Общий вид · Home","camera",LabAction::Frame),("Живые · F2","hammer",LabAction::LiveTools)];
+            p.spawn((panel::HitIsland, bevy::ui::RelativeCursorPosition::default(), BackgroundColor(panel::theme::PANEL_GLASS),
+                Node { max_width:percent(100), padding:UiRect::all(px(5)), column_gap:px(4), row_gap:px(4), flex_wrap:FlexWrap::Wrap, ..default() }))
+                .with_children(|p| {
+                    for (index, (name, image, action)) in actions.into_iter().enumerate() {
+                        let id = control(p, &f, name, image, action);
+                        p.commands().entity(id).insert(ToolbarTool(index));
+                    }
+                    control(p, &f, "‹", "", LabAction::ToolbarPage(-1));
+                    control(p, &f, "1/1", "", LabAction::ToolbarPage(1));
+                });
+        });
     let mut left = panel_node();
     left.left = px(12);
     left.top = px(88);
-    left.bottom = px(310);
+    left.bottom = px(230);
     left.width = px(238);
     commands.spawn((root(left, camera),Dock(4),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
-        heading(p, &f, "Состав сцены");
+        heading(p, &f, "01 / Собрать сцену");
         controls(p, &f, &[("Новый элемент", "plus", LabAction::Create)]);
         p.spawn((
             Inspector(23),
             Node {
                 width: percent(100),
                 flex_grow: 1.0,
-                min_height: px(0),
+                min_height: px(174),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(8),
                 ..default()
@@ -467,7 +586,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                             column_gap: px(8),
                             align_items: AlignItems::Center,
                             display: Display::None,
-                            border: UiRect::all(px(1)),
+                            border: UiRect::left(px(2)),
                             border_radius: BorderRadius::ZERO,
                             ..default()
                         },
@@ -520,17 +639,173 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let mut right = panel_node();
     right.right = px(12);
     right.top = px(88);
-    right.bottom = px(310);
+    right.bottom = px(230);
     right.width = px(330);
     commands.spawn((root(right,camera),Dock(5),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| {
-        heading(p,&f,"Инспектор");
-        section(p,19,|p|{p.spawn((CompactStrip,panel::ScrollPanel,ScrollPosition::default(),bevy::ui::RelativeCursorPosition::default(),Node{width:percent(100),max_height:px(188),overflow:Overflow::scroll_y(),flex_shrink:0.0,flex_direction:FlexDirection::Column,..default()})).with_children(|p|inspector_tabs(p,&f,&[("Объект","box",0),("Материал","layers",1),
-            ("Оружие","crosshair",2),("Результат","file-text",3),("Сцена","settings-2",9),("Сценарий","file-text",24),("Устройства","hammer",25),("Источники","crosshair",10),("Инструменты","hammer",16),("Пипетка","pipette",14),("Кубики","grid-3x3",17),("Реплей","circle",31)]));});
+        section(p,36,|p|heading(p,&f,"Рабочая область"));
+        section(p,19,|p| {
+            p.spawn((CompactStrip, Node { width:percent(100), flex_direction:FlexDirection::Column, row_gap:px(4), flex_shrink:0., ..default() })).with_children(|p| {
+                p.spawn((Inspector(36), Node { width:percent(100), column_gap:px(2), ..default() })).with_children(|p| {
+                    for (group, title, tab) in [(0,"Объект",0),(1,"Опыт",9),(2,"Правка",16),(3,"Итоги",3)] {
+                        let id=control(p,&font(&f,12.),title,"",LabAction::Tab(tab));
+                        p.commands().entity(id).insert((GroupChoice(group),Node { width:percent(25),min_height:px(32),padding:UiRect::axes(px(4),px(4)),justify_content:JustifyContent::Center,align_items:AlignItems::Center,border:UiRect::bottom(px(2)),..default() }));
+                    }
+                });
+                let groups: [&[(&str,&str,u8)];4]=[
+                    &[("Свойства","box",0),("Материал","layers",1),("Оружие","crosshair",2),("Ходовая","move",32)],
+                    &[("Сцена","settings-2",9),("Сценарий","file-text",24),("Устройства","hammer",25),("Источники","crosshair",10)],
+                    &[("Инструмент","hammer",16),("Пипетка","pipette",14),("Кубики","grid-3x3",17),("Разрез","layers",30)],
+                    &[("Результат","file-text",3),("Реплей","circle",31),
+                      ("Профили","settings-2",battle_ai::TAB),("Решения","crosshair",battle_ai::DECISIONS)],
+                ];
+                for (group,items) in groups.into_iter().enumerate() {
+                    p.spawn((InspectorGroup(group as u8),Node { width:percent(100),..default() })).with_children(|p|inspector_tabs(p,&f,items));
+                }
+            });
+        });
         section(p,20,|p|{controls(p,&font(&f,12.0),&[("Кубики","grid-3x3",LabAction::Tab(17)),("Материал","layers",LabAction::Tab(1))]);});
-        section(p,22,|p|{controls(p,&font(&f,12.0),&[("Инструмент","hammer",LabAction::Tab(21)),("Материал","layers",LabAction::Tab(1))]);});
+        section(p,22,|p|{controls(p,&font(&f,12.0),&[("Инструмент","hammer",LabAction::Tab(21)),("Материал","layers",LabAction::Tab(1)),("Ходовая","move",LabAction::Tab(32))]);});
         scrolling::area(p, 1, |p| {
-            for tab in [0,1,2,3,9,10,16,14,17,21,24,25,30,31] {
-                p.spawn((Inspector(tab),Node{width:percent(100),flex_direction:FlexDirection::Column,row_gap:px(if tab==10 {6}else{10}),..default()})).with_children(|p|match tab {
+            for tab in [0,1,2,3,9,10,16,14,17,21,24,25,30,31,32,battle_ai::TAB,battle_ai::DECISIONS] {
+                p.spawn((Inspector(tab),Node{width:percent(100),flex_direction:FlexDirection::Column,row_gap:px(if matches!(tab, 10 | 32 | battle_ai::TAB | battle_ai::DECISIONS) {6}else{10}),..default()})).with_children(|p|match tab {
+                    battle_ai::DECISIONS => {
+                        let small = font(&f, 13.0);
+                        p.spawn((battle_ai::comparison::Panel::Unit, Node {
+                            width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(6), ..default()
+                        })).with_children(|p| {
+                        ai_controls(p, &small, &[
+                            ("Сторона А", LabAction::AiFocus(0)),
+                            ("Сторона Б", LabAction::AiFocus(1)),
+                            ("Другой юнит", LabAction::AiNext),
+                        ]);
+                        p.spawn(Node {
+                            width: percent(100), flex_direction: FlexDirection::Column,
+                            padding: UiRect::axes(px(8), px(6)), row_gap: px(3),
+                            border: UiRect::left(px(2)), ..default()
+                        }).insert((BackgroundColor(theme::BUTTON), BorderColor::all(theme::FOCUS))).with_children(|p| {
+                            label(p, &font(&f, 16.0), "", Some(38));
+                            label(p, &small, "", Some(35));
+                        });
+                        battle_ai::inspector::build(p, &small);
+                        });
+                        battle_ai::comparison::build(p, &small);
+                    },
+                    battle_ai::TAB => {
+                        let small = font(&f, 13.0);
+                        p.spawn(Node {
+                            width: percent(100),
+                            display: Display::Grid,
+                            grid_template_columns: vec![RepeatedGridTrack::px(1, 18.0), RepeatedGridTrack::flex(3, 1.0)],
+                            align_items: AlignItems::Center,
+                            column_gap: px(4),
+                            row_gap: px(5),
+                            ..default()
+                        }).with_children(|p| {
+                            for (side, title) in ["А", "Б"].into_iter().enumerate() {
+                                p.spawn((Text::new(title), small.clone(), TextColor(battle_ai::COLORS[side])));
+                                for (setting, text) in ["TargetHead", "Вес ML", "Штраф"].into_iter().enumerate() {
+                                    let id = control(p, &small, text, "", LabAction::AiSetting(side, setting as u8));
+                                    p.commands().entity(id).insert(Node {
+                                        min_height: px(30),
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        padding: UiRect::axes(px(2), px(4)),
+                                        border: UiRect::bottom(px(2)),
+                                        ..default()
+                                    });
+                                }
+                            }
+                        });
+                        controls(p, &small, &[
+                            ("Повтор · F5", "", LabAction::Repeat),
+                            ("Обмен А/Б", "", LabAction::AiSwap),
+                        ]);
+                        label(p, &small, "", Some(34));
+                        caption(p, &small, "Без TargetHead действуют правила. Вес ML включает вклад выхода «Атака». Штраф LOS повышает цену закрытой цели в радиусе стрельбы.");
+                        label(p, &small, "", Some(36));
+                    },
+                    32=>{
+                        heading(p,&f,"Алгоритм и нейромодули · на лету");
+                        controls(p,&font(&f,12.0),&[
+                            ("Классика","settings-2",LabAction::LocoMode(0)),
+                            ("Гибрид","sparkles",LabAction::LocoMode(1)),
+                            ("Полный ML","zap",LabAction::LocoMode(2)),
+                        ]);
+                        controls(p,&font(&f,12.0),&[
+                            ("NavHead 3×5","grid-3x3",LabAction::LocoHead(0)),
+                            ("MotorHead","move",LabAction::LocoHead(1)),
+                            ("FootholdHead","layers",LabAction::LocoHead(2)),
+                            ("LimpHead","shield",LabAction::LocoHead(3)),
+                        ]);
+                        heading(p,&f,"Скорость времени · [ ] \\");
+                        controls(p,&font(&f,12.0),&[
+                            ("0.05×","step-forward",LabAction::TimeScale(50)),
+                            ("0.1×","step-forward",LabAction::TimeScale(100)),
+                            ("0.25×","step-forward",LabAction::TimeScale(250)),
+                            ("0.5×","play",LabAction::TimeScale(500)),
+                            ("1×","play",LabAction::TimeScale(1000)),
+                            ("2×","play",LabAction::TimeScale(2000)),
+                            ("4×","play",LabAction::TimeScale(4000)),
+                        ]);
+                        heading(p,&f,"3D рентген скелета, опоры и ИИ");
+                        controls(p,&font(&f,12.0),&[
+                            ("Весь рентген","sparkles",LabAction::LocoXray(4)),
+                            ("Скелет и IK","move",LabAction::LocoXray(0)),
+                            ("Опора и ЦМ","shield",LabAction::LocoXray(1)),
+                            ("Сенсоры Nav 3×5","grid-3x3",LabAction::LocoXray(2)),
+                            ("Габариты и путь","layers",LabAction::LocoXray(3)),
+                        ]);
+                        controls(p,&font(&f,12.0),&[
+                            ("Сменить юнит","crosshair",LabAction::LocoFocusCycle),
+                            ("Следить камерой","camera",LabAction::LocoFollowCamera),
+                            ("Трассы снизу","move",LabAction::Category(locomotion::CATEGORY_TRAVERSAL)),
+                        ]);
+                        heading(p,&f,"Секундомер и анти-тупняк");
+                        label(p,&font(&f,12.0),"",Some(31));
+                        controls(p,&font(&f,12.0),&[
+                            ("Повторить · F5","play",LabAction::Repeat),
+                            ("Запомнить A","copy",LabAction::LocoKeepBaseline),
+                            ("Отчёт","file-text",LabAction::Save),
+                        ]);
+                        label(p,&font(&f,12.0),"",Some(32));
+                        heading(p,&f,"Решения ML и опора ног");
+                        label(p,&font(&f,12.0),"",Some(33));
+                        heading(p,&f,"Тонкая настройка весов ИИ и опоры");
+                        for (id,name) in [
+                            (90,"Вес NavHead (руление/трафик), ‰"),
+                            (91,"Мин. скорость уступки Nav, %"),
+                            (92,"Макс. угол упреждения Nav, °"),
+                            (93,"Вес MotorHead (двуногие), ‰"),
+                            (94,"Вес MotorHead (4 ноги), ‰"),
+                            (95,"Вес MotorHead (8 ног), ‰"),
+                            (96,"Вес FootholdHead (RimTable), ‰"),
+                            (97,"Масштаб высоты ступени, %"),
+                            (98,"Сдвиг порога опоры стопы, %"),
+                            (99,"Сдвиг мин. доли опорных ног, %"),
+                        ] {
+                            parameters::row(p,&font(&f,12.0),id,name);
+                        }
+                        controls(p,&font(&f,12.0),&[("Сбросить ИИ к эталону","undo-2",LabAction::LocoResetTuning)]);
+                        heading(p,&f,"Шасси на текущей трассе");
+                        p.spawn(Node {
+                            display:Display::Grid,
+                            grid_template_columns:vec![RepeatedGridTrack::flex(2,1.0)],
+                            column_gap:px(6),
+                            row_gap:px(6),
+                            ..default()
+                        }).with_children(|p| {
+                            for (slot,(_,ru)) in locomotion::CHASSIS_ROSTER.iter().enumerate() {
+                                control(p,&font(&f,12.0),ru,"move",LabAction::LocoSwapUnit(slot as u8));
+                            }
+                        });
+                        heading(p,&f,"Проверка хромоты и толчков");
+                        controls(p,&font(&f,12.0),&[
+                            ("Сломать ногу","hammer",LabAction::LocoDamageLeg),
+                            ("Починить ноги","undo-2",LabAction::LocoRepairLegs),
+                            ("Толчок влево","chevron-left",LabAction::LocoShove(1)),
+                            ("Толчок вправо","chevron-right",LabAction::LocoShove(-1)),
+                        ]);
+                    },
                     31=>{
                         heading(p,&f,"Реплей опыта");label(p,&f,"",Some(30));
                         caption(p,&f,"1. Начните запись и запустите опыт. 2. Остановите запись. 3. Сохраните реплей в файл или перемотайте ползунок ниже.");
@@ -736,7 +1011,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
             parameters::info(p,&font(&f,12.0),parameters::Info::Edit);
             controls(p,&font(&f,12.0),&[("Применить · Enter","save",LabAction::ApplyNumber),("Отмена · Esc","x",LabAction::CancelNumber)]);
         });
-        caption(p,&f,"Прокрутка: колесо или полоса справа");
+        section(p,36,|p|caption(p,&f,"Прокрутка: колесо или полоса справа"));
     });
     let mut status = panel_node();
     status.left = px(364);
@@ -745,22 +1020,66 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     status.max_width=px(440);
     status.min_height = px(58);
     status.padding = UiRect::all(px(9));
+    status.row_gap = px(3);
     commands
         .spawn((root(status, camera),Dock(6),panel::ScrollPanel,ScrollPosition::default()))
-        .with_children(|p| label(p, &f, "", Some(12)));
-    let mut telemetry=panel_node();telemetry.left=px(364);telemetry.top=px(80);
-    telemetry.width=px(440);telemetry.min_height=px(38);
-    commands.spawn((root(telemetry,camera),Dock(7),panel::ScrollPanel,ScrollPosition::default())).with_children(|p| label(p,&font(&f,12.0),"",Some(13)));
+        .with_children(|p| {
+            section(p,38,|p| label(p, &font(&f, 17.0), "", Some(45)));
+            label(p, &f, "", Some(12));
+        });
+    let mut map_controls = panel_node();
+    map_controls.left = px(16);
+    map_controls.bottom = px(122);
+    map_controls.height = px(36);
+    map_controls.padding = UiRect::axes(px(5), px(4));
+    commands
+        .spawn((root(map_controls, camera), Dock(9), panel::HitIsland))
+        .with_children(|p| {
+            ai_controls(p, &font(&f, 13.0), &[
+                ("Стрелки", LabAction::AiOverlay),
+                ("Сравнить А/Б", LabAction::AiOverview),
+                ("Сохранить журнал", LabAction::AiSave),
+            ]);
+        });
+    let mut battle_transport = panel_node();
+    battle_transport.left = px(12);
+    battle_transport.right = px(354);
+    battle_transport.bottom = px(10);
+    battle_transport.padding = UiRect::axes(px(8), px(6));
+    battle_transport.row_gap = px(4);
+    commands.spawn((root(battle_transport, camera), Dock(10), panel::HitIsland))
+        .with_children(|p| battle_ai::transport::build(p, &f));
+    let mut teams = panel_node();
+    teams.right = px(12);
+    teams.top = px(10);
+    teams.width = px(330);
+    teams.height = px(60);
+    teams.flex_direction = FlexDirection::Row;
+    teams.column_gap = px(5);
+    teams.padding = UiRect::all(px(6));
+    commands.spawn((root(teams, camera), Dock(11))).with_children(|p| {
+        for (side, color) in battle_ai::COLORS.into_iter().enumerate() {
+            p.spawn((
+                Node {
+                    flex_basis: px(0), flex_grow: 1.0, min_width: px(0),
+                    justify_content: JustifyContent::Center, align_items: AlignItems::Center,
+                    border: UiRect::bottom(px(2)), ..default()
+                },
+                BackgroundColor(color.with_alpha(0.10)), BorderColor::all(color.with_alpha(0.65)),
+            )).with_child((Label(42 + side as u8), Text::default(), font(&f, 16.0), TextColor(color)));
+        }
+    });
     let mut browser = panel_node();
     browser.left = px(12);
     browser.right = px(354);
     browser.bottom = px(10);
-    browser.height = px(288);
+    browser.height = px(210);
+    browser.justify_content = JustifyContent::FlexEnd;
     browser.padding=UiRect::ZERO;
     browser.border=UiRect::ZERO;
     browser.row_gap = px(8);
     commands.spawn((root(browser, camera),Dock(8),panel::ScrollPanel,ScrollPosition::default())).insert((panel::LayoutOnly,Pickable::IGNORE,BackgroundColor(Color::NONE))).with_children(|p| {
-        p.spawn((LibraryHeader,panel::ScrollPanel,ScrollPosition::default(),panel::HitIsland,ui_motion::Target::panel(ui_motion::Role::Service),bevy::ui::RelativeCursorPosition::default(),BackgroundColor(theme::PANEL),Node {
+        p.spawn((LibraryHeader,panel::ScrollPanel,ScrollPosition::default(),panel::HitIsland,ui_motion::Target::panel(ui_motion::Role::Service),bevy::ui::RelativeCursorPosition::default(),BackgroundColor(panel::theme::PANEL_GLASS),Node {
             padding:UiRect::all(px(6)),flex_shrink:0.0,flex_wrap:FlexWrap::Wrap,row_gap:px(4),
             justify_content: JustifyContent::SpaceBetween,
             align_items: AlignItems::Center,
@@ -774,14 +1093,15 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                 ..default()
             })
             .with_children(|p| {
-                heading(p, &f, "Библиотека");
+                p.spawn((Label(13), Text::new(""), font(&f, 16.),
+                    bevy::text::LetterSpacing::Px(1.2), TextColor(theme::FOCUS), Pickable::IGNORE));
                 for (i, name) in CATEGORIES.iter().enumerate() {
                     control(
                         p,
                         &f,
                         name,
                         match i {
-                            3 => "move",
+                            3 | 9 => "move",
                             4 => "tree-pine",
                             5 => "shield",
                             7 => "bomb",
@@ -792,14 +1112,6 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     );
                 }
             });
-            controls(
-                p,
-                &f,
-                &[
-                    ("Назад", "chevron-left", LabAction::Page(-1)),
-                    ("Дальше", "chevron-right", LabAction::Page(1)),
-                ],
-            );
         });
         p.spawn((CardRow,Node {
             column_gap: px(8),
@@ -821,7 +1133,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         padding: UiRect::all(px(4)),
                         row_gap: px(4),
                         flex_direction: FlexDirection::Column,
-                        border: UiRect::all(px(1)),
+                        border: UiRect::bottom(px(2)),
                         border_radius: BorderRadius::ZERO,
                         overflow: Overflow::clip(),
                         ..default()
@@ -848,23 +1160,16 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     ));
                 });
             }
+            p.spawn((panel::HitIsland, bevy::ui::RelativeCursorPosition::default(), BackgroundColor(panel::theme::PANEL_GLASS),
+                Node { flex_direction: FlexDirection::Column, flex_shrink: 0., row_gap: px(2), ..default() }))
+                .with_children(|p| {
+                    control(p, &f, "Назад", "chevron-left", LabAction::Page(-1));
+                    control(p, &f, "Дальше", "chevron-right", LabAction::Page(1));
+                });
+            p.spawn((Label(15), Text::new(""), f.clone(), TextColor(theme::TEXT),
+                BackgroundColor(theme::PANEL), Pickable::IGNORE,
+                Node { max_width:percent(66), align_self:AlignSelf::Center, ..default() }));
         });
-        p.spawn((
-            Label(15),
-            panel::HitIsland,
-            bevy::ui::RelativeCursorPosition::default(),
-            BackgroundColor(theme::PANEL),
-            Text::new(""),
-            f.clone(),
-            TextColor(theme::MUTED),
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(22),
-                right: px(22),
-                top: px(102),
-                ..default()
-            },
-        ));
     });
     experiments::build(commands, camera, &f);
     let mut help = panel_node();
@@ -934,6 +1239,33 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
         LabAction::ParameterDetails => lab.ui.parameter_details,
         LabAction::Experiments => lab.browser,
         LabAction::Stand => c.stand,
+        LabAction::TimeScale(m) => lab.locomotion.time_scale_milli == m,
+        LabAction::TimeScaleStep(0) => lab.locomotion.time_scale_milli != 1000,
+        LabAction::LocoMode(m) => (lab.locomotion.mode as u8) == m,
+        LabAction::AiSetting(_, _) | LabAction::AiFocus(_) | LabAction::AiCandidate(_) | LabAction::AiOverlay | LabAction::AiOverview => lab.battle_ai.selected(a),
+        LabAction::LocoHead(h) => match h {
+            0 => lab.locomotion.head_nav,
+            1 => lab.locomotion.head_motor,
+            2 => lab.locomotion.head_foothold,
+            _ => lab.locomotion.head_limp,
+        },
+        LabAction::LocoXray(k) => match k {
+            0 => lab.locomotion.xray_skeleton,
+            1 => lab.locomotion.xray_support,
+            2 => lab.locomotion.xray_sensors,
+            3 => lab.locomotion.xray_bounds_path,
+            _ => lab.locomotion.any_xray(),
+        },
+        LabAction::LocoFollowCamera => lab.locomotion.follow_camera,
+        LabAction::LocoSwapUnit(slot) => locomotion::CHASSIS_ROSTER
+            .get(slot as usize)
+            .is_some_and(|(kind, _)| {
+                c.placed
+                    .iter()
+                    .find(|p| !p.element.units.is_empty())
+                    .and_then(|p| p.element.units.first())
+                    .is_some_and(|u| u.kind == *kind)
+            }),
         LabAction::Effect(i) => sources::active(lab).map_or(
             c.weapon.is_none()
                 && experiments::weapon_label(lab).is_none()
@@ -961,10 +1293,18 @@ pub fn text(lab: &Laboratory, kind: u8) -> String {
                 format!("{}  ·  {}°  ·  Y {:+}  ·  Q/E — поворот, PgUp/PgDn — высота, ПКМ — отмена",state,turns as u16*90,elevation)
             } else if c.mode==constructor::Mode::Aim {
                 "Выбор цели: нажмите на поверхность или объект · ЛКМ — задать цель · ПКМ / Esc — отмена".into()
-            } else {format!("{}  ·  V выбор · G перенос · B деталь · T цель · F опыт · F1 помощь",lab.notice)}
+            } else if lab.notice.starts_with("Лаборатория готова.")
+                && (lab.ui.viewport_ready < 4 || lab.ui.ready_frames < 4) {
+                "Подготовка сцены…".into()
+            } else {lab.notice.clone()}
         },
-        13=>match lab.ui.category {7=>format!("{} воздействий · страница {} · Клик по карточке — место в сцене — F · Мощность у каждого источника своя",lab.events.len(),lab.ui.page+1),8=>format!("{} готовых физических сценариев · страница {} · Карточка открывает отдельную расстановку · F — запуск",lab.experiments.len(),lab.ui.page+1),_=>format!("{} объектов в категории · страница {} · Клик по карточке — размещение в сцене · Шаг привязки {} ед. · {}",filtered(lab).len(),lab.ui.page+1,lab.definition.editor_step,c.catalog[c.choice].name)},
-        15=>if filtered(lab).is_empty(){"В этой категории пока нет объектов. Выберите другую категорию или создайте свой элемент кнопкой «Новый элемент» слева.".into()}else{String::new()},
+        13 => {
+            let total = filtered(lab).len();
+            let pages = total.div_ceil(lab.ui.per_page.max(1));
+            if pages > 1 { format!("БИБЛИОТЕКА  {}/{}", lab.ui.page + 1, pages) }
+            else { "БИБЛИОТЕКА".into() }
+        },
+        15=>if filtered(lab).is_empty(){"Здесь пока пусто. Выберите другую категорию или нажмите «Новый элемент».".into()}else{String::new()},
         18=>if c.creating(){"Создание элемента: добавьте детали и сохраните сборку в «Мои элементы».".into()}else{format!("Объектов: {} · {}",c.placed.len(),if c.stand{"стенд включён"}else{"свободная сцена"})},
         _=>String::new()
     }
@@ -1058,8 +1398,8 @@ pub fn sync(
         (Without<CardImage>, Without<Inspector>, Without<Help>),
     >,
     mut cards: Query<
-        (&Card, &mut Node, &mut LabAction, &mut BorderColor),
-        (Without<Object>, Without<Inspector>, Without<Help>, Without<InspectorTab>),
+        (&Card, &mut Node, &mut LabAction),
+        (Without<Object>, Without<Inspector>, Without<Help>),
     >,
     mut card_images: Query<
         (&CardImage, &mut ImageNode, &mut Node),
@@ -1073,8 +1413,8 @@ pub fn sync(
     >,
     mut card_names: Query<(&CardName, &mut Text), Without<ObjectName>>,
     mut objects: Query<
-        (&Object, &mut Node, &mut BorderColor),
-        (Without<Card>, Without<Inspector>, Without<Help>, Without<InspectorTab>),
+        (&Object, &mut Node),
+        (Without<Card>, Without<Inspector>, Without<Help>),
     >,
     mut object_names: Query<(&ObjectName, &mut Text), Without<CardName>>,
     mut tabs: Query<(&Inspector, &mut Node), (Without<Card>, Without<Object>, Without<Help>)>,
@@ -1087,10 +1427,9 @@ pub fn sync(
             Without<Inspector>,
         ),
     >,
-    (mut buttons, hovers, mut inspector_tabs): (
+    (mut buttons, hovers): (
         Query<(Entity, &LabAction, Has<bevy::ui::InteractionDisabled>), Without<Card>>,
         Query<(&Card, &Interaction)>,
-        Query<(&InspectorTab, &mut BorderColor), (Without<Card>, Without<Object>, Without<Inspector>, Without<Help>)>,
     ),
 ) {
     if !lab.active() {
@@ -1112,11 +1451,9 @@ pub fn sync(
         }
     }
     for (ControlText(action), mut colour) in &mut tones {
-        let value = if enabled(&lab, *action) {
-            theme::TEXT
-        } else {
-            Color::srgba(0.40, 0.48, 0.56, 0.7)
-        };
+        let value = if !enabled(&lab, *action) { theme::MUTED.with_alpha(0.72) }
+            else if selected(&lab, *action) && !matches!(action, LabAction::AiFocus(_)) { theme::FOCUS }
+            else { action_ink(*action).unwrap_or(theme::TEXT) };
         if colour.0 != value {
             colour.0 = value;
         }
@@ -1153,15 +1490,18 @@ pub fn sync(
             pictures.icons.push((name, h.clone()));
             h
         };
-        image.color=theme::MUTED;
+        if image.color != theme::MUTED { image.color = theme::MUTED; }
         if image.image != handle {
             image.image = handle;
         }
     }
-    let count = windows
-        .single()
-        .map_or(8, |w| ((w.width() / scale.0 - 358.0) / 153.0) as usize)
-        .clamp(1, SLOTS);
+    let viewport = windows.single().ok().map(|w| w.size() / scale.0);
+    let compact = viewport.is_some_and(|v| v.x < 1400. || v.y < 780.);
+    let count = viewport.map_or(8, |v| {
+        let right = if compact { 284. } else { 354. };
+        // The card rail reserves its last 96 pixels for the two page controls.
+        ((v.x - 12. - right - 96.) / 153.) as usize
+    }).clamp(1, SLOTS);
     lab.ui.per_page = count;
     let list = filtered(&lab);
     lab.ui.page = lab.ui.page.min(list.len().saturating_sub(1) / count);
@@ -1173,7 +1513,7 @@ pub fn sync(
     {
         let description = match lab.ui.category {
             7 => Some(lab.events[*i].description.clone()),
-            8 => Some(lab.experiments[*i].plan.description.clone()),
+            8 | 9 | battle_ai::CATEGORY => Some(lab.experiments[*i].plan.description.clone()),
             _ => None,
         };
         if let Some(text) = description {
@@ -1192,12 +1532,11 @@ pub fn sync(
             .find(|e| !pictures.assets.iter().any(|(cached, _)| cached == *e))
         {
             missing = true;
-            let h = images.add(service_thumbnail(
-                visuals::transparent_thumbnail(element, &templates)));
+            let h = images.add(visuals::service_thumbnail(element, &templates));
             pictures.assets.push((element.clone(), h));
         }
     }
-    if lab.ui.category == 8 {
+    if matches!(lab.ui.category, 8 | 9 | battle_ai::CATEGORY) {
         if let Some(templates) = templates.as_ref() {
             if let Some(i) = page
                 .iter()
@@ -1221,8 +1560,7 @@ pub fn sync(
                 {
                     event_image(&mut pictures, &mut images, "layers")
                 } else {
-                    images.add(service_thumbnail(
-                        visuals::transparent_thumbnail(&element, templates)))
+                    images.add(visuals::service_thumbnail(&element, templates))
                 };
                 pictures.scenarios.push((*i, h));
             }
@@ -1233,7 +1571,7 @@ pub fn sync(
     } else {
         lab.ui.ready_frames.saturating_add(1)
     };
-    for (Card(slot), mut node, mut action, mut border) in &mut cards {
+    for (Card(slot), mut node, mut action) in &mut cards {
         let i = page.get(*slot).filter(|_| *slot < count).copied();
         display(
             &mut node,
@@ -1246,25 +1584,20 @@ pub fn sync(
         if let Some(i) = i {
             let value = match lab.ui.category {
                 7 => LabAction::PickEvent(i),
-                8 => LabAction::Experiment(i),
+                8 | 9 | battle_ai::CATEGORY => LabAction::Experiment(i),
                 _ => LabAction::PickCatalog(i),
             };
             if *action != value {
                 *action = value;
             }
-            *border = BorderColor::all(if selected(&lab, *action) {
-                theme::FOCUS
-            } else {
-                theme::FRAME
-            });
         }
     }
     for (CardImage(slot), mut image, mut node) in &mut card_images {
-        let height = px(if lab.ui.category == 8 { 74 } else { 94 });
+        let height = px(if compact { 44 } else if matches!(lab.ui.category, 8 | 9 | battle_ai::CATEGORY) { 74 } else { 94 });
         if node.height != height {
             node.height = height;
         }
-        let empty = lab.ui.category == 8
+        let empty = matches!(lab.ui.category, 8 | 9 | battle_ai::CATEGORY)
             && page.get(*slot).is_some_and(|i| {
                 let e = &lab.experiments[*i];
                 e.layout.blocks.is_empty()
@@ -1273,7 +1606,7 @@ pub fn sync(
             });
         let width = match lab.ui.category {
             7 => px(94),
-            8 => px(if empty { 74 } else { 106 }),
+            8 | 9 | battle_ai::CATEGORY => px(if empty { 74 } else { 106 }),
             _ => percent(100),
         };
         if node.width != width {
@@ -1292,7 +1625,7 @@ pub fn sync(
                 let name = events::icon(&lab.events[*i].icon);
                 event_image(&mut pictures, &mut images, name)
             })
-        } else if lab.ui.category == 8 {
+        } else if matches!(lab.ui.category, 8 | 9 | battle_ai::CATEGORY) {
             page.get(*slot).and_then(|i| {
                 pictures
                     .scenarios
@@ -1310,19 +1643,22 @@ pub fn sync(
                 })
                 .map(|(_, h)| h.clone())
         };
-        optical_ui::preview_image(&mut image,handle.unwrap_or_default());
+        let handle = handle.unwrap_or_default();
+        if image.image != handle || image.color != if handle == Handle::default() { Color::NONE } else { Color::WHITE } {
+            optical_ui::preview_image(&mut image, handle);
+        }
     }
     for (CardName(slot), mut text) in &mut card_names {
         let value = page.get(*slot).map_or("", |i| match lab.ui.category {
             7 => lab.events[*i].name.as_str(),
-            8 => lab.experiments[*i].plan.name.as_str(),
+            8 | 9 | battle_ai::CATEGORY => lab.experiments[*i].plan.name.as_str(),
             _ => lab.constructor.catalog[*i].name.as_str(),
         });
         if text.0 != value {
             **text = value.to_string();
         }
     }
-    for (Object(i), mut node, mut border) in &mut objects {
+    for (Object(i), mut node) in &mut objects {
         display(
             &mut node,
             if lab.constructor.placed.get(*i).is_some() {
@@ -1331,11 +1667,6 @@ pub fn sync(
                 Display::None
             },
         );
-        *border = BorderColor::all(if lab.constructor.selected == Some(*i) {
-            theme::FOCUS
-        } else {
-            theme::FRAME
-        });
     }
     for (ObjectName(i), mut text) in &mut object_names {
         let value = lab
@@ -1346,13 +1677,6 @@ pub fn sync(
         if text.0 != value {
             **text = value;
         }
-    }
-    for (InspectorTab(tab), mut border) in &mut inspector_tabs {
-        *border = BorderColor::all(if selected(&lab, LabAction::Tab(*tab)) {
-            theme::FOCUS
-        } else {
-            theme::FRAME.with_alpha(0.35)
-        });
     }
     for (Inspector(i), mut node) in &mut tabs {
         display(
@@ -1377,6 +1701,7 @@ pub fn sync(
 }
 
 pub fn capture_ready(lab: &Laboratory) -> bool {
+    if lab.training_capture { return lab.training_capture_ready && lab.ui.viewport_ready >= 4; }
     if matches!(
         std::env::var("RTS_LAB_CAPTURE_CASE").as_deref(),
         Ok("replay-effects" | "section-unit-laser")
@@ -1400,6 +1725,24 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
     let Ok(case) = std::env::var("RTS_LAB_CAPTURE_CASE") else {
         return false;
     };
+    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live") {
+        lab.training_capture = true;
+        lab.training_open = true;
+        return true;
+    }
+    let ai_case = case.strip_suffix("-target").unwrap_or(&case);
+    let ai_fixture = std::iter::once(ai_case).chain(
+        ["-ready", "-profiles", "-history-overview", "-history", "-overview", "-changes", "-limit", "-complete"]
+            .into_iter().filter_map(|suffix| ai_case.strip_suffix(suffix))
+    ).find_map(|id| lab.experiments.iter().position(|e| e.id == id && battle_ai::is_scenario(&e.plan)));
+    if let Some(index) = ai_fixture {
+        experiments::select(lab, index).expect("AI comparison fixture");
+        lab.ui.category = battle_ai::CATEGORY;
+        if ai_case.ends_with("-ready") {
+            lab.ui.tab = battle_ai::DECISIONS;
+        }
+        return true;
+    }
     if matches!(
         case.as_str(),
         "section-unit" | "section-unit-metric" | "unit-metric" | "section-unit-laser"
@@ -1492,6 +1835,23 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
             .unwrap();
         experiments::select(lab, index).expect("dune capture fixture");
         lab.ui.tab = 3;
+        return true;
+    }
+    if case.starts_with("walk-xray-") {
+        let id = match case.as_str() {
+            "walk-xray-wrecks" => "walk-wrecks",
+            "walk-xray-bridge" => "walk-bridge-2v2",
+            "walk-xray-limp" => "walk-limp",
+            "walk-xray-stairs" => "walk-stairs",
+            "walk-xray-slalom" => "walk-slalom",
+            _ => "walk-boulders",
+        };
+        let index = lab.experiments.iter().position(|e| e.id == id).unwrap();
+        experiments::select(lab, index).expect("walk xray fixture");
+        lab.ui.category = locomotion::CATEGORY_TRAVERSAL;
+        lab.ui.tab = locomotion::TAB_LOCOMOTION;
+        lab.locomotion.enable_full_xray(true);
+        lab.locomotion.time_scale_milli = 100;
         return true;
     }
     if [
@@ -1801,7 +2161,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
         let index = lab.experiments.iter().position(|e| e.id == id).unwrap();
         experiments::select(lab, index).unwrap();
         lab.ui.category = 8;
-        lab.ui.page = lab.experiments.len().saturating_sub(1) / 8;
+        lab.ui.page = filtered(lab).len().saturating_sub(1) / 8;
         lab.ui.tab = 3;
     }
     if case.starts_with("physics-") {
@@ -1815,7 +2175,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
         let index = lab.experiments.iter().position(|e| e.id == id).unwrap();
         experiments::select(lab, index).unwrap();
         lab.ui.category = 8;
-        lab.ui.page = lab.experiments.len().saturating_sub(1) / 8;
+        lab.ui.page = filtered(lab).len().saturating_sub(1) / 8;
         lab.ui.tab = if case == "physics-tools" { 16 } else { 3 };
     }
     if case == "collapse-kit" || case == "event-preview" {
@@ -1853,6 +2213,8 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
 }
 
 pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
+    if a == LabAction::Training { return true; }
+    if matches!(a, LabAction::ToolbarPage(_)) { return true; }
     if !lab.constructor.voxel_allowed(a) {
         return false;
     }
@@ -1864,6 +2226,15 @@ pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
     }
     let c = &lab.constructor;
     match a {
+        LabAction::Fire if battle_ai::active(lab) => lab.shots == 0 && lab.launch.is_empty(),
+        LabAction::AiPlay => battle_ai::active(lab) && !lab.battle_ai.finished() && lab.replay.position.is_none(),
+        LabAction::Pause | LabAction::Step if battle_ai::active(lab) && lab.replay.position.is_none() =>
+            lab.shots > 0 && !lab.battle_ai.finished(),
+        LabAction::AiStepDecision => battle_ai::active(lab) && lab.replay.position.is_none() && !lab.replay.recording
+            && (if lab.shots == 0 { lab.launch.is_empty() } else { lab.battle_ai.enabled(a) }),
+        LabAction::AiSetting(_, _) | LabAction::AiSwap | LabAction::AiFocus(_) | LabAction::AiActor(_, _) | LabAction::AiNext | LabAction::AiCandidate(_)
+        | LabAction::AiHistory(_) | LabAction::AiChange(_) | LabAction::AiSeek(_) | LabAction::AiOverlay | LabAction::AiOverview | LabAction::AiSave => battle_ai::active(lab) && lab.battle_ai.enabled(a),
+        LabAction::Tab(battle_ai::TAB | battle_ai::DECISIONS) => battle_ai::active(lab),
         LabAction::ReplayStart => !lab.replay.recording,
         LabAction::ReplayStop => lab.replay.recording,
         LabAction::ReplaySave => lab.replay.bounds().is_some(),
@@ -2088,7 +2459,7 @@ mod tests {
             .iter(world)
             .filter(|(i, _)| i.0 < 4)
             .all(|(i, n)| (n.display == Display::Flex) == (i.0 == 2)));
-        for category in [7, 8] {
+        for category in [7, 8, battle_ai::CATEGORY] {
             super::super::integration_tests::click(&mut app, LabAction::Category(category));
             let world = app.world_mut();
             let mut cards = world.query::<(&Card, &Node, &LabAction)>();
@@ -2098,12 +2469,46 @@ mod tests {
                 .map(|(_, _, a)| *a)
                 .collect();
             assert!(!actions.is_empty());
+            if category == battle_ai::CATEGORY {
+                let lab = world.resource::<Laboratory>();
+                assert_eq!(actions.len(), filtered(lab).len().min(lab.ui.per_page));
+                assert!(actions.iter().all(|a| match a {
+                    LabAction::Experiment(i) => battle_ai::is_scenario(&lab.experiments[*i].plan),
+                    _ => false,
+                }));
+            }
             assert!(actions.iter().all(|a| if category == 7 {
                 matches!(a, LabAction::PickEvent(_))
             } else {
                 matches!(a, LabAction::Experiment(_))
             }));
         }
+        app.world_mut().spawn(Window {
+            resolution: bevy::window::WindowResolution::new(960, 540).with_scale_factor_override(1.0),
+            ..default()
+        });
+        super::super::integration_tests::click(&mut app, LabAction::Category(battle_ai::CATEGORY));
+        let lab = app.world().resource::<Laboratory>();
+        let expected = filtered(lab);
+        let pages = expected.len().div_ceil(lab.ui.per_page);
+        assert!(pages > 1);
+        let mut visited = Vec::new();
+        for page in 0..pages {
+            if page > 0 {
+                super::super::integration_tests::click(&mut app, LabAction::Page(1));
+            }
+            let world = app.world_mut();
+            let mut cards = world.query::<(&Card, &Node, &LabAction)>();
+            let mut shown: Vec<_> = cards.iter(world).filter_map(|(card, node, action)| {
+                match action {
+                    LabAction::Experiment(index) if node.display == Display::Flex => Some((card.0, *index)),
+                    _ => None,
+                }
+            }).collect();
+            shown.sort_unstable();
+            visited.extend(shown.into_iter().map(|(_, index)| index));
+        }
+        assert_eq!(visited, expected);
         assert_eq!(
             app.world().resource::<Scene>().sim.snapshot(),
             before,
@@ -2122,7 +2527,10 @@ mod tests {
         assert!(!enabled(&lab, LabAction::Tool(1)));
         assert!(!enabled(&lab, LabAction::SaveElement));
         assert!(!enabled(&lab, LabAction::Page(1)));
-        assert!(text(&lab, 13).contains("0 объектов"));
+        assert_eq!(text(&lab, 13), "БИБЛИОТЕКА");
+        let guidance = text(&lab, 15);
+        assert!(guidance.contains("пока пусто"));
+        assert!(guidance.contains("Новый элемент"));
     }
 
     #[test]
@@ -2179,11 +2587,17 @@ mod tests {
 }
 
 impl Laboratory {
-    pub(crate) fn audit_ui(&self)->(u8,u8){(self.ui.tab,self.ui.category)}
+    pub(crate) fn audit_ui(&self) -> (u8, u8, i64, usize) { (self.ui.tab, self.ui.category, self.ui.toolbar_page, self.ui.page) }
     pub fn viewport_margins(&self, viewport: Vec2) -> Option<[f32; 4]> {
         (self.active() && !first_person::immersive(self)).then(|| {
             let factor = (viewport.x / 1920.0).clamp(1.0, 1.75);
-            [134.0, 318.0, 262.0, 354.0].map(|v| v * factor)
+            let compact = viewport.x / factor < 1400.0 || viewport.y / factor < 780.0;
+            let margins = if battle_ai::active(self) && self.ui.tab == battle_ai::DECISIONS {
+                [130.0, 193.0, 32.0, if compact { 284.0 } else { 354.0 }]
+            } else {
+                [134.0, 318.0, 262.0, 354.0]
+            };
+            margins.map(|v| v * factor)
         })
     }
 }

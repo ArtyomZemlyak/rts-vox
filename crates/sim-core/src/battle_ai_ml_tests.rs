@@ -1,10 +1,122 @@
 use super::*;
+use crate::blast::ai::Policy;
 use modding::battle_ai_ml::BattleAiMode;
 use modding::explosion::ExplosionConfig;
 use modding::range::{RangeBlock, RangeLayout, RangeShieldDef, RangeUnitDef, RangeUnitKind};
 use std::sync::Arc;
 
 const FLOOR: i32 = 16;
+
+#[test]
+fn mirrored_laboratory_battle_records_real_orders_without_changing_state() {
+    use crate::blast::battle::commands::BattleLifecycle;
+    use modding::laboratory::experiments::{self, Input};
+
+    let experiments: Vec<_> = experiments::stock().into_iter()
+        .filter(|e| e.plan.inputs.contains(&Input::Autonomy))
+        .collect();
+    for id in ["ai-open", "ai-cover", "ai-shields", "ai-arc", "ai-gates", "ai-siege", "ai-crossfire"] {
+        assert!(experiments.iter().any(|e| e.id == id), "{id}");
+    }
+    for e in experiments {
+        crate::blast::placement::Validator::default().validate(&e.layout)
+            .unwrap_or_else(|error| panic!("{} placement: {error}", e.id));
+        modding::laboratory::catalog::parts_of_layout(e.layout.clone())
+            .unwrap_or_else(|error| panic!("{} editable layout: {error}", e.id));
+        assert_eq!(e.layout.units.len() % 2, 0, "{}", e.id);
+        assert_eq!(e.layout.unit_yaws.len(), e.layout.units.len(), "{}", e.id);
+        let n = e.layout.units.len() / 2;
+        assert!((1..=12).contains(&n), "{}", e.id);
+        let (a, b) = e.layout.units.split_at(n);
+        for (i, (left, right)) in a.iter().zip(b).enumerate() {
+            assert!(left.allied && !right.allied);
+            assert_eq!(left.kind, right.kind);
+            assert_eq!(left.weapon, right.weapon);
+            assert_eq!(left.at[0] + right.at[0], e.layout.size[0] as i32);
+            assert_eq!(left.at[1], right.at[1]);
+            assert_eq!(left.at[2] + right.at[2], e.layout.size[2] as i32);
+            assert_eq!((e.layout.unit_yaws[i] + 2) % 4, e.layout.unit_yaws[i + n]);
+        }
+        let [width, _, depth] = e.layout.size.map(|n| n as i32);
+        for block in &e.layout.blocks {
+            let [x, y, z] = block.min;
+            let [x2, y2, z2] = block.max;
+            assert!(e.layout.blocks.iter().any(|b| {
+                b.min == [width - x2, y, depth - z2] && b.max == [width - x, y2, depth - z]
+                    && b.material == block.material
+            }), "{} cover symmetry", e.id);
+        }
+        for shield in &e.layout.shields {
+            let [x, y, z] = shield.at;
+            assert!(e.layout.shields.iter().any(|s| s.at == [width - x, y, depth - z]
+                && s.radius == shield.radius), "{} shield symmetry", e.id);
+        }
+        let create = || {
+            let mut range = BlastRange::with_layout(test_config(), e.layout.clone()).unwrap();
+            range.set_physics_workers(1);
+            range.set_navigation_workers(1);
+            let stock = Tuning::stock();
+            range.set_battle_ai_ml_overrides(
+                Some(Arc::new(stock.with_mode(BattleAiMode::Rules))),
+                Some(Arc::new(stock)),
+            );
+            range.start_free_control().unwrap();
+            range.execute_battle_lifecycle(BattleLifecycle::Autonomy { enabled: true }).unwrap();
+            range.start_battle().unwrap();
+            range
+        };
+        let mut plain = create();
+        let mut traced = create();
+        let observed = traced.enemy_ai_observation().unwrap();
+        traced.enable_battle_ai_trace();
+        assert!(traced.battle_ai_trace().is_none());
+        for _ in 0..2 {
+            plain.step();
+            traced.step();
+            assert_eq!(traced.state_hash(), plain.state_hash());
+        }
+        let frame = traced.battle_ai_trace().expect(&e.id);
+        assert_eq!(frame.allied.telemetry.mlp_evals, 0);
+        assert!(frame.enemy.telemetry.mlp_evals > 0, "{}", e.id);
+        for (side, actors) in [(true, &frame.allied.actors), (false, &frame.enemy.actors)] {
+            assert_eq!(actors.len(), observed.units.iter().filter(|u| u.allied == side && u.armed).count(), "{}", e.id);
+            assert!(actors.iter().any(|a| a.ranked_target.is_some()), "{}", e.id);
+            for a in actors {
+                assert_eq!(traced.allied(a.actor), side);
+                assert_eq!(a.accepted_order(), Some(a.order), "{}", e.id);
+                assert!(a.candidates.iter().all(|c| c.model.is_some() != side));
+            }
+        }
+        let scores = || frame.enemy.actors.iter().flat_map(|a| &a.candidates).filter_map(|c| c.model);
+        match e.id.as_str() {
+            "ai-cover" => {
+                let a = &frame.allied.actors[0];
+                let b = &frame.enemy.actors[0];
+                assert_ne!(a.ranked_target.map(|t| t - n), b.ranked_target);
+                assert!(b.candidates.iter().any(|c| !c.model.unwrap().los.los_clear));
+            }
+            "ai-shields" => {
+                assert!(scores().any(|m| m.inputs[22] > 0));
+                assert!(scores().any(|m| m.inputs[22] < 0));
+            }
+            "ai-arc" => {
+                let gun = frame.enemy.actors.iter().find(|a| traced.units[a.actor].kind.artillery()).unwrap();
+                assert!(gun.candidates.iter().filter_map(|c| c.model)
+                    .any(|m| !m.los.los_clear && m.los.arc_clear));
+            }
+            "ai-gates" => {
+                assert!(scores().any(|m| m.los.los_clear));
+                assert!(scores().any(|m| !m.los.los_clear));
+            }
+            "ai-siege" => {
+                assert!(frame.enemy.actors.iter().any(|a| a.reason == trace::Reason::Siege));
+                assert!(frame.enemy.actors.iter().any(|a| a.reason == trace::Reason::Emplacement));
+            }
+            "ai-crossfire" => assert!(frame.enemy.actors.iter().any(|a| a.scored >= 4)),
+            _ => {}
+        }
+    }
+}
 
 fn test_config() -> ExplosionConfig {
     let mut c = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron"))
@@ -123,6 +235,50 @@ fn voxel_los_distinguishes_open_line_from_rock_ridge_and_artillery_arc() {
         AiOrder::Attack(2),
         "stock Tuning must prefer clear-LOS target 2 over occluded target 1, got {order:?}"
     );
+
+    let mut obs = obs;
+    let actor = obs.units.iter_mut().find(|u| u.id == 0).unwrap();
+    actor.ordered_target = Some(1);
+    actor.attack_ranges[RangeUnitKind::Tank.index()] = 800;
+    let mut policy = stock;
+    policy.los_block_penalty = 0;
+    policy.target_weight_milli = 0;
+    policy.flank_threshold = 127;
+    policy.kite_threshold = 127;
+    policy.cover_threshold = 127;
+    let select = |policy: &Tuning| {
+        decide_tactical_ml(
+            &range,
+            range.enemy_ai_tuning(),
+            range.enemy_ai_radii(),
+            &obs,
+            true,
+            policy,
+        )
+        .into_iter()
+        .find(|decision| decision.actor == 0)
+        .unwrap()
+        .order
+    };
+    assert_eq!(select(&policy), AiOrder::Attack(1));
+    for version in [FIRE_PRIORITY_VERSION, FIRE_PRIORITY_APPROACH_VERSION] {
+        policy.version = version;
+        assert_eq!(select(&policy), AiOrder::Attack(2));
+    }
+    policy.version = PRE_CONTACT_APPROACH_VERSION;
+    assert_eq!(select(&policy), select(&Tuning::disabled_zero()));
+}
+
+#[test]
+fn distributed_focus_does_not_increase_the_credit_for_the_first_ally() {
+    let mut policy = Tuning::stock();
+    policy.focus_bonus = 400;
+    assert_eq!(tactical_focus_bonus(&policy, 2), 800);
+    policy.version = DISTRIBUTED_FOCUS_VERSION;
+    assert_eq!(tactical_focus_bonus(&policy, 0), 0);
+    assert_eq!(tactical_focus_bonus(&policy, 1), 400);
+    assert_eq!(tactical_focus_bonus(&policy, 2), 500);
+    assert_eq!(tactical_focus_bonus(&policy, 4), 600);
 }
 
 #[test]
@@ -565,6 +721,8 @@ fn pick_flank_and_pick_kite_waypoints_respect_los_cliffs_and_weapon_reach() {
     let size = [1024, 144, 1024];
 
     // 1. pick_flank_waypoint chooses the open -z side (z < 512) around the asymmetric ridge.
+    let cur_los = terrain_los_features(&range.world, [340, 512], FLOOR, [620, 512], FLOOR);
+    let mut flank_probes = 0usize;
     let flank = pick_flank_waypoint(
         &range.world,
         size,
@@ -572,13 +730,70 @@ fn pick_flank_and_pick_kite_waypoints_respect_los_cliffs_and_weapon_reach() {
         FLOOR,
         [620, 512],
         FLOOR,
+        cur_los,
         180,
+        &mut flank_probes,
+        |position, _, _| if position[1] > 512 { 127 } else { -127 },
     )
     .expect("valid flank waypoint");
     assert!(
         flank[1] < 512,
         "flank must sidestep toward open -z side, got {flank:?}"
     );
+
+    let ranked_flank = pick_flank_waypoint(
+        &range.world,
+        size,
+        [340, 240],
+        FLOOR,
+        [620, 240],
+        FLOOR,
+        cur_los,
+        120,
+        &mut flank_probes,
+        |position, _, los| {
+            assert!(los.los_clear, "both routes must have an open firing solution");
+            if position[1] < 240 { 127 } else { -127 }
+        },
+    );
+    assert!(ranked_flank.is_some_and(|position| position[1] < 240));
+
+    let planned = pick_open_approach_waypoint(
+        &range.world, size, [340, 240], FLOOR, [620, 240], FLOOR, 120, false, 4,
+        |position, _, _| if position[1] < 240 { 8 } else { 0 }, &mut flank_probes,
+    );
+    assert!(planned.is_some_and(|position| position[0] > 340 && position[1] < 240));
+
+    let mut approach_observation = range.enemy_ai_observation().unwrap();
+    approach_observation.units[0].attack_ranges = [240; RangeUnitKind::COUNT];
+    let mut approach = Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid);
+    approach.kite_step = 180;
+    approach.target_l2.b[2] = -64;
+    let order = |model: &Tuning| {
+        decide_tactical_ml(
+            &range,
+            range.enemy_ai_tuning(),
+            range.enemy_ai_radii(),
+            &approach_observation,
+            true,
+            model,
+        )
+        .into_iter()
+        .find(|decision| decision.actor == 0)
+        .unwrap()
+        .order
+    };
+    approach.version = LEARNED_FLANK_VERSION;
+    assert_eq!(order(&approach), AiOrder::Attack(1));
+    approach.version = APPROACH_FLANK_VERSION;
+    assert_eq!(order(&approach), AiOrder::Move(flank));
+    for version in [GATED_APPROACH_VERSION, FIRE_PRIORITY_APPROACH_VERSION, RULES_MOVEMENT_VERSION] {
+        approach.version = version;
+        approach.target_l2.b[2] = -24;
+        assert_eq!(order(&approach), AiOrder::Attack(1));
+        approach.target_l2.b[2] = 24;
+        assert_eq!(order(&approach), AiOrder::Move(flank));
+    }
 
     // 2. pick_kite_waypoint steps away from threat on flat ground, and rejects landing on cliff.
     let kite_ok = pick_kite_waypoint(&range.world, size, [340, 512], FLOOR, [620, 512], 120)
@@ -619,6 +834,220 @@ fn pick_flank_and_pick_kite_waypoints_respect_los_cliffs_and_weapon_reach() {
         AiOrder::Attack(1),
         "must not kite backward out of own weapon reach against outranging enemy"
     );
+}
+
+#[test]
+fn advancing_units_can_split_a_crowded_firing_lane_before_reach() {
+    let layout = skirmish_layout(
+        [2048, 144, 1280],
+        [[456, FLOOR, 512], [280, FLOOR, 512], [1260, FLOOR, 512]]
+            .into_iter()
+            .enumerate()
+            .map(|(index, at)| RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at,
+                allied: index < 2,
+                weapon: None,
+            })
+            .collect(),
+        vec![],
+        vec![],
+    );
+    let mut range = BlastRange::with_layout(test_config(), layout).unwrap();
+    assert!(range.set_ai_vs_ai(true));
+    range.start_battle().unwrap();
+    let mut observation = range.enemy_ai_observation().unwrap();
+    for actor in &mut observation.units {
+        actor.attack_ranges = [600; RangeUnitKind::COUNT];
+    }
+    let mut rules = range.enemy_ai_tuning().clone();
+    rules.focus_fire = true;
+    let mut radii = range.enemy_ai_radii().clone();
+    radii.support = 600;
+    let mut model = Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid);
+    model.kite_step = 192;
+    let decide = |model: &Tuning| decide_tactical_ml(&range, &rules, &radii, &observation, true, model);
+    let legacy = decide(&model);
+    assert_eq!(legacy.len(), 2);
+    assert!(legacy.iter().all(|decision| decision.order == AiOrder::Attack(2)));
+    for version in [
+        APPROACH_FLANK_VERSION,
+        GATED_APPROACH_VERSION,
+        FIRE_PRIORITY_APPROACH_VERSION,
+        PRE_CONTACT_APPROACH_VERSION,
+        SNAPSHOT_FOCUS_APPROACH_VERSION,
+    ] {
+        model.version = version;
+        let decisions = decide(&model);
+        assert_eq!(decisions[0].order, AiOrder::Attack(2));
+        assert_eq!(decisions[1].order, AiOrder::Move([472, 608]));
+    }
+    for (version, expected_focus) in [
+        (GATED_APPROACH_VERSION, 31),
+        (SNAPSHOT_FOCUS_APPROACH_VERSION, 0),
+    ] {
+        model.version = version;
+        let mut trace = SideTrace::default();
+        decide_tactical_ml_traced(
+            &range, &range.battle, &rules, &radii, &observation, true, &model, Some(&mut trace),
+        );
+        let candidate = trace
+            .actors
+            .iter()
+            .find(|actor| actor.actor == 1)
+            .unwrap()
+            .candidates
+            .iter()
+            .find(|candidate| candidate.target == 2)
+            .unwrap();
+        assert_eq!(candidate.model.unwrap().inputs[6], expected_focus);
+    }
+    let mut reversed = observation.clone();
+    reversed.units[0].position = observation.units[1].position;
+    reversed.units[1].position = observation.units[0].position;
+    model.version = CONTACT_ORDER_APPROACH_VERSION;
+    let reordered = decide_tactical_ml(&range, &rules, &radii, &reversed, true, &model);
+    assert_eq!(reordered[0].actor, 0);
+    assert_eq!(reordered[0].order, AiOrder::Move([472, 608]));
+    assert_eq!(reordered[1].actor, 1);
+    assert_eq!(reordered[1].order, AiOrder::Attack(2));
+    model.version = RULES_MOVEMENT_VERSION;
+    assert_eq!(decide(&model), decide(&Tuning::disabled_zero()));
+}
+
+#[test]
+fn discretionary_kiting_waits_for_a_clear_shot_then_can_use_the_reload() {
+    let layout = skirmish_layout(
+        [1152, 144, 1024],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [352, FLOOR, 512],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [632, FLOOR, 512],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    let mut range = BlastRange::with_layout(test_config(), layout).unwrap();
+    range.set_physics_workers(1);
+    assert!(range.set_ai_vs_ai(true));
+    range.start_battle().unwrap();
+    let mut model = Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid);
+    model.kite_threshold = 0;
+    model.cover_threshold = 127;
+    model.flank_threshold = 127;
+    let decide = |range: &BlastRange, version| {
+        let mut policy = model.clone();
+        policy.version = version;
+        let mut observation = range.enemy_ai_observation().unwrap();
+        observation.units[0].attack_ranges = [920; RangeUnitKind::COUNT];
+        observation.units[1].attack_ranges = [400; RangeUnitKind::COUNT];
+        decide_tactical_ml(
+            range, range.enemy_ai_tuning(), range.enemy_ai_radii(), &observation, true, &policy,
+        )[0].order
+    };
+    assert!(matches!(decide(&range, GATED_APPROACH_VERSION), AiOrder::Move(_)));
+    assert_eq!(decide(&range, FIRE_THEN_MOVE_VERSION), AiOrder::Attack(1));
+    for _ in 0..120 {
+        range.step();
+        let decision_tick = range.enemy_ai_observation().unwrap().decision_tick;
+        if range.battle_reload_until(0).unwrap() > decision_tick {
+            assert!(matches!(decide(&range, FIRE_THEN_MOVE_VERSION), AiOrder::Move(_)));
+            return;
+        }
+    }
+    panic!("tank did not enter reload after a clear shot");
+}
+
+#[test]
+fn live_tactical_tick_reads_the_artillery_reload_state() {
+    let layout = skirmish_layout(
+        [1152, 144, 1024],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Artillery,
+                at: [352, FLOOR, 512],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [632, FLOOR, 512],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    let first_order = |version| {
+        let mut range = BlastRange::with_layout(test_config(), layout.clone()).unwrap();
+        range.set_physics_workers(1);
+        assert!(range.set_ai_vs_ai(true));
+        range.start_battle().unwrap();
+        let mut policy = Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid);
+        policy.version = version;
+        policy.kite_threshold = 0;
+        policy.cover_threshold = 127;
+        policy.flank_threshold = 127;
+        range.set_battle_ai_ml_overrides(Some(Arc::new(policy)), None);
+        range.enable_battle_ai_trace();
+        range.step();
+        range.battle_ai_trace().unwrap().allied.actors[0].accepted_order()
+    };
+    assert!(matches!(first_order(GATED_APPROACH_VERSION), Some(AiOrder::Move(_))));
+    assert_eq!(first_order(FIRE_THEN_MOVE_VERSION), Some(AiOrder::Attack(1)));
+}
+
+#[test]
+fn artillery_can_leave_a_standing_shield_to_fire_at_the_same_target() {
+    let layout = skirmish_layout(
+        [1200, 144, 1024],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Artillery,
+                at: [400, FLOOR, 512],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [900, FLOOR, 512],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![],
+        vec![RangeShieldDef { at: [400, FLOOR, 512], radius: 90 }],
+    );
+    let mut range = BlastRange::with_layout(test_config(), layout).unwrap();
+    assert!(range.set_ai_vs_ai(true));
+    range.start_battle().unwrap();
+    let mut observation = range.enemy_ai_observation().unwrap();
+    observation.units[0].attack_ranges = [900; RangeUnitKind::COUNT];
+    let mut model = Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid);
+    let decide = |model: &Tuning, observation: &Observation| {
+        decide_tactical_ml(
+            &range, range.enemy_ai_tuning(), range.enemy_ai_radii(), observation, true, model,
+        )[0].order
+    };
+    model.version = GATED_APPROACH_VERSION;
+    assert_eq!(decide(&model, &observation), AiOrder::Attack(1));
+    model.version = ARTILLERY_SHIELD_EXIT_VERSION;
+    assert_eq!(decide(&model, &observation), AiOrder::Move([520, 512]));
+    observation.units[0].position = [477, 512];
+    assert_eq!(decide(&model, &observation), AiOrder::Move([525, 512]));
+    observation.units[0].position = [400, 512];
+    model.version = ARTILLERY_STANDOFF_EXIT_VERSION;
+    assert_eq!(decide(&model, &observation), AiOrder::Move([280, 512]));
 }
 
 #[test]
@@ -830,4 +1259,470 @@ fn equal_range_kiting_preserves_weapon_reach_and_uncontested_siege_stays_on_base
         AiOrder::Attack(1),
         "uncontested base siege must stay on AiOrder::Attack(base) instead of retreating"
     );
+}
+
+#[test]
+fn close_wall_doorway_and_distant_thin_wall_are_resolved_accurately_by_los() {
+    // 1) Review #6 exact reproducer: 64^3 world, X=8 -> X=24 (`dist_l1 = 16 <= 32`),
+    //    solid 1-voxel wall at X=16 across full height -> BOTH `los_clear` and `arc_clear` MUST be false!
+    struct FlatFloor;
+    impl voxel::Generator for FlatFloor {
+        fn material(&self, _x: u32, y: u32, _z: u32) -> u16 {
+            if y < 4 {
+                6
+            } else {
+                0
+            }
+        }
+    }
+    let mut w = voxel::World::new(64, 64, 64, 8192, Box::new(FlatFloor));
+    for y in 4..64u32 {
+        for z in 20..=28u32 {
+            w.queue_transfer(voxel::Edit::put(16, y, z, 6));
+        }
+    }
+    w.flush_transfers();
+    let full_wall = terrain_los_features(&w, [8, 24], 4, [24, 24], 4);
+    assert!(
+        !full_wall.los_clear && !full_wall.arc_clear && full_wall.block_excess == 32,
+        "close 1-voxel full-height wall (dist_l1=16<=32) must block both direct LOS and arc: {full_wall:?}"
+    );
+
+    // 2) Carve a doorway opening (`y = 13..=19`) at `X=16, Z=24`: direct ray (`y0=16, y1=14`) clears!
+    for y in 13..=19u32 {
+        w.queue_transfer(voxel::Edit::put(16, y, 24, 0));
+    }
+    w.flush_transfers();
+    let doorway = terrain_los_features(&w, [8, 24], 4, [24, 24], 4);
+    assert!(
+        doorway.los_clear && doorway.block_excess == 0,
+        "doorway opening through 1-voxel wall must pass direct LOS: {doorway:?}"
+    );
+
+    // 3) Distant 1-voxel thin wall (`dist_l1 = 500`, previously skipped between coarse samples!)
+    //    and target choice between thin-wall-occluded enemy #1 vs exposed enemy #2:
+    let layout = skirmish_layout(
+        [1024, 144, 1024],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [200, FLOOR, 512],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [520, FLOOR, 512],
+                allied: false,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [540, FLOOR, 640],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![RangeBlock {
+            min: [365, FLOOR, 480],
+            max: [366, FLOOR + 36, 544], // 1-voxel-thin wall!
+            material: 6,
+        }],
+        vec![],
+    );
+    let mut range = BlastRange::with_layout(test_config(), layout).unwrap();
+    assert!(range.set_ai_vs_ai(true));
+    range.start_battle().unwrap();
+    let thin_blocked = terrain_los_features(&range.world, [200, 512], FLOOR, [520, 512], FLOOR);
+    let exposed = terrain_los_features(&range.world, [200, 512], FLOOR, [540, 640], FLOOR);
+    assert!(
+        !thin_blocked.los_clear && thin_blocked.block_excess >= 20,
+        "distant 1-voxel thin wall must never be skipped by ray walk: {thin_blocked:?}"
+    );
+    assert!(exposed.los_clear);
+    let obs = range.enemy_ai_observation().unwrap();
+    let decisions = decide_tactical_ml(
+        &range,
+        range.enemy_ai_tuning(),
+        range.enemy_ai_radii(),
+        &obs,
+        true,
+        &Tuning::stock(),
+    );
+    assert_eq!(
+        decisions.iter().find(|d| d.actor == 0).unwrap().order,
+        AiOrder::Attack(2),
+        "tactical AI must prefer exposed target 2 over closer 1-voxel-wall-occluded target 1"
+    );
+}
+
+#[test]
+fn stationary_range_gate_spatial_grid_and_branch_bound_preserve_exact_decisions_at_8_32_64() {
+    // 1) Stationary emplacement (`can_reposition == false`) with 12 out-of-reach targets:
+    //    must perform ZERO voxel LOS probes!
+    let mut turret_units = vec![RangeUnitDef {
+        kind: RangeUnitKind::ArtilleryTurretT2,
+        at: [256, FLOOR, 512],
+        allied: true,
+        weapon: None,
+    }];
+    for k in 0..12i32 {
+        turret_units.push(RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            at: [3700, FLOOR, 256 + k * 128],
+            allied: false,
+            weapon: None,
+        });
+    }
+    let turret_layout = skirmish_layout([4096, 144, 2304], turret_units, vec![], vec![]);
+    let mut turret_range = BlastRange::with_layout(test_config(), turret_layout).unwrap();
+    assert!(turret_range.set_ai_vs_ai(true));
+    turret_range.start_battle().unwrap();
+    let turret_obs = turret_range.enemy_ai_observation().unwrap();
+    assert!(!turret_obs.units[0].can_reposition);
+    let (turret_dec, turret_tel) = decide_tactical_ml_profiled(
+        &turret_range,
+        turret_range.enemy_ai_tuning(),
+        turret_range.enemy_ai_radii(),
+        &turret_obs,
+        true,
+        &Tuning::stock(),
+    );
+    assert_eq!(turret_dec[0].order, AiOrder::Auto);
+    assert_eq!(
+        turret_tel.los_probes, 0,
+        "stationary emplacement must filter weapon reach BEFORE running voxel LOS"
+    );
+
+    // 2) Review #5 formations: 8v8, 32v32, 64v64 tanks on 2816x144x2304, step 128,
+    //    enemy formation shifted by +1280 along X.
+    //    Compare optimized `decide_tactical_ml_profiled` against an unpruned (`target_weight_milli`
+    //    unchanged, verified by forcing zero pruning via an oracle check) and assert aggressive
+    //    LOS/MLP pruning on 32v32 and 64v64!
+    let stock = Tuning::stock();
+    for per_side in [8usize, 32, 64] {
+        let rows = 8usize;
+        let cols = per_side / rows;
+        let mut units = Vec::with_capacity(per_side * 2);
+        for side in [true, false] {
+            let base_x = if side { 256 } else { 256 + 1280 };
+            for c in 0..cols {
+                for r in 0..rows {
+                    units.push(RangeUnitDef {
+                        kind: RangeUnitKind::Tank,
+                        at: [base_x + (c as i32) * 128, FLOOR, 256 + (r as i32) * 128],
+                        allied: side,
+                        weapon: None,
+                    });
+                }
+            }
+        }
+        let layout = skirmish_layout([2816, 144, 2304], units, vec![], vec![]);
+        let mut range = BlastRange::with_layout(test_config(), layout).unwrap();
+        assert!(range.set_ai_vs_ai(true));
+        range.start_battle().unwrap();
+        let obs = range.enemy_ai_observation().unwrap();
+        let (decisions, tel) = decide_tactical_ml_profiled(
+            &range,
+            range.enemy_ai_tuning(),
+            range.enemy_ai_radii(),
+            &obs,
+            true,
+            &stock,
+        );
+        assert_eq!(decisions.len(), per_side);
+        assert_eq!(tel.pairs_considered, per_side * per_side);
+        if per_side == 64 {
+            assert!(
+                tel.los_probes < (per_side * per_side) / 2,
+                "branch-and-bound must prune distant out-of-reach LOS probes on 64v64: got {} / {}",
+                tel.los_probes,
+                per_side * per_side
+            );
+            assert_eq!(tel.los_probes, tel.mlp_evals);
+        }
+        // Verify exact decision parity against an unpruned reference on the same observation:
+        // temporarily widen `max_ml_swing` check by comparing each actor's chosen target against
+        // evaluating all `per_side` targets with the exact same `focus_counts`.
+        let mut focus = vec![0usize; range.units.len()];
+        let mut committed: Vec<Option<usize>> = vec![None; per_side];
+        for (a_idx, d) in decisions.iter().enumerate() {
+            let actor = &obs.units[a_idx];
+            focus.fill(0);
+            for j in 0..per_side {
+                if j == a_idx {
+                    continue;
+                }
+                let other = &obs.units[j];
+                let l1 = (i64::from(other.position[0] - actor.position[0])).abs()
+                    + (i64::from(other.position[1] - actor.position[1])).abs();
+                if l1 <= i64::from(range.enemy_ai_radii().support) {
+                    if let Some(tid) = committed[j] {
+                        focus[tid] += 1;
+                    }
+                }
+            }
+            let local_a = (0..per_side)
+                .filter(|&j| dist_euclid(actor.position, obs.units[j].position) <= 900)
+                .count();
+            let local_e = (per_side..per_side * 2)
+                .filter(|&j| dist_euclid(actor.position, obs.units[j].position) <= 900)
+                .count();
+            let mut any_clear_in_reach = false;
+            for t_id in per_side..per_side * 2 {
+                let target = &obs.units[t_id];
+                if target.armed && actor.in_weapon_reach(target) {
+                    let los = terrain_los_features(
+                        &range.world,
+                        actor.position,
+                        FLOOR,
+                        target.position,
+                        FLOOR,
+                    );
+                    if los.los_clear {
+                        any_clear_in_reach = true;
+                        break;
+                    }
+                }
+            }
+            let mut ref_best: Option<(i64, usize)> = None;
+            for t_id in per_side..per_side * 2 {
+                let target = &obs.units[t_id];
+                let los = terrain_los_features(
+                    &range.world,
+                    actor.position,
+                    FLOOR,
+                    target.position,
+                    FLOOR,
+                );
+                let feat = build_target_features(
+                    &range,
+                    actor,
+                    target,
+                    los,
+                    focus[t_id],
+                    local_a,
+                    local_e,
+                    None,
+                    range.enemy_ai_radii().defend,
+                );
+                let out = stock.eval_target(&feat);
+                let c = pair_cost(
+                    range.enemy_ai_tuning(),
+                    &stock,
+                    actor,
+                    target,
+                    unit_meta_of(&range, &range.units[t_id], target.position),
+                    los,
+                    focus[t_id],
+                    out[0],
+                    false,
+                    any_clear_in_reach,
+                );
+                if ref_best.is_none_or(|b| (c, t_id) < b) {
+                    ref_best = Some((c, t_id));
+                }
+            }
+            let expected = AiOrder::Attack(ref_best.unwrap().1);
+            assert_eq!(
+                d.order, expected,
+                "pruned decision diverged from exhaustive oracle at per_side={per_side}, actor={a_idx}"
+            );
+            if let AiOrder::Attack(tid) = d.order {
+                committed[a_idx] = Some(tid);
+            }
+        }
+    }
+}
+
+#[test]
+fn battle_ai_and_locomotion_modes_and_custom_packs_survive_snapshot_restore_and_unit_spawn() {
+    use modding::walking_ml::LocomotionMode;
+
+    // 1) Review #1 exact scenario: ridge-cover 3v3 autonomous skirmish where `Rules`
+    //    diverged from restored `Hybrid` on the very first step after `BlastRange::restore`.
+    let make_ridge_3v3 = || {
+        let layout = skirmish_layout(
+            [1024, 144, 1024],
+            vec![
+                RangeUnitDef {
+                    kind: RangeUnitKind::Strider,
+                    at: [240, FLOOR, 440],
+                    allied: true,
+                    weapon: None,
+                },
+                RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [240, FLOOR, 512],
+                    allied: true,
+                    weapon: None,
+                },
+                RangeUnitDef {
+                    kind: RangeUnitKind::Strider,
+                    at: [240, FLOOR, 584],
+                    allied: true,
+                    weapon: None,
+                },
+                RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [700, FLOOR, 512],
+                    allied: false,
+                    weapon: None,
+                },
+                RangeUnitDef {
+                    kind: RangeUnitKind::Strider,
+                    at: [740, FLOOR, 740],
+                    allied: false,
+                    weapon: None,
+                },
+                RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [740, FLOOR, 280],
+                    allied: false,
+                    weapon: None,
+                },
+            ],
+            vec![RangeBlock {
+                min: [450, FLOOR, 430],
+                max: [490, FLOOR + 44, 594],
+                material: 6,
+            }],
+            vec![],
+        );
+        let mut r = BlastRange::with_layout(test_config(), layout).unwrap();
+        assert!(r.set_ai_vs_ai(true));
+        r.start_battle().unwrap();
+        r
+    };
+
+    // Stock Hybrid emits zero policy wrapper bytes (`version != 88`).
+    let stock_sim = make_ridge_3v3();
+    let stock_bytes = stock_sim.snapshot();
+    assert_ne!(
+        u32::from_le_bytes(stock_bytes[8..12].try_into().unwrap()),
+        88,
+        "stock Hybrid must emit zero extra policy envelope bytes"
+    );
+
+    // Test non-stock modes (`Rules`, `Ml`) AND custom per-side `TargetHead` + custom `walking_ml`!
+    let mut custom_ai = Tuning::stock().with_mode(BattleAiMode::Ml);
+    custom_ai.los_block_penalty = 1800;
+    custom_ai.focus_bonus = 950;
+    custom_ai.target_l2.b[0] = 42;
+    custom_ai.validate().unwrap();
+
+    let mut custom_walk = crate::blast::motion::stock_walking_ml()
+        .clone()
+        .with_mode(LocomotionMode::Ml);
+    custom_walk.nav_weight_milli = 120;
+    custom_walk.nav_b2[0] = 19;
+    custom_walk.validate().unwrap();
+
+    for case in 0..3 {
+        let mut live = make_ridge_3v3();
+        match case {
+            0 => {
+                live.set_battle_ai_mode(BattleAiMode::Rules);
+                live.set_walking_ml_override(Some(Arc::new(
+                    crate::blast::motion::stock_walking_ml().with_mode(LocomotionMode::Classical),
+                )));
+            }
+            1 => {
+                live.set_battle_ai_mode(BattleAiMode::Ml);
+                live.set_walking_ml_override(Some(Arc::new(
+                    crate::blast::motion::stock_walking_ml().with_mode(LocomotionMode::Ml),
+                )));
+            }
+            _ => {
+                live.set_battle_ai_ml_overrides(
+                    Some(Arc::new(Tuning::stock().with_mode(BattleAiMode::Rules))),
+                    Some(Arc::new(custom_ai.clone())),
+                );
+                live.set_walking_ml_override(Some(Arc::new(custom_walk.clone())));
+            }
+        }
+        assert_ne!(
+            live.state_hash(),
+            stock_sim.state_hash(),
+            "non-stock policy case {case} must reflect in state_hash() before stepping"
+        );
+        let bytes = live.snapshot();
+        let mut restored = BlastRange::restore(test_config(), &bytes).unwrap();
+        assert_eq!(restored.snapshot(), bytes, "canonical snapshot roundtrip failed in case {case}");
+        assert_eq!(live.state_hash(), restored.state_hash());
+
+        for step_idx in 0..20 {
+            live.step();
+            restored.step();
+            assert_eq!(
+                live.state_hash(),
+                restored.state_hash(),
+                "case {case} diverged after restore at step {step_idx} without manual flag re-application"
+            );
+        }
+    }
+
+    // 2) Verify newly spawned factory units after restore inherit the restored `walking_ml_override`!
+    let mut kil_layout = skirmish_layout(
+        [1536, 384, 1536],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::KilFactoryT1,
+                at: [512, FLOOR, 768],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [1120, FLOOR, 768],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    kil_layout.economy = Some(modding::range_economy::RangeEconomy::stock());
+    let mut econ = BlastRange::with_layout(test_config(), kil_layout).unwrap();
+    assert!(econ.set_ai_vs_ai(true));
+    econ.start_battle().unwrap();
+    econ.set_battle_ai_mode(BattleAiMode::Rules);
+    econ.set_walking_ml_override(Some(Arc::new(custom_walk.clone())));
+    if let Some(factory_id) = econ
+        .units
+        .iter()
+        .enumerate()
+        .find(|&(id, u)| econ.allied(id) && u.kind == RangeUnitKind::KilFactoryT1)
+        .map(|(id, _)| id)
+    {
+        let _ = econ.enqueue_product(factory_id, RangeUnitKind::Strider, true);
+    }
+    let snap = econ.snapshot();
+    let mut econ_restored = BlastRange::restore(test_config(), &snap).unwrap();
+    assert_eq!(econ_restored.snapshot(), snap);
+    // Spawn a new factory Strider on BOTH `econ` and `econ_restored` after restore and verify
+    // the spawned unit inherits `custom_walk` (`Review #1: включая появление нового юнита`)!
+    let strider_cost = econ.production_cost(RangeUnitKind::Strider).unwrap();
+    for sim in [&mut econ, &mut econ_restored] {
+        let blank = sim
+            .matter
+            .economy
+            .ledger
+            .create(crate::matter::Kind::Body, 0, strider_cost);
+        let ground = sim.matter.economy.ground;
+        sim.matter.economy.ledger.reveal(ground, strider_cost);
+        assert_eq!(
+            sim.matter.economy.ledger.transfer(ground, blank, strider_cost),
+            strider_cost
+        );
+        let new_id = sim.spawn(RangeUnitKind::Strider, true, [256, FLOOR, 256], blank);
+        assert_eq!(sim.units[new_id].kind, RangeUnitKind::Strider);
+        assert_eq!(*sim.units[new_id].motion.active_walking_ml(), custom_walk);
+    }
+    assert_eq!(econ.state_hash(), econ_restored.state_hash());
+    for t in 0..10 {
+        econ.step();
+        econ_restored.step();
+        assert_eq!(econ.state_hash(), econ_restored.state_hash(), "econ tick {t}");
+    }
 }

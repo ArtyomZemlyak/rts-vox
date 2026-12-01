@@ -257,9 +257,11 @@ pub fn queue(lab: &Laboratory, scene: &Scene) -> Result<VecDeque<Launch>, String
     Ok(out)
 }
 
-pub fn advance(lab: &mut Laboratory, scene: &mut Scene) {
-    if scene.paused || lab.tools.live {
-        return;
+pub fn advance(lab: &mut Laboratory, scene: &mut Scene) -> bool {
+    // In AI comparisons a paused, explicitly requested tick still starts
+    // the queued battle at its scheduled tick.
+    if (scene.paused && !battle_ai::active(lab)) || lab.tools.live {
+        return true;
     }
     while let Some(next) = lab.launch.front() {
         if next.point && !scene.sim.ready() {
@@ -273,8 +275,9 @@ pub fn advance(lab: &mut Laboratory, scene: &mut Scene) {
                 lab.launch.clear();
                 lab.notice = format!("Команда сценария отклонена: {outcome:?}");
                 scene.paused = true;
+                scene.acc = 0.0;
                 lab.observing = false;
-                return;
+                return false;
             }
         }
         if let Some((visual, power)) = visual {
@@ -291,6 +294,7 @@ pub fn advance(lab: &mut Laboratory, scene: &mut Scene) {
             lab.deadline = Some(scene.sim.tick.saturating_add(duration));
         }
     }
+    true
 }
 
 pub fn label(lab: &Laboratory, index: usize) -> String {
@@ -316,6 +320,7 @@ pub fn label(lab: &Laboratory, index: usize) -> String {
         Input::Detonate { .. } => "Заряд".into(),
         Input::FreeControl => "Ручные команды участников".into(),
         Input::StartBattle => "Начало боя".into(),
+        Input::Autonomy => "Обе стороны под управлением ИИ".into(),
         Input::Move { actor, .. } => format!("Юнит {} · движение", actor + 1),
         Input::Dig { actor, .. } => format!("Юнит {} · копка", actor + 1),
         Input::Ground { actor, .. } => format!("Юнит {} · штатное оружие", actor + 1),

@@ -91,6 +91,164 @@ fn fell_key(p: [i32; 3]) -> u64 {
 fn fell_cell(key: u64) -> [i32; 3] {
     [42, 21, 0].map(|shift| (((key >> shift) & FELL_MASK) as i64 - FELL_BIAS) as i32)
 }
+#[inline]
+fn word_epoch_tag(w: &World, w_key: u64) -> Option<u64> {
+    if (w_key >> (63 - 6)) != 0 {
+        return None;
+    }
+    let [x, y, z_lo] = fell_cell(w_key << 6);
+    if x <= 0 || y <= 0 || (x as u32) + 1 >= w.nx || (y as u32) >= w.ny {
+        return None;
+    }
+    let z_start = z_lo.max(0);
+    let z_end = (z_lo + 63).min(w.nz as i32 - 1);
+    if z_start > z_end {
+        return None;
+    }
+    let cs = voxel::store::CS as u32;
+    let mut sum = 0u64;
+    for cz in (z_start as u32 / cs)..=(z_end as u32 / cs) {
+        let ci = w.chunk_of(x as u32, y as u32, cz * cs)?;
+        sum = sum.wrapping_add(w.chunk_epoch(ci));
+    }
+    (sum != 0).then_some(sum)
+}
+
+#[inline]
+fn ordinary_fragment_room_fields(
+    admission: &mut AdmissionProfile,
+    debris: &Bursts,
+    tuning: &modding::tuning::Blast,
+    thermal_reserve: u32,
+) -> u32 {
+    admission.ordinary_room_scans += 1;
+    admission.ordinary_room_items += debris.fragments.len() as u64;
+    debris.fragment_room(tuning).saturating_sub(thermal_reserve)
+}
+
+#[inline]
+fn routine_fragment_room_fields(
+    admission: &mut AdmissionProfile,
+    debris: &Bursts,
+    tuning: &modding::tuning::Blast,
+    thermal_reserve: u32,
+    damage_waiting: bool,
+    damage_tick: u64,
+) -> u32 {
+    let available = ordinary_fragment_room_fields(admission, debris, tuning, thermal_reserve);
+    if !damage_waiting {
+        return available;
+    }
+    crate::burst::routine_fragment_share(
+        available.saturating_add(thermal_reserve),
+        true,
+        damage_tick,
+    )
+    .saturating_sub(thermal_reserve)
+}
+
+struct ClaimedGrid {
+    chunk_touched: Vec<u64>,
+    sub16_touched: Vec<u64>,
+    cx: u32,
+    cy: u32,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    b16_nx: usize,
+    b16_ny: usize,
+}
+
+impl ClaimedGrid {
+    fn new(w: &World, debris: &Bursts) -> Self {
+        let cs = voxel::store::CS as u32;
+        let cx = w.nx.div_ceil(cs);
+        let cy = w.ny.div_ceil(cs);
+        let cz = w.nz.div_ceil(cs);
+        let chunk_bits = (cx as usize) * (cy as usize) * (cz as usize);
+        let b16_nx = (w.nx as usize).div_ceil(16);
+        let b16_ny = (w.ny as usize).div_ceil(16);
+        let b16_nz = (w.nz as usize).div_ceil(16);
+        let sub16_bits = b16_nx * b16_ny * b16_nz;
+        let mut grid = Self {
+            chunk_touched: vec![0u64; chunk_bits.div_ceil(64)],
+            sub16_touched: vec![0u64; sub16_bits.div_ceil(64)],
+            cx,
+            cy,
+            nx: w.nx,
+            ny: w.ny,
+            nz: w.nz,
+            b16_nx,
+            b16_ny,
+        };
+        for &p in debris.claimed_cells() {
+            grid.mark(p);
+        }
+        grid
+    }
+
+    #[inline]
+    fn mark(&mut self, p: [u32; 3]) {
+        if self.nx == 0 || self.ny == 0 || self.nz == 0 {
+            return;
+        }
+        let lo = [
+            p[0].saturating_sub(4),
+            p[1].saturating_sub(4),
+            p[2].saturating_sub(4),
+        ];
+        let hi = [
+            (p[0] + 4).min(self.nx - 1),
+            (p[1] + 4).min(self.ny - 1),
+            (p[2] + 4).min(self.nz - 1),
+        ];
+        if lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2] {
+            return;
+        }
+        let cs = voxel::store::CS as u32;
+        for cz_i in (lo[2] / cs)..=(hi[2] / cs) {
+            for cy_i in (lo[1] / cs)..=(hi[1] / cs) {
+                for cx_i in (lo[0] / cs)..=(hi[0] / cs) {
+                    let ci = ((cz_i * self.cy + cy_i) * self.cx + cx_i) as usize;
+                    self.chunk_touched[ci >> 6] |= 1u64 << (ci & 63);
+                }
+            }
+        }
+        for bz in (lo[2] as usize >> 4)..=(hi[2] as usize >> 4) {
+            for by in (lo[1] as usize >> 4)..=(hi[1] as usize >> 4) {
+                for bx in (lo[0] as usize >> 4)..=(hi[0] as usize >> 4) {
+                    let bi = (bz * self.b16_ny + by) * self.b16_nx + bx;
+                    self.sub16_touched[bi >> 6] |= 1u64 << (bi & 63);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn chunk_clear(&self, ci: usize) -> bool {
+        (self.chunk_touched[ci >> 6] & (1u64 << (ci & 63))) == 0
+    }
+
+    #[inline]
+    fn cell_pm4_possibly_touched(&self, q: [u32; 3]) -> bool {
+        let bi = ((q[2] as usize >> 4) * self.b16_ny + (q[1] as usize >> 4)) * self.b16_nx
+            + (q[0] as usize >> 4);
+        (self.sub16_touched[bi >> 6] & (1u64 << (bi & 63))) != 0
+    }
+
+    #[inline]
+    fn z_span_pm4_possibly_touched(&self, x: u32, y: u32, z0: u32, z1: u32) -> bool {
+        let bx = x as usize >> 4;
+        let by = y as usize >> 4;
+        for bz in (z0 as usize >> 4)..=(z1 as usize >> 4) {
+            let bi = (bz * self.b16_ny + by) * self.b16_nx + bx;
+            if (self.sub16_touched[bi >> 6] & (1u64 << (bi & 63))) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 pub struct Matter {
     /// Derived exact memo: strength, fracture coefficient and motion share.
@@ -399,23 +557,22 @@ impl Matter {
         self.damage_tick = tick;
     }
     fn routine_fragment_room(&mut self) -> u32 {
-        let available = self.ordinary_fragment_room();
-        if !self.damage_waiting {
-            return available;
-        }
-        crate::burst::routine_fragment_share(
-            available.saturating_add(self.thermal_reserve),
-            true,
+        routine_fragment_room_fields(
+            &mut self.admission,
+            &self.debris,
+            &self.tuning,
+            self.thermal_reserve,
+            self.damage_waiting,
             self.damage_tick,
         )
-        .saturating_sub(self.thermal_reserve)
     }
     fn ordinary_fragment_room(&mut self) -> u32 {
-        self.admission.ordinary_room_scans += 1;
-        self.admission.ordinary_room_items += self.debris.fragments.len() as u64;
-        self.debris
-            .fragment_room(&self.tuning)
-            .saturating_sub(self.thermal_reserve)
+        ordinary_fragment_room_fields(
+            &mut self.admission,
+            &self.debris,
+            &self.tuning,
+            self.thermal_reserve,
+        )
     }
     fn scan_claim_room(&mut self) -> u32 {
         self.admission.room_scans += 1;
@@ -629,16 +786,15 @@ impl Matter {
                 continue;
             }
             if deferred {
-                let pristine =
-                    optimized && w.chunk_of(p[0], p[1], p[2]).is_some_and(|ci| w.chunk_fresh(ci));
-                let (fresh, mask) = self.felling.insert_contact(key, pristine);
+                let ver_epoch = optimized.then(|| word_epoch_tag(w, w_key)).flatten();
+                let (fresh, mask) = self.felling.insert_contact(key, ver_epoch);
                 if use_seen_cache {
                     seen_deferred[bucket] = (w_key, mask);
                 }
                 self.admission.felling[0] += u64::from(fresh);
                 continue;
             }
-            let (cost, motion) = self.cost_cached(m);
+            let (cost, _) = self.cost_cached(m);
             let claimed = if optimized {
                 let capacity = room.get_or_insert_with(|| self.routine_fragment_room());
                 self.debris.claim_voxel_with_room(
@@ -646,20 +802,19 @@ impl Matter {
                     p,
                     m,
                     at,
-                    motion,
+                    0,
                     self.fragment_box,
                     &self.tuning,
                     capacity,
                 )
             } else {
                 self.debris
-                    .claim_voxel(w, p, m, at, motion, self.fragment_box, &self.tuning)
+                    .claim_voxel(w, p, m, at, 0, self.fragment_box, &self.tuning)
             };
             if !claimed {
                 deferred = true;
-                let pristine =
-                    optimized && w.chunk_of(p[0], p[1], p[2]).is_some_and(|ci| w.chunk_fresh(ci));
-                let (fresh, mask) = self.felling.insert_contact(key, pristine);
+                let ver_epoch = optimized.then(|| word_epoch_tag(w, w_key)).flatten();
+                let (fresh, mask) = self.felling.insert_contact(key, ver_epoch);
                 if use_seen_cache {
                     seen_deferred[bucket] = (w_key, mask);
                 }
@@ -699,39 +854,124 @@ impl Matter {
             self.felling.sync_profile([w.nx, w.ny, w.nz], &f.materials);
         }
         let has_yielding_dust = f.materials.iter().any(|m| f.dust_materials.contains(m));
+        let mut claimed_grid: Option<ClaimedGrid> =
+            (optimized && self.debris.claims() > 0).then(|| ClaimedGrid::new(w, &self.debris));
         let mut left = f.cells_per_tick;
         let mut after = None;
         let mut cursor = felling_front::Cursor::default();
         let mut mat_cursor = voxel::World::mat_cursor();
         while left > 0 {
-            if optimized && !has_yielding_dust && *room == Some(0) && self.debris.claims() == 0 {
-                if let Some((w_key, first_p, last_p, take_n, rem_after, verified)) =
+            if optimized && !has_yielding_dust && room.is_none_or(|r| r == 0) {
+                if let Some((w_key, first_p, last_p, take_n, rem_after, verified, ver_epoch)) =
                     self.felling.peek_verified_contact_run(after, left, &mut cursor)
                 {
-                    let [x, y, z0] = fell_cell(first_p);
-                    let [_, _, z1] = fell_cell(last_p);
-                    if x >= 0
-                        && y >= 0
-                        && z0 >= 0
-                        && (x as u32) < w.nx
-                        && (y as u32) < w.ny
-                        && (z1 as u32) < w.nz
-                        && (z0 as u32 / 16..=z1 as u32 / 16).all(|cz| {
-                            w.chunk_of(x as u32, y as u32, cz * 16)
-                                .is_some_and(|ci| w.chunk_fresh(ci))
-                        })
-                    {
-                        self.felling
-                            .advance_contact_word(w_key, rem_after, verified, &mut cursor);
+                    if word_epoch_tag(w, w_key) != Some(ver_epoch) {
+                        self.felling.clear_word_verified(w_key, &mut cursor);
+                    } else {
+                        let [x, y, z0] = fell_cell(first_p);
+                        let [_, _, z1] = fell_cell(last_p);
+                        if z0 > 0 && (z1 as u32) + 1 < w.nz {
+                            let span_clear = if self.debris.claims() == 0 {
+                                true
+                            } else {
+                                let grid = claimed_grid
+                                    .get_or_insert_with(|| ClaimedGrid::new(w, &self.debris));
+                                !grid.z_span_pm4_possibly_touched(
+                                    x as u32, y as u32, z0 as u32, z1 as u32,
+                                ) || !self.debris.claims_touch_box(
+                                    [
+                                        (x as u32).saturating_sub(4),
+                                        (y as u32).saturating_sub(4),
+                                        (z0 as u32).saturating_sub(4),
+                                    ],
+                                    [(x as u32) + 4, (y as u32) + 4, (z1 as u32) + 4],
+                                )
+                            };
+                            if span_clear
+                                && *room.get_or_insert_with(|| self.routine_fragment_room()) == 0
+                            {
+                                self.felling.advance_contact_word(
+                                    w_key,
+                                    rem_after,
+                                    verified,
+                                    ver_epoch,
+                                    &mut cursor,
+                                );
+                                left -= take_n;
+                                self.admission.felling[1] += u64::from(take_n);
+                                self.admission.felling[4] += u64::from(take_n);
+                                after = Some((last_p, last_p));
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if room.is_none_or(|r| r == 0) {
+                    let debris = &self.debris;
+                    let admission = &mut self.admission;
+                    let tuning = &self.tuning;
+                    let thermal_reserve = self.thermal_reserve;
+                    let damage_waiting = self.damage_waiting;
+                    let damage_tick = self.damage_tick;
+                    let grid_slot = &mut claimed_grid;
+                    if let Some((last_pair, take_n)) = self.felling.peek_verified_nearby_run(
+                        after,
+                        left,
+                        &mut cursor,
+                        [w.nx, w.ny, w.nz],
+                        |cell0, ep0| {
+                            let q0 = cell0.map(|v| v as u32);
+                            let Some(ci) = w.chunk_of(q0[0], q0[1], q0[2]) else {
+                                return (false, true, false);
+                            };
+                            if w.chunk_epoch(ci) != ep0 {
+                                return (false, true, false);
+                            }
+                            let (q0_clear, chunk_clear) = if debris.claims() == 0 {
+                                (true, true)
+                            } else {
+                                let grid =
+                                    grid_slot.get_or_insert_with(|| ClaimedGrid::new(w, debris));
+                                if grid.chunk_clear(ci) {
+                                    (true, true)
+                                } else if !grid.cell_pm4_possibly_touched(q0) {
+                                    (true, false)
+                                } else {
+                                    let exact = !debris.claims_touch_box(
+                                        q0.map(|v| v.saturating_sub(4)),
+                                        q0.map(|v| v + 4),
+                                    );
+                                    (exact, false)
+                                }
+                            };
+                            if !q0_clear {
+                                return (false, false, false);
+                            }
+                            let cap = *room.get_or_insert_with(|| {
+                                routine_fragment_room_fields(
+                                    admission,
+                                    debris,
+                                    tuning,
+                                    thermal_reserve,
+                                    damage_waiting,
+                                    damage_tick,
+                                )
+                            });
+                            if cap != 0 {
+                                return (false, false, false);
+                            }
+                            (true, false, chunk_clear)
+                        },
+                    ) {
                         left -= take_n;
                         self.admission.felling[1] += u64::from(take_n);
                         self.admission.felling[4] += u64::from(take_n);
-                        after = Some((last_p, last_p));
+                        after = Some(last_pair);
                         continue;
                     }
                 }
             }
-            let Some((raw, is_verified)) = self.felling.next_verified(after, &mut cursor) else {
+            let Some((raw, ver_epoch)) = self.felling.next_verified(after, &mut cursor) else {
                 break;
             };
             let (p, seed) = (fell_cell(raw.0), fell_cell(raw.1));
@@ -753,7 +993,16 @@ impl Matter {
                 continue;
             }
             let q = p.map(|v| v as u32);
-            if w.on_frame(q[0], q[1], q[2]) || self.debris.claimed(q) {
+            let is_claimed = if self.debris.claims() == 0 {
+                false
+            } else if optimized {
+                let grid =
+                    claimed_grid.get_or_insert_with(|| ClaimedGrid::new(w, &self.debris));
+                grid.cell_pm4_possibly_touched(q) && self.debris.claimed(q)
+            } else {
+                self.debris.claimed(q)
+            };
+            if w.on_frame(q[0], q[1], q[2]) || is_claimed {
                 self.felling.remove(&raw);
                 cursor.invalidate();
                 self.admission.felling[2] += 1;
@@ -762,23 +1011,43 @@ impl Matter {
                 }
                 continue;
             }
-            if is_verified
-                && optimized
-                && !has_yielding_dust
-                && w.solid(q[0], q[1], q[2])
-                && w.chunk_of(q[0], q[1], q[2])
-                    .is_some_and(|ci| w.chunk_fresh(ci))
-            {
-                let cap = *room.get_or_insert_with(|| self.routine_fragment_room());
-                if cap == 0
-                    && !f.materials.iter().any(|&ym| {
-                        self.debris
-                            .can_claim_without_room(q, ym, self.fragment_box, &self.tuning)
-                    })
-                {
-                    self.admission.felling[4] += 1;
-                    after = Some(raw);
-                    continue;
+            if ver_epoch != 0 && optimized && !has_yielding_dust {
+                let expected_epoch = if raw.0 == raw.1 {
+                    word_epoch_tag(w, raw.0 >> 6)
+                } else {
+                    w.chunk_of(q[0], q[1], q[2]).map(|ci| w.chunk_epoch(ci))
+                };
+                if expected_epoch != Some(ver_epoch) {
+                    if raw.0 == raw.1 {
+                        self.felling.clear_word_verified(raw.0 >> 6, &mut cursor);
+                    } else {
+                        self.felling.clear_nearby_verified(raw.0, &mut cursor);
+                    }
+                } else if w.solid(q[0], q[1], q[2]) {
+                    let cap = *room.get_or_insert_with(|| self.routine_fragment_room());
+                    if cap == 0 {
+                        let possibly_near_claim = if self.debris.claims() == 0 {
+                            false
+                        } else {
+                            let grid = claimed_grid
+                                .get_or_insert_with(|| ClaimedGrid::new(w, &self.debris));
+                            grid.cell_pm4_possibly_touched(q)
+                        };
+                        if !possibly_near_claim
+                            || !f.materials.iter().any(|&ym| {
+                                self.debris.can_claim_without_room(
+                                    q,
+                                    ym,
+                                    self.fragment_box,
+                                    &self.tuning,
+                                )
+                            })
+                        {
+                            self.admission.felling[4] += 1;
+                            after = Some(raw);
+                            continue;
+                        }
+                    }
                 }
             }
             let m = w.material_cached(&mut mat_cursor, q[0], q[1], q[2]);
@@ -831,17 +1100,24 @@ impl Matter {
                 self.debris.claim_voxel(w, q, m, seed, 0, self.fragment_box, &self.tuning)
             };
             if !claimed {
-                if optimized
-                    && w.chunk_of(q[0], q[1], q[2])
-                        .is_some_and(|ci| w.chunk_fresh(ci))
-                {
-                    self.felling.mark_verified(&raw);
+                if optimized {
+                    let next_epoch = if raw.0 == raw.1 {
+                        word_epoch_tag(w, raw.0 >> 6)
+                    } else {
+                        w.chunk_of(q[0], q[1], q[2]).map(|ci| w.chunk_epoch(ci))
+                    };
+                    if let Some(ep) = next_epoch {
+                        self.felling.mark_verified(&raw, ep, &mut cursor);
+                    }
                 }
                 self.admission.felling[4] += 1;
                 // Keep this work in place without B-tree remove/insert churn,
                 // while still advancing bounded cleanup farther along the frontier.
                 after = Some(raw);
                 continue;
+            }
+            if let Some(grid) = &mut claimed_grid {
+                grid.mark(q);
             }
             self.felling.remove(&raw);
             cursor.invalidate();
@@ -1053,15 +1329,14 @@ impl Matter {
             amount
         );
         let position = frame.world(cell.map(|v| Fx::from_int(v as i32).add(Fx::from_ratio(1, 2))));
-        let speed = u
+        let horiz = u
             .motion
-            .drive
-            .vel
-            .div(Fx::from_int(crate::TICKS_PER_SECOND));
+            .velocity()
+            .scale(Fx::from_ratio(1, crate::TICKS_PER_SECOND));
         let velocity = V3::new(
-            fx::angle::cos(u.motion.drive.head).mul(speed),
+            horiz.x,
             u.motion.hull.vy.div(Fx::from_int(crate::TICKS_PER_SECOND)),
-            fx::angle::sin(u.motion.drive.head).mul(speed),
+            horiz.z,
         );
         self.debris.emit_body_fragment(
             Fragment {
@@ -1634,7 +1909,8 @@ impl Matter {
                     part.cells,
                     [u.pose; 2],
                     part.shape,
-                );
+                )
+                .with_turret_y(u.body.turret_y);
                 for c in &chunk.cells {
                     u.dents.remove(c);
                 }
@@ -1643,15 +1919,14 @@ impl Matter {
                 u.revision += u64::from(count);
                 u.status.detached -= count;
                 u.body = std::sync::Arc::unwrap_or_clone(body);
-                let speed = u
+                let horiz = u
                     .motion
-                    .drive
-                    .vel
-                    .div(Fx::from_int(crate::TICKS_PER_SECOND));
+                    .velocity()
+                    .scale(Fx::from_ratio(1, crate::TICKS_PER_SECOND));
                 let mut velocity = V3::new(
-                    fx::angle::cos(u.motion.drive.head).mul(speed),
+                    horiz.x,
                     u.motion.hull.vy.div(Fx::from_int(crate::TICKS_PER_SECOND)),
-                    fx::angle::sin(u.motion.drive.head).mul(speed),
+                    horiz.z,
                 );
                 let vmax = Fx::from_ratio(
                     self.tuning.max_speed_mm_s as i32,
@@ -1739,7 +2014,7 @@ impl Matter {
             yielding,
             completed,
             task,
-            |_, _| 0,
+            |_, _, _| 0,
             |_, _| {},
         );
     }
@@ -1754,7 +2029,7 @@ impl Matter {
         yielding: &[voxel::store::Mat],
         mut completed: impl FnMut(&'static str),
         task: &(impl Fn(usize, &'static str) + Sync),
-        quench_water: impl FnMut([u32; 3], u32) -> u32,
+        water_op: impl FnMut([u32; 3], [u32; 3], u32) -> u32,
         heat_terrain: impl FnMut([u32; 3], u32),
     ) {
         // Unclaimed compare-and-remove edits are ablation, even alongside a
@@ -1821,7 +2096,7 @@ impl Matter {
             Fx::from_ratio(gravity, crate::TICKS_PER_SECOND.pow(2)),
             tick,
             hulls,
-            quench_water,
+            water_op,
             heat_terrain,
         );
         self.thermal_reserve = 0;
@@ -1933,6 +2208,7 @@ impl Matter {
                     }
                     modding::range::RangeUnitKind::NuclearSilo => voxel::unit::nuclear_silo(),
                     modding::range::RangeUnitKind::Walker04 => voxel::unit::walker04(),
+                    modding::range::RangeUnitKind::Commander if u.legacy_commander => voxel::unit::commander_legacy(),
                     modding::range::RangeUnitKind::Commander => voxel::unit::commander(),
                     modding::range::RangeUnitKind::PowerPlantT1 => voxel::unit::power_plant_t1(),
                     modding::range::RangeUnitKind::PowerPlantT2 => voxel::unit::power_plant_t2(),
@@ -2865,6 +3141,342 @@ mod felling_key_tests {
         }}}
         assert_eq!(unique.len(),192,"actual bounded hull-cut fixture working set");
         assert!(misses<=unique.len()*2,"bounded repeated hull cuts thrash the word memo: {misses} loads for {} unique words",unique.len());
+    }
+
+    #[test]
+    fn edited_chunk_epoch_claims_branches_and_load_reset_match_reference_oracle() {
+        #[derive(Clone, Copy)]
+        struct DenseGrove(u16);
+        impl voxel::Generator for DenseGrove {
+            fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+                if y < 6 {
+                    1
+                } else if y < 22 && (x + y * 3 + z * 5) % 11 != 0 {
+                    if (x + z) % 2 == 0 { self.0 } else { 5 }
+                } else {
+                    0
+                }
+            }
+        }
+        let assert_parity = |opt: &Matter,
+                             w_opt: &voxel::World,
+                             ref_front: &Matter,
+                             w_front: &voxel::World,
+                             ref_scalar: &Matter,
+                             w_scalar: &voxel::World,
+                             label: &str| {
+            for (tag, rm, rw, check_scans) in [
+                ("front_ref", ref_front, w_front, true),
+                ("scalar_unopt", ref_scalar, w_scalar, false),
+            ] {
+                assert_eq!(opt.admission.felling, rm.admission.felling, "{label} ({tag}): admission");
+                if check_scans {
+                    assert_eq!(
+                        opt.admission.ordinary_room_scans,
+                        rm.admission.ordinary_room_scans,
+                        "{label} ({tag}): room scans"
+                    );
+                    assert_eq!(
+                        opt.admission.ordinary_room_items,
+                        rm.admission.ordinary_room_items,
+                        "{label} ({tag}): room items"
+                    );
+                }
+                assert_eq!(
+                    opt.felling.iter().collect::<Vec<_>>(),
+                    rm.felling.iter().collect::<Vec<_>>(),
+                    "{label} ({tag}): frontier pairs"
+                );
+                assert_eq!(opt.supplied_mj, rm.supplied_mj, "{label} ({tag}): supplied_mj");
+                assert_eq!(opt.spent_mj, rm.spent_mj, "{label} ({tag}): spent_mj");
+                let mut ba = Blob::new();
+                w_opt.save(&mut ba);
+                opt.save(&mut ba);
+                let mut bb = Blob::new();
+                rw.save(&mut bb);
+                rm.save(&mut bb);
+                assert_eq!(ba.v, bb.v, "{label} ({tag}): saved snapshot");
+            }
+        };
+
+        let mut w_opt = voxel::World::new(96, 32, 160, 8192, Box::new(DenseGrove(4)));
+        let mut w_front = voxel::World::new(96, 32, 160, 8192, Box::new(DenseGrove(4)));
+        let mut w_ref = voxel::World::new(96, 32, 160, 8192, Box::new(DenseGrove(4)));
+        w_opt.max_materialize_per_tick = 1024;
+        w_front.max_materialize_per_tick = 1024;
+        w_ref.max_materialize_per_tick = 1024;
+
+        // 1) Pre-damage every target chunk (`!w.chunk_fresh(ci)`) across 64-Z multi-chunk spans.
+        for cz in 0..5u32 {
+            for cx in 0..3u32 {
+                let p = [(cx * 32 + 3).min(94), 6, (cz * 32 + 3).min(158)];
+                w_opt.queue_dig(p[0], p[1], p[2]);
+                w_front.queue_dig(p[0], p[1], p[2]);
+                w_ref.queue_dig(p[0], p[1], p[2]);
+            }
+        }
+        w_opt.flush();
+        w_front.flush();
+        w_ref.flush();
+        for z in [8u32, 40, 72, 104, 136] {
+            let ci = w_opt.chunk_of(20, 10, z).unwrap();
+            assert!(!w_opt.chunk_fresh(ci), "fixture chunk {ci} must be battle-edited");
+        }
+
+        let mut f = modding::navigation::Navigation::from_ron(include_str!(
+            "../../../data/range-navigation.ron"
+        ))
+        .unwrap()
+        .fell;
+        f.radius = 18; // >= 16 so spread exercises `Front::branches` alongside `nearby` and `words`!
+        f.cells_per_tick = 180;
+
+        let mut opt = Matter::new(&[]);
+        let mut ref_front = Matter::new(&[]);
+        ref_front.felling = super::felling_front::Front::reference([]);
+        let mut ref_m = Matter::new(&[]);
+        ref_m.felling = super::felling_front::Front::reference([]);
+        opt.tuning.max_flying = 4;
+        ref_front.tuning.max_flying = 4;
+        ref_m.tuning.max_flying = 4;
+
+        // Interleave multi-chunk 64-Z `words` contacts (`z = 12..140`), `nearby` seeds, and `branches` (`dz = -17`).
+        let cuts: Vec<[u32; 3]> = (12..140)
+            .flat_map(|z| (18..22).map(move |x| [x, 10, z]))
+            .collect();
+        opt.felling_phase(&mut w_opt, [(&cuts[..], [20, 10, 64])], &f);
+        ref_front.felling_phase(&mut w_front, [(&cuts[..], [20, 10, 64])], &f);
+        ref_m.fell_in(&mut w_ref, &cuts, [20, 10, 64], &f, false);
+        ref_m.step_felling_in(&mut w_ref, &f, false);
+        w_opt.flush();
+        w_front.flush();
+        w_ref.flush();
+        opt.flush(&w_opt, true, 98, 1, &[], &f.materials);
+        ref_front.flush(&w_front, true, 98, 1, &[], &f.materials);
+        ref_m.flush(&w_ref, true, 98, 1, &[], &f.materials);
+        assert_parity(&opt, &w_opt, &ref_front, &w_front, &ref_m, &w_ref, "tick1_seed");
+
+        // Add explicit nearby + far branch records around the contact span so 3-way merge is heavily interleaved.
+        for z in (16..132).step_by(3) {
+            let p = fell_key([19, 12, z]);
+            for s in [
+                fell_key([19, 10, z - 1]),
+                fell_key([19, 10, z + 2]),
+                fell_key([19, 10, (z - 17).max(2)]),
+            ] {
+                if p != s {
+                    opt.felling.insert((p, s));
+                    ref_front.felling.insert((p, s));
+                    ref_m.felling.insert((p, s));
+                }
+            }
+        }
+
+        // Lock room == 0 across several ticks so edited chunks mark verified and then fast-skip!
+        opt.tuning.max_flying = 0;
+        ref_front.tuning.max_flying = 0;
+        ref_m.tuning.max_flying = 0;
+        for step in 0..5 {
+            opt.felling_phase(&mut w_opt, [(&cuts[..8], [20, 10, 64])], &f);
+            ref_front.felling_phase(&mut w_front, [(&cuts[..8], [20, 10, 64])], &f);
+            ref_m.fell_in(&mut w_ref, &cuts[..8], [20, 10, 64], &f, false);
+            ref_m.step_felling_in(&mut w_ref, &f, false);
+            assert_parity(
+                &opt,
+                &w_opt,
+                &ref_front,
+                &w_front,
+                &ref_m,
+                &w_ref,
+                &format!("zero_room_step_{step}"),
+            );
+        }
+
+        // 2) Active `debris.claims()`: non-overlapping wave claims (`motion_mj > 0`) AND overlapping
+        //    wave claims + `motion_mj == 0` open merge boxes joining/bridging verified cells!
+        let mut wave_room_a = 8;
+        let mut wave_room_f = 8;
+        let mut wave_room_b = 8;
+        for &(p, mj) in &[
+            // Non-overlapping distant blast claim (`motion_mj > 0`).
+            ([80u32, 10, 140], 500u64),
+            // Overlapping blast claim directly on a verified cell (`claimed(q) == true` -> must prune!).
+            ([19, 12, 22], 750),
+            // Open `motion_mj == 0` merge box (`side = 4`) adjacent to verified contact/nearby cells!
+            ([18, 10, 28], 0),
+            ([21, 10, 28], 0),
+        ] {
+            let m_a = w_opt.material(p[0], p[1], p[2]);
+            let m_f = w_front.material(p[0], p[1], p[2]);
+            let m_b = w_ref.material(p[0], p[1], p[2]);
+            assert_eq!(m_a, m_f);
+            assert_eq!(m_a, m_b);
+            if m_a != 0 {
+                let side = opt.fragment_box;
+                let ca = opt.debris.claim_voxel_with_room(
+                    &mut w_opt,
+                    p,
+                    m_a,
+                    [20, 10, 28],
+                    mj,
+                    side,
+                    &opt.tuning,
+                    &mut wave_room_a,
+                );
+                let cf = ref_front.debris.claim_voxel_with_room(
+                    &mut w_front,
+                    p,
+                    m_f,
+                    [20, 10, 28],
+                    mj,
+                    side,
+                    &ref_front.tuning,
+                    &mut wave_room_f,
+                );
+                let cb = ref_m.debris.claim_voxel_with_room(
+                    &mut w_ref,
+                    p,
+                    m_b,
+                    [20, 10, 28],
+                    mj,
+                    side,
+                    &ref_m.tuning,
+                    &mut wave_room_b,
+                );
+                assert_eq!(ca, cf);
+                assert_eq!(ca, cb);
+            }
+        }
+        assert!(opt.debris.claims() >= 3);
+        for step in 0..4 {
+            opt.felling_phase(&mut w_opt, [(&[][..], [0; 3])], &f);
+            ref_front.felling_phase(&mut w_front, [(&[][..], [0; 3])], &f);
+            ref_m.step_felling_in(&mut w_ref, &f, false);
+            assert_parity(
+                &opt,
+                &w_opt,
+                &ref_front,
+                &w_front,
+                &ref_m,
+                &w_ref,
+                &format!("active_claims_step_{step}"),
+            );
+        }
+        w_opt.flush();
+        w_front.flush();
+        w_ref.flush();
+        opt.flush(&w_opt, true, 98, 10, &[], &f.materials);
+        ref_front.flush(&w_front, true, 98, 10, &[], &f.materials);
+        ref_m.flush(&w_ref, true, 98, 10, &[], &f.materials);
+        assert_parity(&opt, &w_opt, &ref_front, &w_front, &ref_m, &w_ref, "after_claims_flush");
+
+        // 3) Mutate verified cells to `AIR` and stone (`mat = 2`) in edited chunks -> must un-verify and prune!
+        for z in [16u32, 25, 48, 70, 99] {
+            w_opt.queue_dig(19, 12, z);
+            w_front.queue_dig(19, 12, z);
+            w_ref.queue_dig(19, 12, z);
+            w_opt.queue_edit(voxel::Edit::put(18, 10, z, 2));
+            w_front.queue_edit(voxel::Edit::put(18, 10, z, 2));
+            w_ref.queue_edit(voxel::Edit::put(18, 10, z, 2));
+        }
+        w_opt.flush();
+        w_front.flush();
+        w_ref.flush();
+        for step in 0..4 {
+            opt.felling_phase(&mut w_opt, [(&[][..], [0; 3])], &f);
+            ref_front.felling_phase(&mut w_front, [(&[][..], [0; 3])], &f);
+            ref_m.step_felling_in(&mut w_ref, &f, false);
+            assert_parity(
+                &opt,
+                &w_opt,
+                &ref_front,
+                &w_front,
+                &ref_m,
+                &w_ref,
+                &format!("post_air_edit_{step}"),
+            );
+        }
+
+        // 4) `World::load` into an existing world with retained `Front` epochs + `restore_pristine` / `reset_generator_regions`:
+        //    First dig more voxels in a separate world, save its blob, and `load` it directly onto `w_opt`/`w_front`/`w_ref`!
+        let mut saved_world = voxel::World::new(96, 32, 160, 8192, Box::new(DenseGrove(4)));
+        saved_world.max_materialize_per_tick = 1024;
+        for z in 14..45u32 {
+            saved_world.queue_dig(19, 10, z);
+            saved_world.queue_dig(19, 12, z);
+        }
+        saved_world.flush();
+        let mut world_blob = Blob::new();
+        saved_world.save(&mut world_blob);
+        assert!(w_opt.load(&mut Scan::new(&world_blob.v)));
+        assert!(w_front.load(&mut Scan::new(&world_blob.v)));
+        assert!(w_ref.load(&mut Scan::new(&world_blob.v)));
+        for step in 0..3 {
+            opt.felling_phase(&mut w_opt, [(&[][..], [0; 3])], &f);
+            ref_front.felling_phase(&mut w_front, [(&[][..], [0; 3])], &f);
+            ref_m.step_felling_in(&mut w_ref, &f, false);
+            assert_parity(
+                &opt,
+                &w_opt,
+                &ref_front,
+                &w_front,
+                &ref_m,
+                &w_ref,
+                &format!("after_world_load_{step}"),
+            );
+        }
+
+        // Also exercise `reset_generator_regions` changing yielding mat 4 -> stone mat 2!
+        w_opt.reset_generator_regions(Box::new(DenseGrove(2)), &[([0, 0], [96, 160])]);
+        w_front.reset_generator_regions(Box::new(DenseGrove(2)), &[([0, 0], [96, 160])]);
+        w_ref.reset_generator_regions(Box::new(DenseGrove(2)), &[([0, 0], [96, 160])]);
+        for step in 0..3 {
+            opt.felling_phase(&mut w_opt, [(&[][..], [0; 3])], &f);
+            ref_front.felling_phase(&mut w_front, [(&[][..], [0; 3])], &f);
+            ref_m.step_felling_in(&mut w_ref, &f, false);
+            assert_parity(
+                &opt,
+                &w_opt,
+                &ref_front,
+                &w_front,
+                &ref_m,
+                &w_ref,
+                &format!("after_world_reset_{step}"),
+            );
+        }
+
+        // Finally reopen `room > 0` and drain the entire remaining frontier to zero!
+        opt.tuning.max_flying = 4096;
+        ref_front.tuning.max_flying = 4096;
+        ref_m.tuning.max_flying = 4096;
+        opt.tuning.max_fragments = 32768;
+        ref_front.tuning.max_fragments = 32768;
+        ref_m.tuning.max_fragments = 32768;
+        for step in 0..64 {
+            opt.felling_phase(&mut w_opt, [(&[][..], [0; 3])], &f);
+            ref_front.felling_phase(&mut w_front, [(&[][..], [0; 3])], &f);
+            ref_m.step_felling_in(&mut w_ref, &f, false);
+            w_opt.flush();
+            w_front.flush();
+            w_ref.flush();
+            opt.flush(&w_opt, true, 98, 30 + step, &[], &f.materials);
+            ref_front.flush(&w_front, true, 98, 30 + step, &[], &f.materials);
+            ref_m.flush(&w_ref, true, 98, 30 + step, &[], &f.materials);
+            assert_parity(
+                &opt,
+                &w_opt,
+                &ref_front,
+                &w_front,
+                &ref_m,
+                &w_ref,
+                &format!("reopen_drain_{step}"),
+            );
+            if opt.felling_pending() == 0 {
+                break;
+            }
+        }
+        assert_eq!(opt.felling_pending(), 0);
+        assert!(opt.economy.ledger.balanced());
     }
 
 }

@@ -1,0 +1,761 @@
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[derive(Deserialize)]
+pub(super) struct Trainer {
+    pub id: String,
+    pub name: String,
+    pub heads: String,
+    pub description: String,
+    pub quick: Profile,
+    pub full: Profile,
+    #[serde(default)]
+    pub options: Vec<Parameter>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub(super) enum Value {
+    Bool(bool),
+    Integer(i64),
+    Number(f64),
+    Text(String),
+}
+
+impl Value {
+    pub fn argument(&self) -> String {
+        match self {
+            Self::Bool(value) => value.to_string(),
+            Self::Integer(value) => value.to_string(),
+            Self::Number(value) => value.to_string(),
+            Self::Text(value) => value.clone(),
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self {
+            Self::Number(value) => {
+                let text = format!("{value:.8}");
+                text.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+            _ => self.argument(),
+        }
+    }
+
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Self::Integer(value) => Some(*value as f64),
+            Self::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Parameter {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub kind: String,
+    pub default: Option<Value>,
+    #[serde(default)]
+    pub profiles: BTreeMap<String, Value>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub step: Option<f64>,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    #[serde(default)]
+    pub choice_labels: BTreeMap<String, String>,
+}
+
+impl Parameter {
+    pub fn default_for(&self, profile: &str) -> Option<Value> {
+        self.profiles
+            .get(profile)
+            .or(self.default.as_ref())
+            .cloned()
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Profile {
+    pub epochs: u32,
+    pub generations: Vec<u32>,
+    pub population: u32,
+}
+
+pub(super) fn catalog() -> Vec<Trainer> {
+    serde_json::from_str(include_str!(
+        "../../../../../../../scripts/ml_lab_catalog.json"
+    ))
+    .expect("valid shared training catalog")
+}
+
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub(super) struct Manifest {
+    pub schema: u32,
+    pub trainer: String,
+    pub profile: String,
+    pub started_at: String,
+    pub seed: u64,
+    pub threads: u8,
+    pub python: String,
+    #[serde(default)]
+    pub packages: BTreeMap<String, String>,
+    #[serde(default)]
+    pub base_sha256: Option<String>,
+    #[serde(default)]
+    pub worker_sha256: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub path: PathBuf,
+    pub manifest: Manifest,
+}
+
+pub(super) type Values = BTreeMap<String, f64>;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum Event {
+    Stage {
+        stage: String,
+        label: String,
+        total: u32,
+    },
+    Metric {
+        stage: String,
+        step: u32,
+        values: Values,
+    },
+    Generation {
+        stage: String,
+        step: u32,
+        count: usize,
+        objective: String,
+    },
+    Candidate {
+        stage: String,
+        step: u32,
+        id: String,
+        rank: usize,
+        score: f64,
+        #[serde(default)]
+        values: Values,
+        #[serde(default)]
+        parent: Option<String>,
+    },
+    Match {
+        stage: String,
+        step: u32,
+        id: String,
+        arena: String,
+        side: String,
+        opponent: String,
+        outcome: i8,
+        score: f64,
+        #[serde(default)]
+        split: String,
+        #[serde(default)]
+        details: Option<MatchDetail>,
+    },
+    Evaluation {
+        stage: String,
+        step: u32,
+        id: String,
+        split: String,
+        values: Values,
+    },
+    Artifact {
+        path: PathBuf,
+        label: String,
+        stage: String,
+        step: u32,
+        kind: String,
+    },
+    League {
+        stage: String,
+        step: u32,
+        opponents: Vec<String>,
+    },
+    Gate {
+        stage: String,
+        passed: bool,
+        message: String,
+    },
+    Status {
+        status: String,
+        message: String,
+    },
+    #[serde(other)]
+    Other,
+}
+
+pub(super) struct Stage {
+    pub id: String,
+    pub label: String,
+    pub total: u32,
+    pub progress: u32,
+    pub series: BTreeMap<String, Vec<(u32, f64)>>,
+}
+
+#[derive(Default)]
+pub(super) struct Generation {
+    pub expected: usize,
+    pub objective: String,
+    pub candidates: Vec<Candidate>,
+    pub matches: Vec<Match>,
+}
+
+pub(super) struct Candidate {
+    pub id: String,
+    pub rank: usize,
+    pub score: f64,
+    pub values: Values,
+    pub parent: Option<String>,
+}
+
+pub(super) struct Match {
+    pub id: String,
+    pub arena: String,
+    pub side: String,
+    pub opponent: String,
+    pub outcome: i8,
+    pub score: f64,
+    pub split: String,
+    pub details: Option<MatchDetail>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct MatchDetail {
+    pub alive: [i32; 2],
+    pub armed: Option<[i32; 2]>,
+    pub damage: [f64; 2],
+    pub score_parts: Option<[f64; 4]>,
+    #[serde(default)]
+    pub failed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Run {
+    pub path: PathBuf,
+    pub cursor: JournalCursor,
+    pub caught_up: bool,
+    pub activity: Activity,
+    pub stages: Vec<Stage>,
+    pub active_stage: String,
+    pub generations: BTreeMap<(String, u32), Generation>,
+    pub evaluations: Vec<(String, u32, String, String, Values)>,
+    pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
+    pub leagues: Vec<(String, u32, Vec<String>)>,
+    pub gates: Vec<(String, bool, String)>,
+    pub status: Option<(String, String)>,
+    pub log: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct JournalCursor {
+    offset: u64,
+    tail: [u8; 32],
+    skipping: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Activity {
+    #[default]
+    Unknown,
+    Recent,
+    Stale,
+}
+
+impl Run {
+    fn stage(&mut self, id: String) -> &mut Stage {
+        let index = self
+            .stages
+            .iter()
+            .position(|stage| stage.id == id)
+            .unwrap_or_else(|| {
+                self.stages.push(Stage {
+                    label: id.clone(),
+                    id,
+                    total: 0,
+                    progress: 0,
+                    series: BTreeMap::new(),
+                });
+                self.stages.len() - 1
+            });
+        &mut self.stages[index]
+    }
+
+    pub fn add(&mut self, event: Event) {
+        match event {
+            Event::Stage {
+                stage,
+                label,
+                total,
+            } => {
+                self.active_stage.clone_from(&stage);
+                let entry = self.stage(stage);
+                entry.label = label;
+                entry.total = total;
+            }
+            Event::Metric {
+                stage,
+                step,
+                values,
+            } => {
+                let entry = self.stage(stage);
+                entry.progress = entry.progress.max(step);
+                for (name, value) in values {
+                    let series = entry.series.entry(name).or_default();
+                    if let Some(last) = series.last_mut().filter(|last| last.0 == step) {
+                        last.1 = value;
+                    } else {
+                        series.push((step, value));
+                    }
+                }
+            }
+            Event::Generation {
+                stage,
+                step,
+                count,
+                objective,
+            } => {
+                let generation = self.generations.entry((stage, step)).or_default();
+                generation.expected = count;
+                generation.objective = objective;
+            }
+            Event::Candidate {
+                stage,
+                step,
+                id,
+                rank,
+                score,
+                values,
+                parent,
+            } => {
+                self.generations
+                    .entry((stage, step))
+                    .or_default()
+                    .candidates
+                    .push(Candidate {
+                        id,
+                        rank,
+                        score,
+                        values,
+                        parent,
+                    });
+            }
+            Event::Match {
+                stage,
+                step,
+                id,
+                arena,
+                side,
+                opponent,
+                outcome,
+                score,
+                split,
+                details,
+            } => {
+                self.generations
+                    .entry((stage, step))
+                    .or_default()
+                    .matches
+                    .push(Match {
+                        id,
+                        arena,
+                        side,
+                        opponent,
+                        outcome,
+                        score,
+                        split,
+                        details,
+                    });
+            }
+            Event::Evaluation {
+                stage,
+                step,
+                id,
+                split,
+                values,
+            } => self.evaluations.push((stage, step, id, split, values)),
+            Event::Artifact {
+                path,
+                label,
+                stage,
+                step,
+                kind,
+            } => {
+                if path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                {
+                    self.artifacts.push((path, label, stage, step, kind));
+                }
+            }
+            Event::League {
+                stage,
+                step,
+                opponents,
+            } => self.leagues.push((stage, step, opponents)),
+            Event::Gate {
+                stage,
+                passed,
+                message,
+            } => self.gates.push((stage, passed, message)),
+            Event::Status { status, message } => self.status = Some((status, message)),
+            Event::Other => {}
+        }
+    }
+}
+
+fn manifest_entry(path: PathBuf) -> Option<Entry> {
+    let manifest: Manifest =
+        serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
+    (manifest.schema == 1).then_some(Entry { path, manifest })
+}
+
+pub(super) fn history_with_external(root: &Path, external: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = history(root)?;
+    entries.extend(external_history(external)?);
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    entries.dedup_by(|a, b| a.path == b.path);
+    entries.sort_by(|a, b| b.manifest.started_at.cmp(&a.manifest.started_at));
+    entries.truncate(100);
+    Ok(entries)
+}
+
+fn external_history(root: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    let mut pending = vec![(root.to_path_buf(), 0_usize)];
+    let mut visited = 0_usize;
+    while let Some((directory, depth)) = pending.pop() {
+        visited += 1;
+        if visited > 2_048 || depth > 6 {
+            break;
+        }
+        if directory.file_name().is_some_and(|name| name == "ml-run") {
+            entries.extend(manifest_entry(directory));
+            continue;
+        }
+        let children = match fs::read_dir(&directory) {
+            Ok(children) => children,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) if depth > 0 => continue,
+            Err(e) => return Err(e),
+        };
+        let mut children: Vec<_> = children
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .collect();
+        children.sort_by_key(|entry| entry.file_name());
+        pending.extend(children.into_iter().map(|entry| (entry.path(), depth + 1)));
+    }
+    Ok(entries)
+}
+
+pub(super) fn history(path: &Path) -> io::Result<Vec<Entry>> {
+    let dirs = match fs::read_dir(path) {
+        Ok(dirs) => dirs,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut dirs: Vec<_> = dirs
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|ty| ty.is_dir()))
+        .collect();
+    // Use the directory modification time so CLI runs with custom directory names are discoverable.
+    dirs.sort_by_cached_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
+    let mut entries: Vec<_> = dirs
+        .into_iter()
+        .filter_map(|dir| {
+            let path = dir.path();
+            let manifest: Manifest =
+                serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
+            (manifest.schema == 1).then_some(Entry { path, manifest })
+        })
+        .take(100)
+        .collect();
+    entries.sort_by(|a, b| b.manifest.started_at.cmp(&a.manifest.started_at));
+    Ok(entries)
+}
+
+pub(super) struct Delta {
+    pub path: PathBuf,
+    pub start: JournalCursor,
+    pub cursor: JournalCursor,
+    pub restarted: bool,
+    pub caught_up: bool,
+    pub activity: Activity,
+    pub events: Vec<Event>,
+    pub log: Option<Vec<String>>,
+    pub error: Option<String>,
+}
+
+pub(super) fn read(path: PathBuf, cursor: JournalCursor, with_log: bool) -> Delta {
+    let mut delta = Delta {
+        path,
+        start: cursor,
+        cursor,
+        restarted: false,
+        caught_up: true,
+        activity: Activity::Unknown,
+        events: Vec::new(),
+        log: None,
+        error: None,
+    };
+    let heartbeat = delta.path.join("runner.heartbeat");
+    let age = |path: &Path| fs::metadata(path).ok()?.modified().ok()?.elapsed().ok();
+    delta.activity = match age(&heartbeat) {
+        Some(age) if age <= Duration::from_secs(15) => Activity::Recent,
+        Some(_) => Activity::Stale,
+        None if age(&delta.path.join("events.jsonl"))
+            .is_some_and(|age| age <= Duration::from_secs(15)) =>
+        {
+            Activity::Recent
+        }
+        None => Activity::Unknown,
+    };
+    match read_events(&mut delta) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            delta.cursor = delta.start;
+            delta.restarted = false;
+            delta.events.clear();
+            delta.error = Some(e.to_string());
+        }
+    }
+    if with_log {
+        delta.log = Some(log_tail(&delta.path.join("trainer.log")).unwrap_or_default());
+    }
+    delta
+}
+
+fn read_events(delta: &mut Delta) -> io::Result<()> {
+    const BATCH_BYTES: usize = 512 * 1024;
+    const MAX_LINE_BYTES: usize = 128 * 1024;
+    let mut file = File::open(delta.path.join("events.jsonl"))?;
+    let original_size = file.metadata()?.len();
+    if original_size < delta.cursor.offset
+        || tail_at(&mut file, delta.cursor.offset)? != delta.cursor.tail
+    {
+        delta.restarted = true;
+        delta.cursor = JournalCursor::default();
+    }
+    file.seek(SeekFrom::Start(delta.cursor.offset))?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(BATCH_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    let mut consumed = 0;
+    for _ in 0..2_048 {
+        let remaining = &bytes[consumed..];
+        let newline = remaining.iter().position(|byte| *byte == b'\n');
+        if !delta.cursor.skipping && newline.is_none() && remaining.len() <= MAX_LINE_BYTES {
+            break;
+        }
+        let len = newline.map_or(remaining.len(), |end| end + 1);
+        if len == 0 {
+            break;
+        }
+        let position = delta.cursor.offset + consumed as u64;
+        if !delta.cursor.skipping {
+            if len > MAX_LINE_BYTES {
+                delta.error = Some(format!(
+                    "Пропущена слишком длинная запись на позиции {position}"
+                ));
+            } else {
+                match serde_json::from_slice(&remaining[..len]) {
+                    Ok(event) => delta.events.push(event),
+                    Err(_) => {
+                        delta.error = Some(format!(
+                            "Пропущена повреждённая запись на позиции {position}"
+                        ))
+                    }
+                }
+            }
+        }
+        delta.cursor.skipping = newline.is_none();
+        consumed += len;
+    }
+    delta.cursor.offset += consumed as u64;
+    delta.cursor.tail = tail_at(&mut file, delta.cursor.offset)?;
+    delta.caught_up = original_size <= delta.cursor.offset + (bytes.len() - consumed) as u64
+        && !bytes[consumed..].contains(&b'\n');
+    Ok(())
+}
+
+fn tail_at(file: &mut File, offset: u64) -> io::Result<[u8; 32]> {
+    let mut tail = [0; 32];
+    let len = offset.min(tail.len() as u64) as usize;
+    file.seek(SeekFrom::Start(offset - len as u64))?;
+    file.read_exact(&mut tail[..len])?;
+    Ok(tail)
+}
+
+fn log_tail(path: &Path) -> io::Result<Vec<String>> {
+    let mut file = File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(8192);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(8192).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = if start == 0 {
+        &text
+    } else {
+        text.split_once('\n').map_or("", |(_, tail)| tail)
+    };
+    let mut lines: Vec<_> = text
+        .lines()
+        .rev()
+        .take(16)
+        .map(|line| line.chars().take(150).collect())
+        .collect();
+    lines.reverse();
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn training_journal_resumes_partial_records_and_replays_ten_thousand_matches() {
+        let dir = std::env::temp_dir().join(format!("rts-ml-journal-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        let mut file = File::create(&path).unwrap();
+        writeln!(
+            file,
+            r#"{{"type":"generation","stage":"league","step":1,"count":1200,"objective":"score"}}"#
+        )
+        .unwrap();
+        for n in 0..1200 {
+            writeln!(file, r#"{{"type":"candidate","stage":"league","step":1,"id":"C{n}","rank":{},"score":12.5,"parent":"seed"}}"#, n + 1).unwrap();
+        }
+        for n in 0..10_000 {
+            writeln!(file, r#"{{"type":"match","stage":"league","step":1,"id":"C{}","arena":"ridge","side":"Allied","opponent":"Rules","score":12.5,"outcome":1}}"#, n % 1200).unwrap();
+        }
+        write!(
+            file,
+            r#"{{"type":"status","status":"complete","message":"done"}}"#
+        )
+        .unwrap();
+        let mut run = Run {
+            path: dir.clone(),
+            ..Default::default()
+        };
+        loop {
+            let delta = read(dir.clone(), run.cursor, false);
+            assert!(delta.error.is_none());
+            if delta.start == delta.cursor {
+                break;
+            }
+            run.cursor = delta.cursor;
+            for value in delta.events {
+                run.add(value);
+            }
+        }
+        let generation = &run.generations[&(String::from("league"), 1)];
+        assert_eq!(generation.candidates.len(), 1200);
+        assert_eq!(generation.candidates[0].parent.as_deref(), Some("seed"));
+        assert_eq!(generation.matches.len(), 10_000);
+        assert!(run.status.is_none());
+        writeln!(file).unwrap();
+        let delta = read(dir.clone(), run.cursor, false);
+        assert_eq!(delta.events.len(), 1);
+        run.add(delta.events.into_iter().next().unwrap());
+        assert_eq!(run.status.unwrap().0, "complete");
+        drop(file);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn training_journal_recovers_after_oversized_record_and_replacement() {
+        let dir = std::env::temp_dir().join(format!("rts-ml-recovery-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        let mut bytes = vec![b'x'; 1200 * 1024];
+        bytes.extend_from_slice(b"\n{\"type\":\"broken\"\n{\"type\":\"status\",\"status\":\"complete\",\"message\":\"old\"}\n");
+        fs::write(&path, bytes).unwrap();
+        let mut run = Run {
+            path: dir.clone(),
+            ..Default::default()
+        };
+        for _ in 0..4 {
+            let delta = read(dir.clone(), run.cursor, false);
+            super::super::apply(&mut run, delta, false);
+            if run.caught_up {
+                break;
+            }
+        }
+        assert!(run.caught_up);
+        assert_eq!(run.status.as_ref().unwrap().1, "old");
+        assert!(
+            run.error
+                .as_ref()
+                .is_some_and(|message| message.contains("повреждённая"))
+        );
+
+        // Force the reader to handle both shortening and replacement without an offset decrease.
+        for message in ["short", "wider"] {
+            let replacement = format!(
+                "{{\"type\":\"status\",\"status\":\"failed\",\"message\":\"{message}\"}}\n"
+            );
+            fs::write(&path, replacement).unwrap();
+            let delta = read(dir.clone(), run.cursor, false);
+            assert!(delta.restarted);
+            super::super::apply(&mut run, delta, false);
+            assert_eq!(run.status.as_ref().unwrap().1, message);
+            assert!(run.error.is_none());
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn training_heartbeat_expires_even_when_the_journal_stays_unchanged() {
+        let dir = std::env::temp_dir().join(format!("rts-ml-heartbeat-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("runner.heartbeat");
+        let file = File::create(&path).unwrap();
+        assert!(read(dir.clone(), JournalCursor::default(), false).activity == Activity::Recent);
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        assert!(read(dir.clone(), JournalCursor::default(), false).activity == Activity::Stale);
+        drop(file);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn external_history_discovers_node_local_runs_without_leaving_its_root() {
+        let dir = std::env::temp_dir().join(format!("rts-ml-external-{}", std::process::id()));
+        let run = dir.join("runs/research/nodes/node_7/ml-run");
+        fs::create_dir_all(&run).unwrap();
+        fs::write(
+            run.join("run.json"),
+            r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-12-01T00:00:00+00:00","seed":7,"threads":1,"python":"3"}"#,
+        )
+        .unwrap();
+        fs::write(run.join("events.jsonl"), "{\"type\":\"status\",\"status\":\"complete\",\"message\":\"done\"}\n").unwrap();
+        fs::create_dir_all(dir.join("native")).unwrap();
+        fs::write(dir.join("runs/research/run.json"), "not an RTS manifest").unwrap();
+        let entries = history_with_external(&dir.join("native"), &dir.join("runs")).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, run);
+        assert_eq!(entries[0].manifest.seed, 7);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

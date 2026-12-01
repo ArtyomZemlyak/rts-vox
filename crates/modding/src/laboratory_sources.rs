@@ -65,6 +65,13 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BattleAiProfile {
+    pub model: bool,
+    pub ranking: bool,
+    pub occlusion: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Workspace {
     pub sources: Vec<Source>,
@@ -83,6 +90,8 @@ pub struct Workspace {
     pub allow_overlap: bool,
     #[serde(default)]
     pub devices: Vec<crate::lab_tools::Device>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle_ai_profiles: Option<[BattleAiProfile; 2]>,
 }
 impl Workspace {
     pub fn validate(&self, layout: &RangeLayout, elements: usize) -> Result<(), String> {

@@ -54,6 +54,7 @@ fn wide_local_sweeps_preserve_clearance_order_state_and_resume_across_workers() 
                 ],
                 head: angle::FULL / 8,
                 half: [Fx::from_int(6), Fx::from_int(10)],
+                ..Obstacle::default()
             };
             let mut old = Motion::new([160, 16, 300], RangeUnitKind::Spider, &body);
             assert!(old.shape(&body).half.iter().all(|&n| n >= 40));

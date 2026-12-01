@@ -592,7 +592,7 @@ impl Replay {
 pub struct Track;
 #[derive(Component)]
 pub struct Fill;
-fn tick_at(a: u32, b: u32, x: f32) -> u32 {
+pub(super) fn tick_at(a: u32, b: u32, x: f32) -> u32 {
     a + ((b - a) as f64 * x.clamp(0.0, 1.0) as f64).round() as u32
 }
 pub fn track(p: &mut ChildSpawnerCommands, f: &TextFont) {

@@ -202,11 +202,13 @@ fn cpu_reference_reproduces_ml_batch_vector() {
 
 #[test]
 fn gpu_ml_batch_matches_cpu_bit_for_bit_across_all_shapes_and_5000_units() {
-    let Some(g) = common::vulkan_gpu_for_conformance() else {
-        eprintln!("no Vulkan GPU adapter — skipping GPU ml_batch check");
+    let Some(g) =
+        common::vulkan_gpu_for_conformance()
+    else {
         return;
     };
 
+    let mut executed_unit_comparisons = 0usize;
     for c in CASES {
         let mlp = fixture_mlp(c.seed, c.in_dim, c.hid_dim, c.out_dim);
         let inp = fixture_inputs(c.seed, c.units, c.in_dim);
@@ -218,6 +220,7 @@ fn gpu_ml_batch_matches_cpu_bit_for_bit_across_all_shapes_and_5000_units() {
             "GPU diverged from CPU on case {} — verified GPU path must be disabled!",
             c.name
         );
+        executed_unit_comparisons += c.units;
     }
 
     // Mass army stress test: 5 000 units in one single Vulkan dispatch!
@@ -228,6 +231,15 @@ fn gpu_ml_batch_matches_cpu_bit_for_bit_across_all_shapes_and_5000_units() {
     let mut runner = GpuBatchMlp::new(&g, mlp, units, 1);
     let gpu = runner.eval_sync(&g, units, &inp);
     assert_eq!(gpu, cpu, "GPU diverged from CPU on 5000-unit mass batch!");
+    executed_unit_comparisons += units;
+    assert!(
+        executed_unit_comparisons > 5000,
+        "expected > 5000 hardware unit comparisons, got {executed_unit_comparisons}"
+    );
+    eprintln!(
+        "gpu_ml_batch conformance verified on '{}' ({executed_unit_comparisons} unit comparisons)",
+        g.info.name
+    );
 }
 
 #[test]
@@ -544,4 +556,51 @@ fn pipelined_verify_every_zero_runs_startup_conformance_and_handles_missing_gpu_
     );
     assert!(!gpu_pipe.gpu_path_active());
     assert_eq!(gpu_pipe.gpu_fallback_recomputes(), 2);
+    assert_eq!(gpu_pipe.status(), gpu::ml_batch::GpuStatus::ReadbackError);
+    assert_eq!(cpu_pipe.status(), gpu::ml_batch::GpuStatus::NoAdapter);
+}
+
+#[test]
+fn readback_error_with_two_batches_in_flight_recomputes_fifo_on_cpu_without_mapping_remaining() {
+    let Some(g) = common::vulkan_gpu_for_conformance() else {
+        eprintln!("no Vulkan GPU adapter — skipping readback error injection test");
+        return;
+    };
+    let mlp = fixture_mlp(0x8888_4242, 24, 20, 4);
+    let mut cpu_pipe = PipelinedBatchRunner::new(None, mlp.clone(), 2, 16, 256, 0);
+    let mut gpu_pipe = PipelinedBatchRunner::new(Some(&g), mlp, 2, 16, 256, 0);
+    assert_eq!(cpu_pipe.status(), gpu::ml_batch::GpuStatus::NoAdapter);
+    assert_eq!(gpu_pipe.status(), gpu::ml_batch::GpuStatus::Active);
+
+    let mut cpu_out = Vec::new();
+    let mut gpu_out = Vec::new();
+    for tick in 0..6u64 {
+        let n = 48usize;
+        let inp = fixture_inputs(0x9400 + tick as u32, n, 24);
+        // At tick 2, ticks 0 and 1 are both in flight on GPU; inject readback error right before tick 0 pops!
+        if tick == 2 {
+            gpu_pipe.force_readback_error_on_next_pop();
+        }
+        if let Some(res) = cpu_pipe.step(None, tick, n, &inp) {
+            cpu_out.push(res);
+        }
+        if let Some(res) = gpu_pipe.step(Some(&g), tick, n, &inp) {
+            gpu_out.push(res);
+        }
+    }
+    cpu_out.extend(cpu_pipe.flush(None));
+    gpu_out.extend(gpu_pipe.flush(Some(&g)));
+
+    assert_eq!(gpu_out, cpu_out, "readback error must preserve exact FIFO (tick, output) parity with CPU!");
+    assert!(!gpu_pipe.gpu_path_active());
+    assert_eq!(gpu_pipe.status(), gpu::ml_batch::GpuStatus::ReadbackError);
+    assert!(
+        gpu_pipe.gpu_fallback_recomputes() >= 3,
+        "expected failing batch + 2 already-queued batches to recompute on CPU, got {}",
+        gpu_pipe.gpu_fallback_recomputes()
+    );
+    assert!(
+        gpu_ml_verified_ok(),
+        "injected readback error must remain instance-local for parallel tests"
+    );
 }

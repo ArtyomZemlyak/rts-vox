@@ -277,6 +277,168 @@ impl<'h, 's> HullQueries<'h, 's> {
             }
         }
     }
+
+    #[inline]
+    pub(super) fn hulls(&self) -> &'h [Hull<'s>] {
+        self.hulls
+    }
+
+    #[inline]
+    pub(super) fn safe_point_reach_box(
+        &self,
+        p: [Fx; 3],
+        reach: Fx,
+        bottom: Fx,
+        top: Fx,
+    ) -> Option<([Fx; 3], [Fx; 3])> {
+        if self.nodes.is_empty() || reach < Fx::ZERO || bottom > top {
+            return None;
+        }
+        for (a, k) in [0, 2].into_iter().enumerate() {
+            for centre in self.centres[a] {
+                if p[k].raw().checked_sub(centre)? == i64::MIN {
+                    return None;
+                }
+            }
+        }
+        Some((
+            [
+                Fx(p[0].raw().checked_sub(reach.raw())?),
+                bottom,
+                Fx(p[2].raw().checked_sub(reach.raw())?),
+            ],
+            [
+                Fx(p[0].raw().checked_add(reach.raw())?),
+                top,
+                Fx(p[2].raw().checked_add(reach.raw())?),
+            ],
+        ))
+    }
+
+    /// First exact contact in canonical source order, skipping `HullMask` (> 64 hulls safe).
+    pub(super) fn hit_mask(
+        &self,
+        p: [Fx; 3],
+        low: [Fx; 3],
+        high: [Fx; 3],
+        skip: &super::hull_grid::HullMask,
+    ) -> Option<&'h Hull<'s>> {
+        if self.nodes.is_empty() {
+            return super::hull_hit_mask(p, low, high, self.hulls, skip);
+        }
+        let reach = low[0].abs().max(high[0]).max(low[2].abs()).max(high[2]);
+        let (bottom, top) = (p[1].add(low[1]), p[1].add(high[1]));
+        let Some((lo, hi)) = self.safe_point_reach_box(p, reach, bottom, top) else {
+            return super::hull_hit_mask(p, low, high, self.hulls, skip);
+        };
+        let contact = Contact {
+            p,
+            low,
+            high,
+            lo,
+            hi,
+            reach,
+            bottom,
+            top,
+            skip: 0,
+        };
+        let mut best = None;
+        self.find_mask(0, &contact, skip, &mut best);
+        best.map(|i| &self.hulls[i])
+    }
+
+    fn find_mask(
+        &self,
+        index: usize,
+        q: &Contact,
+        skip: &super::hull_grid::HullMask,
+        best: &mut Option<usize>,
+    ) {
+        let node = &self.nodes[index];
+        if best.is_some_and(|i| node.first >= i)
+            || (0..3).any(|k| node.hi[k] < q.lo[k] || node.lo[k] > q.hi[k])
+        {
+            return;
+        }
+        if let Some([left, right]) = node.children {
+            self.find_mask(left, q, skip, best);
+            self.find_mask(right, q, skip, best);
+            return;
+        }
+        for &i in &self.order[node.start..node.end] {
+            if best.is_some_and(|old| i >= old) {
+                break;
+            }
+            if skip.contains(i) {
+                continue;
+            }
+            let h = &self.hulls[i];
+            if !hull_box_overlap(q.p, q.reach, q.bottom, q.top, h) {
+                continue;
+            }
+            if h.meets_piece(q.p, q.low, q.high) {
+                *best = Some(i);
+                break;
+            }
+        }
+    }
+
+    /// Collect canonical hull indices whose BVH bounding boxes overlap `lo..hi`, sorted ascending.
+    pub(super) fn collect_box_candidates(&self, lo: [Fx; 3], hi: [Fx; 3], out: &mut Vec<usize>) {
+        out.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        self.collect_node(0, lo, hi, out);
+        out.sort_unstable();
+    }
+
+    /// Safe swept query box `[horiz_lo - pad, bottom, horiz_lo - pad]..[horiz_hi + pad, top, horiz_hi + pad]`
+    /// guaranteed never to wrap against any indexed hull's `(pos ± (half0 + half1) ± pad)`.
+    #[inline]
+    pub(super) fn safe_swept_box(
+        &self,
+        horiz_lo: [Fx; 2],
+        horiz_hi: [Fx; 2],
+        pad: Fx,
+        bottom: Fx,
+        top: Fx,
+    ) -> Option<([Fx; 3], [Fx; 3])> {
+        if self.nodes.is_empty() || pad < Fx::ZERO || bottom > top {
+            return None;
+        }
+        let root = &self.nodes[0];
+        let p_raw = pad.raw();
+        root.lo[0].raw().checked_sub(p_raw)?;
+        root.hi[0].raw().checked_add(p_raw)?;
+        root.lo[2].raw().checked_sub(p_raw)?;
+        root.hi[2].raw().checked_add(p_raw)?;
+        Some((
+            [
+                Fx(horiz_lo[0].raw().checked_sub(p_raw)?),
+                bottom,
+                Fx(horiz_lo[1].raw().checked_sub(p_raw)?),
+            ],
+            [
+                Fx(horiz_hi[0].raw().checked_add(p_raw)?),
+                top,
+                Fx(horiz_hi[1].raw().checked_add(p_raw)?),
+            ],
+        ))
+    }
+
+    fn collect_node(&self, index: usize, lo: [Fx; 3], hi: [Fx; 3], out: &mut Vec<usize>) {
+        let node = &self.nodes[index];
+        if (0..3).any(|k| node.hi[k] < lo[k] || node.lo[k] > hi[k]) {
+            return;
+        }
+        if let Some([left, right]) = node.children {
+            self.collect_node(left, lo, hi, out);
+            self.collect_node(right, lo, hi, out);
+            return;
+        }
+        out.extend_from_slice(&self.order[node.start..node.end]);
+    }
 }
 
 #[cfg(test)]

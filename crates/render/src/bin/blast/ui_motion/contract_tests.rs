@@ -42,7 +42,7 @@ fn fresh_short_effect_renders_its_first_frame_even_after_a_slow_combat_step() {
             app.world_mut().get_mut::<BackgroundColor>(owner).unwrap().0=Color::BLACK;
             *app.world_mut().get_mut::<Interaction>(owner).unwrap()=if over {Interaction::Hovered}else{Interaction::None};
             app.world_mut().resource_mut::<Registry>().tracks.insert(owner,Track{role:Role::Button,
-                shown:true,over:!over,active:false,rect:Box2{at:Vec2::new(20.,30.),size:Vec2::new(160.,40.)},
+                shown:true,over:!over,pressed:false,active:false,rect:Box2{at:Vec2::new(20.,30.),size:Vec2::new(160.,40.)},
                 base:Color::BLACK,output:Color::BLACK,opening:1.,service:false});
             frame(&mut app,delta);
             let effects=&app.world().resource::<Registry>().effects;
@@ -57,9 +57,60 @@ fn fresh_short_effect_renders_its_first_frame_even_after_a_slow_combat_step() {
 }
 
 #[test]
+fn button_press_replays_only_after_release_and_respects_disabled_controls() {
+    for intensity in [0, 35, 100] {
+        let mut app = app();
+        app.world_mut().resource_mut::<Settings>().percent = intensity;
+        let owner = target(&mut app, Role::Button);
+        app.world_mut().get_mut::<Target>(owner).unwrap().active = Some(false);
+        frame(&mut app, 0);
+        *app.world_mut().get_mut::<Interaction>(owner).unwrap() = Interaction::Pressed;
+        frame(&mut app, 0);
+        assert_eq!(app.world().resource::<Registry>().effects[0].kind, Kind::Press);
+        assert_eq!(visible_pieces(&mut app), if intensity == 0 { 0 } else { 2 });
+        advance(&mut app, 150);
+        assert_eq!(visible_pieces(&mut app), 0);
+        assert_eq!(app.world().resource::<Registry>().emitted, 1);
+        *app.world_mut().get_mut::<Interaction>(owner).unwrap() = Interaction::Hovered;
+        frame(&mut app, 0);
+        *app.world_mut().get_mut::<Interaction>(owner).unwrap() = Interaction::Pressed;
+        frame(&mut app, 0);
+        assert_eq!(app.world().resource::<Registry>().emitted, 2);
+        app.world_mut().entity_mut(owner).insert(bevy::ui::InteractionDisabled);
+        advance(&mut app, 150);
+        assert_eq!(app.world().resource::<Registry>().emitted, 2);
+        assert_eq!(visible_pieces(&mut app), 0);
+    }
+}
+
+#[test]
+fn drawer_tabs_start_quiet_and_select_from_the_previous_visible_tab() {
+    let mut app = app();
+    let first = target(&mut app, Role::Tab);
+    let second = target(&mut app, Role::Tab);
+    for (entity, active) in [(first,true),(second,false)] {
+        app.world_mut().entity_mut(entity).insert(Target {active:Some(active), ..Target::tab(9)});
+    }
+    frame(&mut app, 0);
+    assert!(app.world().resource::<Registry>().effects.is_empty());
+    app.world_mut().get_mut::<Target>(first).unwrap().active = Some(false);
+    app.world_mut().get_mut::<Target>(second).unwrap().active = Some(true);
+    frame(&mut app, 0);
+    let registry = app.world().resource::<Registry>();
+    let selection = registry.effects.iter().find(|fx|fx.kind==Kind::Select).unwrap();
+    assert_eq!(selection.owner, second);
+    assert_eq!(selection.old, Some(registry.tracks[&first].rect));
+    app.world_mut().get_mut::<Node>(second).unwrap().display = Display::None;
+    app.world_mut().get_mut::<Target>(first).unwrap().active = Some(true);
+    frame(&mut app, 0);
+    let registry = app.world().resource::<Registry>();
+    assert!(registry.effects.iter().any(|fx|fx.owner==first && fx.kind==Kind::Select && fx.old.is_none()));
+}
+
+#[test]
 fn start_middle_exact_end_and_zero_delta_use_real_time_for_every_motion_kind() {
     for (kind,duration_ms) in [(Kind::Open,240),(Kind::Close,180),(Kind::Hover,90),
-        (Kind::Unhover,60),(Kind::Select,120),(Kind::Change,180),
+        (Kind::Unhover,60),(Kind::Press,140),(Kind::Select,120),(Kind::Change,180),
         (Kind::Advance,200),(Kind::Complete,280)] {
         let mut app=app();let owner=app.world_mut().spawn_empty().id();
         app.world_mut().resource_mut::<Registry>().emit(effect(owner,kind));

@@ -17,6 +17,9 @@ struct TickProfile {
     total_us: u128,
     motion_us: u128,
     route_us: u128,
+    traffic_us: u128,
+    coarse_only_us: u128,
+    routes_ground_us: u128,
     commit_us: u128,
     feet_us: u128,
     contact_us: u128,
@@ -934,6 +937,9 @@ fn main() {
         let mut last = start;
         let mut detail_last = start;
         let mut motion_detail = [0u128; 4];
+        let mut traffic_us = 0u128;
+        let mut coarse_only_us = 0u128;
+        let mut routes_ground_us = 0u128;
         let mut coarse_us = 0u128;
         let mut ground_us = 0;
         let mut feet_us = 0;
@@ -1020,15 +1026,23 @@ fn main() {
                 detail_last = now;
                 match name {
                     "motion_begin" => {}
-                    "motion_traffic" => motion_detail[0] = elapsed,
+                    "motion_traffic" => {
+                        motion_detail[0] = elapsed;
+                        traffic_us = elapsed;
+                    }
                     // The coarse continuation (ADR-680) counts as route work.
                     "motion_coarse" => {
                         motion_detail[0] += elapsed;
+                        coarse_only_us = elapsed;
                         coarse_us = motion_detail[0];
                     }
-                    "motion_routes" => motion_detail[0] += elapsed,
+                    "motion_routes" => {
+                        motion_detail[0] += elapsed;
+                        routes_ground_us += elapsed;
+                    }
                     "motion_routes_ground" => {
                         motion_detail[0] += elapsed;
+                        routes_ground_us += elapsed;
                         ground_us = elapsed;
                     }
                     "motion_ground" => ground_us = elapsed,
@@ -1258,6 +1272,9 @@ fn main() {
             profile.collapse_work = sim.collapse_work;
             profile.total_us = elapsed;
             profile.feet_us = feet_us;
+            profile.traffic_us = traffic_us;
+            profile.coarse_only_us = coarse_only_us;
+            profile.routes_ground_us = routes_ground_us;
             [
                 profile.route_us,
                 profile.commit_us,
@@ -1858,12 +1875,15 @@ fn main() {
                 window.iter().map(|p| p.collapse_work.gather_buffer_peak).max().unwrap());
             let mut times: Vec<_> = window.iter().map(|p| p.total_us).collect();
             times.sort_unstable();
-            println!("tick_window={}..{} mean_us={} p99_us={} motion_us={} route_us={} commit_us={} contact_us={} felling_us={} debris_us={} battle_ai_us={} battle_orders_us={} battle_pose_us={} battle_los_us={} battle_laser_us={} battle_beam_us={} battle_halo_us={} searches_max={} flying_max={} fragments_max={} felling_max={}",
+            println!("tick_window={}..{} mean_us={} p99_us={} motion_us={} route_us={} traffic_us={} coarse_only_us={} routes_ground_us={} commit_us={} contact_us={} felling_us={} debris_us={} battle_ai_us={} battle_orders_us={} battle_pose_us={} battle_los_us={} battle_laser_us={} battle_beam_us={} battle_halo_us={} searches_max={} flying_max={} fragments_max={} felling_max={}",
                 window[0].tick, window[window.len()-1].tick,
                 window.iter().map(|p| p.total_us).sum::<u128>() / len,
                 times[times.len() * 99 / 100],
                 window.iter().map(|p| p.motion_us).sum::<u128>() / len,
                 window.iter().map(|p| p.route_us).sum::<u128>() / len,
+                window.iter().map(|p| p.traffic_us).sum::<u128>() / len,
+                window.iter().map(|p| p.coarse_only_us).sum::<u128>() / len,
+                window.iter().map(|p| p.routes_ground_us).sum::<u128>() / len,
                 window.iter().map(|p| p.commit_us).sum::<u128>() / len,
                 window.iter().map(|p| p.contact_us).sum::<u128>() / len,
                 window.iter().map(|p| p.felling_us).sum::<u128>() / len,

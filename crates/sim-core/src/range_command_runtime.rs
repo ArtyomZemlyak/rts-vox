@@ -31,7 +31,7 @@ pub fn read_recorded_command(bytes: &[u8]) -> Option<(Command, usize)> {
 #[path = "range_ai_frame.rs"]
 mod ai_frame;
 pub use ai_frame::AiFrame;
-pub(crate) use ai_frame::AiStep;
+pub(crate) use ai_frame::{AiStep, TacticalOrders};
 
 #[cfg(test)]
 #[path = "range_command_checkpoint_tests.rs"]
@@ -181,6 +181,15 @@ impl CommandRuntime {
     pub fn world(&self) -> &BlastRange {
         &self.world
     }
+    /// Return the live world once the caller no longer needs command ingress.
+    /// Preserve the runtime if it still owns any commands or receipts.
+    pub fn try_into_world(self) -> Result<BlastRange, Box<Self>> {
+        if self.retained() != 0 {
+            return Err(Box::new(self));
+        }
+        Ok(self.world)
+    }
+
     pub fn retained(&self) -> usize {
         self.inbox.entries.len() + self.inbox.plans.len()
     }

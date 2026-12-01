@@ -8,6 +8,11 @@ pub(super) mod batches;
 mod dense;
 #[path = "fragments/history.rs"]
 pub(super) mod history;
+#[path = "fragments/instancer.rs"]
+pub(super) mod instancer;
+#[cfg(test)]
+#[path = "fragments/instancer_tests.rs"]
+mod instancer_tests;
 #[cfg(test)]
 #[path = "fragments/lifecycle_tests.rs"]
 pub(super) mod lifecycle_tests;
@@ -30,6 +35,7 @@ pub struct Cache {
     chunks: BTreeMap<u64, Vec<Handle<Mesh>>>,
     slots: dense::Slots,
     batches: batches::Batches,
+    instancer: instancer::Instancer,
 }
 /// The cube colour of a range material, shared with falling bodies.
 pub fn material_colour(material: u16) -> [f32; 4] {
@@ -113,6 +119,7 @@ pub fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut old: Query<(Entity, &Piece, &mut Transform)>,
+    gpu_input: Option<ResMut<render::fragment_gpu::FragmentGpuInput>>,
     batching: Option<Res<batches::Enabled>>,
     lab: Option<Res<laboratory::Laboratory>>,
     batch_entities: Query<Entity, With<batches::RestingBatch>>,
@@ -130,55 +137,87 @@ pub fn draw(
     // cheap panels through one bounded frame instead of delaying their birth.
     const SECTION_WORK: usize = 1024;
     let mut section_work = 0;
-    let Cache {
-        batches,
-        materials: cached,
-        slots,
-        ..
-    } = &mut *cache;
-    let mut update = || {
-        batches.update(
-            batching.is_some(),
-            mode,
-            &scene,
-            &visual,
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            cached,
-            |e| batch_entities.contains(e),
-        );
-    };
-    let mut align = || slots.align(fragments);
-    if let Some(pool) = bevy::tasks::ComputeTaskPool::try_get().filter(|_| fragments.len() >= 2048)
-    {
-        pool.scope(|scope| {
-            scope.spawn(async move { align() });
-            update();
-        });
-    } else {
-        update();
-        align();
-    }
-    {
-        let Cache { slots, chunks, .. } = &mut *cache;
+
+    let use_gpu = gpu_input.is_some();
+    if let Some(mut gpu) = gpu_input {
+        for e in &batch_entities {
+            commands.entity(e).despawn();
+        }
+        let Cache {
+            instancer,
+            slots,
+            chunks,
+            ..
+        } = &mut *cache;
+        let chunk_indices = instancer.sync(&scene, mode, alpha, &mut gpu);
+        slots.align_indices(fragments, chunk_indices);
         for slot in slots.retired.drain(..) {
             if old.contains(slot.entity) {
                 commands.entity(slot.entity).despawn();
             }
             chunks.remove(&slot.id);
         }
+        slots.prepare_indices(
+            fragments,
+            chunk_indices,
+            &scene.sim.units,
+            &visual.fragments,
+            alpha,
+            |entity| old.as_readonly().contains(entity),
+        );
+    } else {
+        let Cache {
+            batches,
+            materials: cached,
+            slots,
+            ..
+        } = &mut *cache;
+        let mut update = || {
+            batches.update(
+                batching.is_some(),
+                mode,
+                &scene,
+                &visual,
+                &mut commands,
+                &mut meshes,
+                &mut materials,
+                cached,
+                |e| batch_entities.contains(e),
+            );
+        };
+        let mut align = || slots.align(fragments);
+        if let Some(pool) =
+            bevy::tasks::ComputeTaskPool::try_get().filter(|_| fragments.len() >= 2048)
+        {
+            pool.scope(|scope| {
+                scope.spawn(async move { align() });
+                update();
+            });
+        } else {
+            update();
+            align();
+        }
+        {
+            let Cache { slots, chunks, .. } = &mut *cache;
+            for slot in slots.retired.drain(..) {
+                if old.contains(slot.entity) {
+                    commands.entity(slot.entity).despawn();
+                }
+                chunks.remove(&slot.id);
+            }
+        }
+        let Cache { slots, batches, .. } = &mut *cache;
+        slots.prepare(
+            fragments,
+            &scene.sim.units,
+            &visual.fragments,
+            alpha,
+            &batches.flags,
+            |entity| old.as_readonly().contains(entity),
+            bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
+        );
     }
-    let Cache { slots, batches, .. } = &mut *cache;
-    slots.prepare(
-        fragments,
-        &scene.sim.units,
-        &visual.fragments,
-        alpha,
-        &batches.flags,
-        |entity| old.as_readonly().contains(entity),
-        bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
-    );
+
     // Workers touch only their render slots and read-only physics/queries.
     // Asset and entity changes keep the original physical fragment order.
     let Cache {
@@ -187,9 +226,15 @@ pub fn draw(
         meshes: cached_meshes,
         materials: cached_materials,
         metric_materials,
+        instancer,
         ..
     } = &mut *cache;
-    for (entry, f) in slots.entries.iter_mut().zip(fragments) {
+    for (entry_idx, entry) in slots.entries.iter_mut().enumerate() {
+        let f = if use_gpu {
+            &fragments[instancer.chunk_indices()[entry_idx]]
+        } else {
+            &fragments[entry_idx]
+        };
         let colour_key = diagnostic.then(|| laboratory::metric_quantize(laboratory::fragment_metric_colour(f, &scene.sim, mode)));
         let diagnostic_material = colour_key.map(|key| laboratory::fragment_metric_material(key, metric_materials, &mut materials));
         // A view change must not wait behind physical section mesh work. These
@@ -367,7 +412,7 @@ pub fn draw(
     let key=(scene.generation,mode,scene.sim.tick/5);
     if scene.out.is_some() && mode>0 && *metric_log!=Some(key) {
         let individual=slots.entries.iter().filter(|entry|entry.slot.as_ref().is_some_and(|slot|slot.diagnostic)).count();
-        let batched=cache.batches.flags.iter().filter(|&&v|v).count();
+        let batched=if use_gpu { instancer.live_count() } else { cache.batches.flags.iter().filter(|&&v|v).count() };
         println!("METRIC_COVERAGE tick={} mode={mode} paused={} total={} individual={individual} batched={batched} pending={} units={} terrain_global=true",scene.sim.tick,scene.paused,fragments.len(),fragments.len().saturating_sub(individual+batched),scene.sim.units.len());
         *metric_log=Some(key);
     }

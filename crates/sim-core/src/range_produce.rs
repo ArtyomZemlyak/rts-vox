@@ -427,6 +427,10 @@ impl BlastRange {
         let p = self.mining.as_ref()?.production.as_ref()?;
         Some(p.line(id)?.queue.iter().copied().collect())
     }
+    /// Current product for a single-unit status readout.
+    pub fn production_front(&self, id: usize) -> Option<RangeUnitKind> {
+        self.mining.as_ref()?.production()?.line(id)?.queue.front().copied()
+    }
     /// Matter paid for this producer's front order.
     pub fn production_paid(&self, id: usize) -> Option<Amount> {
         let p = self.mining.as_ref()?.production.as_ref()?;
@@ -1289,13 +1293,14 @@ impl BlastRange {
             let gate_lane = if fx.abs() >= fz.abs() { z == 0 && i64::from(x) * fx < 0 } else { x == 0 && i64::from(z) * fz < 0 };
             (if factory && gate_lane { 0 } else { 1 }, g.0, g.1)
         });
-        let boxes: Vec<([i32; 3], [i32; 3])> = self
+        let mut boxes: Vec<([i32; 3], [i32; 3])> = self
             .units
             .iter()
             .chain((!self.battle_mode()).then_some(&self.gun))
             .map(|u| u.bounds())
             .chain(self.reserved_construction_bounds())
             .collect();
+        self.append_large_debris_bounds(&mut boxes);
         let size = self.size.map(|v| v as i32);
         let placement = &self.mining.as_ref()?.production.as_ref()?.placement;
         'spots: for (_, _, off) in grid {

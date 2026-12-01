@@ -94,6 +94,8 @@ pub struct ShellCrumb;
 #[derive(Component)]
 pub struct ShellSubhead;
 #[derive(Component)]
+pub struct ShellHint;
+#[derive(Component)]
 pub struct HomeRow(usize);
 #[derive(Component)]
 pub struct HomeLabel(usize);
@@ -110,18 +112,34 @@ pub fn readability(
     menu: Res<Menu>,
     scale: Res<UiScale>,
     mut fonts: Query<(&ReadableInk, &mut TextFont)>,
+    windows: Query<&Window>,
+    mut blocks: Query<(&super::ResponsivePage, &mut Node)>,
     mut active: Local<bool>,
 ) {
     let shown = menu.shown();
     if !shown && !*active {
         return;
     }
+    let compact=windows.single().is_ok_and(|w| w.width()/scale.0<1400. || w.height()/scale.0<760.);
     let floor = if shown { 12.0 / scale.0.max(0.1) } else { 0.0 };
     for (ReadableInk(base), mut font) in &mut fonts {
-        let size = base.max(floor);
+        let size = if compact && *base == 34. {28_f32.max(floor)} else {base.max(floor)};
         if font.font_size != FontSize::Px(size) {
             font.font_size = FontSize::Px(size);
         }
+    }
+    for (kind,mut node) in &mut blocks {
+        let mut next=node.clone();
+        next.flex_shrink=0.;
+        match kind {
+            super::ResponsivePage::Radar=>{next.width=px(if compact {184.}else{268.});next.padding=UiRect::all(px(if compact {8.}else{16.}));next.row_gap=px(if compact {6.}else{10.});},
+            super::ResponsivePage::RadarFace=>{let size=px(if compact {156.}else{220.});next.width=size;next.height=size;},
+            super::ResponsivePage::Side=>{next.padding=UiRect::all(px(if compact {8.}else{20.}));next.row_gap=px(if compact {6.}else{10.});},
+            super::ResponsivePage::OptionRow=>{next.min_height=px(if compact {40.}else{48.});next.padding=UiRect::vertical(px(if compact {4.}else{6.}));},
+            super::ResponsivePage::Columns=>{next.column_gap=px(if compact {10.}else{18.});},
+            super::ResponsivePage::HelpColumns=>{next.flex_direction=if compact {FlexDirection::Column}else{FlexDirection::Row};next.row_gap=px(14);},
+        }
+        if *node!=next{*node=next;}
     }
     *active = shown;
 }
@@ -324,7 +342,7 @@ pub(super) fn shell(p: &mut ChildSpawnerCommands, a: &DeckAssets) {
         .with_children(|p| {
             let crumb = label(p, f, "ГЛАВНОЕ МЕНЮ", 14., 3.0, tokens::LAVENDER);
             p.commands().entity(crumb).insert(ShellCrumb);
-            let sub = label(p, f, "ОПТИЧЕСКИЙ СЛОЙ", 28., 6.0, INK);
+            let sub = label(p, f, "КОМАНДНЫЙ ПУНКТ", 28., 6.0, INK);
             p.commands().entity(sub).insert(ShellSubhead);
         });
     });
@@ -345,8 +363,9 @@ pub(super) fn shell(p: &mut ChildSpawnerCommands, a: &DeckAssets) {
         Pickable::IGNORE,
     ))
     .with_children(|p| {
-        label(p, f, "ESC — НАЗАД   ·   ENTER — ПОДТВЕРДИТЬ", 12., 2.2, DIM);
-        label(p, f, "RTS VOX  ·  ОПТИЧЕСКИЙ КОНТУР", 12., 2.4, DIM);
+        let hint = label(p, f, "", 12., 1.5, DIM);
+        p.commands().entity(hint).insert(ShellHint);
+        label(p, f, "ПЕРИМЕТР  ·  ТАКТИЧЕСКОЕ КОМАНДОВАНИЕ", 12., 2.4, DIM);
     });
 }
 
@@ -446,7 +465,7 @@ pub(super) fn home(p: &mut ChildSpawnerCommands, a: &DeckAssets, fallback: &Text
         p.spawn(Node {
             position_type: PositionType::Absolute,
             left: px(112),
-            top: px(194),
+            top: px(232),
             flex_direction: FlexDirection::Column,
             row_gap: px(3),
             ..default()
@@ -496,35 +515,7 @@ pub(super) fn home(p: &mut ChildSpawnerCommands, a: &DeckAssets, fallback: &Text
             },
             Pickable::IGNORE,
         ));
-        p.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(78),
-                bottom: px(22),
-                flex_direction: FlexDirection::Column,
-                row_gap: px(6),
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .with_children(|p| {
-            label(
-                p,
-                &a.pixel,
-                "ЛИМИТ 200 FPS   ·   ФИКСИРОВАННЫЙ ШАГ 30 ГЦ",
-                12.5,
-                1.6,
-                tokens::CYAN.with_alpha(0.84),
-            );
-            label(
-                p,
-                f,
-                "СТРЕЛКИ — ВЫБОР     ·     ENTER — ОТКРЫТЬ     ·     F10 — СЕССИЯ",
-                12.,
-                1.5,
-                DIM,
-            );
-        });
+
     });
 }
 
@@ -540,12 +531,13 @@ pub fn sync(
             Has<Description>,
             Has<ShellCrumb>,
             Has<ShellSubhead>,
+            Has<ShellHint>,
             &mut Text,
             Option<&mut ReadableInk>,
             Option<&mut TextColor>,
         ),
         (
-            Or<(With<Description>, With<ShellCrumb>, With<ShellSubhead>)>,
+            Or<(With<Description>, With<ShellCrumb>, With<ShellSubhead>, With<ShellHint>)>,
             Without<ShellBrand>,
             Without<HomeLabel>,
         ),
@@ -664,7 +656,7 @@ pub fn sync(
     }
 
     let (crumb_str, sub_str, sub_size, sub_color) = match menu.page {
-        Page::Home => ("ГЛАВНОЕ МЕНЮ", "ОПТИЧЕСКИЙ СЛОЙ", 28.0, INK),
+        Page::Home => ("ГЛАВНОЕ МЕНЮ", "КОМАНДНЫЙ ПУНКТ", 28.0, INK),
         Page::BattleRoom => (
             "ГЛАВНОЕ МЕНЮ  /  НАСТРОЙКА СРАЖЕНИЯ",
             "СЕКТОР С–07  ·  КОМАНДНЫЙ БОЙ",
@@ -686,12 +678,22 @@ pub fn sync(
         Page::Session => ("", "", 13.0, DIM),
     };
     let sub_size = if compact { 12.0 } else { sub_size };
-    for (is_desc, is_crumb, is_sub, mut text, ink, color) in &mut shell_texts {
+    for (is_desc, is_crumb, is_sub, is_hint, mut text, ink, color) in &mut shell_texts {
         if is_desc {
             let next = ITEMS[menu.focus].2;
             if text.0 != next {
                 text.0 = next.into();
             }
+        } else if is_hint {
+            let hint = match menu.page {
+                Page::Home if menu.has_session => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ОТКРЫТЬ   ·   F10 — В ИГРУ",
+                Page::Home => "СТРЕЛКИ — ВЫБОР   ·   ENTER — ОТКРЫТЬ",
+                Page::BattleRoom => "ESC — НАЗАД   ·   ENTER — НАЧАТЬ БОЙ",
+                Page::Help => "КОЛЕСО — ПРОКРУТКА   ·   ESC — НАЗАД",
+                Page::Settings => "ESC — НАЗАД",
+                Page::Session => "",
+            };
+            if text.0 != hint { text.0 = hint.into(); }
         } else if is_crumb {
             if text.0 != crumb_str {
                 text.0 = crumb_str.into();
@@ -731,7 +733,7 @@ pub fn sync(
                 angle: std::f32::consts::FRAC_PI_2,
                 stops: vec![
                     ColorStop::percent(tokens::CYAN.with_alpha(0.20 * focus[row.0]), 0.),
-                    ColorStop::percent(tokens::CYAN.with_alpha(0.045 * focus[row.0]), 48.),
+                    ColorStop::percent(tokens::CYAN.with_alpha(0.020 * focus[row.0]), 48.),
                     ColorStop::percent(CLEAR, 100.),
                 ],
                 ..default()

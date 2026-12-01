@@ -128,6 +128,14 @@ pub fn thumbnail_canvas(mut image: Image) -> Image {
 
 /// Same rasterizer, with actual geometry coverage retained in alpha.
 pub fn transparent_thumbnail(element: &Element, templates: &Templates) -> Image {
+    raster_thumbnail(element, templates, false)
+}
+
+pub(super) fn service_thumbnail(element: &Element, templates: &Templates) -> Image {
+    raster_thumbnail(element, templates, true)
+}
+
+fn raster_thumbnail(element: &Element, templates: &Templates, library_card: bool) -> Image {
     let mut vertices: Vec<(Vec3, [f32; 3])> = Vec::new();
     let mut triangles: Vec<[usize; 3]> = Vec::new();
     for b in &element.blocks {
@@ -202,9 +210,15 @@ pub fn transparent_thumbnail(element: &Element, templates: &Templates) -> Image 
             }
         }
     }
-    let right = Vec3::new(0.707, 0.0, 0.707);
-    let up = Vec3::new(0.35, 0.87, -0.35);
-    let front = right.cross(up).normalize();
+    // A lower three-quarter view exposes the space under roofs and bridge decks
+    // when a structure is reduced to a small library card.
+    let front = if library_card && element.blocks.len() > 1 && element.units.is_empty() {
+        Vec3::new(-0.86, 0.31, 0.40).normalize()
+    } else {
+        Vec3::new(-0.615, 0.495, 0.615).normalize()
+    };
+    let right = Vec3::Y.cross(front).normalize();
+    let up = front.cross(right);
     let project = |p: Vec3| Vec3::new(p.dot(right), -p.dot(up), p.dot(front));
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
@@ -241,9 +255,7 @@ pub fn transparent_thumbnail(element: &Element, templates: &Templates) -> Image 
             .cross(vertices[c].0 - vertices[a].0)
             .normalize_or_zero();
         let shade = 0.54 + 0.46 * normal.dot(Vec3::new(-0.3, 0.85, 0.4).normalize()).abs();
-        let colour = vertices[a]
-            .1
-            .map(|v| (v * shade * 255.0).clamp(0.0, 255.0) as u8);
+        let colour = vertices[a].1.map(|v| (v * shade * 255.0).clamp(0.0, 255.0) as u8);
         let min = p.min(q).min(r);
         let max = p.max(q).max(r);
         for y in (min.y.floor().max(0.0) as usize)..=(max.y.ceil().min((H - 1) as f32) as usize) {
@@ -262,6 +274,21 @@ pub fn transparent_thumbnail(element: &Element, templates: &Templates) -> Image 
                     depths[i] = d;
                     pixels[i * 4..i * 4 + 3].copy_from_slice(&colour);
                     pixels[i * 4 + 3] = 255;
+                }
+            }
+        }
+    }
+    if library_card {
+        // Darken the far lip of real recesses. Use screen-space depth so a
+        // small bunker doorway and a large one retain the same line weight.
+        for y in 2..H - 2 {
+            for x in 2..W - 2 {
+                let i = y * W + x;
+                if depths[i].is_finite() && [i - 2, i + 2, i - 2 * W, i + 2 * W]
+                    .iter().any(|&j| (depths[j] - depths[i]) * scale > 5.) {
+                    for channel in &mut pixels[i * 4..i * 4 + 3] {
+                        *channel = (u16::from(*channel) * 3 / 5) as u8;
+                    }
                 }
             }
         }

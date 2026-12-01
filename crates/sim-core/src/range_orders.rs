@@ -174,6 +174,8 @@ pub(super) struct Executor<'a> {
     pub actors: &'a mut [Actor],
     pub world: &'a World,
     pub rubble: &'a nav::vehicle::Rubble,
+    pub fragments: &'a [crate::burst::Fragment],
+    pub bodies: &'a [voxel::bodies::Body],
     pub tick: u32,
 }
 
@@ -200,13 +202,18 @@ impl Executor<'_> {
             self.units[id].motion.pilot = None;
         }
         if order == Order::Move || digging && destination.is_some() {
-            let others: Vec<_> = self
+            let mut others: Vec<_> = self
                 .units
                 .iter()
                 .enumerate()
                 .filter(|(other, _)| *other != id)
                 .map(|(_, u)| motion::Obstacle::of_unit(u))
                 .collect();
+            super::BlastRange::push_large_debris_obstacles(
+                self.fragments,
+                self.bodies,
+                &mut others,
+            );
             let u = &mut self.units[id];
             if replacement == Replacement::Explicit {
                 u.motion.route.clear();

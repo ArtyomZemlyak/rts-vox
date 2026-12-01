@@ -359,25 +359,33 @@ impl Water {
     fn blocked(w: &World, p: Pos, obstacles: &ObstacleIndex) -> bool {
         w.solid(p[0], p[1], p[2]) || obstacles.contains(p)
     }
-    fn transfer(&mut self, from: Pos, to: Pos, request: u32, size: Pos) -> u32 {
+    pub(super) fn transfer(&mut self, from: Pos, to: Pos, request: u32, size: Pos) -> u32 {
         if from == to || self.transfers >= self.tuning.transfers_per_tick {
             return 0;
         }
+        let src = self.amount(from);
         let dst = self.amount(to);
-        if dst == 0
-            && (self.cells.len() >= self.tuning.max_cells
-                || !self.cells.can_insert(to, self.brick_cap()))
-        {
-            return 0;
-        }
         let amount = request
-            .min(self.amount(from))
-            .min(self.tuning.max_cell_units - dst);
+            .min(src)
+            .min(self.tuning.max_cell_units.saturating_sub(dst));
         if amount == 0 {
             return 0;
         }
+        if dst == 0 {
+            let brick_cap = self.brick_cap();
+            let fits = if amount == src {
+                self.cells.len() <= self.tuning.max_cells
+                    && self.cells.can_move_cell(from, to, brick_cap)
+            } else {
+                self.cells.len() < self.tuning.max_cells
+                    && self.cells.can_insert(to, brick_cap)
+            };
+            if !fits {
+                return 0;
+            }
+        }
         let thermal = self.take_moving_heat(from, amount);
-        self.set(from, self.amount(from) - amount);
+        self.set(from, src - amount);
         self.set(to, dst + amount);
         if thermal > 0 {
             self.absorb_heat(to, thermal, size);
@@ -689,11 +697,18 @@ impl Water {
                             continue;
                         };
                         if !Self::blocked(w, q, obstacles) {
-                            let n = self
-                                .tuning
-                                .max_cell_units
-                                .saturating_sub(self.amount(q))
-                                .min(self.tuning.max_flow);
+                            let src = self.amount(p);
+                            let dst = self.amount(q);
+                            let room = self.tuning.max_cell_units.saturating_sub(dst);
+                            let mut n = room.min(self.tuning.max_flow);
+                            if dst == 0
+                                && n < src
+                                && src <= room
+                                && (self.cells.len() >= self.tuning.max_cells
+                                    || !self.cells.can_insert(q, self.brick_cap()))
+                            {
+                                n = src;
+                            }
                             self.transfer(p, q, n, size);
                             if self.amount(p) == 0 {
                                 break;
@@ -837,15 +852,16 @@ impl Water {
         let water_density = mats.get(MATERIAL).map_or(0, |m| m.density);
         let full_h = u32::from(b.height());
         let h = full_h.min(self.tuning.body_depth);
-        let footprint = u64::from(b.sx) * u64::from(b.sz);
-        let box_cells = footprint * u64::from(full_h);
-        if h == 0 || box_cells == 0 {
+        let displaced_cells = b.displaced_cells();
+        if h == 0 || displaced_cells == 0 {
             return false;
         }
-        let effective_density = total_mass_density.div_ceil(box_cells);
+        let effective_density = total_mass_density.div_ceil(displaced_cells);
         let count = 4.min(self.tuning.body_samples);
         let rings = (self.tuning.body_samples / count).max(1);
-        let mut columns = [0u64; 4];
+        let sample_layers = (h as usize) + 1;
+        debug_assert!(sample_layers <= 65);
+        let mut side_layers = [[0u64; 65]; 4];
         // Sample outside the immediate displacement wake as well as at the
         // hull. A body must not lose buoyancy because its own conservative
         // displacement briefly emptied the first ring of fluid cells.
@@ -858,45 +874,61 @@ impl Water {
                 [b.ox + i64::from(b.sx) / 2, b.oz + i64::from(b.sz) + gap - 1],
             ];
             for (i, p) in points.into_iter().take(count).enumerate() {
-                if p.iter().any(|&v| v < 0) || b.oy < 0 {
+                if p[0] < 0
+                    || p[1] < 0
+                    || (p[0] as u32) >= w.nx
+                    || (p[1] as u32) >= w.nz
+                    || b.oy < 0
+                {
                     continue;
                 }
-                let mut volume = 0;
-                for y in 0..h {
-                    volume += u64::from(
-                        self.amount([p[0] as u32, (b.oy + y as i64) as u32, p[1] as u32])
+                for y in 0..sample_layers {
+                    let wy = b.oy + y as i64;
+                    if wy < 0 || (wy as u32) >= w.ny {
+                        continue;
+                    }
+                    let cell_water = u64::from(
+                        self.amount([p[0] as u32, wy as u32, p[1] as u32])
                             .min(self.tuning.units_per_voxel),
                     );
+                    side_layers[i][y] = side_layers[i][y].max(cell_water);
                 }
-                columns[i] = columns[i].max(volume);
             }
         }
-        let volume = columns.iter().sum::<u64>();
-        if volume == 0 {
+        let mut ambient_y = [0u64; 65];
+        for y in 0..sample_layers {
+            ambient_y[y] = (0..count).map(|i| side_layers[i][y]).sum();
+        }
+        if ambient_y[..h as usize].iter().all(|&v| v == 0) {
             return false;
         }
         b.vy =
             b.vy.mul(Fx::from_ratio((1000 - self.tuning.drag_milli) as i32, 1000));
-        // Exact per-footprint-column weight from cached voxel material counts:
-        // matches `density * h * count * units_per_voxel` for uniform solid
-        // blocks while handling hollow hulls, masts, and mixed materials.
-        let weight = (u128::from(total_mass_density)
-            * count as u128
-            * u128::from(self.tuning.units_per_voxel)
-            / u128::from(footprint))
-            .min(u128::from(u64::MAX)) as u64;
-        let buoyancy = u64::from(water_density) * volume;
+        // Exact per-slice Archimedes buoyancy from occupied voxels + enclosed
+        // 6-connected cavities (`displaced_at_y`), never empty exterior air in
+        // open wireframes or around tall masts.
+        let mut submerged = 0u128;
+        let mut submerged_if_raised = 0u128;
+        let mut sampled_displaced = 0u64;
+        for y in 0..h {
+            let slice_cells = u128::from(b.displaced_at_y(y));
+            sampled_displaced += b.displaced_at_y(y) as u64;
+            submerged += slice_cells * u128::from(ambient_y[y as usize]);
+            submerged_if_raised += slice_cells * u128::from(ambient_y[y as usize + 1]);
+        }
+        let mut weight = u128::from(total_mass_density)
+            * (count as u128)
+            * u128::from(self.tuning.units_per_voxel);
+        if full_h > h && ambient_y[h as usize] > 0 && sampled_displaced < displaced_cells {
+            weight = weight * u128::from(sampled_displaced) / u128::from(displaced_cells);
+        }
+        let buoyancy = u128::from(water_density) * submerged;
+        let buoyancy_if_raised = u128::from(water_density) * submerged_if_raised;
         if effective_density < u64::from(water_density)
             && b.voxels.len() <= self.tuning.buoyancy_cells
             && buoyancy >= weight
         {
-            if buoyancy
-                > weight
-                    + u64::from(water_density)
-                        * count as u64
-                        * u64::from(self.tuning.units_per_voxel)
-                && b.can_rise(w)
-            {
+            if buoyancy_if_raised > weight && b.can_rise(w) {
                 b.oy += 1;
                 b.fallen = b.fallen.saturating_sub(1);
             }

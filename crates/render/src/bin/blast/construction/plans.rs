@@ -235,13 +235,14 @@ pub fn update(
     if lab.active() {
         return;
     }
-    for actor in edit.battle_selected_ids(&scene.sim) {
+    let mut segments = std::collections::BTreeSet::new();
+    for actor in edit.battle_selected_ids(&scene.sim).into_iter().take(32) {
         let queue = scene.sim.order_queue(actor);
         if queue.len() < 2 {
             continue;
         }
         let mut from = Vec3::from(scene.sim.units[actor].at.map(|v| v as f32)) + Vec3::Y * 3.0;
-        for p in queue {
+        for p in queue.iter().take(16) {
             let at = match p.order {
                 sim_core::blast::battle::Order::Build(site) => scene
                     .sim
@@ -262,7 +263,10 @@ pub fn update(
             };
             if let Some(at) = at {
                 let to = Vec3::from(at.map(|v| v as f32)) + Vec3::Y * 3.0;
-                gizmos.line(from, to, Color::srgba(0.49, 0.65, 1.0, 0.7));
+                let key=((from.x as i32).div_euclid(128),(from.z as i32).div_euclid(128),(to.x as i32).div_euclid(128),(to.z as i32).div_euclid(128));
+                if segments.len()<128 && segments.insert(key) {
+                    gizmos.line(from,to,panel::theme::INSTRUMENT.with_alpha(0.48));
+                }
                 from = to;
             }
         }

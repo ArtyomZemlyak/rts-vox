@@ -1,0 +1,2090 @@
+#[path = "training/comparison.rs"]
+mod comparison;
+#[path = "training/data.rs"]
+mod data;
+#[path = "training/spatial.rs"]
+mod spatial;
+#[path = "training/view.rs"]
+mod view;
+
+pub use spatial::{draw as spatial_draw, register as register_spatial};
+
+use super::Laboratory;
+use crate::{frontend, panel};
+use bevy::prelude::*;
+use data::{Delta, Entry, Run, Trainer};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[derive(Component, Clone, Copy)]
+pub(crate) enum Action {
+    Close,
+    SpatialOpen(Option<usize>),
+    SpatialFollow(bool),
+    BattleOpen(Option<usize>),
+    Spatial(spatial::Control),
+    Trainer(usize),
+    Full(bool),
+    Motor(bool),
+    Settings(bool),
+    SettingsPage(i8),
+    Adjust(usize, i8),
+    Option(usize, i8),
+    ResetBudget,
+    Start,
+    LoopLab,
+    LoopLabOpen,
+    Stop,
+    ActiveRun,
+    Browse(usize),
+    HistoryPage(i8),
+    Pin,
+    ComparePicker(bool),
+    CompareChoose(usize),
+    CompareSwap,
+    CompareSplit(Option<usize>),
+    CompareMetric(comparison::Metric),
+    CompareIncomplete(bool),
+    CompareCase(usize),
+    CompareMatch(usize, usize),
+    CloseCompareMatch,
+    Tab(Tab),
+    Stage(usize),
+    Metric(usize),
+    FollowPlot,
+    StepPlot(i8),
+    InspectGeneration(Tab, usize, u32),
+    ShowChart,
+    Generation(usize),
+    Latest,
+    Page(usize),
+    Candidate(usize),
+    BackToCandidates,
+    AllMatches,
+    Opponent(Option<usize>),
+    MatchDetail(usize),
+    Open(usize),
+    Folder,
+    Log,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Tab {
+    #[default]
+    Curves,
+    Population,
+    Matches,
+    Comparison,
+    Reports,
+}
+
+#[derive(Component)]
+pub(crate) struct Sheet;
+
+pub(super) struct BattleRequest {
+    pub run: PathBuf,
+    pub weights: PathBuf,
+    pub label: String,
+    pub follow: bool,
+}
+
+pub(super) struct BattleFollow {
+    pub run: PathBuf,
+    pub loaded: PathBuf,
+}
+
+struct Scan {
+    history: Option<std::io::Result<Vec<Entry>>>,
+    selected: Option<Delta>,
+    pinned: Option<Delta>,
+}
+
+#[derive(Resource)]
+pub struct Training {
+    font: TextFont,
+    repo: Option<PathBuf>,
+    root: Option<PathBuf>,
+    external_root: Option<PathBuf>,
+    trainers: Vec<Trainer>,
+    trainer: usize,
+    full: bool,
+    motor: bool,
+    settings: bool,
+    settings_page: usize,
+    budget: [Option<u32>; 4],
+    options: BTreeMap<String, data::Value>,
+    history: Vec<Entry>,
+    history_page: usize,
+    selected: Run,
+    pinned: Option<Run>,
+    comparison: comparison::Selection,
+    spatial: spatial::Stage,
+    spatial_follow: bool,
+    spatial_loaded: Option<PathBuf>,
+    pending_battle: Option<BattleRequest>,
+    child: Option<(Child, PathBuf)>,
+    looplab: Option<(Child, PathBuf)>,
+    looplab_url: Option<String>,
+    child_exits: BTreeMap<PathBuf, ExitStatus>,
+    stopping: bool,
+    stop_sent: bool,
+    tab: Tab,
+    stage: Option<usize>,
+    metric: Option<String>,
+    chart_step: Option<u32>,
+    generation: Option<(String, u32)>,
+    candidate: Option<String>,
+    candidate_page: usize,
+    opponent: Option<String>,
+    match_detail: Option<usize>,
+    page: usize,
+    notice: String,
+    scan: Mutex<Option<Receiver<Scan>>>,
+    last_poll: Option<Instant>,
+    last_history: Option<Instant>,
+    fixture: bool,
+    fixture_focus: bool,
+}
+
+fn repo() -> Option<PathBuf> {
+    [
+        std::env::var_os("RTS_ML_REPO").map(PathBuf::from),
+        std::env::current_dir().ok(),
+        std::env::current_exe().ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|path| {
+        path.ancestors()
+            .find(|parent| parent.join("scripts/ml-lab.py").is_file())
+            .map(Path::to_owned)
+    })
+}
+
+impl Training {
+    fn new(font: TextFont) -> Self {
+        let repo = repo();
+        let root = std::env::var_os("RTS_ML_RUNS")
+            .map(PathBuf::from)
+            .map(|path| std::path::absolute(&path).unwrap_or(path))
+            .or_else(|| repo.as_ref().map(|repo| repo.join("out/ml-lab")));
+        let external_root = std::env::var_os("RTS_LOOPLAB_RUNS")
+            .map(PathBuf::from)
+            .map(|path| std::path::absolute(&path).unwrap_or(path))
+            .or_else(|| repo.as_ref().map(|repo| repo.join("out/looplab/runs")));
+        Self {
+            font,
+            repo,
+            root,
+            external_root,
+            trainers: data::catalog(),
+            trainer: 0,
+            full: false,
+            motor: false,
+            settings: false,
+            settings_page: 0,
+            budget: [None; 4],
+            options: BTreeMap::new(),
+            history: Vec::new(),
+            history_page: 0,
+            selected: Run::default(),
+            pinned: None,
+            comparison: comparison::Selection::default(),
+            spatial: spatial::Stage::default(),
+            spatial_follow: false,
+            spatial_loaded: None,
+            pending_battle: None,
+            child: None,
+            looplab: None,
+            looplab_url: None,
+            child_exits: BTreeMap::new(),
+            stopping: false,
+            stop_sent: false,
+            tab: Tab::Curves,
+            stage: None,
+            metric: None,
+            chart_step: None,
+            generation: None,
+            candidate: None,
+            candidate_page: 0,
+            opponent: None,
+            match_detail: None,
+            page: 0,
+            notice: String::new(),
+            scan: Mutex::default(),
+            last_poll: None,
+            last_history: None,
+            fixture: false,
+            fixture_focus: false,
+        }
+    }
+
+    fn reset_view(&mut self, path: PathBuf) {
+        self.selected = Run { path, ..default() };
+        self.reset_selection();
+        self.comparison = comparison::Selection::default();
+        self.last_poll = None;
+    }
+
+    fn reset_selection(&mut self) {
+        self.stage = None;
+        self.metric = None;
+        self.chart_step = None;
+        self.generation = None;
+        self.candidate = None;
+        self.candidate_page = 0;
+        self.opponent = None;
+        self.match_detail = None;
+        self.page = 0;
+    }
+
+    fn start(&mut self) -> Result<(), String> {
+        if self.child.is_some() {
+            return Err("Дождитесь окончания локального прогона или остановите его".into());
+        }
+        let repo = self
+            .repo
+            .as_ref()
+            .ok_or("Папка проекта с scripts/ml-lab.py не найдена")?;
+        let root = self.root.as_ref().ok_or("Папка прогонов недоступна")?;
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = root.join(format!(
+            "{}-{}-{stamp}",
+            self.trainers[self.trainer].id,
+            std::process::id()
+        ));
+        let local = repo.join(if cfg!(windows) {
+            ".venv-ml/Scripts/python.exe"
+        } else {
+            ".venv-ml/bin/python"
+        });
+        let python = std::env::var_os("RTS_ML_PYTHON").unwrap_or_else(|| {
+            if local.is_file() {
+                local.into_os_string()
+            } else {
+                OsString::from(if cfg!(windows) { "python" } else { "python3" })
+            }
+        });
+        let mut command = Command::new(python);
+        command
+            .current_dir(repo)
+            .arg(repo.join("scripts/ml-lab.py"))
+            .args([
+                "run",
+                &self.trainers[self.trainer].id,
+                "--profile",
+                if self.full { "full" } else { "quick" },
+            ])
+            .arg("--run-dir")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if self.motor && self.trainers[self.trainer].id == "navigation" {
+            command.arg("--tune-motor");
+        }
+        for (flag, value) in ["--epochs", "--generations", "--population", "--threads"]
+            .into_iter()
+            .zip(self.budget)
+        {
+            if let Some(value) = value {
+                command.arg(flag).arg(value.to_string());
+            }
+        }
+        for (name, value) in &self.options {
+            command
+                .arg("--set")
+                .arg(format!("{name}={}", value.argument()));
+        }
+        let child = hidden(&mut command).spawn().map_err(|e| {
+            format!("Python не запустился: {e}. Проверьте .venv-ml или RTS_ML_PYTHON.")
+        })?;
+        self.reset_view(path.clone());
+        self.tab = Tab::Curves;
+        self.settings = false;
+        self.child = Some((child, path));
+        self.stopping = false;
+        self.stop_sent = false;
+        self.last_history = None;
+        self.notice.clear();
+        Ok(())
+    }
+
+    fn start_looplab(&mut self) -> Result<(), String> {
+        if self.looplab.is_some() {
+            return Err("Запуск Loop Lab уже выполняется".into());
+        }
+        let repo = self
+            .repo
+            .as_ref()
+            .ok_or("Папка проекта с scripts/ml_lab_looplab.py не найдена")?;
+        let directory = repo.join("out/looplab");
+        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let report = directory.join(format!("launch-{}-{stamp}.json", std::process::id()));
+        let log_path = directory.join(format!("launch-{}-{stamp}.log", std::process::id()));
+        let local = repo.join(if cfg!(windows) {
+            "out/looplab-venv/Scripts/python.exe"
+        } else {
+            "out/looplab-venv/bin/python"
+        });
+        let python = std::env::var_os("RTS_LOOPLAB_PYTHON")
+            .unwrap_or_else(|| local.into_os_string());
+        let mut command = Command::new(python);
+        command
+            .current_dir(repo)
+            .arg(repo.join("scripts/ml_lab_looplab.py"))
+            .arg("start")
+            .arg(&self.trainers[self.trainer].id)
+            .arg("--profile")
+            .arg(if self.full { "full" } else { "quick" })
+            .arg("--launch-report")
+            .arg(&report)
+            .stdin(Stdio::null());
+        if let Some(root) = &self.external_root {
+            command.arg("--run-root").arg(root);
+        }
+        if self.motor && self.trainers[self.trainer].id == "navigation" {
+            command.arg("--set").arg("tune_motor=true");
+        }
+        for (name, value) in ["epochs", "generations", "population", "threads"]
+            .into_iter()
+            .zip(self.budget)
+        {
+            if let Some(value) = value {
+                command.arg("--set").arg(format!("{name}={value}"));
+            }
+        }
+        for (name, value) in &self.options {
+            command
+                .arg("--set")
+                .arg(format!("{name}={}", value.argument()));
+        }
+        let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
+        command
+            .stdout(log.try_clone().map_err(|e| e.to_string())?)
+            .stderr(log);
+        let child = hidden(&mut command).spawn().map_err(|e| {
+            format!("Loop Lab не запустился: {e}. Проверьте RTS_LOOPLAB_PYTHON и looplab[ui]")
+        })?;
+        self.looplab = Some((child, report));
+        self.notice = "Loop Lab: проверяем задачу и отправляем начального кандидата…".into();
+        Ok(())
+    }
+
+    fn tick_looplab(&mut self) -> bool {
+        let Some((child, _report)) = &mut self.looplab else {
+            return false;
+        };
+        let status = match child.try_wait() {
+            Ok(None) => return false,
+            Ok(Some(status)) => status,
+            Err(error) => {
+                self.looplab = None;
+                self.notice = format!("Не удалось прочитать статус Loop Lab: {error}");
+                return true;
+            }
+        };
+        let (_, report) = self.looplab.take().unwrap();
+        let parsed = fs::read_to_string(&report)
+            .map_err(|e| e.to_string())
+            .and_then(|text| looplab_launch(&text));
+        match parsed {
+            Ok((url, message)) => {
+                self.looplab_url = url.or(self.looplab_url.take());
+                self.notice = if status.success() {
+                    message
+                } else {
+                    format!("{message} Подробности: out/looplab.")
+                };
+            }
+            Err(error) => {
+                self.notice = format!("Loop Lab завершился ({status}): {error}. Подробности: out/looplab.");
+            }
+        }
+        true
+    }
+
+    fn tick_child(&mut self) -> bool {
+        let Some((child, path)) = &mut self.child else {
+            return false;
+        };
+        match child.try_wait() {
+            Ok(None) => {
+                if self.stopping && !self.stop_sent {
+                    match request_stop(path) {
+                        Ok(sent) => self.stop_sent = sent,
+                        Err(error) => {
+                            self.notice = format!("Не удалось запросить остановку: {error}");
+                            self.stopping = false;
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            Ok(Some(exit)) => {
+                self.child_exits.insert(path.clone(), exit);
+                if self.selected.path == *path {
+                    self.selected.caught_up = false;
+                }
+                self.child = None;
+                self.stopping = false;
+                self.stop_sent = false;
+                self.last_poll = None;
+                self.last_history = None;
+                true
+            }
+            Err(error) => {
+                let notice = format!("Не удалось прочитать статус Python: {error}");
+                let changed = self.notice != notice;
+                self.notice = notice;
+                changed
+            }
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let now = Instant::now();
+        let scan = self.scan.get_mut().unwrap();
+        let update = match scan.as_ref().map(Receiver::try_recv) {
+            Some(Ok(delta)) => {
+                *scan = None;
+                Some(delta)
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                *scan = None;
+                None
+            }
+            _ => None,
+        };
+        if scan.is_none()
+            && self
+                .last_poll
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(250))
+        {
+            self.last_poll = Some(now);
+            let root = self.root.clone().filter(|_| {
+                self.last_history
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
+            });
+            if root.is_some() {
+                self.last_history = Some(now);
+            }
+            let external = self.external_root.clone();
+            let selected = (!self.selected.path.as_os_str().is_empty())
+                .then(|| (self.selected.path.clone(), self.selected.cursor));
+            let pinned = self
+                .pinned
+                .as_ref()
+                .map(|run| (run.path.clone(), run.cursor));
+            if root.is_some() || selected.is_some() || pinned.is_some() {
+                let (sender, receiver) = mpsc::channel();
+                *scan = Some(receiver);
+                let with_log = self.tab == Tab::Reports;
+                std::thread::spawn(move || {
+                    let _ = sender.send(Scan {
+                        history: root.map(move |root| match external {
+                            Some(external) => data::history_with_external(&root, &external),
+                            None => data::history(&root),
+                        }),
+                        selected: selected.map(|(path, offset)| data::read(path, offset, with_log)),
+                        pinned: pinned.map(|(path, offset)| data::read(path, offset, false)),
+                    });
+                });
+            }
+        }
+        let Some(update) = update else { return false };
+        let mut changed = false;
+        match update.history {
+            Some(Ok(history)) if history != self.history => {
+                self.history = history;
+                self.history_page = self
+                    .history_page
+                    .min(self.history.len().saturating_sub(1) / view::HISTORY_PAGE);
+                changed = true;
+                if self.selected.path.as_os_str().is_empty() {
+                    if let Some(entry) = self.history.first() {
+                        if !self.settings {
+                            if let Some(index) = self
+                                .trainers
+                                .iter()
+                                .position(|trainer| trainer.id == entry.manifest.trainer)
+                            {
+                                self.trainer = index;
+                            }
+                        }
+                        self.reset_view(entry.path.clone());
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                let notice = format!("История прогонов недоступна: {e}");
+                changed = self.notice != notice;
+                self.notice = notice;
+            }
+            _ => {}
+        }
+        if let Some(delta) = update.selected {
+            let restarted = delta.restarted;
+            if apply(&mut self.selected, delta, self.tab == Tab::Reports) {
+                changed = true;
+                if restarted {
+                    self.child_exits.remove(&self.selected.path);
+                    self.reset_selection();
+                    if self
+                        .comparison
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.column == 0)
+                    {
+                        self.comparison.source = None;
+                    }
+                }
+            }
+        }
+        if let Some((pinned, delta)) = self.pinned.as_mut().zip(update.pinned) {
+            let restarted = delta.restarted;
+            if apply(pinned, delta, false) {
+                changed = true;
+                if restarted
+                    && self
+                        .comparison
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.column == 1)
+                {
+                    self.comparison.source = None;
+                }
+            }
+        }
+        changed |= self.refresh_spatial();
+        changed
+    }
+
+    fn select_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.page = 0;
+        self.candidate = None;
+        self.opponent = None;
+        self.match_detail = None;
+        if tab == Tab::Reports {
+            self.last_poll = None;
+        }
+    }
+
+    fn pin_table_generation(&mut self) {
+        if self.generation.is_none() && matches!(self.tab, Tab::Population | Tab::Matches) {
+            self.generation = view::generation(self).map(|(key, _)| key.clone());
+        }
+    }
+
+    fn budget_default(&self) -> &data::Profile {
+        let trainer = &self.trainers[self.trainer];
+        if self.full {
+            &trainer.full
+        } else {
+            &trainer.quick
+        }
+    }
+
+    fn budget_value(&self, index: usize) -> u32 {
+        let profile = self.budget_default();
+        self.budget[index].unwrap_or_else(|| {
+            [
+                profile.epochs,
+                profile.generations[0],
+                profile.population,
+                2,
+            ][index]
+        })
+    }
+
+    fn reset_parameters(&mut self) {
+        self.budget = [None; 4];
+        self.options.clear();
+        self.settings_page = 0;
+    }
+
+    fn parameter_value(&self, index: usize) -> Option<data::Value> {
+        let parameter = self.trainers[self.trainer].options.get(index)?;
+        self.options.get(&parameter.id).cloned().or_else(|| {
+            parameter.default_for(if self.full { "full" } else { "quick" })
+        })
+    }
+
+    fn parameter_display(&self, index: usize) -> String {
+        let Some(parameter) = self.trainers[self.trainer].options.get(index) else {
+            return String::new();
+        };
+        match self.parameter_value(index) {
+            Some(data::Value::Bool(value)) => if value { "Вкл" } else { "Выкл" }.into(),
+            Some(data::Value::Text(value)) => parameter
+                .choice_labels
+                .get(&value)
+                .cloned()
+                .unwrap_or(value),
+            Some(value) => value.display(),
+            None if matches!(parameter.kind.as_str(), "path" | "path_list") => "Не задано · CLI".into(),
+            None => "Авто".into(),
+        }
+    }
+
+    fn parameter_can_adjust(&self, index: usize) -> (bool, bool) {
+        let Some(parameter) = self.trainers[self.trainer].options.get(index) else {
+            return (false, false);
+        };
+        let value = self.parameter_value(index);
+        match parameter.kind.as_str() {
+            "boolean" => (true, true),
+            "choice" => {
+                let current = value.as_ref().and_then(|value| match value {
+                    data::Value::Text(text) => parameter.choices.iter().position(|v| v == text),
+                    _ => None,
+                });
+                (
+                    current.is_some_and(|index| index > 0),
+                    parameter.choices.len() > 1
+                        && current.is_none_or(|index| index + 1 < parameter.choices.len()),
+                )
+            }
+            "integer" | "number" => {
+                let Some(value) = value.as_ref().and_then(data::Value::number) else {
+                    return (false, parameter.min.is_some());
+                };
+                (
+                    parameter.min.is_none_or(|min| value > min),
+                    parameter.max.is_none_or(|max| value < max),
+                )
+            }
+            _ => (false, false),
+        }
+    }
+
+    fn adjust_parameter(&mut self, index: usize, direction: i8) {
+        let Some(parameter) = self.trainers[self.trainer].options.get(index) else {
+            return;
+        };
+        let current = self.parameter_value(index);
+        let next = match parameter.kind.as_str() {
+            "integer" | "number" => {
+                let Some(min) = parameter.min else { return };
+                let max = parameter.max.unwrap_or(f64::INFINITY);
+                let value = match current.as_ref().and_then(data::Value::number) {
+                    Some(value) => (value + parameter.step.unwrap_or(1.) * f64::from(direction))
+                        .clamp(min, max),
+                    None if direction >= 0 => min,
+                    None => return,
+                };
+                if parameter.kind == "integer" {
+                    data::Value::Integer(value.round() as i64)
+                } else {
+                    data::Value::Number(value)
+                }
+            }
+            "boolean" => {
+                let current = current.is_some_and(|value| value == data::Value::Bool(true));
+                data::Value::Bool(!current)
+            }
+            "choice" => {
+                if parameter.choices.is_empty() {
+                    return;
+                }
+                let current = current.as_ref().and_then(|value| match value {
+                    data::Value::Text(text) => parameter.choices.iter().position(|v| v == text),
+                    _ => None,
+                });
+                let next = match current {
+                    Some(index) => (index as i32 + i32::from(direction))
+                        .clamp(0, parameter.choices.len() as i32 - 1) as usize,
+                    None if direction >= 0 => 0,
+                    None => return,
+                };
+                data::Value::Text(parameter.choices[next].clone())
+            }
+            _ => return,
+        };
+        self.options.insert(parameter.id.clone(), next);
+    }
+
+    fn action(&mut self, action: Action) -> Result<(), String> {
+        match action {
+            Action::Close => {}
+            Action::SpatialOpen(artifact) => self.open_spatial(artifact)?,
+            Action::BattleOpen(artifact) => {
+                self.pending_battle = Some(
+                    self.battle_checkpoint(artifact)
+                        .ok_or("Файл весов боевого ИИ недоступен")?,
+                );
+            }
+            Action::SpatialFollow(follow) => {
+                self.spatial_follow = follow && self.live_motion_run();
+                self.spatial.autoplay = self.spatial_follow;
+                if self.spatial_follow && self.spatial.ready() && !self.spatial.playing {
+                    self.spatial
+                        .control(spatial::Control::Play, self.repo.as_deref());
+                }
+            }
+            Action::Spatial(control) => self.spatial.control(control, self.repo.as_deref()),
+            Action::Trainer(i) => {
+                if self.trainer != i {
+                    self.reset_parameters();
+                }
+                self.trainer = i;
+            }
+            Action::Full(full) => {
+                if self.full != full {
+                    self.reset_parameters();
+                }
+                self.full = full;
+            }
+            Action::Motor(motor) => self.motor = motor,
+            Action::Settings(show) => {
+                self.settings = show;
+                self.settings_page = 0;
+            }
+            Action::SettingsPage(direction) => {
+                let total = 4 + self.trainers[self.trainer].options.len();
+                self.settings_page = self
+                    .settings_page
+                    .saturating_add_signed(direction as isize)
+                    .min(total.saturating_sub(1) / view::SETTINGS_PAGE);
+            }
+            Action::Adjust(i, direction) => {
+                let value = self.budget_value(i);
+                let step = match i {
+                    0 if value > 500 => 100,
+                    0 if value > 50 => 25,
+                    0 => 4,
+                    1 if value > 30 => 10,
+                    2 if value > 100 => 50,
+                    2 if value > 32 => 10,
+                    2 => 4,
+                    _ => 1,
+                };
+                let min = [1, 0, 4, 1][i];
+                let max = [10_000, 10_000, 4_096, 4][i];
+                self.budget[i] = Some(
+                    value
+                        .saturating_add_signed(step * i32::from(direction))
+                        .clamp(min, max),
+                );
+            }
+            Action::Option(index, direction) => self.adjust_parameter(index, direction),
+            Action::ResetBudget => self.reset_parameters(),
+            Action::Start => self.start()?,
+            Action::LoopLab => self.start_looplab()?,
+            Action::LoopLabOpen => {
+                let url = self.looplab_url.clone().ok_or("Loop Lab ещё не запущен")?;
+                open_url(&url)?;
+            }
+            Action::Stop => {
+                if self.child.is_some() {
+                    self.stopping = true;
+                    self.notice.clear();
+                }
+            }
+            Action::ActiveRun => {
+                if let Some((_, path)) = &self.child {
+                    self.browse(path.clone());
+                }
+            }
+            Action::Browse(i) => {
+                if let Some(entry) = self.history.get(i) {
+                    self.browse(entry.path.clone());
+                }
+            }
+            Action::HistoryPage(delta) => {
+                self.history_page = self.history_page.saturating_add_signed(delta as isize)
+            }
+            Action::Pin => {
+                if self
+                    .pinned
+                    .as_ref()
+                    .is_some_and(|pin| pin.path == self.selected.path)
+                {
+                    self.pinned = None;
+                } else if !self.selected.path.as_os_str().is_empty() {
+                    self.pin(self.selected.path.clone());
+                }
+            }
+            Action::ComparePicker(show) => {
+                self.comparison.picker = show;
+                self.comparison.source = None;
+            }
+            Action::CompareChoose(index) => {
+                if let Some(entry) = self.history.get(index) {
+                    if entry.path != self.selected.path
+                        && self.trainer_for(&self.selected) == Some(entry.manifest.trainer.as_str())
+                    {
+                        self.pin(entry.path.clone());
+                        self.comparison.picker = false;
+                        self.comparison.source = None;
+                    }
+                }
+            }
+            Action::CompareSwap => {
+                if let Some(pinned) = self
+                    .pinned
+                    .as_mut()
+                    .filter(|pinned| pinned.path != self.selected.path)
+                {
+                    let page = self.page;
+                    std::mem::swap(&mut self.selected, pinned);
+                    self.reset_selection();
+                    self.page = page;
+                    self.comparison.source = None;
+                    self.last_poll = None;
+                }
+            }
+            Action::CompareSplit(index) => {
+                if let Some(cases) = self.paired_cases() {
+                    self.comparison.scope = index
+                        .and_then(|i| {
+                            comparison::splits(&cases)
+                                .get(i)
+                                .map(|split| comparison::Scope::Split((*split).to_owned()))
+                        })
+                        .unwrap_or(comparison::Scope::All);
+                    self.comparison.detail = None;
+                    self.comparison.source = None;
+                    self.page = 0;
+                }
+            }
+            Action::CompareMetric(metric) => {
+                self.comparison.metric = metric;
+                self.page = 0;
+            }
+            Action::CompareIncomplete(only) => {
+                self.comparison.incomplete_only = only;
+                self.comparison.detail = None;
+                self.comparison.source = None;
+                self.page = 0;
+            }
+            Action::CompareCase(index) => {
+                if let Some(cases) = self.paired_cases() {
+                    let splits = comparison::splits(&cases);
+                    let scope = self.comparison.scope.selected(&splits);
+                    if let Some((key, ..)) = comparison::rows(
+                        &cases,
+                        scope,
+                        self.comparison.metric,
+                        self.comparison.incomplete_only,
+                    )
+                    .get(index)
+                    {
+                        self.comparison.detail =
+                            (self.comparison.detail.as_ref() != Some(*key)).then(|| (*key).clone());
+                        self.comparison.source = None;
+                    }
+                }
+            }
+            Action::CompareMatch(index, column) => {
+                if let Some(cases) = self.paired_cases() {
+                    if let Some((side, pair)) = self
+                        .comparison
+                        .detail
+                        .as_ref()
+                        .and_then(|key| cases.get(key))
+                        .and_then(|case| case.sides.iter().nth(index))
+                    {
+                        if pair
+                            .get(column)
+                            .is_some_and(|observation| observation.source().is_some())
+                        {
+                            self.comparison.source = Some(comparison::Source {
+                                side: side.clone(),
+                                column,
+                            });
+                        }
+                    }
+                }
+            }
+            Action::CloseCompareMatch => self.comparison.source = None,
+            Action::Tab(tab) => self.select_tab(tab),
+            Action::Stage(i) => {
+                self.stage = Some(i);
+                self.metric = None;
+                self.chart_step = None;
+            }
+            Action::Metric(i) => {
+                if let Some(stage) = view::plot_stage(self) {
+                    self.stage = Some(stage);
+                    self.metric = view::metric_names(&self.selected.stages[stage])
+                        .get(i)
+                        .map(|name| (*name).clone());
+                }
+            }
+            Action::FollowPlot => self.chart_step = None,
+            Action::StepPlot(direction) => {
+                if let Some((stage, step)) = view::adjacent_plot_step(self, direction) {
+                    self.stage = Some(stage);
+                    self.chart_step = Some(step);
+                }
+            }
+            Action::InspectGeneration(tab, stage, step) => {
+                if let Some(stage) = self.selected.stages.get(stage) {
+                    let key = (stage.id.clone(), step);
+                    if self.selected.generations.contains_key(&key) {
+                        self.select_tab(tab);
+                        self.generation = Some(key);
+                    }
+                }
+            }
+            Action::ShowChart => {
+                if let Some((key, _)) = view::generation(self) {
+                    let step = key.1;
+                    self.stage = self
+                        .selected
+                        .stages
+                        .iter()
+                        .position(|stage| stage.id == key.0 && !stage.series.is_empty());
+                    self.chart_step = self.stage.map(|_| step);
+                    self.metric = self.stage.and_then(|index| {
+                        let stage = &self.selected.stages[index];
+                        let has_step = |name: &str| {
+                            stage
+                                .series
+                                .get(name)
+                                .is_some_and(|points| points.iter().any(|point| point.0 == step))
+                        };
+                        self.metric
+                            .as_deref()
+                            .filter(|name| has_step(name))
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                view::metric_names(stage)
+                                    .into_iter()
+                                    .find(|name| has_step(name))
+                                    .cloned()
+                            })
+                    });
+                }
+                self.select_tab(Tab::Curves);
+            }
+            Action::Generation(i) => {
+                self.generation = view::generation_keys(self).get(i).map(|key| (*key).clone());
+                self.page = 0;
+                self.candidate = None;
+                self.opponent = None;
+                self.match_detail = None;
+            }
+            Action::Latest => {
+                self.stage = None;
+                self.metric = None;
+                self.chart_step = None;
+                self.generation = None;
+                self.page = 0;
+                self.candidate = None;
+                self.opponent = None;
+                self.match_detail = None;
+            }
+            Action::Page(page) => {
+                self.pin_table_generation();
+                if self.tab == Tab::Comparison
+                    && (self.comparison.picker || self.comparison_reference().is_none())
+                {
+                    self.comparison.picker_page = page;
+                } else {
+                    self.page = page;
+                    if self.tab == Tab::Comparison {
+                        self.comparison.detail = None;
+                        self.comparison.source = None;
+                    }
+                }
+                self.match_detail = None;
+            }
+            Action::Candidate(i) => {
+                let selection = view::generation(self).and_then(|(key, generation)| {
+                    generation
+                        .candidates
+                        .get(i)
+                        .map(|c| (key.clone(), c.id.clone()))
+                });
+                if let Some((key, id)) = selection {
+                    self.candidate_page = self.page;
+                    self.select_tab(Tab::Matches);
+                    self.generation = Some(key);
+                    self.candidate = Some(id);
+                }
+            }
+            Action::BackToCandidates => {
+                self.select_tab(Tab::Population);
+                self.page = self.candidate_page;
+            }
+            Action::AllMatches => self.select_tab(Tab::Matches),
+            Action::Opponent(index) => {
+                if index.is_some() {
+                    self.pin_table_generation();
+                }
+                self.opponent = index.and_then(|i| {
+                    view::generation(self).and_then(|(_, generation)| {
+                        view::opponent_results(generation, self.candidate.as_deref())
+                            .keys()
+                            .nth(i)
+                            .map(|name| (*name).to_owned())
+                    })
+                });
+                self.page = 0;
+                self.match_detail = None;
+            }
+            Action::MatchDetail(i) => {
+                self.pin_table_generation();
+                self.match_detail = (self.match_detail != Some(i)).then_some(i);
+            }
+            Action::Open(i) => {
+                if let Some((path, ..)) = self.selected.artifacts.get(i) {
+                    open_run_file(&self.selected.path, path)?;
+                }
+            }
+            Action::Folder => open(&self.selected.path)?,
+            Action::Log => open_run_file(&self.selected.path, Path::new("trainer.log"))?,
+        }
+        Ok(())
+    }
+
+    fn browse(&mut self, path: PathBuf) {
+        if self.selected.path != path {
+            self.reset_view(path);
+        }
+        self.settings = false;
+        self.notice.clear();
+    }
+
+    fn pin(&mut self, path: PathBuf) {
+        if self.pinned.as_ref().is_none_or(|run| run.path != path) {
+            self.pinned = Some(Run { path, ..default() });
+            self.last_poll = None;
+        }
+    }
+
+    fn trainer_for(&self, run: &Run) -> Option<&str> {
+        self.history
+            .iter()
+            .find(|entry| entry.path == run.path)
+            .map(|entry| entry.manifest.trainer.as_str())
+    }
+
+    fn comparison_reference(&self) -> Option<&Run> {
+        let b = self
+            .pinned
+            .as_ref()
+            .filter(|b| b.path != self.selected.path)?;
+        let trainer = self.trainer_for(&self.selected)?;
+        (self.trainer_for(b) == Some(trainer)).then_some(b)
+    }
+
+    fn paired_cases(&self) -> Option<comparison::Cases> {
+        let b = self.comparison_reference()?;
+        let trainer = self.trainer_for(&self.selected)?;
+        Some(comparison::cases(&self.selected, b, trainer))
+    }
+
+    fn live_battle_run(&self) -> bool {
+        if self.selected.status.is_some() || self.trainer_for(&self.selected) != Some("battle") {
+            return false;
+        }
+        self.selected.activity == data::Activity::Recent
+            || self
+                .child
+                .as_ref()
+                .is_some_and(|(_, path)| *path == self.selected.path)
+    }
+
+    fn live_motion_run(&self) -> bool {
+        if self.selected.status.is_some()
+            || !matches!(
+                self.trainer_for(&self.selected),
+                Some("walking" | "navigation")
+            )
+        {
+            return false;
+        }
+        self.selected.activity == data::Activity::Recent
+            || self
+                .child
+                .as_ref()
+                .is_some_and(|(_, path)| *path == self.selected.path)
+    }
+
+    fn refresh_spatial(&mut self) -> bool {
+        if !self.spatial_follow || !self.spatial.open || self.spatial.running {
+            return false;
+        }
+        if !self.live_motion_run() {
+            self.spatial_follow = false;
+            self.spatial.autoplay = false;
+            return true;
+        }
+        let latest = self
+            .motion_checkpoint(&self.selected, None)
+            .and_then(|input| input.weights);
+        if latest.is_none() || latest == self.spatial_loaded {
+            return false;
+        }
+        let _ = self.open_spatial(None);
+        true
+    }
+
+    fn battle_follow_step(
+        &self,
+        follow: BattleFollow,
+    ) -> (Option<BattleFollow>, Option<BattleRequest>) {
+        if follow.run != self.selected.path {
+            return (None, None);
+        }
+        if let Some(request) = self
+            .battle_checkpoint(None)
+            .filter(|request| request.weights != follow.loaded)
+        {
+            return (None, Some(request));
+        }
+        (
+            self.live_battle_run().then_some(follow),
+            None,
+        )
+    }
+
+    fn battle_checkpoint(&self, index: Option<usize>) -> Option<BattleRequest> {
+        let run = &self.selected;
+        let entry = self.history.iter().find(|entry| entry.path == run.path)?;
+        if entry.manifest.trainer != "battle" {
+            return None;
+        }
+        let checkpoint =
+            |artifact: &&(PathBuf, String, String, u32, String)| artifact.4 == "checkpoint";
+        let artifact = if let Some(index) = index {
+            run.artifacts.get(index).filter(checkpoint)?
+        } else {
+            run.artifacts
+                .iter()
+                .rev()
+                .filter(checkpoint)
+                .find(|artifact| artifact.0 == Path::new("model.ron"))
+                .or_else(|| run.artifacts.iter().rev().find(checkpoint))?
+        };
+        let root = run.path.canonicalize().ok()?;
+        let weights = run.path.join(&artifact.0).canonicalize().ok()?;
+        let follow = index.is_none() && self.live_battle_run();
+        (weights.starts_with(root) && weights.is_file()).then(|| BattleRequest {
+            run: run.path.clone(),
+            weights,
+            label: format!("{} · {}", view::run_stamp(entry), artifact.0.display()),
+            follow,
+        })
+    }
+
+    fn motion_checkpoint(&self, run: &Run, index: Option<usize>) -> Option<spatial::Input> {
+        let entry = self.history.iter().find(|entry| entry.path == run.path)?;
+        let model = match entry.manifest.trainer.as_str() {
+            "walking" => "Шаги",
+            "navigation" => "Навигация",
+            _ => return None,
+        };
+        let checkpoint =
+            |artifact: &&(PathBuf, String, String, u32, String)| artifact.4 == "checkpoint";
+        let artifact = if let Some(index) = index {
+            run.artifacts.get(index).filter(checkpoint)?
+        } else {
+            run.artifacts
+                .iter()
+                .rev()
+                .filter(checkpoint)
+                .find(|artifact| artifact.0 == Path::new("model.ron"))
+                .or_else(|| run.artifacts.iter().rev().find(checkpoint))?
+        };
+        let root = run.path.canonicalize().ok()?;
+        let weights = run.path.join(&artifact.0).canonicalize().ok()?;
+        (weights.starts_with(root) && weights.is_file()).then(|| spatial::Input {
+            weights: Some(weights),
+            label: format!(
+                "{model} · {} · {}",
+                view::run_stamp(entry),
+                artifact.0.display()
+            ),
+        })
+    }
+
+    fn open_spatial(&mut self, artifact: Option<usize>) -> Result<(), String> {
+        let selected = self.motion_checkpoint(&self.selected, artifact);
+        if artifact.is_some() && selected.is_none() {
+            return Err("Файл весов для ходовой недоступен".into());
+        }
+        let a = selected.unwrap_or_else(|| spatial::Input {
+            weights: self
+                .repo
+                .as_ref()
+                .map(|repo| repo.join("data/walking-ml.ron")),
+            label: "Гибрид · пакеты игры".into(),
+        });
+        let b = self
+            .pinned
+            .as_ref()
+            .and_then(|run| self.motion_checkpoint(run, None))
+            .filter(|reference| reference.weights != a.weights)
+            .unwrap_or_else(|| spatial::Input {
+                weights: None,
+                label: "Классический контроллер".into(),
+            });
+        self.spatial_follow = artifact.is_none() && self.live_motion_run();
+        self.spatial_loaded = a.weights.clone();
+        self.spatial.autoplay = self.spatial_follow;
+        self.spatial.open(self.repo.as_deref(), [a, b]);
+        Ok(())
+    }
+}
+
+fn request_stop(path: &Path) -> std::io::Result<bool> {
+    match fs::write(path.join("stop.request"), b"stop\n") {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
+    if run.path != delta.path || run.cursor != delta.start {
+        return false;
+    }
+    let changed = delta.restarted
+        || run.cursor != delta.cursor
+        || run.caught_up != delta.caught_up
+        || run.activity != delta.activity
+        || delta
+            .error
+            .as_ref()
+            .is_some_and(|e| run.error.as_ref() != Some(e))
+        || (with_log && delta.log.as_ref().is_some_and(|log| *log != run.log));
+    if delta.restarted {
+        *run = Run {
+            path: delta.path,
+            ..default()
+        };
+    }
+    run.cursor = delta.cursor;
+    run.caught_up = delta.caught_up;
+    run.activity = delta.activity;
+    if delta.error.is_some() {
+        run.error = delta.error;
+    }
+    if with_log {
+        if let Some(log) = delta.log {
+            run.log = log;
+        }
+    }
+    for event in delta.events {
+        run.add(event);
+    }
+    changed
+}
+
+fn hidden(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    command
+}
+
+fn looplab_launch(text: &str) -> Result<(Option<String>, String), String> {
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let status = value.get("status").and_then(|value| value.as_str()).unwrap_or("failed");
+    let launch = value.get("launch");
+    let url = launch
+        .and_then(|value| value.get("ui_url"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let failed = launch.is_some_and(|value| value.get("ok").and_then(|value| value.as_bool()) != Some(true))
+        || value
+            .get("submission")
+            .is_some_and(|value| value.get("ok").and_then(|value| value.as_bool()) != Some(true));
+    let detail = value
+        .get("error")
+        .or_else(|| launch.and_then(|value| value.get("message")))
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let message = match status {
+        "submitted" if !failed => {
+            "Loop Lab: кандидат принят — это не финиш обучения. Его графики появятся в истории.".into()
+        }
+        "started" if !failed => "Loop Lab запущен и ждёт решения внешнего агента.".into(),
+        "validated" if !failed => "Loop Lab: задача проверена, запуск не выполнялся.".into(),
+        _ if detail.is_empty() => "Loop Lab: запуск или отправка кандидата не завершились.".into(),
+        _ => format!("Loop Lab: {}", detail.chars().take(400).collect::<String>()),
+    };
+    Ok((url, message))
+}
+
+fn open_url(url: &str) -> Result<(), String> {
+    if url.len() > 2048 || !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("Loop Lab не вернул корректный HTTP(S) URL".into());
+    }
+    #[cfg(windows)]
+    let mut command = Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+    command.arg(url).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn open(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("Файл ещё не появился в папке прогона".into());
+    }
+    #[cfg(windows)]
+    let mut command = Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+    command.arg(path).spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn open_run_file(run: &Path, file: &Path) -> Result<(), String> {
+    let root = run.canonicalize().map_err(|e| e.to_string())?;
+    let file = root.join(file).canonicalize().map_err(|e| e.to_string())?;
+    if !file.starts_with(&root)
+        || !matches!(
+            file.extension().and_then(|value| value.to_str()),
+            Some("ron" | "csv" | "json" | "jsonl" | "log" | "tsv" | "txt")
+        )
+    {
+        return Err(
+            "Файл находится вне прогона или имеет неизвестный формат. Откройте папку прогона."
+                .into(),
+        );
+    }
+    open(&file)
+}
+
+pub(super) fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
+    let mut training = Training::new(font.clone());
+    training.spatial.cameras = Some(spatial::cameras(commands));
+    commands.insert_resource(training);
+    commands.spawn((
+        Sheet,
+        UiTargetCamera(camera),
+        GlobalZIndex(150),
+        panel::HitIsland,
+        bevy::ui::RelativeCursorPosition::default(),
+        view::root(),
+    ));
+}
+
+pub fn update(
+    mut commands: Commands,
+    mut lab: ResMut<Laboratory>,
+    mut training: Option<ResMut<Training>>,
+    mut sheet: Query<(Entity, &mut Node), With<Sheet>>,
+    buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
+    mut hover: Query<
+        (&view::ButtonColors, &Interaction, &mut BackgroundColor),
+        Changed<Interaction>,
+    >,
+    mut lines: Query<(&view::Segment, &ChildOf, &mut UiTransform)>,
+    plots: Query<
+        (&view::Plot, &Interaction, &bevy::ui::RelativeCursorPosition),
+        Changed<Interaction>,
+    >,
+    sizes: Query<&ComputedNode>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    menu: Option<Res<frontend::Menu>>,
+    window: Query<&Window>,
+    mut rendered: Local<Option<(bool, bool)>>,
+    mut ready_frames: Local<u8>,
+) {
+    let Some(training) = training.as_deref_mut() else {
+        return;
+    };
+    let Ok((entity, mut node)) = sheet.single_mut() else {
+        return;
+    };
+    let mut dirty = training.tick_child() | training.tick_looplab();
+    let active = lab.active() && lab.training_open && !menu.is_some_and(|menu| menu.shown());
+    if !active {
+        if let Some(follow) = lab.training_battle_follow.take() {
+            training.poll();
+            let (keep, next) = training.battle_follow_step(follow);
+            lab.training_battle_follow = keep;
+            if let Some(request) = next {
+                lab.training_battle = Some(request);
+            }
+        }
+        if node.display != Display::None {
+            node.display = Display::None;
+        }
+        *rendered = None;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && training.spatial.open {
+        keys.reset(KeyCode::Escape);
+        training
+            .spatial
+            .control(spatial::Control::Close, training.repo.as_deref());
+        dirty = true;
+    }
+    if keys.just_pressed(KeyCode::Escape)
+        && training.tab == Tab::Comparison
+        && training.comparison.source.is_some()
+    {
+        keys.reset(KeyCode::Escape);
+        training.comparison.source = None;
+        dirty = true;
+    }
+    if keys.just_pressed(KeyCode::Escape)
+        || buttons.iter().any(|(action, interaction)| {
+            matches!(action, Action::Close) && *interaction == Interaction::Pressed
+        })
+    {
+        keys.reset(KeyCode::Escape);
+        lab.training_open = false;
+        node.display = Display::None;
+        *rendered = None;
+        return;
+    }
+    if !training.fixture && lab.training_capture {
+        training.fixture = true;
+        let path = std::env::var_os("RTS_ML_CAPTURE_RUN").map(PathBuf::from);
+        if let Some(path) = path {
+            training.reset_view(path);
+        }
+        training.tab = match std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() {
+            Ok("ml-training-battle-live") => Tab::Curves,
+            Ok("ml-training-settings") => {
+                if let Some(index) = std::env::var("RTS_ML_CAPTURE_TRAINER")
+                    .ok()
+                    .and_then(|id| training.trainers.iter().position(|trainer| trainer.id == id))
+                {
+                    training.trainer = index;
+                }
+                training.settings_page = std::env::var("RTS_ML_CAPTURE_SETTINGS_PAGE")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(0);
+                training.settings = true;
+                Tab::Curves
+            }
+            Ok("ml-training-spatial") => {
+                if let Some(course) = std::env::var("RTS_ML_CAPTURE_SPATIAL_COURSE")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|&index| index < spatial::SCENARIOS.len())
+                {
+                    training.spatial.course = course;
+                }
+                if std::env::var_os("RTS_ML_CAPTURE_SPATIAL_OVERLAY").is_some() {
+                    training.spatial.overlay = true;
+                    training.spatial.layers[4] = true;
+                }
+                training.spatial.focus_foot = std::env::var("RTS_ML_CAPTURE_SPATIAL_FOOT")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok());
+                training.spatial.close_up = training.spatial.focus_foot.is_some()
+                    && std::env::var_os("RTS_ML_CAPTURE_SPATIAL_CLOSEUP").is_some();
+                training.spatial.history =
+                    std::env::var_os("RTS_ML_CAPTURE_SPATIAL_HISTORY").is_some();
+                Tab::Curves
+            }
+            Ok("ml-training-population") => Tab::Population,
+            Ok("ml-training-matches") => Tab::Matches,
+            Ok("ml-training-reports") => Tab::Reports,
+            Ok("ml-training-compare") => {
+                if let Some(path) = std::env::var_os("RTS_ML_CAPTURE_COMPARE").map(PathBuf::from) {
+                    training.pin(path);
+                }
+                Tab::Comparison
+            }
+            _ => Tab::Curves,
+        };
+    }
+    for (action, interaction) in &buttons {
+        if *interaction == Interaction::Pressed {
+            if let Err(e) = training.action(*action) {
+                training.notice = e;
+            }
+            dirty = true;
+        }
+    }
+    if let Some(request) = training.pending_battle.take() {
+        lab.training_battle = Some(request);
+        lab.training_open = false;
+        return;
+    }
+    if training.spatial.open {
+        for (key, control) in [
+            (KeyCode::Space, spatial::Control::Play),
+            (KeyCode::ArrowLeft, spatial::Control::Step(-1)),
+            (KeyCode::ArrowRight, spatial::Control::Step(1)),
+        ] {
+            if keys.just_pressed(key) {
+                keys.reset(key);
+                training.spatial.control(control, training.repo.as_deref());
+            }
+        }
+    } else if training.tab == Tab::Curves && !training.settings {
+        for (key, direction) in [(KeyCode::ArrowLeft, -1), (KeyCode::ArrowRight, 1)] {
+            if keys.just_pressed(key) {
+                keys.reset(key);
+                if view::adjacent_plot_step(training, direction).is_some() {
+                    let _ = training.action(Action::StepPlot(direction));
+                    dirty = true;
+                }
+            }
+        }
+    }
+    for (plot, interaction, cursor) in &plots {
+        if *interaction == Interaction::Pressed && cursor.cursor_over() {
+            if let Some(step) = cursor
+                .normalized
+                .and_then(|point| plot.nearest(point.x + 0.5))
+            {
+                training.stage = Some(plot.stage);
+                training.chart_step = Some(step);
+                dirty = true;
+            }
+        }
+    }
+    for (colors, interaction, mut background) in &mut hover {
+        background.0 = if *interaction == Interaction::None {
+            colors.normal
+        } else {
+            colors.highlight
+        };
+    }
+    for (line, parent, mut transform) in &mut lines {
+        if let Ok(size) = sizes.get(parent.parent()) {
+            let delta = line.delta * size.size() * size.inverse_scale_factor() * 0.01;
+            transform.set_if_neq(UiTransform {
+                scale: Vec2::new(delta.length(), 1.),
+                rotation: Rot2::radians(delta.y.atan2(delta.x)),
+                ..default()
+            });
+        }
+    }
+    dirty |= training.poll();
+    if training.fixture && !training.fixture_focus {
+        if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
+            if training.selected.caught_up && training.battle_checkpoint(None).is_some() {
+                training.action(Action::BattleOpen(None)).unwrap();
+                lab.training_battle = training.pending_battle.take();
+                lab.training_open = false;
+                lab.training_capture_ready = true;
+                training.fixture_focus = true;
+            }
+        } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-spatial") {
+            if training.selected.path.as_os_str().is_empty() || training.selected.caught_up {
+                let _ = training.open_spatial(None);
+                training.fixture_focus = true;
+                dirty = true;
+            }
+        } else if training.tab == Tab::Comparison
+            && std::env::var_os("RTS_ML_CAPTURE_COMPARE_DETAIL").is_some()
+        {
+            if training.selected.status.is_some()
+                && training
+                    .pinned
+                    .as_ref()
+                    .is_some_and(|run| run.status.is_some())
+                && training
+                    .paired_cases()
+                    .is_some_and(|cases| !cases.is_empty())
+            {
+                if std::env::var_os("RTS_ML_CAPTURE_COMPARE_INCOMPLETE").is_some() {
+                    let _ = training.action(Action::CompareIncomplete(true));
+                }
+                let _ = training.action(Action::CompareCase(0));
+                if let Some(column) = std::env::var("RTS_ML_CAPTURE_COMPARE_MATCH")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                {
+                    let _ = training.action(Action::CompareMatch(0, column));
+                }
+                training.fixture_focus = true;
+                dirty = true;
+            }
+        } else if let Ok(value) = std::env::var("RTS_ML_CAPTURE_GENERATION") {
+            if let Ok(step) = value.parse::<u32>() {
+                if training
+                    .selected
+                    .generations
+                    .get(&(String::from("league"), step))
+                    .is_some_and(|generation| !generation.candidates.is_empty())
+                {
+                    training.fixture_focus = true;
+                    training.generation = Some(("league".into(), step));
+                    if training.tab == Tab::Matches
+                        && std::env::var_os("RTS_ML_CAPTURE_FIRST_CANDIDATE").is_some()
+                    {
+                        training.tab = Tab::Population;
+                        let _ = training.action(Action::Candidate(0));
+                        if std::env::var_os("RTS_ML_CAPTURE_MATCH_DETAIL").is_some() {
+                            let selection =
+                                view::generation(training).and_then(|(_, generation)| {
+                                    generation
+                                        .matches
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, record)| {
+                                            training.candidate.as_ref() == Some(&record.id)
+                                        })
+                                        .enumerate()
+                                        .filter(|(_, (_, record))| record.details.is_some())
+                                        .max_by(|(_, (_, a)), (_, (_, b))| {
+                                            a.score.abs().total_cmp(&b.score.abs())
+                                        })
+                                        .map(|(row, (index, _))| {
+                                            let short = window
+                                                .single()
+                                                .is_ok_and(|window| window.height() < 670.);
+                                            (row / view::match_rows(short, generation), index)
+                                        })
+                                });
+                            if let Some((page, index)) = selection {
+                                training.page = page;
+                                let _ = training.action(Action::MatchDetail(index));
+                            }
+                        }
+                    }
+                    dirty = true;
+                }
+            }
+        } else {
+            training.fixture_focus = true;
+        }
+    }
+    if training.spatial.poll() {
+        if lab.training_capture {
+            if let Some(tick) = std::env::var("RTS_ML_CAPTURE_SPATIAL_TICK")
+                .ok()
+                .and_then(|value| value.parse::<u32>().ok())
+            {
+                training.spatial.seek(tick);
+            }
+            if std::env::var_os("RTS_ML_CAPTURE_SPATIAL_PLAY").is_some() {
+                training.spatial.control(spatial::Control::Play, None);
+            }
+        }
+        dirty = true;
+    }
+    let compact = window.single().is_ok_and(|window| window.width() < 1140.);
+    let short = window.single().is_ok_and(|window| window.height() < 670.);
+    if *rendered != Some((compact, short)) || dirty {
+        *ready_frames = 0;
+        *rendered = Some((compact, short));
+        node.display = Display::Flex;
+        commands
+            .entity(entity)
+            .insert(BackgroundColor(view::BACKGROUND))
+            .despawn_related::<Children>()
+            .with_children(|parent| {
+                view::draw(parent, training, compact, short);
+            });
+    }
+    if training.spatial.open && training.spatial.running {
+        *ready_frames = 0;
+    } else {
+        *ready_frames = ready_frames.saturating_add(1);
+    }
+    if lab.training_capture
+        && training.fixture_focus
+        && (!training.spatial.open || !training.spatial.running)
+        && (training.tab != Tab::Comparison
+            || training
+                .paired_cases()
+                .is_some_and(|cases| !cases.is_empty()))
+        && *ready_frames >= (if training.spatial.open { 24 } else { 3 })
+        && (std::env::var_os("RTS_ML_CAPTURE_RUN").is_none()
+            || !training.selected.stages.is_empty())
+    {
+        lab.training_capture_ready = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn training_comparison_picks_a_compatible_reference_and_swaps_the_delta() {
+        let mut training = Training::new(TextFont::default());
+        for (path, trainer) in [
+            ("a", "navigation"),
+            ("b", "navigation"),
+            ("c", "battle"),
+            ("d", "navigation"),
+        ] {
+            let manifest = format!(
+                "{{\"schema\":1,\"trainer\":\"{trainer}\",\"profile\":\"quick\",\"started_at\":\"2026-11-29T00:00:00+00:00\",\"seed\":1,\"threads\":1,\"python\":\"3\"}}"
+            );
+            training.history.push(Entry {
+                path: path.into(),
+                manifest: serde_json::from_str(&manifest).unwrap(),
+            });
+        }
+        training.reset_view("a".into());
+        training.select_tab(Tab::Comparison);
+        training.action(Action::CompareChoose(2)).unwrap();
+        assert!(training.pinned.is_none());
+        training.action(Action::CompareChoose(1)).unwrap();
+        let entries = [("a", 25), ("b", 15)];
+        for (path, score) in entries {
+            let event = format!(
+                "{{\"type\":\"evaluation\",\"stage\":\"verify\",\"step\":1,\"id\":\"bridge\",\"split\":\"HOLDOUT\",\"values\":{{\"v5_score\":{score}}}}}"
+            );
+            let run = if path == "a" {
+                &mut training.selected
+            } else {
+                training.pinned.as_mut().unwrap()
+            };
+            run.add(serde_json::from_str(&event).unwrap());
+        }
+        training.action(Action::CompareCase(0)).unwrap();
+        assert_eq!(
+            training.comparison.detail.as_ref().unwrap().scenario,
+            "bridge"
+        );
+        let delta = |training: &Training| {
+            comparison::summarize(
+                training.paired_cases().unwrap().values(),
+                comparison::Metric::Score,
+            )
+            .delta()
+        };
+        assert_eq!(delta(&training), Some(10.));
+        training.action(Action::CompareSwap).unwrap();
+        assert_eq!(delta(&training), Some(-10.));
+        assert_eq!(
+            training.comparison.detail.as_ref().unwrap().scenario,
+            "bridge"
+        );
+        training.action(Action::CompareSplit(Some(0))).unwrap();
+        training
+            .action(Action::CompareMetric(comparison::Metric::Arrivals))
+            .unwrap();
+        training.action(Action::Page(0)).unwrap();
+        training.action(Action::ComparePicker(true)).unwrap();
+        training.action(Action::Page(2)).unwrap();
+        assert_eq!(training.page, 0);
+        assert_eq!(training.comparison.picker_page, 2);
+        training.action(Action::CompareChoose(3)).unwrap();
+        assert_eq!(training.pinned.as_ref().unwrap().path, PathBuf::from("d"));
+        assert!(training.comparison.metric == comparison::Metric::Arrivals);
+        assert!(
+            matches!(&training.comparison.scope, comparison::Scope::Split(split) if split == "HOLDOUT")
+        );
+    }
+
+    #[test]
+    fn training_comparison_opens_the_record_from_b_without_changing_run_roles() {
+        let mut training = Training::new(TextFont::default());
+        let manifest = r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-11-29T00:00:00+00:00","seed":1,"threads":1,"python":"3"}"#;
+        for path in ["a", "b"] {
+            training.history.push(Entry {
+                path: path.into(),
+                manifest: serde_json::from_str(manifest).unwrap(),
+            });
+        }
+        training.reset_view("a".into());
+        training.select_tab(Tab::Comparison);
+        training.action(Action::CompareChoose(1)).unwrap();
+        for (column, score) in [25, -7].into_iter().enumerate() {
+            let run = if column == 0 {
+                &mut training.selected
+            } else {
+                training.pinned.as_mut().unwrap()
+            };
+            let event = format!(
+                "{{\"type\":\"match\",\"stage\":\"verify\",\"step\":2,\"id\":\"final\",\"arena\":\"ridge\",\"side\":\"Enemy\",\"opponent\":\"Rules\",\"split\":\"HOLDOUT\",\"outcome\":0,\"score\":{score}}}"
+            );
+            run.add(serde_json::from_str(&event).unwrap());
+        }
+        training.action(Action::CompareCase(0)).unwrap();
+        training.action(Action::CompareMatch(0, 1)).unwrap();
+        let source = training.comparison.source.as_ref().unwrap();
+        assert_eq!(source.column, 1);
+        assert_eq!(source.side, "Enemy");
+        let cases = training.paired_cases().unwrap();
+        let record = cases[training.comparison.detail.as_ref().unwrap()].sides[&source.side]
+            [source.column]
+            .source()
+            .unwrap()
+            .record(training.comparison_reference().unwrap())
+            .unwrap();
+        assert_eq!(record.score, -7.);
+        assert_eq!(training.selected.path, PathBuf::from("a"));
+        training.action(Action::CloseCompareMatch).unwrap();
+        assert!(training.comparison.source.is_none());
+        assert_eq!(
+            training.comparison.detail.as_ref().unwrap().scenario,
+            "ridge"
+        );
+    }
+
+    #[test]
+    fn training_keeps_the_named_metric_and_browses_sparse_points() {
+        let mut training = Training::new(TextFont::default());
+        let path = PathBuf::from("existing-run");
+        training.reset_view(path.clone());
+        for step in [2, 7, 12] {
+            let event = format!(
+                "{{\"type\":\"metric\",\"stage\":\"league\",\"step\":{step},\"values\":{{\"win_rate\":{step}}}}}"
+            );
+            training.selected.add(serde_json::from_str(&event).unwrap());
+        }
+        training.action(Action::Metric(0)).unwrap();
+        training.selected.add(
+            serde_json::from_str(
+                r#"{"type":"metric","stage":"league","step":8,"values":{"population_best":12}}"#,
+            )
+            .unwrap(),
+        );
+        training.action(Action::StepPlot(-1)).unwrap();
+        assert_eq!(training.metric.as_deref(), Some("win_rate"));
+        assert_eq!(training.chart_step, Some(7));
+        training.browse(path);
+        assert_eq!(training.chart_step, Some(7));
+        training.action(Action::StepPlot(1)).unwrap();
+        assert_eq!(training.chart_step, Some(12));
+    }
+
+    #[test]
+    fn training_live_spatial_follows_only_an_active_motion_run() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("a".into());
+        assert!(!training.live_motion_run());
+        let manifest = r#"{"schema":1,"trainer":"navigation","profile":"quick","started_at":"2026-11-29T00:00:00+00:00","seed":1,"threads":1,"python":"3"}"#;
+        training.history.push(Entry {
+            path: "a".into(),
+            manifest: serde_json::from_str(manifest).unwrap(),
+        });
+        training.selected.activity = data::Activity::Recent;
+        assert!(training.live_motion_run());
+        training.action(Action::SpatialFollow(true)).unwrap();
+        assert!(training.spatial_follow && training.spatial.autoplay);
+
+        training.spatial.open = true;
+        training.selected.status = Some(("complete".into(), "done".into()));
+        assert!(training.refresh_spatial());
+        assert!(!training.spatial_follow && !training.spatial.autoplay);
+        training.action(Action::SpatialFollow(true)).unwrap();
+        assert!(!training.spatial_follow);
+    }
+
+    #[test]
+    fn training_battle_preview_uses_a_checkpoint_inside_the_run() {
+        let path = std::env::temp_dir().join(format!("rts-battle-request-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("model.ron"), "model").unwrap();
+        let manifest = r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-11-29T00:00:00+00:00","seed":1,"threads":1,"python":"3"}"#;
+        let mut training = Training::new(TextFont::default());
+        training.history.push(Entry {
+            path: path.clone(),
+            manifest: serde_json::from_str(manifest).unwrap(),
+        });
+        training.reset_view(path.clone());
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"artifact","path":"model.ron","label":"Итог","stage":"league","step":1,"kind":"checkpoint"}"#,
+        ).unwrap());
+        training.action(Action::BattleOpen(None)).unwrap();
+        let request = training.pending_battle.take().unwrap();
+        assert_eq!(request.weights, path.join("model.ron").canonicalize().unwrap());
+        assert!(request.label.contains("model.ron"));
+        fs::remove_file(path.join("model.ron")).unwrap();
+        fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn training_battle_follow_emits_each_new_leader_once_and_stops_at_terminal() {
+        let path = std::env::temp_dir().join(format!("rts-battle-follow-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        for file in ["checkpoint-0000.ron", "checkpoint-0001.ron", "model.ron"] {
+            fs::write(path.join(file), "model").unwrap();
+        }
+        let manifest = r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-11-29T00:00:00+00:00","seed":1,"threads":1,"python":"3"}"#;
+        let mut training = Training::new(TextFont::default());
+        training.history.push(Entry {
+            path: path.clone(),
+            manifest: serde_json::from_str(manifest).unwrap(),
+        });
+        training.reset_view(path.clone());
+        training.selected.activity = data::Activity::Recent;
+        let add = |training: &mut Training, file: &str| {
+            training.selected.add(serde_json::from_str(&format!(
+                "{{\"type\":\"artifact\",\"path\":\"{file}\",\"label\":\"Веса\",\"stage\":\"league\",\"step\":1,\"kind\":\"checkpoint\"}}"
+            )).unwrap());
+        };
+        add(&mut training, "checkpoint-0000.ron");
+        let follow = BattleFollow {
+            run: path.clone(),
+            loaded: path.join("checkpoint-0000.ron").canonicalize().unwrap(),
+        };
+        let (keep, next) = training.battle_follow_step(follow);
+        assert!(keep.is_some() && next.is_none());
+        add(&mut training, "checkpoint-0001.ron");
+        let (keep, next) = training.battle_follow_step(keep.unwrap());
+        assert!(keep.is_none());
+        let request = next.unwrap();
+        assert!(request.follow);
+        assert_eq!(request.weights, path.join("checkpoint-0001.ron").canonicalize().unwrap());
+        let follow = BattleFollow {
+            run: request.run,
+            loaded: request.weights,
+        };
+        training.selected.status = Some(("complete".into(), "done".into()));
+        let (keep, next) = training.battle_follow_step(follow);
+        assert!(keep.is_none() && next.is_none());
+        let follow = BattleFollow {
+            run: path.clone(),
+            loaded: path.join("checkpoint-0001.ron").canonicalize().unwrap(),
+        };
+        add(&mut training, "model.ron");
+        let (keep, next) = training.battle_follow_step(follow);
+        assert!(keep.is_none());
+        assert!(!next.unwrap().follow);
+        for file in ["checkpoint-0000.ron", "checkpoint-0001.ron", "model.ron"] {
+            fs::remove_file(path.join(file)).unwrap();
+        }
+        fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn training_generic_parameters_adjust_reset_and_switch_choices() {
+        let mut training = Training::new(TextFont::default());
+        let learning_rate = training.trainers[0]
+            .options
+            .iter()
+            .position(|option| option.id == "learning_rate")
+            .unwrap();
+        assert_eq!(training.parameter_display(learning_rate), "0.45");
+        training.action(Action::Option(learning_rate, 1)).unwrap();
+        assert_eq!(
+            training.options.get("learning_rate"),
+            Some(&data::Value::Number(0.5))
+        );
+        assert_eq!(data::Value::Number(0.0001).argument(), "0.0001");
+        assert_eq!(
+            data::Value::Number(1e-12)
+                .argument()
+                .parse::<f64>()
+                .unwrap(),
+            1e-12
+        );
+        training.action(Action::SettingsPage(1)).unwrap();
+        assert_eq!(training.settings_page, 1);
+        training.action(Action::Full(true)).unwrap();
+        assert!(training.options.is_empty());
+        assert_eq!(training.settings_page, 0);
+
+        let battle = training
+            .trainers
+            .iter()
+            .position(|trainer| trainer.id == "battle")
+            .unwrap();
+        training.action(Action::Trainer(battle)).unwrap();
+        let device = training.trainers[battle]
+            .options
+            .iter()
+            .position(|option| option.id == "qat_device")
+            .unwrap();
+        assert_eq!(training.parameter_display(device), "CPU");
+        training.action(Action::Option(device, 1)).unwrap();
+        assert_eq!(training.parameter_display(device), "CUDA");
+        assert_eq!(training.parameter_can_adjust(device), (true, false));
+        training.action(Action::ResetBudget).unwrap();
+        assert_eq!(training.parameter_display(device), "CPU");
+        let pairs = training.trainers[battle]
+            .options
+            .iter()
+            .position(|option| option.id == "target_pairs")
+            .unwrap();
+        assert_eq!(training.parameter_display(pairs), "Не задано · CLI");
+    }
+
+    #[test]
+    fn training_stop_waits_until_the_runner_publishes_its_directory() {
+        let path = std::env::temp_dir().join(format!("rts-ml-stop-{}", std::process::id()));
+        assert!(!request_stop(&path).unwrap());
+        fs::create_dir(&path).unwrap();
+        assert!(request_stop(&path).unwrap());
+        fs::remove_file(path.join("stop.request")).unwrap();
+        fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
+    fn training_keeps_generation_and_candidate_context_between_views() {
+        let mut training = Training::new(TextFont::default());
+        for event in [
+            r#"{"type":"stage","stage":"league","label":"League","total":8}"#,
+            r#"{"type":"metric","stage":"league","step":7,"values":{"population_best":12}}"#,
+            r#"{"type":"generation","stage":"league","step":7,"count":14,"objective":"score"}"#,
+            r#"{"type":"candidate","stage":"league","step":7,"id":"c7","rank":1,"score":12}"#,
+            r#"{"type":"match","stage":"league","step":7,"id":"c7","arena":"ridge","side":"Allied","opponent":"Rules","outcome":1,"score":12,"details":{"alive":[3,3],"damage":[0.1,0.2],"score_parts":[0,0,12,0]}}"#,
+            r#"{"type":"match","stage":"league","step":7,"id":"c7","arena":"ridge","side":"Enemy","opponent":"Champion","outcome":-1,"score":-10}"#,
+            r#"{"type":"generation","stage":"league","step":8,"count":14,"objective":"score"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(event).unwrap());
+        }
+        training.select_tab(Tab::Matches);
+        training.action(Action::MatchDetail(0)).unwrap();
+        training.selected.add(serde_json::from_str(r#"{"type":"match","stage":"league","step":8,"id":"c8","arena":"ridge","side":"Allied","opponent":"Rules","outcome":0,"score":0}"#).unwrap());
+        assert_eq!(view::generation(&training).unwrap().0.1, 7);
+        assert_eq!(training.match_detail, Some(0));
+        training
+            .action(Action::InspectGeneration(Tab::Population, 0, 7))
+            .unwrap();
+        training.action(Action::Page(1)).unwrap();
+        training.action(Action::Candidate(0)).unwrap();
+        assert!(training.tab == Tab::Matches);
+        assert_eq!(training.candidate.as_deref(), Some("c7"));
+        training.action(Action::MatchDetail(0)).unwrap();
+        assert_eq!(training.match_detail, Some(0));
+        training.action(Action::Opponent(Some(0))).unwrap();
+        assert_eq!(training.opponent.as_deref(), Some("Champion"));
+        assert!(training.match_detail.is_none());
+        assert_eq!(
+            view::match_rows(true, view::generation(&training).unwrap().1),
+            3
+        );
+        training.action(Action::BackToCandidates).unwrap();
+        assert!(training.tab == Tab::Population);
+        assert_eq!(training.page, 1);
+        assert_eq!(view::generation(&training).unwrap().0.1, 7);
+        assert!(training.opponent.is_none());
+        training.action(Action::ShowChart).unwrap();
+        assert!(training.tab == Tab::Curves);
+        assert_eq!(training.chart_step, Some(7));
+    }
+
+    #[test]
+    fn looplab_launch_distinguishes_admission_from_completion_and_failure() {
+        let (url, message) = looplab_launch(
+            r#"{"status":"submitted","launch":{"ok":true,"ui_url":"http://127.0.0.1:8765/#/run/rts"},"submission":{"ok":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(url.as_deref(), Some("http://127.0.0.1:8765/#/run/rts"));
+        assert!(message.contains("не финиш"));
+        let (_, message) = looplab_launch(
+            r#"{"status":"started","launch":{"ok":true},"submission":{"ok":false}}"#,
+        )
+        .unwrap();
+        assert!(message.contains("не завершились"));
+        assert!(looplab_launch("not JSON").is_err());
+    }
+}

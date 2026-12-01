@@ -35,9 +35,10 @@ pub enum Phenomenon {
     UndergroundUplift,
     Drilling,
     HydraulicErosion,
+    BattleAi,
 }
 impl Phenomenon {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Blast,
         Self::Nuclear,
         Self::Penetration,
@@ -69,6 +70,7 @@ impl Phenomenon {
         Self::UndergroundUplift,
         Self::Drilling,
         Self::HydraulicErosion,
+        Self::BattleAi,
     ];
 }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -78,6 +80,7 @@ pub enum Input {
         at: [i32; 3],
     },
     FreeControl,
+    Autonomy,
     StartBattle,
     Move {
         actor: usize,
@@ -107,6 +110,10 @@ pub struct Plan {
     pub inputs: Vec<Input>,
 }
 impl Plan {
+    pub fn is_ai_comparison(&self) -> bool {
+        self.inputs.contains(&Input::Autonomy)
+    }
+
     pub fn validate_sources(
         &self,
         layout: &RangeLayout,
@@ -142,25 +149,34 @@ impl Plan {
         let inside = |p: [i32; 3]| (0..3).all(|a| p[a] >= 0 && p[a] < layout.size[a] as i32);
         let mut control = false;
         let mut fighting = false;
+        let mut autonomy = false;
         for input in &self.inputs {
             let valid = match input {
                 Input::Fire => true,
                 Input::Detonate { at } => layout.gun_point && !layout.battle && inside(*at),
                 Input::FreeControl => {
                     control = true;
-                    layout.battle
+                    layout.battle && !fighting
+                }
+                Input::Autonomy => {
+                    let valid = control && !fighting && !autonomy && !layout.idle_enemies;
+                    autonomy = true;
+                    valid
                 }
                 Input::StartBattle => {
+                    let first = !fighting;
                     fighting = true;
-                    control && layout.battle
+                    control && layout.battle && first
                 }
                 Input::Move { actor, to } => {
                     control
+                        && !autonomy
                         && *actor < layout.units.len()
                         && inside([to[0], layout.ground_level, to[1]])
                 }
                 Input::Dig { actor, at } => {
                     control
+                        && !autonomy
                         && *actor < layout.units.len()
                         && inside(*at)
                         && layout.economy.as_ref().is_some_and(|e| {
@@ -169,7 +185,7 @@ impl Plan {
                         })
                 }
                 Input::Ground { actor, at } => {
-                    control && fighting && *actor < layout.units.len() && inside(*at)
+                    control && fighting && !autonomy && *actor < layout.units.len() && inside(*at)
                 }
                 Input::Pilot {
                     actor,
@@ -179,6 +195,7 @@ impl Plan {
                     ..
                 } => {
                     control
+                        && !autonomy
                         && *actor < layout.units.len()
                         && (-1..=1).contains(throttle)
                         && (-1..=1).contains(turn)
@@ -188,6 +205,14 @@ impl Plan {
             if !valid {
                 return Err("invalid laboratory experiment input".into());
             }
+        }
+        if autonomy
+            && (!fighting
+                || [true, false]
+                    .into_iter()
+                    .any(|side| !layout.units.iter().any(|u| u.allied == side)))
+        {
+            return Err("Для боя ИИ нужны обе стороны и команда начала боя".into());
         }
         Ok(())
     }
@@ -232,6 +257,32 @@ pub fn stock() -> Vec<Experiment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn autonomous_experiment_requires_one_start_and_two_active_sides() {
+        let mut e = stock().into_iter().find(|e| e.id == "ai-cover").unwrap();
+        let start = e.plan.inputs.clone();
+        for inputs in [
+            vec![Input::FreeControl, Input::Autonomy],
+            [start.as_slice(), &[Input::StartBattle]].concat(),
+            [
+                start.as_slice(),
+                &[Input::Move {
+                    actor: 0,
+                    to: [100, 100],
+                }],
+            ]
+            .concat(),
+        ] {
+            e.plan.inputs = inputs;
+            assert!(e.plan.validate(&e.layout).is_err());
+        }
+        e.plan.inputs = start;
+        e.layout.idle_enemies = true;
+        assert!(e.plan.validate(&e.layout).is_err());
+        e.layout.idle_enemies = false;
+        e.layout.units.retain(|u| u.allied);
+        assert!(e.plan.validate(&e.layout).is_err());
+    }
     #[test]
     fn authored_experiments_cover_the_supported_effects_with_bounded_core_inputs() {
         let cases = stock();

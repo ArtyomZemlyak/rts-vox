@@ -120,48 +120,59 @@ def _extract_matrix4(mat):
     return tuple(tuple(float(mat[r][c]) for c in range(4)) for r in range(4))
 
 
-def _transform_splat_world(m4, pos, sigma, quat):
-    px, py, pz = pos
-    wx = m4[0][0] * px + m4[0][1] * py + m4[0][2] * pz + m4[0][3]
-    wy = m4[1][0] * px + m4[1][1] * py + m4[1][2] * pz + m4[1][3]
-    wz = m4[2][0] * px + m4[2][1] * py + m4[2][2] * pz + m4[2][3]
+def _sym3_eigen(cov):
+    """Exact 3x3 real symmetric eigendecomposition via Jacobi rotations.
 
-    rloc = _quat_to_mat3(quat)
-    # Columns of A = L @ R_local @ diag(sigma) represent world-space principal axes.
-    cols = []
-    for k in range(3):
-        sk = sigma[k]
-        lx, ly, lz = rloc[0][k] * sk, rloc[1][k] * sk, rloc[2][k] * sk
-        cols.append([
-            m4[0][0] * lx + m4[0][1] * ly + m4[0][2] * lz,
-            m4[1][0] * lx + m4[1][1] * ly + m4[1][2] * lz,
-            m4[2][0] * lx + m4[2][1] * ly + m4[2][2] * lz,
-        ])
+    Returns `(radii, r_world)` where `Sigma = cov = R @ diag(radii^2) @ R^T`,
+    `radii = (s0, s1, s2)` sorted descending, and `det(r_world) == +1`.
+    """
+    a = [
+        [float(cov[0][0]), float(cov[0][1]), float(cov[0][2])],
+        [float(cov[1][0]), float(cov[1][1]), float(cov[1][2])],
+        [float(cov[2][0]), float(cov[2][1]), float(cov[2][2])],
+    ]
+    v = [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ]
+    pairs = ((0, 1), (0, 2), (1, 2))
+    for _ in range(16):
+        off = abs(a[0][1]) + abs(a[0][2]) + abs(a[1][2])
+        if off <= 1e-15 * (abs(a[0][0]) + abs(a[1][1]) + abs(a[2][2]) + 1.0):
+            break
+        for p, q in pairs:
+            apq = a[p][q]
+            if abs(apq) <= 1e-18:
+                continue
+            tau = (a[q][q] - a[p][p]) / (2.0 * apq)
+            t = (1.0 if tau >= 0.0 else -1.0) / (abs(tau) + math.sqrt(1.0 + tau * tau))
+            c = 1.0 / math.sqrt(1.0 + t * t)
+            s = t * c
+            app = a[p][p]
+            aqq = a[q][q]
+            a[p][p] = c * c * app - 2.0 * s * c * apq + s * s * aqq
+            a[q][q] = s * s * app + 2.0 * s * c * apq + c * c * aqq
+            a[p][q] = 0.0
+            a[q][p] = 0.0
+            r = 3 - p - q
+            arp = a[r][p]
+            arq = a[r][q]
+            a[r][p] = c * arp - s * arq
+            a[p][r] = a[r][p]
+            a[r][q] = s * arp + c * arq
+            a[q][r] = a[r][q]
+            for i in range(3):
+                vip = v[i][p]
+                viq = v[i][q]
+                v[i][p] = c * vip - s * viq
+                v[i][q] = s * vip + c * viq
 
-    def _dot(a, b):
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-    def _norm(a):
-        return math.sqrt(_dot(a, a))
-
-    s0 = max(1e-5, _norm(cols[0]))
-    u0 = [c / s0 for c in cols[0]] if _norm(cols[0]) > 1e-12 else [1.0, 0.0, 0.0]
-
-    proj10 = _dot(cols[1], u0)
-    v1 = [cols[1][j] - proj10 * u0[j] for j in range(3)]
-    n1 = _norm(v1)
-    s1 = max(1e-5, _norm(cols[1]))
-    if n1 > 1e-12:
-        u1 = [c / n1 for c in v1]
-    else:
-        u1 = [0.0, 1.0, 0.0] if abs(u0[1]) < 0.9 else [1.0, 0.0, 0.0]
-        p = _dot(u1, u0)
-        u1 = [u1[j] - p * u0[j] for j in range(3)]
-        un = _norm(u1)
-        u1 = [c / un for c in u1]
-
-    s2 = max(1e-5, _norm(cols[2]))
-    # Right-handed cross product u2 = u0 x u1 ensures det(R_world) == +1 even for mirrored objects.
+    order = sorted((0, 1, 2), key=lambda k: a[k][k], reverse=True)
+    radii = tuple(max(1e-5, math.sqrt(max(0.0, a[k][k]))) for k in order)
+    u0 = [v[0][order[0]], v[1][order[0]], v[2][order[0]]]
+    u1 = [v[0][order[1]], v[1][order[1]], v[2][order[1]]]
+    # Enforce right-handed SO(3) (`det(R_world) == +1`) even under mirrored object matrices.
     u2 = [
         u0[1] * u1[2] - u0[2] * u1[1],
         u0[2] * u1[0] - u0[0] * u1[2],
@@ -172,7 +183,35 @@ def _transform_splat_world(m4, pos, sigma, quat):
         (u0[1], u1[1], u2[1]),
         (u0[2], u1[2], u2[2]),
     )
-    return (wx, wy, wz), (s0, s1, s2), _mat3_to_quat(r_world)
+    return radii, r_world
+
+
+def _transform_splat_world(m4, pos, sigma, quat):
+    px, py, pz = pos
+    wx = m4[0][0] * px + m4[0][1] * py + m4[0][2] * pz + m4[0][3]
+    wy = m4[1][0] * px + m4[1][1] * py + m4[1][2] * pz + m4[1][3]
+    wz = m4[2][0] * px + m4[2][1] * py + m4[2][2] * pz + m4[2][3]
+
+    rloc = _quat_to_mat3(quat)
+    # Columns of A = L @ R_local @ diag(sigma); exact world covariance is Sigma = A @ A^T.
+    cols = []
+    for k in range(3):
+        sk = float(sigma[k])
+        lx, ly, lz = rloc[0][k] * sk, rloc[1][k] * sk, rloc[2][k] * sk
+        cols.append([
+            m4[0][0] * lx + m4[0][1] * ly + m4[0][2] * lz,
+            m4[1][0] * lx + m4[1][1] * ly + m4[1][2] * lz,
+            m4[2][0] * lx + m4[2][1] * ly + m4[2][2] * lz,
+        ])
+    cov = [
+        [
+            cols[0][r] * cols[0][c] + cols[1][r] * cols[1][c] + cols[2][r] * cols[2][c]
+            for c in range(3)
+        ]
+        for r in range(3)
+    ]
+    radii, r_world = _sym3_eigen(cov)
+    return (wx, wy, wz), radii, _mat3_to_quat(r_world)
 
 
 def _get_attr(attrs, name):

@@ -512,44 +512,77 @@ impl GpuBatchMlp {
         slot.in_flight = true;
     }
 
-    /// Map and read back slot `slot_idx` (must be `in_flight`), returning `(tick, packed_outputs)`.
-    pub fn readback_slot(&mut self, g: &Gpu, slot_idx: usize) -> (u64, Vec<u32>) {
+    /// Map and read back slot `slot_idx` (must be `in_flight`), returning `(tick, packed_outputs)`
+    /// or `Err` if device poll or `map_async` fails. Always clears `slot.in_flight`.
+    pub fn try_readback_slot(
+        &mut self,
+        g: &Gpu,
+        slot_idx: usize,
+    ) -> Result<(u64, Vec<u32>), String> {
         let slot = &mut self.slots[slot_idx];
         assert!(slot.in_flight, "ring slot {slot_idx} not in flight");
         let units = slot.pending_units;
         let tick = slot.pending_tick;
         let out_words = units * self.mlp.out_words();
-        let out = if out_words == 0 {
-            Vec::new()
-        } else {
-            let bytes = (out_words * 4) as u64;
-            let (tx, rx) = std::sync::mpsc::channel();
-            slot.readback
-                .slice(0..bytes)
-                .map_async(wgpu::MapMode::Read, move |r| {
-                    let _ = tx.send(r);
-                });
-            g.wait();
-            rx.recv().expect("map recv").expect("map ok");
-            let view = slot.readback.slice(0..bytes).get_mapped_range();
-            let res: Vec<u32> = view
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                .collect();
-            drop(view);
+        if out_words == 0 {
+            slot.in_flight = false;
+            return Ok((tick, Vec::new()));
+        }
+        let bytes = (out_words * 4) as u64;
+        let (tx, rx) = std::sync::mpsc::channel();
+        slot.readback
+            .slice(0..bytes)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        if let Err(e) = g.try_wait() {
             slot.readback.unmap();
-            res
-        };
+            slot.in_flight = false;
+            return Err(format!("gpu poll failed: {e}"));
+        }
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                slot.readback.unmap();
+                slot.in_flight = false;
+                return Err(format!("gpu map_async failed: {e}"));
+            }
+            Err(e) => {
+                slot.readback.unmap();
+                slot.in_flight = false;
+                return Err(format!("gpu map_async channel closed: {e}"));
+            }
+        }
+        let view = slot.readback.slice(0..bytes).get_mapped_range();
+        let res: Vec<u32> = view
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        drop(view);
+        slot.readback.unmap();
         slot.in_flight = false;
-        (tick, out)
+        Ok((tick, res))
+    }
+
+    /// Release an in-flight slot without mapping when the GPU path has already been disabled.
+    pub fn cancel_slot(&mut self, slot_idx: usize) {
+        if let Some(slot) = self.slots.get_mut(slot_idx) {
+            slot.in_flight = false;
+        }
+    }
+
+    /// Map and read back slot `slot_idx` (must be `in_flight`), returning `(tick, packed_outputs)`.
+    pub fn readback_slot(&mut self, g: &Gpu, slot_idx: usize) -> (u64, Vec<u32>) {
+        self.try_readback_slot(g, slot_idx)
+            .expect("gpu readback_slot")
     }
 
     /// Convenience synchronous execution (used by conformance tests & `lag = 0` benchmarks).
-    /// Honors the process-global [`GPU_ML_VERIFIED_OK`] latch (`docs/13-gpu.md:110`): if tripped,
-    /// falls back cleanly to [`cpu_eval_batch`]. Automatically chunks batches larger than
-    /// `max_units` without panicking.
+    /// Honors the process-global [`GPU_ML_VERIFIED_OK`] latch (`docs/13-gpu.md:110`): if tripped
+    /// or if readback fails, falls back cleanly to [`cpu_eval_batch`]. Automatically chunks
+    /// batches larger than `max_units` without panicking.
     pub fn eval_sync(&mut self, g: &Gpu, units: usize, packed_inputs: &[u32]) -> Vec<u32> {
         assert_eq!(packed_inputs.len(), units * self.mlp.in_words);
         if !gpu_ml_verified_ok() {
@@ -557,7 +590,13 @@ impl GpuBatchMlp {
         }
         if units <= self.max_units {
             self.submit_slot(g, 0, 0, units, packed_inputs);
-            return self.readback_slot(g, 0).1;
+            return match self.try_readback_slot(g, 0) {
+                Ok((_, out)) => out,
+                Err(_) => {
+                    disable_gpu_ml_globally();
+                    cpu_eval_batch(&self.mlp, units, packed_inputs)
+                }
+            };
         }
         let mut out = Vec::with_capacity(units * self.mlp.out_words());
         let mut offset = 0usize;
@@ -566,7 +605,13 @@ impl GpuBatchMlp {
             let start = offset * self.mlp.in_words;
             let end = (offset + chunk) * self.mlp.in_words;
             self.submit_slot(g, 0, 0, chunk, &packed_inputs[start..end]);
-            out.extend(self.readback_slot(g, 0).1);
+            match self.try_readback_slot(g, 0) {
+                Ok((_, part)) => out.extend(part),
+                Err(_) => {
+                    disable_gpu_ml_globally();
+                    return cpu_eval_batch(&self.mlp, units, packed_inputs);
+                }
+            }
             offset += chunk;
         }
         out
@@ -618,6 +663,24 @@ enum FaultInjection {
     None,
     ArmOnNextVerify,
     Active,
+    FailNextReadback,
+}
+
+/// Distinguishes normal headless/no-adapter operation from real device or conformance failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuStatus {
+    /// Verified GPU compute path is active.
+    Active,
+    /// No GPU device was provided to the runner (normal CPU-only mode).
+    NoAdapter,
+    /// Global `GPU_ML_VERIFIED_OK` latch was disabled before or during execution.
+    DisabledGlobally,
+    /// Startup conformance batch diverged from CPU reference.
+    StartupMismatch,
+    /// Periodic conformance verification diverged from CPU reference.
+    VerifyMismatch,
+    /// Device handle was dropped or poll/map readback returned an error.
+    ReadbackError,
 }
 
 enum QueuedBatch {
@@ -662,6 +725,7 @@ pub struct PipelinedBatchRunner {
     gpu: Option<GpuBatchMlp>,
     local_gpu_ok: bool,
     startup_verified: bool,
+    status: GpuStatus,
     next_slot: usize,
     gpu_batches_since_verify: u64,
     gpu_fallback_recomputes: u64,
@@ -683,6 +747,13 @@ impl PipelinedBatchRunner {
         let mut gpu = None;
         let mut local_gpu_ok = false;
         let mut startup_verified = false;
+        let mut status = if g.is_none() {
+            GpuStatus::NoAdapter
+        } else if !gpu_ml_verified_ok() {
+            GpuStatus::DisabledGlobally
+        } else {
+            GpuStatus::NoAdapter
+        };
 
         if max_units >= 1 && gpu_ml_verified_ok() {
             if let Some(dev) = g {
@@ -691,7 +762,9 @@ impl PipelinedBatchRunner {
                     gpu = Some(runner);
                     local_gpu_ok = true;
                     startup_verified = true;
+                    status = GpuStatus::Active;
                 } else {
+                    status = GpuStatus::StartupMismatch;
                     disable_gpu_ml_globally();
                 }
             }
@@ -706,6 +779,7 @@ impl PipelinedBatchRunner {
             gpu,
             local_gpu_ok,
             startup_verified,
+            status,
             next_slot: 0,
             gpu_batches_since_verify: 0,
             gpu_fallback_recomputes: 0,
@@ -716,6 +790,15 @@ impl PipelinedBatchRunner {
 
     pub fn gpu_path_active(&self) -> bool {
         self.gpu.is_some() && self.local_gpu_ok && gpu_ml_verified_ok()
+    }
+
+    /// Current runner status, distinguishing normal `NoAdapter` CPU mode from real GPU/readback faults.
+    pub fn status(&self) -> GpuStatus {
+        if self.status == GpuStatus::Active && !gpu_ml_verified_ok() {
+            GpuStatus::DisabledGlobally
+        } else {
+            self.status
+        }
     }
 
     /// Returns `true` if `new()` ran and passed the startup GPU-vs-CPU conformance batch.
@@ -736,6 +819,12 @@ impl PipelinedBatchRunner {
     /// so tests can prove every remaining in-flight GPU entry is discarded and recomputed on CPU.
     pub fn force_mismatch_on_next_verify(&mut self) {
         self.fault_injection = FaultInjection::ArmOnNextVerify;
+    }
+
+    /// Instance-local fault injection hook simulating a `poll` / `map_async` readback error on the
+    /// next popped GPU batch without poisoning global [`GPU_ML_VERIFIED_OK`] for parallel tests.
+    pub fn force_readback_error_on_next_pop(&mut self) {
+        self.fault_injection = FaultInjection::FailNextReadback;
     }
 
     /// Submit tick `tick`'s batch and return the ready output from `tick - lag_ticks` (if any).
@@ -807,20 +896,55 @@ impl PipelinedBatchRunner {
                 raw_inputs,
                 verify_this_tick,
             } => {
+                // Bypass map_async completely if GPU was already disabled locally or globally.
+                if !self.gpu_path_active() {
+                    if let Some(gpu_runner) = self.gpu.as_mut() {
+                        gpu_runner.cancel_slot(slot_idx);
+                    }
+                    self.gpu = None;
+                    if self.status == GpuStatus::Active {
+                        self.status = GpuStatus::DisabledGlobally;
+                    }
+                    self.gpu_fallback_recomputes = self.gpu_fallback_recomputes.saturating_add(1);
+                    return (tick, cpu_eval_batch(&self.mlp, units, &raw_inputs));
+                }
+
                 // Never panic if GPU is unavailable on pop: drop GPU runner and recompute on CPU.
                 let (Some(dev), Some(gpu_runner)) = (g, self.gpu.as_mut()) else {
                     self.gpu = None;
                     self.local_gpu_ok = false;
+                    self.status = GpuStatus::ReadbackError;
                     self.gpu_fallback_recomputes = self.gpu_fallback_recomputes.saturating_add(1);
                     return (tick, cpu_eval_batch(&self.mlp, units, &raw_inputs));
                 };
 
-                let (got_tick, mut got_out) = gpu_runner.readback_slot(dev, slot_idx);
+                if self.fault_injection == FaultInjection::FailNextReadback {
+                    gpu_runner.cancel_slot(slot_idx);
+                    self.gpu = None;
+                    self.local_gpu_ok = false;
+                    self.status = GpuStatus::ReadbackError;
+                    self.fault_injection = FaultInjection::None;
+                    self.gpu_fallback_recomputes = self.gpu_fallback_recomputes.saturating_add(1);
+                    return (tick, cpu_eval_batch(&self.mlp, units, &raw_inputs));
+                }
+
+                let (got_tick, mut got_out) = match gpu_runner.try_readback_slot(dev, slot_idx) {
+                    Ok(pair) => pair,
+                    Err(_) => {
+                        self.gpu = None;
+                        self.local_gpu_ok = false;
+                        self.status = GpuStatus::ReadbackError;
+                        disable_gpu_ml_globally();
+                        self.gpu_fallback_recomputes =
+                            self.gpu_fallback_recomputes.saturating_add(1);
+                        return (tick, cpu_eval_batch(&self.mlp, units, &raw_inputs));
+                    }
+                };
                 assert_eq!(got_tick, tick);
 
                 let mut fault_injected = false;
                 match self.fault_injection {
-                    FaultInjection::None => {}
+                    FaultInjection::None | FaultInjection::FailNextReadback => {}
                     FaultInjection::ArmOnNextVerify => {
                         if verify_this_tick {
                             self.fault_injection = FaultInjection::Active;
@@ -838,18 +962,11 @@ impl PipelinedBatchRunner {
                     }
                 }
 
-                // Delayed-mismatch lockstep guard: once GPU has been disabled (either locally
-                // or globally via `GPU_ML_VERIFIED_OK`), NEVER trust remaining in-flight GPU
-                // outputs — re-evaluate deterministically on CPU from `raw_inputs`.
-                if !self.gpu_path_active() {
-                    self.gpu_fallback_recomputes = self.gpu_fallback_recomputes.saturating_add(1);
-                    return (tick, cpu_eval_batch(&self.mlp, units, &raw_inputs));
-                }
-
                 if verify_this_tick {
                     let expected = cpu_eval_batch(&self.mlp, units, &raw_inputs);
                     if got_out != expected || (fault_injected && units == 0) {
                         self.local_gpu_ok = false;
+                        self.status = GpuStatus::VerifyMismatch;
                         if !fault_injected {
                             // ADR-092 / docs/13-gpu.md:110: real hardware mismatch disables
                             // the verified GPU ML path globally across all runners.

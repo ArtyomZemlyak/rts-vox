@@ -1852,9 +1852,8 @@ fn serve_loop(scenarios: &[Scenario]) {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("SAVE_RON ") {
-            let mut it = rest.split_whitespace();
-            let path = it.next().unwrap();
-            let vals: Vec<i32> = it.map(|t| t.parse::<i32>().unwrap()).collect();
+            let (path, payload) = rest.split_once('\t').or_else(|| rest.split_once(' ')).expect("save path and genome");
+            let vals: Vec<i32> = payload.split_whitespace().map(|t| t.parse::<i32>().unwrap()).collect();
             let tuning = decode_genome(&vals);
             let ron_text = tuning.to_ron_string();
             let rt = Tuning::from_ron(&ron_text).expect("RON roundtrip check");

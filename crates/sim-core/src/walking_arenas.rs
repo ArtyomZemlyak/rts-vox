@@ -1859,6 +1859,41 @@ pub fn fire_surface_mid_event(r: &mut BlastRange, surface: EngineSurface, _tick:
     true
 }
 
+/// Shared pure-integer arrival predicate (`Review #19`) used identically by
+/// `walking_lab` and `train_walking_v5` so training rewards and acceptance
+/// gates agree on every goal offset (`24` vs `25` vs `26`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrivalVerdict {
+    pub within_goal_radius: bool,
+    pub order_completed: bool,
+}
+
+impl ArrivalVerdict {
+    #[inline]
+    pub const fn arrived(self) -> bool {
+        self.within_goal_radius || self.order_completed
+    }
+}
+
+#[inline]
+pub fn evaluate_unit_arrival(
+    m: &crate::blast::motion::Motion,
+    goal: [i32; 2],
+) -> ArrivalVerdict {
+    let dx = m.pos[0].sub(Fx::from_int(goal[0]));
+    let dz = m.pos[2].sub(Fx::from_int(goal[1]));
+    let r24 = Fx::from_int(24);
+    let within_goal_radius = dx.mul(dx).add(dz.mul(dz)) <= r24.mul(r24);
+    let ring = Fx::from_int(m.completed_order_ring());
+    let order_completed = m.destination.is_none()
+        && !m.searching()
+        && dx.abs().max(dz.abs()) <= ring;
+    ArrivalVerdict {
+        within_goal_radius,
+        order_completed,
+    }
+}
+
 /// Exposes whether the last tick drained terrain edits into `world_changed`.
 pub fn world_changed(r: &BlastRange) -> bool {
     !r.world_changed.is_empty()

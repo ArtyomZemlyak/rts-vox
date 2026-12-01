@@ -177,6 +177,7 @@ mod tests {
             pos: [Fx::from_int(245), Fx::from_int(16), Fx::from_int(230)],
             head: 0,
             half: [Fx::from_int(8); 2],
+            ..Obstacle::default()
         };
         assert!(
             m.moving_steering(
@@ -215,6 +216,7 @@ mod tests {
                 Fx::from_int(224).add(radius),
             ],
             half: [Fx::from_int(100), Fx::from_int(5)],
+            ..Obstacle::default()
         };
         assert!(
             m.moving_steering(
@@ -248,6 +250,7 @@ mod tests {
                 head,
                 pos: [100, 16, 100].map(Fx::from_int),
                 half: [50, 4].map(Fx::from_int),
+                ..Obstacle::default()
             };
             for ax in [-60, -20, 0, 20, 60] {
                 for az in [-60, -10, 0, 10, 60] {
@@ -293,6 +296,7 @@ mod tests {
             head: 0,
             pos: [Fx::from_int(300), Fx::from_int(16), Fx::from_int(200)],
             half: [Fx::from_int(8); 2],
+            ..Obstacle::default()
         };
         let preview =
             |o| m.moving_steering(&w, &body, &[o], &nav::vehicle::Rubble::new(), 0, Fx::ONE);
@@ -441,6 +445,7 @@ mod tests {
             pos: [Fx::from_int(300), Fx::from_int(16), Fx::from_int(210)],
             head: 0,
             half: [Fx::from_int(8); 2],
+            ..Obstacle::default()
         };
         assert!(m
             .moving_steering(&w, &body, &[parked], &debris, 0, Fx::ONE)
@@ -684,8 +689,24 @@ pub(super) fn walker_corridor_poses_clear(
     end_head: i32,
     steps: i32,
 ) -> bool {
-    let n = steps.max(2);
     let mut probe = nav::vehicle::Probe::with_yield(world, yielding).with_rubble(rubble);
+    walker_corridor_poses_clear_with_probe(
+        &mut probe, shape, from, end, corner, start_head, end_head, steps,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn walker_corridor_poses_clear_with_probe(
+    probe: &mut nav::vehicle::Probe<'_>,
+    shape: nav::vehicle::Shape,
+    from: [Fx; 2],
+    end: [Fx; 2],
+    corner: Option<[Fx; 2]>,
+    start_head: i32,
+    end_head: i32,
+    steps: i32,
+) -> bool {
+    let n = steps.max(2);
     let head_diff = angle::diff(end_head, start_head);
     let mut prev: Option<([Fx; 2], nav::vehicle::Pose)> = None;
     for k in 0..=n {
@@ -911,6 +932,7 @@ pub(super) fn near_preview_box(o: &Obstacle, basis: [Fx; 2], a: [Fx; 2], b: [Fx;
 }
 
 impl Motion {
+    #[cfg(test)]
     pub(super) fn moving_steering(
         &self,
         world: &World,
@@ -920,8 +942,33 @@ impl Motion {
         straight_way: i32,
         straight_alignment: Fx,
     ) -> Option<Steering> {
+        self.moving_steering_with_probe(
+            world,
+            body,
+            others,
+            rubble,
+            straight_way,
+            straight_alignment,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn moving_steering_with_probe(
+        &self,
+        world: &World,
+        body: &UnitBody,
+        others: &[Obstacle],
+        rubble: &nav::vehicle::Rubble,
+        straight_way: i32,
+        straight_alignment: Fx,
+        ground: Option<&mut nav::vehicle::Probe<'_>>,
+    ) -> Option<Steering> {
         let preview = Fx::from_int(self.navigation.corner_lookahead_units);
-        if preview <= Fx::ZERO || self.drive.vel < Fx::ZERO || self.blocked {
+        let stopped_after_escape =
+            self.rigs.is_empty() && self.escape > 0 && self.drive.vel <= Fx::ZERO;
+        if preview <= Fx::ZERO || stopped_after_escape || self.drive.vel < Fx::ZERO || self.blocked
+        {
             return None;
         }
         let p = [self.pos[0], self.pos[2]];
@@ -942,6 +989,7 @@ impl Motion {
         let mut aim = corner;
         let mut passed = false;
         let mut rounded = false;
+        let mut leg_way_opt: Option<i32> = None;
         if extent(to) <= preview {
             if let Some(next) = self.path.get(self.cursor + 1) {
                 let next = next.map(Fx::from_int);
@@ -949,12 +997,30 @@ impl Motion {
                 let length = extent(leg);
                 // Reversals retain their checked pivot. A rounded corner is
                 // consumed only once it falls behind the moving hull.
-                if length > Fx::ZERO && dot(leg, forward) >= Fx::ZERO {
-                    passed = dot(to, forward) <= Fx::ZERO
-                        && dot([0, 1].map(|a| next[a].sub(p[a])), forward) > Fx::ZERO;
+                let non_reversal = if self.leg_side_guard {
+                    self.cursor == 0 || {
+                        let prev = self.path[self.cursor - 1].map(Fx::from_int);
+                        dot([0, 1].map(|a| corner[a].sub(prev[a])), leg) >= Fx::ZERO
+                    }
+                } else {
+                    dot(leg, forward) >= Fx::ZERO
+                };
+                if length > Fx::ZERO && non_reversal {
+                    let along_leg_passed = dot(to, leg) <= Fx::ZERO
+                        && dot([0, 1].map(|a| next[a].sub(p[a])), leg) > Fx::ZERO;
+                    passed = if self.leg_side_guard {
+                        along_leg_passed
+                    } else {
+                        (dot(to, forward) <= Fx::ZERO
+                            && dot([0, 1].map(|a| next[a].sub(p[a])), forward) > Fx::ZERO)
+                            || (!self.rigs.is_empty()
+                                && extent(to) <= Fx::from_int(self.navigation.cell_units + 2)
+                                && along_leg_passed)
+                    };
                     let lead = preview.min(length.div(Fx::from_int(2)));
                     aim = [0, 1].map(|a| corner[a].add(leg[a].mul(lead.div(length))));
                     rounded = !passed;
+                    leg_way_opt = Some(angle::atan2(leg[1].raw(), leg[0].raw()));
                 }
             }
         }
@@ -970,7 +1036,14 @@ impl Motion {
         };
         let alignment = if rounded || passed {
             if self.leg_side_guard {
-                angle::cos(angle::diff(way, straight_way))
+                let by_corner = angle::cos(angle::diff(way, straight_way));
+                let by_leg =
+                    leg_way_opt.map_or(Fx::from_int(-1), |lw| angle::cos(angle::diff(way, lw)));
+                if passed {
+                    by_leg
+                } else {
+                    by_corner.max(by_leg)
+                }
             } else {
                 angle::cos(angle::diff(way, self.drive.head))
             }
@@ -1067,18 +1140,31 @@ impl Motion {
                     reach: if shape.span >= 2 && splay_legs { margin } else { 0 },
                     ..shape
                 };
-                if !walker_corridor_poses_clear(
-                    world,
-                    &self.yielding,
-                    rubble,
-                    padded,
-                    p,
-                    end,
-                    rounded.then_some(corner),
-                    self.drive.head,
-                    way,
-                    4,
-                ) {
+                let clear = match ground {
+                    Some(probe) => walker_corridor_poses_clear_with_probe(
+                        probe,
+                        padded,
+                        p,
+                        end,
+                        rounded.then_some(corner),
+                        self.drive.head,
+                        way,
+                        4,
+                    ),
+                    None => walker_corridor_poses_clear(
+                        world,
+                        &self.yielding,
+                        rubble,
+                        padded,
+                        p,
+                        end,
+                        rounded.then_some(corner),
+                        self.drive.head,
+                        way,
+                        4,
+                    ),
+                };
+                if !clear {
                     return None;
                 }
             }
@@ -1086,7 +1172,7 @@ impl Motion {
         let own = Obstacle::of(self, body);
         let radius = |half: [Fx; 2]| half[0].mul(half[0]).add(half[1].mul(half[1])).sqrt();
         if others.iter().any(|o| {
-            if !o.overlaps_height(own.pos[1], own.height) {
+            if !own.overlaps_obstacle(o) {
                 return false;
             }
             let own_eff = own.effective_half(o);

@@ -14,11 +14,13 @@ use workbench::Selection;
 pub mod production_hud;
 const SLOTS: usize = 16;
 const QUEUE_SLOTS: usize = 16;
-const SLOT_IDLE_BG: Color = Color::srgba(0.016, 0.032, 0.048, 0.52);
-const SLOT_LOCKED_BG: Color = Color::srgba(0.016, 0.032, 0.048, 0.38);
+const QUEUE_RING_SEGMENTS: usize = 40;
+const SHORTFALL_INK: Color = Color::srgb(1.0, 0.70, 0.60);
+const SLOT_IDLE_BG: Color = Color::srgba(0.016, 0.032, 0.040, 0.04);
+const SLOT_LOCKED_BG: Color = Color::srgba(0.016, 0.032, 0.040, 0.03);
 const ICON_IDLE_TINT: Color = Color::srgba(0.90, 0.95, 1.0, 1.0);
-const ICON_DEFICIT_TINT: Color = Color::srgba(0.55, 0.60, 0.66, 0.55);
-const ICON_LOCKED_TINT: Color = Color::srgba(0.55, 0.60, 0.66, 0.38);
+const ICON_DEFICIT_TINT: Color = Color::srgba(0.80, 0.86, 0.92, 0.88);
+const ICON_LOCKED_TINT: Color = Color::srgba(0.68, 0.76, 0.82, 0.72);
 const COMPLETE_PULSE_SECS: f32 = 0.28;
 
 pub(super) const SLOT_HOTKEYS: [(KeyCode, &str); 9] = [
@@ -33,58 +35,72 @@ pub(super) const SLOT_HOTKEYS: [(KeyCode, &str); 9] = [
     (KeyCode::KeyO, "O"),
 ];
 
+fn recipe_shortcut(slot: usize, catalog: &Catalog, panel: &panel::Panel) -> Option<(KeyCode, &'static str)> {
+    SLOT_HOTKEYS.get(slot).copied().filter(|(key, _)| {
+        catalog.pending.is_none() && !(*key == KeyCode::KeyE && panel.sandbox && !panel.free_placement)
+    })
+}
+
 #[path = "construction/plans.rs"]
 pub mod plans;
 #[cfg(test)]
 #[path = "construction/tests.rs"]
 pub(super) mod tests;
 
-pub const HEIGHT: f32 = 126.0;
+pub const HEIGHT: f32 = 148.0;
 
-fn is_compact_dock(viewport: Vec2) -> bool {
-    viewport.x < 1480. || viewport.y < 780.
+pub(super) fn is_compact_dock(viewport: Vec2) -> bool {
+    viewport.x < 1240. || viewport.y < 680.
+}
+pub(super) fn catalogue_left(viewport: Vec2) -> f32 {
+    if is_compact_dock(viewport) { 186. } else { ((viewport.x - 1000.) * 0.5).max(436.) }
+}
+fn catalogue_bottom(viewport: Vec2) -> f32 {
+    if is_compact_dock(viewport) { 72. } else { 16. }
 }
 fn catalogue_width(viewport: Vec2) -> f32 {
-    (viewport.x - 186. - 320.).clamp(96., 720.)
+    if is_compact_dock(viewport) { (viewport.x - 186. - 320.).clamp(96., 720.) }
+    else { (viewport.x - catalogue_left(viewport) - 226.).clamp(96., 1000.) }
 }
 fn catalogue_page_size(viewport: Vec2) -> usize {
     let avail = (catalogue_width(viewport) - 42.).max(84.);
-    let stride = if is_compact_dock(viewport) { 100. } else { 116. };
-    ((avail / stride) as usize).clamp(1, 5)
+    let compact = is_compact_dock(viewport);
+    let stride = if compact { 112. } else { 94. };
+    ((avail / stride) as usize).clamp(1, if compact { 5 } else { 8 })
 }
 /// Keep native-size text while giving short viewports their world space back.
 pub(super) fn dock_height(viewport: Vec2) -> f32 {
     if is_compact_dock(viewport) {
-        104.
+        134.
     } else {
         HEIGHT
     }
 }
 fn quote_bottom(viewport: Vec2) -> f32 {
-    (72.0 + dock_height(viewport) + 8.0).min((viewport.y - 116.).max(0.))
+    (catalogue_bottom(viewport) + dock_height(viewport) + 10.0).min((viewport.y - 116.).max(0.))
 }
 fn quote_width(viewport: Vec2) -> f32 {
     if is_compact_dock(viewport) {
-        212.
+        248.
     } else {
-        244.
+        304.
     }
 }
 fn slot_center_x(viewport: Vec2, slot: usize, pages: usize, per_page: usize) -> f32 {
     let compact = is_compact_dock(viewport);
     let paginator_reserve = if pages > 1 { 56. } else { 0. };
     let avail = (catalogue_width(viewport) - 42. - paginator_reserve).max(72.);
-    let basis = if compact { 96. } else { 104. };
+    let basis = if compact { 96. } else { 88. };
     let card_w = ((avail - (per_page.saturating_sub(1)) as f32 * 6.) / per_page.max(1) as f32)
         .clamp(72., basis);
-    let start_x = 186. + 42. + if pages > 1 { 28. } else { 0. };
+    let start_x = catalogue_left(viewport) + 42. + if pages > 1 { 28. } else { 0. };
     start_x + slot as f32 * (card_w + 6.) + card_w * 0.5
 }
 fn quote_left(viewport: Vec2, slot: usize, pages: usize, per_page: usize) -> f32 {
     let center_x = slot_center_x(viewport, slot, pages, per_page);
     let width = quote_width(viewport);
     (center_x - width * 0.5)
-        .clamp(186., (viewport.x - width - 16.).max(186.))
+        .clamp(catalogue_left(viewport), (viewport.x - width - 16.).max(catalogue_left(viewport)))
         .round()
 }
 
@@ -207,6 +223,7 @@ pub(super) fn queue_ui_icons_init(commands: &mut Commands) {
 pub(super) enum CatalogPart {
     Filters,
     Row,
+    QueuePreview,
 }
 /// Both the button and keyboard use the same permission; opening the editor
 /// rebuilds a layout and must never reset damage in an ongoing standard battle.
@@ -251,11 +268,18 @@ pub struct Catalog {
     image_ready_frames: u8,
 }
 impl Catalog {
+    fn target_page(&self, delta: i32) -> usize {
+        self.page.saturating_add_signed(delta as isize).min(self.pages.saturating_sub(1))
+    }
+
+    pub(super) fn filtered(&self) -> bool {
+        self.tier != 0 || self.category != 0
+    }
+
     pub(super) fn motion_selected(&self, action: Action) -> Option<bool> {
         match action {
             Action::Tier(0) => Some(self.tier > 0),
             Action::Tier(t) => Some(t == self.tier),
-            Action::Category(0) => Some(self.category > 0),
             Action::Category(c) => Some(c == self.category),
             _ => None,
         }
@@ -771,6 +795,7 @@ pub(super) enum Action {
     Tier(u8),
     Category(u8),
     Page(i32),
+    ResetFilters,
     Choose(usize),
     Side(bool),
     Cancel,
@@ -821,7 +846,9 @@ pub(super) struct CategoryTabText(u8);
 #[derive(Component)]
 pub(super) struct CatalogCancelButton;
 #[derive(Component, Clone, Copy)]
-pub(super) struct PageArrow(#[allow(dead_code)] i32);
+pub(super) struct PageArrow(i32);
+#[derive(Component)]
+pub(super) struct EmptyRecipes;
 
 #[derive(Component)]
 pub(super) enum Caption {
@@ -830,6 +857,13 @@ pub(super) enum Caption {
     #[cfg_attr(not(test), allow(dead_code))]
     Hint,
     Item(usize),
+    Hotkey(usize),
+    EmptyReason,
+    CancelOrderHint,
+    PageGlyph(i32),
+    PageIndex,
+    LineProgress,
+    LineClock,
     Tier(usize),
 }
 #[derive(Component)]
@@ -851,6 +885,8 @@ pub(super) struct SandboxControl(u8);
 pub(super) struct RecipeTooltip;
 #[derive(Component)]
 pub(super) struct RecipeTooltipNotch;
+#[derive(Component)]
+pub(super) struct QuoteSource(usize);
 #[derive(Component)]
 pub(super) struct RecipeTooltipKeyBox;
 #[derive(Component)]
@@ -906,7 +942,7 @@ fn role_subtitle(kind: RangeUnitKind) -> &'static str {
 fn recipe_details(c: &Catalog, sim: &BlastRange, kind: RangeUnitKind) -> String {
     let available = available_mass_for(c.context, sim, None);
     let q = live_quote(c, sim, available, kind);
-    let mut info = format!("{} · T{}", name(kind).to_uppercase(), tier(kind));
+    let mut info = format!("{}\u{00a0}·\u{00a0}T{}", name(kind).to_uppercase(), tier(kind));
     let mass_str = q
         .mass
         .map_or_else(|| "—".into(), economy_display::mass_cost);
@@ -938,7 +974,7 @@ fn recipe_details(c: &Catalog, sim: &BlastRange, kind: RangeUnitKind) -> String 
         Context::Engineer(_) => {
             info.push_str("\nЛКМ — план · Shift — очередь · ПКМ — отмена");
         }
-        _ => info.push_str("\nЛКМ — выбрать · Q/E — поворот"),
+        _ => info.push_str("\nЛКМ — выбрать для размещения"),
     }
     info
 }
@@ -947,6 +983,7 @@ fn recipe_details(c: &Catalog, sim: &BlastRange, kind: RangeUnitKind) -> String 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn tooltip(
     c: Res<Catalog>,
+    panel: Res<panel::Panel>,
     (scene, publication): (Res<Scene>, Option<Res<super::ui_snapshot::UiSnapshot>>),
     time: Res<Time>,
     scale: Res<UiScale>,
@@ -982,7 +1019,10 @@ pub fn tooltip(
             Without<RecipeTooltipNotch>,
         ),
     >,
-    mut dot: Query<&mut BackgroundColor, With<RecipeTooltipDot>>,
+    (mut dot, mut sources): (
+        Query<&mut BackgroundColor, With<RecipeTooltipDot>>,
+        Query<(&QuoteSource, &mut Visibility)>,
+    ),
     mut labels: Query<&mut Text, (With<RecipeTooltipText>, Without<RecipeTooltipMeta>)>,
     mut meta: Query<
         (&RecipeTooltipMeta, &mut Text, Option<&mut TextColor>),
@@ -1030,12 +1070,17 @@ pub fn tooltip(
     };
     let viewport = window.size() / scale.0.max(0.01);
     let compact = is_compact_dock(viewport);
+    let shown = selected.zip(kind).filter(|_| preview.is_some() || hover.seconds >= 0.12);
+    for (source, mut visibility) in &mut sources {
+        let next = if shown.is_some_and(|(slot, _)| slot == source.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        if *visibility != next { *visibility = next; }
+    }
     for mut node in &mut tip {
-        let Some((slot, kind)) =
-            selected
-                .zip(kind)
-                .filter(|_| preview.is_some() || hover.seconds >= 0.12)
-        else {
+        let Some((slot, kind)) = shown else {
             if node.display != Display::None {
                 node.display = Display::None;
             }
@@ -1068,7 +1113,8 @@ pub fn tooltip(
                 n.left = notch_left;
             }
         }
-        let show_key = if slot < SLOT_HOTKEYS.len() {
+        let shortcut = recipe_shortcut(slot, &c, &panel);
+        let show_key = if shortcut.is_some() || c.pending.is_none() {
             Display::Flex
         } else {
             Display::None
@@ -1101,17 +1147,24 @@ pub fn tooltip(
             }
         }
 
-        let title_str = format!("{} · T{}", name(kind).to_uppercase(), tier(kind));
-        let key_str = SLOT_HOTKEYS
-            .get(slot)
-            .map_or_else(String::new, |(_, k)| format!("[{k}]"));
+        let title_str = format!("{}\u{00a0}·\u{00a0}T{}", name(kind).to_uppercase(), tier(kind));
+        let key_str = shortcut.map_or_else(
+            || {
+                if c.pending.is_none() {
+                    "[ЛКМ]".into()
+                } else {
+                    String::new()
+                }
+            },
+            |(_, k)| format!("[{k}]"),
+        );
         let role_str = role_subtitle(kind);
 
         let stat0_val = q
             .mass
             .map_or_else(|| "—".into(), economy_display::mass_cost);
         let stat0_color = if q.mass_deficit.is_some() {
-            theme::DANGER
+            SHORTFALL_INK
         } else {
             theme::TEXT
         };
@@ -1142,7 +1195,7 @@ pub fn tooltip(
         } else if let Some(def) = q.mass_deficit {
             (
                 format!("Не хватает {} массы", economy_display::mass_cost(def)),
-                theme::DANGER,
+                SHORTFALL_INK,
             )
         } else {
             match c.context {
@@ -1159,6 +1212,9 @@ pub fn tooltip(
         }
 
         let footer_str = match c.context {
+            Context::Factory(_) if q.locked_tier.is_some() => "Выберите завод нужного уровня",
+            Context::Factory(_) if q.mass_deficit.is_some() => "ЛКМ — в очередь · оплата по частям",
+            Context::Engineer(_) if q.mass_deficit.is_some() => "ЛКМ — план · нужна доставка массы",
             Context::Factory(_) => {
                 if compact {
                     "ЛКМ — заказ · Shift — ×5"
@@ -1173,7 +1229,8 @@ pub fn tooltip(
                     "ЛКМ — план · Shift — очередь · ПКМ — отмена"
                 }
             }
-            _ => "ЛКМ — выбрать · Q/E — поворот",
+            _ if c.pending.is_some() => "Q/E — поворот · ЛКМ — поставить",
+            _ => "ЛКМ — выбрать для размещения",
         };
 
         for (m, mut text, color) in &mut meta {
@@ -1394,6 +1451,9 @@ pub fn input(
         if *interaction != Interaction::Pressed {
             continue;
         }
+        if matches!(action, Action::Page(delta) if c.target_page(*delta) == c.page) {
+            continue;
+        }
         if !matches!(action, Action::Focus(_)) {
             scene.notice.clear();
         }
@@ -1413,7 +1473,12 @@ pub fn input(
                 c.page = 0;
             }
             Action::Page(delta) => {
-                c.page = (c.page as i32 + delta).max(0) as usize;
+                c.page = c.target_page(delta);
+            }
+            Action::ResetFilters => {
+                c.category = 0;
+                c.tier = 0;
+                c.page = 0;
             }
             Action::Side(allied) if next == Context::Sandbox => {
                 c.allied = allied;
@@ -1534,7 +1599,6 @@ pub fn input(
         && !knobs.as_ref().is_some_and(|k| k.editing.is_some())
         && (!ctrl_held || matches!(next, Context::Factory(_)))
     {
-        let reserve_editor_e = panel.sandbox && !panel.free_placement;
         let list = choices(&c, &scene.sim);
         let per_page = if c.per_page > 0 {
             c.per_page
@@ -1551,7 +1615,7 @@ pub fn input(
             if slot >= page_len {
                 break;
             }
-            if reserve_editor_e && key == KeyCode::KeyE {
+            if recipe_shortcut(slot, &c, &panel).is_none() {
                 continue;
             }
             if keys.just_pressed(key) {
@@ -1848,6 +1912,7 @@ fn spawn_page_arrow(p: &mut ChildSpawnerCommands, font: &TextFont, delta: i32, g
             height: px(84),
             flex_shrink: 0.,
             align_self: AlignSelf::Center,
+            flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             border: UiRect::bottom(px(2)),
@@ -1859,6 +1924,7 @@ fn spawn_page_arrow(p: &mut ChildSpawnerCommands, font: &TextFont, delta: i32, g
     ))
     .with_children(|p| {
         p.spawn((
+            Caption::PageGlyph(delta),
             Text::new(glyph),
             TextFont {
                 font_size: FontSize::Px(16.0),
@@ -1867,13 +1933,17 @@ fn spawn_page_arrow(p: &mut ChildSpawnerCommands, font: &TextFont, delta: i32, g
             TextColor(theme::CYAN),
             Pickable::IGNORE,
         ));
+        if delta > 0 {
+            let index = label(p, &theme::data_font(font), "", 12.);
+            p.commands().entity(index).insert((Caption::PageIndex, TextLayout::no_wrap()));
+        }
     });
 }
 
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     production_hud::build(commands, camera, font);
 
-    // Floating recipe quote tooltip above hovered slot (PANEL_SHEET + 10x5 notch + 2x2 icon grid).
+    // Floating quote: readable wrapping title, quiet key annotation and native telemetry.
     commands
         .spawn((
             RecipeTooltip,
@@ -1887,7 +1957,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             RelativeCursorPosition::default(),
             Node {
                 position_type: PositionType::Absolute,
-                width: px(244),
+                width: px(304),
                 border: UiRect::all(px(1)),
                 padding: UiRect::axes(px(11), px(8)),
                 flex_direction: FlexDirection::Column,
@@ -1895,11 +1965,11 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(theme::PANEL_SHEET),
-            BorderColor::all(theme::FRAME),
+            BackgroundColor(theme::PANEL_TOOLTIP),
+            BorderColor::all(theme::CYAN.with_alpha(0.36)),
         ))
         .with_children(|p| {
-            theme::corners(p);
+            theme::corners_sized(p, 7., theme::INSTRUMENT.with_alpha(0.44));
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1915,7 +1985,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             p.spawn((
                 Node {
                     justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
+                    align_items: AlignItems::FlexStart,
                     column_gap: px(8),
                     width: percent(100),
                     ..default()
@@ -1927,7 +1997,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                     Node {
                         min_width: px(0),
                         flex_grow: 1.,
-                        overflow: Overflow::clip_x(),
+                        flex_basis: px(0),
                         ..default()
                     },
                     Pickable::IGNORE,
@@ -1937,10 +2007,11 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         RecipeTooltipMeta::Title,
                         Text::new(""),
                         TextFont {
-                            font_size: FontSize::Px(14.0),
+                            font_size: FontSize::Px(18.0),
                             ..font.clone()
                         },
-                        TextLayout::no_wrap(),
+                        TextLayout::default(),
+                        Node { width: percent(100), ..default() },
                         bevy::text::LetterSpacing::Px(0.7),
                         TextColor(theme::TEXT),
                         Pickable::IGNORE,
@@ -1949,14 +2020,14 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 p.spawn((
                     RecipeTooltipKeyBox,
                     Node {
-                        padding: UiRect::axes(px(4), px(1)),
-                        border: UiRect::all(px(1)),
+                        padding: UiRect::axes(px(2), px(1)),
+                        border: UiRect::ZERO,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::Center,
                         flex_shrink: 0.,
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.03, 0.07, 0.11, 0.55)),
+                    BackgroundColor(Color::NONE),
                     BorderColor::all(theme::FRAME),
                     Pickable::IGNORE,
                 ))
@@ -1978,7 +2049,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 RecipeTooltipMeta::Role,
                 Text::new(""),
                 TextFont {
-                    font_size: FontSize::Px(12.0),
+                    font_size: FontSize::Px(14.0),
                     ..font.clone()
                 },
                 TextColor(theme::MUTED),
@@ -2015,8 +2086,8 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                     Pickable::IGNORE,
                 ))
                 .with_children(|p| {
-                    spawn_tooltip_stat(p, font, 0, StaticIcon::Box, theme::CYAN.with_alpha(0.86));
-                    spawn_tooltip_stat(p, font, 1, StaticIcon::Zap, theme::CYAN.with_alpha(0.86));
+                    spawn_tooltip_stat(p, font, 0, StaticIcon::Box, theme::INSTRUMENT);
+                    spawn_tooltip_stat(p, font, 1, StaticIcon::Zap, theme::INSTRUMENT);
                 });
                 p.spawn((
                     Node {
@@ -2035,7 +2106,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         StaticIcon::Clock,
                         theme::LAVENDER.with_alpha(0.86),
                     );
-                    spawn_tooltip_stat(p, font, 3, StaticIcon::Zap, theme::CYAN.with_alpha(0.86));
+                    spawn_tooltip_stat(p, font, 3, StaticIcon::Zap, theme::INSTRUMENT);
                 });
             });
             p.spawn((
@@ -2119,19 +2190,19 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(48),
-                    bottom: px(-5),
-                    width: px(10),
-                    height: px(5),
+                    bottom: px(-14),
+                    width: px(1),
+                    height: px(14),
                     border: UiRect {
-                        bottom: px(1),
+                        bottom: px(0),
                         left: px(1),
-                        right: px(1),
+                        right: px(0),
                         top: px(0),
                     },
                     ..default()
                 },
-                BackgroundColor(theme::PANEL_SHEET),
-                BorderColor::all(theme::CYAN.with_alpha(0.55)),
+                BackgroundColor(Color::NONE),
+                BorderColor::all(theme::INSTRUMENT.with_alpha(0.48)),
                 Pickable::IGNORE,
             ));
         });
@@ -2155,7 +2226,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 max_width: px(720),
                 padding: UiRect::all(px(0)),
                 row_gap: px(6),
-                flex_direction: FlexDirection::ColumnReverse,
+                flex_direction: FlexDirection::Column,
                 border: UiRect::ZERO,
                 display: Display::None,
                 ..default()
@@ -2169,7 +2240,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 CatalogPart::Filters,
                 panel::HitIsland,
                 RelativeCursorPosition::default(),
-                BackgroundColor(Color::srgba(0.014, 0.028, 0.044, 0.48)),
+                BackgroundColor(Color::srgba(0.014, 0.028, 0.040, 0.69)),
                 BorderColor::all(Color::NONE),
                 Node {
                     padding: UiRect::axes(px(6), px(2)),
@@ -2182,7 +2253,49 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 },
             ))
             .with_children(|p| {
-                for (cat_id, cat_name) in [(1u8, "Техника"), (2u8, "Постройки")] {
+                p.spawn((
+                    FactoryLine,
+                    Pickable::IGNORE,
+                    Node {
+                        display: Display::None,
+                        align_items: AlignItems::Center,
+                        column_gap: px(6),
+                        flex_shrink: 0.,
+                        padding: UiRect::ZERO,
+                        border: UiRect::ZERO,
+                        ..default()
+                    },
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(Color::NONE),
+                ))
+                .with_children(|p| {
+                    // Reference instrument: current silhouette, progress/time cell, then FIFO cards.
+                    p.spawn((Node { width:px(44),height:px(44),flex_shrink:0.,border:UiRect::all(px(1)),border_radius:BorderRadius::MAX,align_items:AlignItems::Center,justify_content:JustifyContent::Center,..default() },BackgroundColor(theme::CYAN.with_alpha(0.06)),BorderColor::all(theme::CYAN.with_alpha(0.34)),Pickable::IGNORE))
+                        .with_children(|p| {
+                            for segment in 0..QUEUE_RING_SEGMENTS {
+                                let a = segment as f32 * std::f32::consts::TAU / QUEUE_RING_SEGMENTS as f32 - std::f32::consts::FRAC_PI_2;
+                                p.spawn((QueueWidget,QueuePip(usize::MAX,segment),Node {position_type:PositionType::Absolute,left:px(19.5+19.*a.cos()),top:px(20.+19.*a.sin()),width:px(3.2),height:px(2),..default()},UiTransform::from_rotation(Rot2::radians(a+std::f32::consts::FRAC_PI_2)),BackgroundColor(theme::FRAME),Pickable::IGNORE));
+                            }
+                            p.spawn((QueueImage(0),ImageNode::default(),Node {width:px(32),height:px(23),..default()},Pickable::IGNORE));
+                        });
+                    let data = theme::data_font(font);
+                    p.spawn((Node {width:px(46),height:px(44),flex_shrink:0.,padding:UiRect::axes(px(5),px(1)),border:UiRect::all(px(1)),flex_direction:FlexDirection::Column,justify_content:JustifyContent::SpaceEvenly,align_items:AlignItems::Center,..default()},BorderColor::all(theme::CYAN.with_alpha(0.27)),BackgroundColor(theme::CYAN.with_alpha(0.085)),Pickable::IGNORE)).with_children(|p| {
+                        let progress = label(p, &data, "", 16.);
+                        p.commands().entity(progress).insert((Caption::LineProgress,TextColor(theme::TEXT),TextLayout::no_wrap()));
+                        let clock = label(p, &data, "", 14.);
+                        p.commands().entity(clock).insert((Caption::LineClock,TextColor(theme::INSTRUMENT),TextLayout::no_wrap()));
+                    });
+                    // Keep filter hit targets stationary when the FIFO advances.
+                    p.spawn((CatalogPart::QueuePreview,Node {width:px(98),column_gap:px(6),flex_shrink:0.,align_items:AlignItems::Center,..default()},Pickable::IGNORE)).with_children(|p| {
+                        for slot in 1..=2 {
+                            p.spawn((QueueWidget,QueueCard(slot),Interaction::default(),RelativeCursorPosition::default(),Node {width:px(46),height:px(44),flex_shrink:0.,border:UiRect::all(px(1)),align_items:AlignItems::Center,justify_content:JustifyContent::Center,..default()},BackgroundColor(theme::CYAN.with_alpha(0.035)),BorderColor::all(theme::CYAN.with_alpha(0.08)))).with_children(|p| {
+                                p.spawn((QueueImage(slot),ImageNode::default(),Node {width:px(36),height:px(26),..default()},Pickable::IGNORE));
+                                p.spawn((Text::new(format!("{}",slot+1)),TextFont {font_size:FontSize::Px(12.),..data.clone()},TextColor(theme::MUTED),Node {position_type:PositionType::Absolute,right:px(3),top:px(1),..default()},Pickable::IGNORE));
+                            });
+                        }
+                    });
+                });
+                for (cat_id, cat_name) in [(0u8, "Все"), (1, "Техника"), (2, "Постройки")] {
                     p.spawn((
                         Button,
                         theme::Style::Pixel,
@@ -2205,7 +2318,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                             Text::new(cat_name),
                             TextFont {
                                 font_size: FontSize::Px(12.5),
-                                weight: bevy::text::FontWeight::MEDIUM,
+                                weight: bevy::text::FontWeight::NORMAL,
                                 ..font.clone()
                             },
                             TextLayout::no_wrap(),
@@ -2214,6 +2327,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         ));
                     });
                 }
+
             });
 
             // Main horizontal row: [Vertical Tier Column] [‹] [Recipe Slots 104x96] [›] [× Cancel].
@@ -2244,7 +2358,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         padding: UiRect::vertical(px(2)),
                         ..default()
                     },
-                    BackgroundColor(Color::srgba(0.014, 0.028, 0.044, 0.48)),
+                    BackgroundColor(Color::srgba(0.014, 0.028, 0.040, 0.22)),
                 ))
                 .with_children(|p| {
                     for t in 1u8..=4 {
@@ -2341,9 +2455,15 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         BorderColor::all(Color::NONE),
                     ))
                     .with_children(|p| {
-                        theme::corners_card(p);
+                        p.spawn((QuoteSource(slot), Visibility::Hidden, Pickable::IGNORE,
+                                Node { position_type: PositionType::Absolute, left: px(2), right: px(2),
+                                    top: px(0), height: px(7),
+                                    border: UiRect { top: px(2), left: px(1), right: px(1), bottom: px(0) },
+                                    ..default() },
+                                BorderColor::all(theme::FOCUS)));
                         if let Some(&(_, hk)) = SLOT_HOTKEYS.get(slot) {
                             p.spawn((
+                                Caption::Hotkey(slot),
                                 Text::new(hk),
                                 TextFont {
                                     font_size: FontSize::Px(12.0),
@@ -2428,14 +2548,14 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                             Pickable::IGNORE,
                         ))
                         .with_children(|p| {
-                            let id = label(p, font, "", 12.5);
+                            let id = label(p, font, "", 14.0);
                             p.commands().entity(id).insert((
                                 Caption::Item(slot),
-                                bevy::text::LineHeight::Px(13.5),
+                                bevy::text::LineHeight::Px(15.0),
                                 TextLayout::no_wrap(),
                             ));
                         });
-                        // Desktop bottom cost / lock row (hidden on compact < 1480x780).
+                        // Keep both resource prices visible at every viewport size.
                         p.spawn((
                             SlotCostRow(slot),
                             Node {
@@ -2446,6 +2566,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                                 overflow: Overflow::clip_x(),
                                 ..default()
                             },
+                            BackgroundColor(Color::srgba(0.025, 0.045, 0.065, 0.84)),
                             Pickable::IGNORE,
                         ))
                         .with_children(|p| {
@@ -2463,7 +2584,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                                 p.spawn((
                                     StaticIcon::Box,
                                     ImageNode {
-                                        color: theme::CYAN.with_alpha(0.80),
+                                        color: theme::INSTRUMENT,
                                         ..default()
                                     },
                                     Node {
@@ -2500,7 +2621,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                                 p.spawn((
                                     StaticIcon::Zap,
                                     ImageNode {
-                                        color: theme::CYAN.with_alpha(0.82),
+                                        color: theme::INSTRUMENT,
                                         ..default()
                                     },
                                     Node {
@@ -2562,7 +2683,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                                 ));
                             });
                         });
-                        // Queued count badge ×N (bottom-right, Handjet 12px AMBER).
+                        // Keep the quantity inside the thumbnail, clear of both price columns.
                         p.spawn((
                             SlotSubNode,
                             SlotCostPart::QueueCount(slot),
@@ -2573,10 +2694,12 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                             },
                             TextLayout::no_wrap(),
                             TextColor(theme::AMBER),
+                            BackgroundColor(theme::PANEL),
                             Node {
                                 position_type: PositionType::Absolute,
-                                right: px(5),
-                                bottom: px(3),
+                                right: px(4),
+                                top: px(19),
+                                padding: UiRect::horizontal(px(2)),
                                 display: Display::None,
                                 ..default()
                             },
@@ -2601,6 +2724,23 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                     });
                 }
 
+                p.spawn((
+                    SlotSubNode, EmptyRecipes, panel::HitIsland, RelativeCursorPosition::default(),
+                    Node {
+                        display: Display::None,
+                        align_self: AlignSelf::Center,
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::FlexStart,
+                        padding: UiRect::axes(px(10), px(5)),
+                        row_gap: px(3),
+                        ..default()
+                    },
+                    BackgroundColor(theme::PANEL_GLASS),
+                )).with_children(|p| {
+                    let reason = label(p, font, "", 14.);
+                    p.commands().entity(reason).insert(Caption::EmptyReason);
+                    button(p, font, "Сбросить фильтры", Action::ResetFilters);
+                });
                 spawn_page_arrow(p, font, 1, "›");
 
                 p.spawn((
@@ -2639,6 +2779,8 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                         },
                         Pickable::IGNORE,
                     ));
+                    let hint = label(p, font, "", 13.);
+                    p.commands().entity(hint).insert((Caption::CancelOrderHint, TextLayout::no_wrap()));
                 });
             });
         });
@@ -2676,7 +2818,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 p.commands().entity(id).insert(SandboxControl(0));
             }
             let id = button(p, font, "Повернуть · Q/E", Action::Rotate);
-            p.commands().entity(id).insert(SandboxControl(0));
+            p.commands().entity(id).insert(SandboxControl(4));
             let id = button(p, font, "Стройка / Техника", Action::GrebenMode);
             p.commands().entity(id).insert(SandboxControl(2));
             let id = button(p, font, "Отмена плана", Action::Cancel);
@@ -2689,13 +2831,17 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
 #[derive(Component)]
 pub struct AuxRoot;
 
+#[derive(Component)]
+pub(super) struct FactoryLine;
+
 pub fn sync_visibility(
     catalog: Res<Catalog>,
     _spatial: Res<spatial_ui::State>,
-    mut roots: Query<(Has<AuxRoot>, &mut Node), Or<(With<Root>, With<AuxRoot>)>>,
+    mut roots: Query<(Has<AuxRoot>, Has<FactoryLine>, &mut Node), Or<(With<Root>, With<AuxRoot>, With<FactoryLine>)>>,
 ) {
-    for (aux, mut node) in &mut roots {
+    for (aux, line, mut node) in &mut roots {
         let next = if catalog.legacy_requested
+            && (!line || matches!(catalog.context, Context::Factory(_)))
             && (!aux || (catalog.context != Context::Hidden && catalog.aux_visible))
         {
             Display::Flex
@@ -2742,6 +2888,14 @@ pub fn responsive(
     let compact = is_compact_dock(viewport);
     for (mut node, root, aux, slot, thumb_box, part, arrow, cost_row) in &mut nodes {
         if root.is_some() {
+            let left = px(catalogue_left(viewport));
+            let width = px(catalogue_width(viewport));
+            let bottom = px(catalogue_bottom(viewport));
+            if node.left != left { node.left = left; }
+            if node.width != width { node.width = width; }
+            if node.max_width != width { node.max_width = width; }
+            if node.right != Val::Auto { node.right = Val::Auto; }
+            if node.bottom != bottom { node.bottom = bottom; }
             let height = px(dock_height(viewport));
             let gap = px(if compact { 4. } else { 6. });
             if node.height != height {
@@ -2758,7 +2912,7 @@ pub fn responsive(
             }
         }
         if slot.is_some() {
-            let basis = px(if compact { 96. } else { 104. });
+            let basis = px(if compact { 96. } else { 88. });
             let padding = if compact {
                 UiRect {
                     left: px(4),
@@ -2807,6 +2961,10 @@ pub fn responsive(
                     node.column_gap = px(10);
                 }
             }
+            Some(CatalogPart::QueuePreview) => {
+                let display = Display::Flex;
+                if node.display != display { node.display = display; }
+            }
             Some(CatalogPart::Row) => {
                 let height = px(if compact { 82. } else { 96. });
                 if node.height != height {
@@ -2822,14 +2980,8 @@ pub fn responsive(
             }
         }
         if cost_row.is_some() {
-            let display = if compact {
-                Display::None
-            } else {
-                Display::Flex
-            };
-            if node.display != display {
-                node.display = display;
-            }
+            let gap = px(2);
+            if node.column_gap != gap { node.column_gap = gap; }
         }
     }
 }
@@ -2843,6 +2995,7 @@ fn sandbox_scope_shown(
 ) -> bool {
     match scope {
         0 => context == Context::Sandbox,
+        4 => context == Context::Sandbox && placing,
         1 => matches!(
             context,
             Context::Factory(id)
@@ -2868,7 +3021,8 @@ fn sandbox_scope_shown(
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn refresh(
-    (mut c, _spatial, mut ui_icons, time, scale): (
+    (mut commands, mut c, _spatial, mut ui_icons, time, scale): (
+        Commands,
         ResMut<Catalog>,
         Option<Res<spatial_ui::State>>,
         Option<ResMut<UiIcons>>,
@@ -2946,6 +3100,7 @@ pub fn refresh(
                 Option<&TierTab>,
                 Option<&CategoryTab>,
                 Option<&PageArrow>,
+                (Entity, Has<bevy::ui::InteractionDisabled>),
                 Option<&SandboxControl>,
                 Has<CatalogCancelButton>,
                 &Interaction,
@@ -2987,6 +3142,7 @@ pub fn refresh(
                 Option<&SlotCostPart>,
                 Option<&SlotProgress>,
                 Option<&TierTabLock>,
+                Has<EmptyRecipes>,
                 Option<&mut BackgroundColor>,
             ),
             (
@@ -3033,6 +3189,7 @@ pub fn refresh(
                 Option<&QueueRow>,
                 Option<&QueueCard>,
                 Option<&QueuePip>,
+                Option<&Interaction>,
                 Option<&mut BackgroundColor>,
                 Option<&mut BorderColor>,
             ),
@@ -3074,12 +3231,8 @@ pub fn refresh(
     } else {
         view_context(&c, &scene.sim, &panel, &edit)
     };
-    let legacy_queue_ui = !queue_nodes.is_empty()
-        || !queue_text.is_empty()
-        || !queue_images.is_empty()
-        || text.iter().any(|(_, _, cap, _, _, _)| {
-            cap.is_some_and(|cap| !matches!(cap, Caption::Item(_) | Caption::Tier(_)))
-        });
+    let legacy_queue_ui =
+        !queue_nodes.is_empty() || !queue_text.is_empty() || !queue_images.is_empty();
     let mut plans = Vec::new();
     if let Context::Engineer(actor) = context {
         plans = scene
@@ -3226,17 +3379,13 @@ pub fn refresh(
     } else {
         Vec::new()
     };
+    let production = producer.and_then(|actor| scene.sim.production_progress(actor));
     let progress = if planning {
         (plans[0].delivered.saturating_mul(100) / plans[0].required.max(1)).min(100)
-    } else if let Some(actor) = producer {
-        scene
-            .sim
-            .production_progress(actor)
-            .map_or(0, |(ticks, build, paid, cost)| {
-                (u64::from(ticks) * 100 / u64::from(build.max(1)))
-                    .min(paid.saturating_mul(100) / cost.max(1))
-                    .min(100)
-            })
+    } else if let Some((ticks, build, paid, cost)) = production {
+        (u64::from(ticks) * 100 / u64::from(build.max(1)))
+            .min(paid.saturating_mul(100) / cost.max(1))
+            .min(100)
     } else {
         0
     };
@@ -3258,7 +3407,7 @@ pub fn refresh(
             (0, 1, &[])
         };
 
-    for (mut node, row, card, pip, background, border) in &mut queue_nodes {
+    for (mut node, row, card, pip, interaction, mut background, border) in &mut queue_nodes {
         if row.is_some() && node.display != Display::None {
             node.display = Display::None;
         }
@@ -3271,11 +3420,12 @@ pub fn refresh(
             if node.display != next_display {
                 node.display = next_display;
             }
-            let next_border = BorderColor::all(if queue_start + *slot == 0 {
-                theme::ACCENT
-            } else {
-                theme::FRAME
-            });
+            let hovered = interaction.is_some_and(|i| *i != Interaction::None);
+            let next_border = BorderColor::all(theme::CYAN.with_alpha(if hovered { 0.36 } else { 0.08 }));
+            if let Some(bg) = background.as_mut() {
+                let next = theme::CYAN.with_alpha(if hovered { 0.16 } else { 0.035 });
+                if bg.0 != next { bg.0 = next; }
+            }
             if let Some(mut b) = border {
                 if *b != next_border {
                     *b = next_border;
@@ -3283,7 +3433,7 @@ pub fn refresh(
             }
         }
         if let (Some(QueuePip(slot, segment)), Some(mut bg)) = (pip, background) {
-            let next_display = if queue_start + *slot == 0 {
+            let next_display = if *slot == usize::MAX || queue_start + *slot == 0 {
                 Display::Flex
             } else {
                 Display::None
@@ -3291,10 +3441,11 @@ pub fn refresh(
             if node.display != next_display {
                 node.display = next_display;
             }
-            let next_bg = if (*segment as u64 + 1) * 10 <= progress {
-                theme::ACCENT
+            let segments = if *slot == usize::MAX { QUEUE_RING_SEGMENTS as u64 } else { 10 };
+            let next_bg = if (*segment as u64 + 1) * 100 <= progress * segments {
+                theme::CYAN.with_alpha(0.95)
             } else {
-                theme::FRAME
+                theme::CYAN.with_alpha(0.14)
             };
             if bg.0 != next_bg {
                 bg.0 = next_bg;
@@ -3412,10 +3563,11 @@ pub fn refresh(
         let q = &slot_quotes[*slot];
         let locked = q.locked_tier.is_some();
         let active = Some(kind) == c.pending;
-        slot_hot[*slot] = active || *interaction != Interaction::None;
+        let producing = matches!(context, Context::Factory(_)) && active_queue.first() == Some(&kind);
+        slot_hot[*slot] = active || producing || *interaction != Interaction::None;
 
         let next_bg = if !active && *interaction == Interaction::None {
-            if locked {
+            if producing { Color::srgba(0.08, 0.27, 0.33, 0.32) } else if locked {
                 SLOT_LOCKED_BG
             } else {
                 SLOT_IDLE_BG
@@ -3432,7 +3584,7 @@ pub fn refresh(
         });
         let next_border = BorderColor::all(if let Some(pa) = pulse_alpha {
             theme::AMBER.with_alpha(0.35 + 0.65 * pa)
-        } else if active {
+        } else if active || producing {
             theme::CYAN
         } else if *interaction != Interaction::None {
             theme::CYAN.with_alpha(0.45)
@@ -3457,6 +3609,7 @@ pub fn refresh(
         tier_tab,
         cat_tab,
         page_arrow,
+        (entity, disabled),
         sandbox_ctrl,
         is_cancel_btn,
         interaction,
@@ -3506,14 +3659,6 @@ pub fn refresh(
 
         if let Some(&CategoryTab(cat)) = cat_tab {
             let active = c.category == cat;
-            let want_action = if active {
-                Action::Category(0)
-            } else {
-                Action::Category(cat)
-            };
-            if *action != want_action {
-                *action = want_action;
-            }
             if let Some(mut tgt) = motion_target {
                 if tgt.active != Some(active) {
                     tgt.active = Some(active);
@@ -3542,7 +3687,18 @@ pub fn refresh(
             continue;
         }
 
-        if page_arrow.is_some() {
+        if *action == Action::ResetFilters {
+            let show = page.is_empty() && c.filtered();
+            let display = if show { Display::Flex } else { Display::None };
+            if node.display != display { node.display = display; }
+        }
+        if let Some(&PageArrow(delta)) = page_arrow {
+            let at_end = c.target_page(delta) == c.page;
+            if at_end != disabled {
+                if at_end { commands.entity(entity).insert(bevy::ui::InteractionDisabled); }
+                else { commands.entity(entity).remove::<bevy::ui::InteractionDisabled>(); }
+            }
+            let interaction = if at_end { Interaction::None } else { *interaction };
             let next_display = if pages > 1 {
                 Display::Flex
             } else {
@@ -3551,8 +3707,8 @@ pub fn refresh(
             if node.display != next_display {
                 node.display = next_display;
             }
-            let next_bg = if *interaction != Interaction::None {
-                theme::button_background(*interaction, false)
+            let next_bg = if interaction != Interaction::None {
+                theme::button_background(interaction, false)
             } else {
                 Color::srgba(0.016, 0.032, 0.048, 0.48)
             };
@@ -3560,7 +3716,7 @@ pub fn refresh(
                 background.0 = next_bg;
             }
             let next_border =
-                BorderColor::all(theme::Style::Pixel.interactive_border(*interaction, false));
+                BorderColor::all(theme::Style::Pixel.interactive_border(interaction, false));
             if let Some(mut b) = border {
                 if *b != next_border {
                     *b = next_border;
@@ -3570,6 +3726,10 @@ pub fn refresh(
         }
 
         if is_cancel_btn {
+            let width = px(if page.is_empty() { 110 } else { 28 });
+            if node.width != width { node.width = width; }
+            let gap = px(if page.is_empty() { 4 } else { 0 });
+            if node.column_gap != gap { node.column_gap = gap; }
             let next_display = if matches!(context, Context::Factory(_)) && !active_queue.is_empty()
             {
                 Display::Flex
@@ -3647,8 +3807,11 @@ pub fn refresh(
         }
     }
 
-    for (mut node, pic, placeholder, cost_part, slot_prog, tier_lock, bg) in &mut slot_sub_nodes {
-        if let Some(&Picture(slot)) = pic {
+    for (mut node, pic, placeholder, cost_part, slot_prog, tier_lock, empty_recipes, bg) in &mut slot_sub_nodes {
+        if empty_recipes {
+            let display = if page.is_empty() { Display::Flex } else { Display::None };
+            if node.display != display { node.display = display; }
+        } else if let Some(&Picture(slot)) = pic {
             let has_icon = page
                 .get(slot)
                 .and_then(|k| c.pixel_icons.get(&k.index()))
@@ -3782,11 +3945,16 @@ pub fn refresh(
             .unwrap_or_default();
         let settled = if handle == Handle::default() {
             Color::NONE
-        } else {
+        } else if *slot == 0 {
             Color::WHITE
+        } else {
+            Color::srgba(0.73, 0.86, 0.88, 0.52)
         };
-        if image.image != handle || image.color != settled {
+        if image.image != handle {
             optical_ui::preview_image(&mut image, handle);
+        }
+        if image.color != settled {
+            image.color = settled;
         }
     }
 
@@ -3824,9 +3992,10 @@ pub fn refresh(
                     let (want, c_want) = slot_quotes.get(slot).map_or_else(
                         || (String::new(), theme::TEXT.with_alpha(0.88)),
                         |q| {
-                            let s = q.mass.map_or_else(String::new, economy_display::mass_cost);
+                            let mut s = q.mass.map_or_else(String::new, economy_display::mass_cost);
+                            if q.mass_deficit.is_some() { s.insert_str(0, "! "); }
                             let col = if q.mass_deficit.is_some() {
-                                theme::DANGER
+                                SHORTFALL_INK
                             } else {
                                 theme::TEXT.with_alpha(0.88)
                             };
@@ -3974,7 +4143,33 @@ pub fn refresh(
                 }
                 Context::Hidden => String::new(),
             },
-            Caption::Item(slot) => page.get(slot).map_or(String::new(), |k| name(*k).into()),
+            Caption::Hotkey(slot) => recipe_shortcut(slot, &c, &panel).map_or_else(
+                || {
+                    if c.pending.is_none() && page.get(slot).is_some() {
+                        "ЛКМ".into()
+                    } else {
+                        String::new()
+                    }
+                },
+                |(_, key)| key.into(),
+            ),
+            Caption::PageGlyph(delta) => {
+                if let Some(ref mut ink) = txt_col {
+                    let color = if c.target_page(delta) == c.page { theme::MUTED } else { theme::CYAN };
+                    if ink.0 != color { ink.0 = color; }
+                }
+                continue;
+            }
+            Caption::PageIndex => format!("{}/{}", c.page + 1, pages),
+            Caption::EmptyReason => if c.filtered() {
+                "По этим фильтрам рецептов нет"
+            } else {
+                "У объекта нет доступных рецептов"
+            }.into(),
+            Caption::CancelOrderHint => if page.is_empty() { "Отменить заказ" } else { "" }.into(),
+            Caption::LineProgress => if production.is_some() { format!("{progress}%") } else { "—".into() },
+            Caption::LineClock => production.map_or_else(String::new, |(ticks,build,paid,cost)| production_hud::production_time(ticks,build,paid,cost)),
+            Caption::Item(slot) => page.get(slot).map_or(String::new(), |k| unit_names::names(*k).short.to_owned()),
             Caption::Tier(slot) => page
                 .get(slot)
                 .map_or(String::new(), |k| format!("T{}", tier(*k))),

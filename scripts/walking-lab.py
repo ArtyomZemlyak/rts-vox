@@ -743,13 +743,57 @@ def _is_biped_run(rec):
     return base_slug in ("commander", "walker04")
 
 
+def _classify_run_replay(rec, top_replay_check):
+    """Classify per-run replay evidence into distinct states:
+    `passed`, `legacy_passed`, `round_trip_only`, `not_run`, `failed`, or `missing`.
+    """
+    explicit = rec.get("replay_status")
+    if explicit is not None:
+        status = str(explicit).strip()
+        steps = max(
+            0,
+            _int_field(rec, "replay_compared_steps", _int_field(rec, "replay_steps", 0)),
+        )
+        if status == "passed" and steps <= 0:
+            status = "round_trip_only"
+        return status, steps
+
+    if "replay_passed" not in rec:
+        return "missing", 0
+    if top_replay_check is False:
+        return "not_run", 0
+    if rec.get("replay_passed") is False:
+        return "failed", max(
+            0,
+            _int_field(rec, "replay_compared_steps", _int_field(rec, "replay_steps", 0)),
+        )
+    if "replay_compared_steps" in rec or "replay_steps" in rec:
+        steps = max(
+            0,
+            _int_field(rec, "replay_compared_steps", _int_field(rec, "replay_steps", 0)),
+        )
+        return ("passed" if steps > 0 else "round_trip_only"), steps
+    inferred_steps = max(0, _int_field(rec, "ticks_simulated", 0) - 45)
+    if inferred_steps > 0:
+        return "legacy_passed", inferred_steps
+    return "round_trip_only", 0
+
+
 def normalize_summary(raw):
     if not isinstance(raw, dict) or raw.get("schema_version") != 1:
         raise ValueError(f"Unsupported or invalid walking_lab JSON schema: {raw.get('schema_version') if isinstance(raw, dict) else type(raw)}")
     runs = list(raw.get("runs") or [])
     if not runs:
         raise ValueError("walking_lab produced zero runs")
-    runs_sorted = sorted(runs, key=lambda r: (str(r.get("surface", "")), str(r.get("walker", ""))))
+    top_replay_check = raw.get("replay_check")
+    runs_enriched = []
+    for r in runs:
+        rc = dict(r)
+        r_status, r_steps = _classify_run_replay(rc, top_replay_check)
+        rc["replay_status"] = r_status
+        rc["replay_steps"] = r_steps
+        runs_enriched.append(rc)
+    runs_sorted = sorted(runs_enriched, key=lambda r: (str(r.get("surface", "")), str(r.get("walker", ""))))
     totals = dict(raw.get("totals") or {})
     totals.setdefault("cases", len(runs_sorted))
     totals.setdefault("reached", sum(1 for r in runs_sorted if r.get("reached")))
@@ -766,8 +810,30 @@ def normalize_summary(raw):
         "max_hermite_200fps_knee_dps",
         max((float(r.get("hermite_200fps_knee_dps", r.get("max_hermite_200fps_knee_dps", 0.0)) or 0.0) for r in runs_sorted), default=0.0),
     )
-    totals.setdefault("all_matter_balanced", all(bool(r.get("matter_balanced", True)) for r in runs_sorted))
-    totals.setdefault("all_replays_passed", all(bool(r.get("replay_passed", True)) for r in runs_sorted))
+    computed_balanced = all(r.get("matter_balanced") is True for r in runs_sorted)
+    totals["all_matter_balanced"] = bool(totals.get("all_matter_balanced", True)) and computed_balanced
+
+    statuses = [r["replay_status"] for r in runs_sorted]
+    if "failed" in statuses:
+        agg_replay_status = "failed"
+    elif "missing" in statuses:
+        agg_replay_status = "missing"
+    elif "round_trip_only" in statuses:
+        agg_replay_status = "round_trip_only"
+    elif "not_run" in statuses:
+        agg_replay_status = "not_run"
+    elif "legacy_passed" in statuses:
+        agg_replay_status = "legacy_passed"
+    else:
+        agg_replay_status = "passed"
+    totals["replay_status"] = agg_replay_status
+    totals["replay_compared_steps"] = sum(int(r["replay_steps"]) for r in runs_sorted)
+    totals["min_replay_steps"] = min((int(r["replay_steps"]) for r in runs_sorted), default=0)
+    computed_replays_ok = all(
+        r["replay_status"] in ("passed", "legacy_passed") and int(r["replay_steps"]) > 0
+        for r in runs_sorted
+    )
+    totals["all_replays_passed"] = bool(totals.get("all_replays_passed", True)) and computed_replays_ok
     totals.setdefault("total_gate_violations", sum(len(r.get("gate_violations") or []) for r in runs_sorted))
     totals.setdefault("total_teleport_events", sum(_int_field(r, "teleport_events", 0) for r in runs_sorted))
     totals.setdefault("total_swing_reversals", sum(_int_field(r, "swing_reversals", 0) for r in runs_sorted))
@@ -806,6 +872,265 @@ def normalize_summary(raw):
     out["runs"] = runs_sorted
     out["totals"] = totals
     return out
+
+
+def _load_manifest_and_summary(entry_path):
+    p = Path(entry_path)
+    if p.is_dir():
+        manifest_path = p / "manifest.json"
+        summary_path = p / "summary.json"
+    elif p.name == "manifest.json":
+        manifest_path = p
+        summary_path = p.with_name("summary.json")
+    else:
+        summary_path = p
+        manifest_path = p.with_name("manifest.json")
+    if not manifest_path.is_file():
+        raise ValueError(f"Missing manifest.json at {manifest_path}")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not summary_path.is_file() and manifest.get("summary_json"):
+        cand = Path(manifest["summary_json"])
+        if cand.is_file():
+            summary_path = cand
+    if not summary_path.is_file():
+        raise ValueError(f"Missing summary.json at {summary_path}")
+    summary = normalize_summary(json.loads(summary_path.read_text(encoding="utf-8")))
+    return manifest, summary
+
+
+def compare_paired_manifests(pairs, require_replay=True):
+    """Validate and aggregate paired (suite_id, classical_path, hybrid_path) runs.
+
+    Enforces:
+    1. Key uniqueness `(surface_slug, walker_slug)` within every suite summary.
+    2. Exact key-set equality between Classical and Hybrid within every suite pair.
+    3. Matching `binary_sha256` across all manifests in the publication.
+    4. Verified replay execution (`replay_status in ('passed', 'legacy_passed')` and `replay_steps > 0`) when `require_replay=True`.
+    """
+    if not pairs:
+        raise ValueError("No manifest pairs provided")
+
+    binary_hashes = set()
+    suite_rows = []
+    only_hybrid = []
+    only_classical = []
+    both_missed = []
+    both_reached_count = 0
+    total_rows = 0
+    classical_reached = 0
+    hybrid_reached = 0
+    classical_stalls = 0
+    hybrid_stalls = 0
+    group_orders = []
+
+    seen_suite_ids = set()
+    for suite_id, cls_path, hyb_path in pairs:
+        suite_id = str(suite_id).strip()
+        if not suite_id:
+            raise ValueError("Empty suite_id in pair")
+        if suite_id in seen_suite_ids:
+            raise ValueError(f"Duplicate suite_id in pair list: {suite_id}")
+        seen_suite_ids.add(suite_id)
+
+        m_cls, s_cls = _load_manifest_and_summary(cls_path)
+        m_hyb, s_hyb = _load_manifest_and_summary(hyb_path)
+
+        for label, m, s in ((f"{suite_id}:classical", m_cls, s_cls), (f"{suite_id}:hybrid", m_hyb, s_hyb)):
+            bsha = str(m.get("binary_sha256") or "").strip()
+            if not bsha:
+                raise ValueError(f"Missing binary_sha256 in {label}")
+            binary_hashes.add(bsha)
+            if require_replay:
+                r_stat = s["totals"].get("replay_status", "missing")
+                if not s["totals"].get("all_replays_passed", False) or r_stat not in ("passed", "legacy_passed"):
+                    raise ValueError(
+                        f"Unverified replay in {label}: replay_status={r_stat}, min_steps={s['totals'].get('min_replay_steps', 0)}"
+                    )
+
+        def index_runs(summary, side_label):
+            by_key = {}
+            for r in summary["runs"]:
+                surf = str(r.get("surface_slug") or r.get("surface") or "").strip()
+                walk = str(r.get("walker_slug") or r.get("walker") or "").strip()
+                key = (surf, walk)
+                if key in by_key:
+                    raise ValueError(f"Duplicate run key {key} inside {suite_id}:{side_label}")
+                by_key[key] = r
+            return by_key
+
+        cls_map = index_runs(s_cls, "classical")
+        hyb_map = index_runs(s_hyb, "hybrid")
+        if set(cls_map.keys()) != set(hyb_map.keys()):
+            missing_in_hyb = sorted(set(cls_map.keys()) - set(hyb_map.keys()))
+            missing_in_cls = sorted(set(hyb_map.keys()) - set(cls_map.keys()))
+            raise ValueError(
+                f"Key mismatch in suite {suite_id}: missing_in_hybrid={missing_in_hyb}, missing_in_classical={missing_in_cls}"
+            )
+
+        keys_sorted = sorted(cls_map.keys())
+        s_cls_reach = 0
+        s_hyb_reach = 0
+        s_cls_stalls = 0
+        s_hyb_stalls = 0
+
+        # Group runs by surface within suite to compute multi-participant group order completion & last arrival tick.
+        by_surface = {}
+        for key in keys_sorted:
+            rc = cls_map[key]
+            rh = hyb_map[key]
+            c_ok = bool(rc.get("reached"))
+            h_ok = bool(rh.get("reached"))
+            c_st = _int_field(rc, "stall_ticks", 0)
+            h_st = _int_field(rh, "stall_ticks", 0)
+
+            total_rows += 1
+            classical_stalls += c_st
+            hybrid_stalls += h_st
+            s_cls_stalls += c_st
+            s_hyb_stalls += h_st
+            if c_ok:
+                classical_reached += 1
+                s_cls_reach += 1
+            if h_ok:
+                hybrid_reached += 1
+                s_hyb_reach += 1
+
+            entry = {
+                "suite": suite_id,
+                "scenario": str(rh.get("scenario") or m_hyb.get("scenario") or suite_id),
+                "surface": str(rh.get("surface") or key[0]),
+                "surface_slug": key[0],
+                "walker": str(rh.get("walker") or key[1]),
+                "walker_slug": key[1],
+                "classical_arrival_tick": rc.get("arrival_tick"),
+                "hybrid_arrival_tick": rh.get("arrival_tick"),
+                "classical_stalls": c_st,
+                "hybrid_stalls": h_st,
+            }
+            if c_ok and h_ok:
+                both_reached_count += 1
+            elif h_ok and not c_ok:
+                only_hybrid.append(entry)
+            elif c_ok and not h_ok:
+                only_classical.append(entry)
+            else:
+                both_missed.append(entry)
+
+            by_surface.setdefault(key[0], []).append((rc, rh))
+
+        s_cls_groups_ok = 0
+        s_hyb_groups_ok = 0
+        for surf_slug, surf_pairs in sorted(by_surface.items()):
+            c_all = all(bool(rc.get("reached")) for rc, _ in surf_pairs)
+            h_all = all(bool(rh.get("reached")) for _, rh in surf_pairs)
+            c_last = max((int(rc["arrival_tick"]) for rc, _ in surf_pairs), default=None) if c_all else None
+            h_last = max((int(rh["arrival_tick"]) for _, rh in surf_pairs), default=None) if h_all else None
+            if c_all:
+                s_cls_groups_ok += 1
+            if h_all:
+                s_hyb_groups_ok += 1
+            group_orders.append({
+                "suite": suite_id,
+                "surface_slug": surf_slug,
+                "participants": len(surf_pairs),
+                "classical_all_reached": c_all,
+                "hybrid_all_reached": h_all,
+                "classical_last_arrival_tick": c_last,
+                "hybrid_last_arrival_tick": h_last,
+            })
+
+        suite_rows.append({
+            "suite": suite_id,
+            "scenario": str(m_hyb.get("scenario") or suite_id),
+            "cases": len(keys_sorted),
+            "classical_reached": s_cls_reach,
+            "hybrid_reached": s_hyb_reach,
+            "classical_stalls": s_cls_stalls,
+            "hybrid_stalls": s_hyb_stalls,
+            "groups": len(by_surface),
+            "classical_groups_all_reached": s_cls_groups_ok,
+            "hybrid_groups_all_reached": s_hyb_groups_ok,
+            "replay_status": s_hyb["totals"]["replay_status"],
+        })
+
+    if len(binary_hashes) != 1:
+        raise ValueError(f"Mismatched binary_sha256 across paired manifests: {sorted(binary_hashes)}")
+
+    stall_delta_pct = (
+        ((hybrid_stalls - classical_stalls) / classical_stalls * 100.0) if classical_stalls > 0 else 0.0
+    )
+    return {
+        "binary_sha256": next(iter(binary_hashes)),
+        "suite_count": len(suite_rows),
+        "total_rows": total_rows,
+        "classical_reached": classical_reached,
+        "hybrid_reached": hybrid_reached,
+        "delta_reached": hybrid_reached - classical_reached,
+        "classical_stalls": classical_stalls,
+        "hybrid_stalls": hybrid_stalls,
+        "stall_delta_pct": round(stall_delta_pct, 2),
+        "transitions": {
+            "both_reached": both_reached_count,
+            "only_hybrid": len(only_hybrid),
+            "only_classical": len(only_classical),
+            "both_missed": len(both_missed),
+        },
+        "only_hybrid_cases": only_hybrid,
+        "only_classical_cases": only_classical,
+        "both_missed_cases": both_missed,
+        "group_orders_total": len(group_orders),
+        "classical_groups_all_reached": sum(1 for g in group_orders if g["classical_all_reached"]),
+        "hybrid_groups_all_reached": sum(1 for g in group_orders if g["hybrid_all_reached"]),
+        "suites": suite_rows,
+        "group_orders": group_orders,
+    }
+
+
+def publish_paired_directory(root_dir, require_replay=True):
+    root = Path(root_dir)
+    if not root.is_dir():
+        raise ValueError(f"Paired audit directory does not exist: {root}")
+    classical_dirs = {}
+    hybrid_dirs = {}
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        if child.name.endswith("-classical") and (child / "manifest.json").is_file():
+            classical_dirs[child.name[: -len("-classical")]] = child
+        elif child.name.endswith("-hybrid") and (child / "manifest.json").is_file():
+            hybrid_dirs[child.name[: -len("-hybrid")]] = child
+    if not classical_dirs and not hybrid_dirs:
+        raise ValueError(f"No *-classical / *-hybrid manifest directories found in {root}")
+    if set(classical_dirs.keys()) != set(hybrid_dirs.keys()):
+        raise ValueError(
+            f"Unpaired suite directories in {root}: only_classical={sorted(set(classical_dirs) - set(hybrid_dirs))}, "
+            f"only_hybrid={sorted(set(hybrid_dirs) - set(classical_dirs))}"
+        )
+    pairs = [(suite_id, classical_dirs[suite_id], hybrid_dirs[suite_id]) for suite_id in sorted(classical_dirs.keys())]
+    return compare_paired_manifests(pairs, require_replay=require_replay)
+
+
+def format_paired_publication_markdown(report):
+    tr = report["transitions"]
+    lines = [
+        f"# Paired Locomotion Audit (`binary_sha256={report['binary_sha256'][:16]}…`)",
+        "",
+        f"- **Rows per mode:** `{report['total_rows']}` across `{report['suite_count']}` suites",
+        f"- **Participant arrivals:** Hybrid `{report['hybrid_reached']}/{report['total_rows']}` vs Classical `{report['classical_reached']}/{report['total_rows']}` (`{report['delta_reached']:+d}`)",
+        f"- **Transitions:** both `{tr['both_reached']}`, Hybrid-only `+{tr['only_hybrid']}`, Classical-only `-{tr['only_classical']}`, shared misses `{tr['both_missed']}`",
+        f"- **Whole-group orders reached:** Hybrid `{report['hybrid_groups_all_reached']}/{report['group_orders_total']}` vs Classical `{report['classical_groups_all_reached']}/{report['group_orders_total']}`",
+        f"- **Total stall ticks:** Hybrid `{report['hybrid_stalls']}` vs Classical `{report['classical_stalls']}` (`{report['stall_delta_pct']:+.1f}%`)",
+        "",
+        "| Suite ID | Cases | Classical Reached | Hybrid Reached | Groups (Cls / Hyb) | Stalls (Cls -> Hyb) | Replay |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for s in report["suites"]:
+        lines.append(
+            f"| `{s['suite']}` | {s['cases']} | {s['classical_reached']}/{s['cases']} | {s['hybrid_reached']}/{s['cases']} | "
+            f"{s['classical_groups_all_reached']}/{s['groups']} -> {s['hybrid_groups_all_reached']}/{s['groups']} | "
+            f"{s['classical_stalls']} -> {s['hybrid_stalls']} | `{s['replay_status']}` |"
+        )
+    return "\n".join(lines) + "\n"
 
 
 def score_summary(summary, stall_tol=0):
@@ -1397,16 +1722,25 @@ def evaluate_gate(
     pelvis_tol=0.0,
     tilt_tol=0.0,
     ignore_twitch_gate=False,
+    require_replay=None,
 ):
     """Evaluate regression gate; returns (passed: bool, failures: list[str])."""
     cur = normalize_summary(current_summary)
     ct = cur["totals"]
     failures = []
 
-    if not ct.get("all_matter_balanced", True):
+    if not ct.get("all_matter_balanced", False):
         failures.append("all_matter_balanced is False")
-    if not ct.get("all_replays_passed", True):
-        failures.append("all_replays_passed is False")
+
+    replay_expected = bool(require_replay) if require_replay is not None else (cur.get("replay_check") is not False)
+    replay_status = ct.get("replay_status", "missing")
+    if replay_expected:
+        if not ct.get("all_replays_passed", False) or replay_status not in ("passed", "legacy_passed"):
+            failures.append(
+                f"all_replays_passed is False (replay_status={replay_status}, min_steps={ct.get('min_replay_steps', 0)})"
+            )
+    elif replay_status == "failed":
+        failures.append("all_replays_passed is False (replay_status=failed)")
     if int(ct.get("total_recovery_escapes", 0)) > 0:
         failures.append(f"total_recovery_escapes={ct['total_recovery_escapes']} > 0")
 
@@ -4028,6 +4362,7 @@ def build_parser():
     parser.add_argument("--from-trace", type=Path, help="Render HTML + SVG inspector offline from an existing trace JSON")
     parser.add_argument("--from-json", type=Path, help="Optional summary JSON companion for --from-trace")
     parser.add_argument("--compare-trace", type=Path, help="Optional baseline trace JSON for Ghost A/B overlay in --html")
+    parser.add_argument("--publish-pairs", type=Path, help="Audit and publish A/B locomotion summary from a root directory of *-classical / *-hybrid manifest pairs")
     parser.add_argument("--out", type=Path, default=fast.ROOT / "out/walking-lab", help="Output workspace directory")
     parser.add_argument("--binary", type=Path, help="Explicit walking_lab executable")
     parser.add_argument("--no-build", action="store_true", help="Use cached walking_lab binary without running Cargo")
@@ -4098,6 +4433,23 @@ def main(argv=None):
         parser.error(str(error))
 
     args.out = args.out.resolve()
+
+    # Pure offline paired-manifest audit & publication requires zero binaries and zero validation lock.
+    if args.publish_pairs:
+        try:
+            report = publish_paired_directory(args.publish_pairs.resolve())
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / "paired-publication.json").write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            md = format_paired_publication_markdown(report)
+            (args.out / "paired-publication.md").write_text(md, encoding="utf-8")
+            if not args.quiet:
+                print(md, flush=True)
+            return 0
+        except (OSError, ValueError) as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
 
     # Pure offline inspector rendering requires zero binaries and zero validation lock.
     if args.from_trace:

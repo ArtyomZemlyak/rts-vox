@@ -1378,7 +1378,7 @@ pub fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut splat_materials: Option<ResMut<Assets<render::splat::SplatMaterial>>>,
-    camera: Query<(&Transform, &Camera, &Projection), With<Camera3d>>,
+    camera: Query<(&Transform, &Camera, &Projection), (With<GasCamera>, With<Camera3d>)>,
     panel: Option<Res<panel::Panel>>,
     lab: Option<Res<laboratory::Laboratory>>,
     bodies: Query<(&Witness, &Transform)>,

@@ -687,7 +687,8 @@ impl BlastRange {
         self.mining.is_some()
     }
     /// Where a digger outside the reach of its face drives: the face's
-    /// column. The dig phase stops it as soon as the face is in reach.
+    /// column, or a standable rim standoff for a borehole-digging crawler.
+    /// The dig phase stops it as soon as the face is in reach.
     pub(super) fn dig_approach(&self, id: usize, face: [i32; 3]) -> Option<[i32; 2]> {
         let u = &self.units[id];
         if u.kind.emplacement() || self.in_dig_reach(u, face) {
@@ -698,18 +699,70 @@ impl BlastRange {
                 .mining
                 .as_ref()
                 .and_then(|m| m.data.kind(u.kind))
-                .map_or(0, |k| k.dig_reach) as i64;
-            let pos = u.motion.pos.map(fx::Fx::to_int_trunc);
-            let dx = i64::from(face[0] - pos[0]);
-            let dz = i64::from(face[2] - pos[2]);
-            let dist = ((dx * dx + dz * dz) as u64).isqrt().max(1) as i64;
-            let back = (reach * 3 / 4).min(dist);
-            return Some([
-                face[0] - (dx * back / dist) as i32,
-                face[2] - (dz * back / dist) as i32,
-            ]);
+                .map_or(0, |k| k.dig_reach);
+            return Some(self.crawler_dig_standoff(id, face, reach));
         }
         Some([face[0], face[2]])
+    }
+    fn crawler_dig_standoff(&self, id: usize, face: [i32; 3], reach: u32) -> [i32; 2] {
+        let u = &self.units[id];
+        let pos = u.motion.pos.map(fx::Fx::to_int_trunc);
+        let dx = i64::from(face[0] - pos[0]);
+        let dz = i64::from(face[2] - pos[2]);
+        let dist = ((dx * dx + dz * dz) as u64).isqrt().max(1) as i64;
+        let reach_i = reach as i32;
+        let legacy_back = (i64::from(reach) * 3 / 4).min(dist);
+        let legacy = [
+            face[0] - (dx * legacy_back / dist) as i32,
+            face[2] - (dz * legacy_back / dist) as i32,
+        ];
+        if reach_i <= 32 {
+            return legacy;
+        }
+        let mut others: Vec<_> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != id)
+            .map(|(_, other_u)| crate::blast::motion::Obstacle::of_unit(other_u))
+            .collect();
+        self.append_large_debris_obstacles(&mut others);
+        let base_ang = if dx == 0 && dz == 0 {
+            fx::angle::norm(u.motion.drive.head + fx::angle::HALF)
+        } else {
+            fx::angle::atan2((-dz) << 16, (-dx) << 16)
+        };
+        let r_mid = (reach_i * 4 / 5).clamp(1, reach_i - 6);
+        let r_outer = (reach_i - 10).max(r_mid);
+        let r_inner = (reach_i * 3 / 4).clamp(1, reach_i - 6);
+        let reach2 = i64::from(reach) * i64::from(reach);
+        for r in [r_mid, r_outer, r_inner] {
+            for step in [0i32, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
+                let ang = fx::angle::norm(base_ang + step * (fx::angle::FULL / 16));
+                let rf = fx::Fx::from_int(r);
+                let cand = [
+                    face[0] + fx::angle::cos(ang).mul(rf).to_int_trunc(),
+                    face[2] + fx::angle::sin(ang).mul(rf).to_int_trunc(),
+                ];
+                let cdx = i64::from(face[0] - cand[0]);
+                let cdz = i64::from(face[2] - cand[1]);
+                if cdx * cdx + cdz * cdz > reach2 {
+                    continue;
+                }
+                let face_head = fx::angle::atan2(cdz << 16, cdx << 16);
+                if u.motion.standable_pose_clear(
+                    &self.world,
+                    &self.rubble,
+                    &u.body,
+                    &others,
+                    cand,
+                    face_head,
+                ) {
+                    return cand;
+                }
+            }
+        }
+        legacy
     }
     pub(super) fn reclaim_approach(&self, id: usize, face: [i32; 3]) -> Option<[i32; 2]> {
         let unit = &self.units[id];
@@ -747,17 +800,39 @@ impl BlastRange {
     /// the world's frame are passed over.
     pub(super) fn dig_phase(&mut self) {
         if !matches!(self.battle.phase,battle::Phase::Setup|battle::Phase::Fighting) {return;}
-        // A corpse can become a free chunk after accepting the order. The
-        // old edge may disappear or move; reacquire a stopped approach using
-        // the normal budgeted movement scheduler, without resetting live paths.
-        let approaches:Vec<_>=self.battle.actors.iter().enumerate().filter_map(|(id,a)| {
-            let battle::Order::Reclaim(face)=a.order else{return None;};
-            let u=&self.units[id];
-            (u.kind==modding::range::RangeUnitKind::Crawler && u.status.alive && u.status.engine
-                && (u.motion.destination.is_none() || u.motion.blocked) && !self.hauling(id))
-                .then(||self.reclaim_approach(id,face).map(|to|(id,to))).flatten()
-        }).collect();
-        for (id,to) in approaches {self.units[id].motion.queue_move(&self.world,to);}
+        // A corpse can become a free chunk after accepting the order, or an
+        // excavated borehole can shift a crawler's clear rim standoff. Reacquire
+        // a stopped or post-recovery approach without interrupting an active
+        // escape cycle or resetting live paths.
+        let approaches: Vec<_> = self
+            .battle
+            .actors
+            .iter()
+            .enumerate()
+            .filter_map(|(id, a)| {
+                let u = &self.units[id];
+                if u.kind != modding::range::RangeUnitKind::Crawler
+                    || !u.status.alive
+                    || !u.status.engine
+                    || self.hauling(id)
+                    || u.motion.recovering()
+                {
+                    return None;
+                }
+                if u.motion.destination.is_some() && !u.motion.blocked {
+                    return None;
+                }
+                let to = match a.order {
+                    battle::Order::Dig(face) => self.dig_approach(id, face)?,
+                    battle::Order::Reclaim(face) => self.reclaim_approach(id, face)?,
+                    _ => return None,
+                };
+                (u.motion.destination != Some(to)).then_some((id, to))
+            })
+            .collect();
+        for (id, to) in approaches {
+            self.units[id].motion.queue_move(&self.world, to);
+        }
         let Self {
             mining,
             units,

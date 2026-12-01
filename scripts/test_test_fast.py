@@ -148,7 +148,68 @@ except RuntimeError: sys.exit(6)
                 changed = fast.source_hash()
                 self.assertNotEqual(before, changed)
                 (root / "crates/x/src/a.wgsl").write_text("b")
-                self.assertNotEqual(changed, fast.source_hash())
+                after_wgsl = fast.source_hash()
+                self.assertNotEqual(changed, after_wgsl)
+
+    def test_macro_included_rgba_icon_invalidates_no_build_stamp_and_updates_on_rebuild(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ("Cargo.toml", "Cargo.lock", "scripts/cargo-local.ps1"):
+                p = root / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("a", encoding="utf-8")
+            rs = root / "crates/render/src/ui.rs"
+            rs.parent.mkdir(parents=True, exist_ok=True)
+            rs.write_text(
+                'macro_rules! icon { ($n:expr) => { include_bytes!(concat!("../../../data/ui/icons/large/", $n, ".rgba")) }; }\n'
+                'const RAD: &[u8] = icon!("radiation");\n',
+                encoding="utf-8",
+            )
+            rgba = root / "data/ui/icons/large/radiation.rgba"
+            rgba.parent.mkdir(parents=True, exist_ok=True)
+            rgba.write_bytes(b"\x01\x02\x03\x04")
+            binary = root / "target/sim-test/deps/render-test.exe"
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            binary.write_bytes(b"compiled-v1")
+
+            def fake_run(command, log, timeout, env):
+                if "--no-run" in command:
+                    binary.write_bytes(b"compiled-" + rgba.read_bytes())
+                    return 0, 0.01, json.dumps(dict(reason="compiler-artifact", executable=str(binary), profile=dict(test=True)))
+                if "--list" in command:
+                    return 0, 0.01, "icon_test: test\n"
+                return 0, 0.01, "test icon_test ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;"
+
+            with mock.patch.object(fast, "ROOT", root), \
+                    mock.patch.object(fast, "background_environment", return_value={}), \
+                    mock.patch.object(fast, "run", side_effect=fake_run):
+                h_before = fast.source_hash()
+                build_args = Namespace(out=root / "out1", package="render", target="lib", filters=["icon_test"],
+                                       suite=None, no_build=False, reuse_passed=False, list=False,
+                                       build_timeout=5, timeout=5)
+                self.assertEqual(fast.execute(build_args), 0)
+
+                # Mutate 1 byte in macro-only .rgba asset: source_hash changes and --no-build rejects stale stamp.
+                rgba.write_bytes(b"\x01\x02\x03\xFF")
+                h_after = fast.source_hash()
+                self.assertNotEqual(h_before, h_after)
+
+                nobuild_args = Namespace(out=root / "out2", package="render", target="lib", filters=["icon_test"],
+                                         suite=None, no_build=True, reuse_passed=False, list=False,
+                                         build_timeout=5, timeout=5)
+                self.assertEqual(fast.execute(nobuild_args), 1)
+                err_report = json.loads((root / "out2/test-index.json").read_text(encoding="utf-8"))
+                self.assertIn("Cached test binary is stale or changed", err_report["error"])
+
+                # Subsequent normal build publishes updated stamp that --no-build accepts.
+                rebuild_args = Namespace(out=root / "out3", package="render", target="lib", filters=["icon_test"],
+                                         suite=None, no_build=False, reuse_passed=False, list=False,
+                                         build_timeout=5, timeout=5)
+                self.assertEqual(fast.execute(rebuild_args), 0)
+                nobuild_ok = Namespace(out=root / "out4", package="render", target="lib", filters=["icon_test"],
+                                       suite=None, no_build=True, reuse_passed=False, list=False,
+                                       build_timeout=5, timeout=5)
+                self.assertEqual(fast.execute(nobuild_ok), 0)
 
     def test_reuse_requires_exact_binary_environment_runner_and_execution_log(self):
         with tempfile.TemporaryDirectory() as folder:

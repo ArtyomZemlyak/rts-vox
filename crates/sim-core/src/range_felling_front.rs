@@ -1,16 +1,18 @@
 //! Ordered (position, seed) frontier. Pending hull contacts share spatial
 //! bitmap words; nearby propagation seeds share a bounded inline word.
-//! Transient verified-pristine masks avoid repeating procedural terrain reads
-//! on deferred records without changing saved bytes, order, or visit quotas.
+//! Transient chunk-epoch-verified masks avoid repeating voxel reads across
+//! both pristine and battle-edited chunks without changing saved bytes or order.
 use std::collections::{BTreeMap, BTreeSet};
 
 type Pair = (u64, u64);
 
+const _: () = assert!(std::mem::size_of::<(u128, u64, u8)>() == 32);
+
 #[derive(Default)]
 pub(super) struct Cursor {
     synced: bool,
-    word: Option<(u64, u64, u64)>,
-    nearby: Option<(u64, u128, u8, u8)>,
+    word: Option<(u64, u64, u64, u64)>,
+    nearby: Option<(u64, u128, u64, u8, u8)>,
     branch: Option<Pair>,
 }
 
@@ -23,9 +25,9 @@ impl Cursor {
 
 #[derive(Clone, Default)]
 pub(super) struct Front {
-    words: BTreeMap<u64, (u64, u64)>,
+    words: BTreeMap<u64, (u64, u64, u64)>,
     contacts: usize,
-    nearby: BTreeMap<u64, (u128, u8)>,
+    nearby: BTreeMap<u64, (u128, u64, u8)>,
     nearby_len: usize,
     branches: BTreeSet<Pair>,
     verified_profile: Option<([u32; 3], [u16; 4], u8)>,
@@ -58,7 +60,7 @@ impl Front {
             false
         }
     }
-    /// Bind transient verified-pristine masks to `(world_dims, f.materials)`.
+    /// Bind transient verified masks to `(world_dims, f.materials)`.
     /// Any change in world dimensions or yielding material set clears hints.
     pub(super) fn sync_profile(&mut self, dims: [u32; 3], materials: &[u16]) {
         let next = (materials.len() <= 4).then(|| {
@@ -68,57 +70,115 @@ impl Front {
             (dims, mats, materials.len() as u8)
         });
         if self.verified_profile != next {
-            for (_, verified) in self.words.values_mut() {
+            for (_, verified, epoch) in self.words.values_mut() {
                 *verified = 0;
+                *epoch = 0;
             }
-            for (_, verified) in self.nearby.values_mut() {
+            for (_, epoch, verified) in self.nearby.values_mut() {
                 *verified = 0;
+                *epoch = 0;
             }
             self.verified_profile = next;
         }
     }
     #[inline]
     pub(super) fn contact_word(&self, word_key: u64) -> u64 {
-        self.words.get(&word_key).map_or(0, |&(mask, _)| mask)
+        self.words.get(&word_key).map_or(0, |&(mask, _, _)| mask)
     }
     #[inline]
-    pub(super) fn insert_contact(&mut self, p: u64, verified_pristine: bool) -> (bool, u64) {
+    pub(super) fn insert_contact(&mut self, p: u64, ver_epoch: Option<u64>) -> (bool, u64) {
         #[cfg(test)]
         if let Some(reference) = &mut self.reference {
             return (reference.insert((p, p)), 0);
         }
         let (key, bit) = Self::word(p);
-        let (mask, verified) = self.words.entry(key).or_default();
+        let (mask, verified, epoch) = self.words.entry(key).or_default();
         let fresh = *mask & bit == 0;
         *mask |= bit;
-        if verified_pristine && self.verified_profile.is_some() {
+        if let Some(ep) = ver_epoch.filter(|&ep| ep != 0 && self.verified_profile.is_some()) {
+            if *epoch != ep {
+                *verified = 0;
+                *epoch = ep;
+            }
             *verified |= bit;
         }
         self.contacts += usize::from(fresh);
         (fresh, *mask)
     }
     #[inline]
-    pub(super) fn mark_verified(&mut self, pair: &Pair) {
+    pub(super) fn mark_verified(&mut self, pair: &Pair, ver_epoch: u64, cursor: &mut Cursor) {
         #[cfg(test)]
         if self.reference.is_some() {
             return;
         }
-        if self.verified_profile.is_none() {
+        if ver_epoch == 0 || self.verified_profile.is_none() {
             return;
         }
         if pair.0 == pair.1 {
             let (key, bit) = Self::word(pair.0);
-            if let Some((mask, verified)) = self.words.get_mut(&key) {
+            if let Some((mask, verified, epoch)) = self.words.get_mut(&key) {
                 if *mask & bit != 0 {
+                    if *epoch != ver_epoch {
+                        *verified = 0;
+                        *epoch = ver_epoch;
+                    }
                     *verified |= bit;
+                    if let Some((cw, _, cv, ce)) = &mut cursor.word {
+                        if *cw == key {
+                            if *ce != ver_epoch {
+                                *cv = 0;
+                                *ce = ver_epoch;
+                            }
+                            *cv |= bit;
+                        }
+                    }
                 }
             }
         } else if let Some(code) = Self::relative(*pair) {
-            if let Some((word, verified)) = self.nearby.get_mut(&pair.0) {
+            if let Some((word, epoch, verified)) = self.nearby.get_mut(&pair.0) {
                 let (index, present) = Self::locate(*word, code);
                 if present {
+                    if *epoch != ver_epoch {
+                        *verified = 0;
+                        *epoch = ver_epoch;
+                    }
                     *verified |= 1u8 << index;
+                    if let Some((cp, _, ce, cv, _)) = &mut cursor.nearby {
+                        if *cp == pair.0 {
+                            if *ce != ver_epoch {
+                                *cv = 0;
+                                *ce = ver_epoch;
+                            }
+                            *cv |= 1u8 << index;
+                        }
+                    }
                 }
+            }
+        }
+    }
+    #[inline]
+    pub(super) fn clear_word_verified(&mut self, w_key: u64, cursor: &mut Cursor) {
+        if let Some((_, verified, epoch)) = self.words.get_mut(&w_key) {
+            *verified = 0;
+            *epoch = 0;
+        }
+        if let Some((cw, _, cv, ce)) = &mut cursor.word {
+            if *cw == w_key {
+                *cv = 0;
+                *ce = 0;
+            }
+        }
+    }
+    #[inline]
+    pub(super) fn clear_nearby_verified(&mut self, p: u64, cursor: &mut Cursor) {
+        if let Some((_, epoch, verified)) = self.nearby.get_mut(&p) {
+            *verified = 0;
+            *epoch = 0;
+        }
+        if let Some((cp, _, ce, cv, _)) = &mut cursor.nearby {
+            if *cp == p {
+                *cv = 0;
+                *ce = 0;
             }
         }
     }
@@ -174,7 +234,7 @@ impl Front {
                 if self
                     .nearby
                     .get(&pair.0)
-                    .is_some_and(|&(word, _)| Self::locate(word, code).1)
+                    .is_some_and(|&(word, _, _)| Self::locate(word, code).1)
                 {
                     return true;
                 }
@@ -182,7 +242,9 @@ impl Front {
             return self.branches.contains(pair);
         }
         let (key, bit) = Self::word(pair.0);
-        self.words.get(&key).is_some_and(|&(mask, _)| mask & bit != 0)
+        self.words
+            .get(&key)
+            .is_some_and(|&(mask, _, _)| mask & bit != 0)
     }
     pub fn insert(&mut self, pair: Pair) -> bool {
         #[cfg(test)]
@@ -195,7 +257,7 @@ impl Front {
                 if self.branches.contains(&pair) {
                     return false;
                 }
-                let (word, verified) = self.nearby.entry(pair.0).or_default();
+                let (word, _epoch, verified) = self.nearby.entry(pair.0).or_default();
                 let (index, present) = Self::locate(*word, code);
                 if present {
                     return false;
@@ -214,7 +276,7 @@ impl Front {
             }
             return self.branches.insert(pair);
         }
-        self.insert_contact(pair.0, false).0
+        self.insert_contact(pair.0, None).0
     }
     pub fn remove(&mut self, pair: &Pair) -> bool {
         #[cfg(test)]
@@ -226,7 +288,7 @@ impl Front {
                 if let std::collections::btree_map::Entry::Occupied(mut entry) =
                     self.nearby.entry(pair.0)
                 {
-                    let (word, verified) = *entry.get();
+                    let (word, ver_epoch, verified) = *entry.get();
                     let (index, present) = Self::locate(word, code);
                     if present {
                         let shift = index * 16;
@@ -246,7 +308,12 @@ impl Front {
                             } else {
                                 (verified >> (index + 1)) << index
                             };
-                            *entry.get_mut() = (next_word, v_low | v_high);
+                            let next_v = v_low | v_high;
+                            *entry.get_mut() = (
+                                next_word,
+                                if next_v == 0 { 0 } else { ver_epoch },
+                                next_v,
+                            );
                         }
                         self.nearby_len -= 1;
                         return true;
@@ -262,8 +329,14 @@ impl Front {
         if entry.get().0 & bit == 0 {
             return false;
         }
-        entry.get_mut().0 &= !bit;
-        entry.get_mut().1 &= !bit;
+        {
+            let (mask, verified, epoch) = entry.get_mut();
+            *mask &= !bit;
+            *verified &= !bit;
+            if *verified == 0 {
+                *epoch = 0;
+            }
+        }
         if entry.get().0 == 0 {
             entry.remove();
         }
@@ -271,7 +344,7 @@ impl Front {
         true
     }
     fn first_contact(&self) -> Option<Pair> {
-        let (&word, &(mask, _)) = self.words.first_key_value()?;
+        let (&word, &(mask, _, _)) = self.words.first_key_value()?;
         let p = (word << 6) | u64::from(mask.trailing_zeros());
         Some((p, p))
     }
@@ -284,7 +357,7 @@ impl Front {
             self.first_contact(),
             self.nearby
                 .first_key_value()
-                .map(|(&p, &(word, _))| Self::absolute(p, word as u16)),
+                .map(|(&p, &(word, _, _))| Self::absolute(p, word as u16)),
             self.branches.first().copied(),
         ]
         .into_iter()
@@ -301,8 +374,14 @@ impl Front {
         if pair.0 != pair.1 {
             if let Some(mut entry) = self.nearby.first_entry() {
                 if Self::absolute(*entry.key(), entry.get().0 as u16) == pair {
-                    entry.get_mut().0 >>= 16;
-                    entry.get_mut().1 >>= 1;
+                    {
+                        let (word, epoch, verified) = entry.get_mut();
+                        *word >>= 16;
+                        *verified >>= 1;
+                        if *verified == 0 {
+                            *epoch = 0;
+                        }
+                    }
                     if entry.get().0 == 0 {
                         entry.remove();
                     }
@@ -313,10 +392,13 @@ impl Front {
             return self.branches.pop_first();
         }
         let mut entry = self.words.first_entry().expect("contact head");
-        let (mask, verified) = entry.get_mut();
+        let (mask, verified, epoch) = entry.get_mut();
         let lowest = *mask & mask.wrapping_neg();
         *mask &= !lowest;
         *verified &= !lowest;
+        if *verified == 0 {
+            *epoch = 0;
+        }
         if *mask == 0 {
             entry.remove();
         }
@@ -335,7 +417,7 @@ impl Front {
         let contact = self
             .words
             .range((pair.0 >> 6)..)
-            .find_map(|(&word, &(bits, _))| {
+            .find_map(|(&word, &(bits, _, _))| {
                 let mut bits = bits;
                 while bits != 0 {
                     let p = (word << 6) | u64::from(bits.trailing_zeros());
@@ -346,13 +428,16 @@ impl Front {
                 }
                 None
             });
-        let nearby = self.nearby.range(pair.0..).find_map(|(&p, &(word, _))| {
-            (0..8)
-                .map(|i| Self::lane(word, i))
-                .take_while(|&lane| lane != 0)
-                .map(|lane| Self::absolute(p, lane))
-                .find(|&next| next > pair)
-        });
+        let nearby = self
+            .nearby
+            .range(pair.0..)
+            .find_map(|(&p, &(word, _, _))| {
+                (0..8)
+                    .map(|i| Self::lane(word, i))
+                    .take_while(|&lane| lane != 0)
+                    .map(|lane| Self::absolute(p, lane))
+                    .find(|&next| next > pair)
+            });
         let branch = self
             .branches
             .range((Excluded(pair), Unbounded))
@@ -369,7 +454,7 @@ impl Front {
         cursor.word = self
             .words
             .range(start_word..)
-            .find_map(|(&w, &(mask, verified))| {
+            .find_map(|(&w, &(mask, verified, epoch))| {
                 let valid = if let Some(prev) = after.filter(|prev| (prev.0 >> 6) == w) {
                     let low = prev.0 & 63;
                     if prev.0 > prev.1 {
@@ -382,20 +467,20 @@ impl Front {
                 } else {
                     mask
                 };
-                (valid != 0).then_some((w, valid, verified))
+                (valid != 0).then_some((w, valid, verified, epoch))
             });
         let start_p = after.map_or(0, |prev| prev.0);
         cursor.nearby = self
             .nearby
             .range(start_p..)
-            .find_map(|(&p, &(word, verified))| {
+            .find_map(|(&p, &(word, epoch, verified))| {
                 for i in 0..8 {
                     let lane = Self::lane(word, i);
                     if lane == 0 {
                         break;
                     }
                     if after.is_none_or(|prev| Self::absolute(p, lane) > prev) {
-                        return Some((p, word, verified, i as u8));
+                        return Some((p, word, epoch, verified, i as u8));
                     }
                 }
                 None
@@ -413,7 +498,7 @@ impl Front {
         after: Option<Pair>,
         max_take: u32,
         cursor: &mut Cursor,
-    ) -> Option<(u64, u64, u64, u32, u64, u64)> {
+    ) -> Option<(u64, u64, u64, u32, u64, u64, u64)> {
         #[cfg(test)]
         if self.reference.is_some() {
             return None;
@@ -422,7 +507,10 @@ impl Front {
             return None;
         }
         self.sync_cursor(after, cursor);
-        let (w, bits, verified) = cursor.word?;
+        let (w, bits, verified, ver_epoch) = cursor.word?;
+        if ver_epoch == 0 {
+            return None;
+        }
         let unverified = bits & !verified;
         let prefix_mask = if unverified == 0 {
             u64::MAX
@@ -450,13 +538,21 @@ impl Front {
         let last_p = (w << 6) | (63 - u64::from(take_bits.leading_zeros()));
         let head_nearby = cursor
             .nearby
-            .map(|(p, word, _, i)| Self::absolute(p, Self::lane(word, usize::from(i))));
+            .map(|(p, word, _, _, i)| Self::absolute(p, Self::lane(word, usize::from(i))));
         if head_nearby.is_some_and(|hn| hn <= (last_p, last_p))
             || cursor.branch.is_some_and(|hb| hb <= (last_p, last_p))
         {
             return None;
         }
-        Some((w, first_p, last_p, take_n, bits & !take_bits, verified))
+        Some((
+            w,
+            first_p,
+            last_p,
+            take_n,
+            bits & !take_bits,
+            verified,
+            ver_epoch,
+        ))
     }
     #[inline]
     pub(super) fn advance_contact_word(
@@ -464,25 +560,186 @@ impl Front {
         w: u64,
         rem_after: u64,
         verified: u64,
+        ver_epoch: u64,
         cursor: &mut Cursor,
     ) {
         cursor.word = if rem_after != 0 {
-            Some((w, rem_after, verified))
+            Some((w, rem_after, verified, ver_epoch))
         } else {
             w.checked_add(1).and_then(|nw| {
                 self.words
                     .range(nw..)
                     .next()
-                    .map(|(&nw, &(nb, nv))| (nw, nb, nv))
+                    .map(|(&nw, &(nb, nv, ne))| (nw, nb, nv, ne))
             })
         };
     }
-    /// Read-only successor returning `(pair, is_verified_pristine)`.
+    /// Advance across a contiguous run of verified nearby propagation pairs
+    /// starting at `cursor.nearby` (across lanes of `p0` and, when `chunk_claim_free`
+    /// holds, consecutive entries in the same `32³` chunk sharing `ep0`), strictly
+    /// bounded below `head_word` and `cursor.branch` so 3-way merge order is exact.
+    pub(super) fn peek_verified_nearby_run(
+        &mut self,
+        after: Option<Pair>,
+        max_take: u32,
+        cursor: &mut Cursor,
+        dims: [u32; 3],
+        check_head: impl FnOnce([i32; 3], u64) -> (bool, bool, bool),
+    ) -> Option<(Pair, u32)> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        #[cfg(test)]
+        if self.reference.is_some() {
+            return None;
+        }
+        if max_take == 0 || self.verified_profile.is_none() {
+            return None;
+        }
+        self.sync_cursor(after, cursor);
+        let (p0, word0, ep0, ver0, i0) = cursor.nearby?;
+        if ep0 == 0 || (ver0 & (1u8 << i0)) == 0 {
+            return None;
+        }
+        let first_lane = Self::lane(word0, usize::from(i0));
+        if first_lane == 0 {
+            return None;
+        }
+        let head_word = cursor.word.map(|(w, bits, _, _)| {
+            let wp = (w << 6) | u64::from(bits.trailing_zeros());
+            (wp, wp)
+        });
+        let limit_pair = match (head_word, cursor.branch) {
+            (Some(hw), Some(hb)) => Some(hw.min(hb)),
+            (Some(hw), None) => Some(hw),
+            (None, Some(hb)) => Some(hb),
+            (None, None) => None,
+        };
+        let first_pair = Self::absolute(p0, first_lane);
+        if limit_pair.is_some_and(|lim| first_pair >= lim) {
+            return None;
+        }
+        let cell0 = super::fell_cell(p0);
+        if cell0[0] <= 0
+            || cell0[1] <= 0
+            || cell0[2] <= 0
+            || (cell0[0] as u32) + 1 >= dims[0]
+            || (cell0[1] as u32) >= dims[1]
+            || (cell0[2] as u32) + 1 >= dims[2]
+        {
+            self.clear_nearby_verified(p0, cursor);
+            return None;
+        }
+        let (valid_q0, epoch_stale, chunk_claim_free) = check_head(cell0, ep0);
+        if epoch_stale {
+            self.clear_nearby_verified(p0, cursor);
+            return None;
+        }
+        if !valid_q0 {
+            return None;
+        }
+        let mut last_pair = first_pair;
+        let mut take_n = 1u32;
+        let mut idx = i0 + 1;
+        while idx < 8 && take_n < max_take {
+            let lane = Self::lane(word0, usize::from(idx));
+            if lane == 0 {
+                idx = 8;
+                break;
+            }
+            if (ver0 & (1u8 << idx)) == 0 {
+                cursor.nearby = Some((p0, word0, ep0, ver0, idx));
+                return Some((last_pair, take_n));
+            }
+            let pair = Self::absolute(p0, lane);
+            if limit_pair.is_some_and(|lim| pair >= lim) {
+                cursor.nearby = Some((p0, word0, ep0, ver0, idx));
+                return Some((last_pair, take_n));
+            }
+            last_pair = pair;
+            take_n += 1;
+            idx += 1;
+        }
+        if idx < 8 && Self::lane(word0, usize::from(idx)) != 0 {
+            cursor.nearby = Some((p0, word0, ep0, ver0, idx));
+            return Some((last_pair, take_n));
+        }
+        let cs = voxel::store::CS as u32;
+        let chunk_coord = [
+            cell0[0] as u32 / cs,
+            cell0[1] as u32 / cs,
+            cell0[2] as u32 / cs,
+        ];
+        let mut iter = self.nearby.range((Excluded(p0), Unbounded));
+        if !chunk_claim_free || take_n == max_take {
+            cursor.nearby = iter.next().map(|(&np, &(nw, ne, nv))| (np, nw, ne, nv, 0));
+            return Some((last_pair, take_n));
+        }
+        while let Some((&np, &(nword, nep, nver))) = iter.next() {
+            let lane0 = Self::lane(nword, 0);
+            if lane0 == 0 || nep != ep0 || (nver & 1) == 0 {
+                cursor.nearby = Some((np, nword, nep, nver, 0));
+                return Some((last_pair, take_n));
+            }
+            let pair0 = Self::absolute(np, lane0);
+            if limit_pair.is_some_and(|lim| pair0 >= lim) {
+                cursor.nearby = Some((np, nword, nep, nver, 0));
+                return Some((last_pair, take_n));
+            }
+            let ncell = super::fell_cell(np);
+            if ncell[0] <= 0
+                || ncell[1] <= 0
+                || ncell[2] <= 0
+                || (ncell[0] as u32) + 1 >= dims[0]
+                || (ncell[1] as u32) >= dims[1]
+                || (ncell[2] as u32) + 1 >= dims[2]
+                || [
+                    ncell[0] as u32 / cs,
+                    ncell[1] as u32 / cs,
+                    ncell[2] as u32 / cs,
+                ] != chunk_coord
+            {
+                cursor.nearby = Some((np, nword, nep, nver, 0));
+                return Some((last_pair, take_n));
+            }
+            last_pair = pair0;
+            take_n += 1;
+            let mut n_idx = 1u8;
+            while n_idx < 8 && take_n < max_take {
+                let lane = Self::lane(nword, usize::from(n_idx));
+                if lane == 0 {
+                    n_idx = 8;
+                    break;
+                }
+                if (nver & (1u8 << n_idx)) == 0 {
+                    cursor.nearby = Some((np, nword, nep, nver, n_idx));
+                    return Some((last_pair, take_n));
+                }
+                let pair = Self::absolute(np, lane);
+                if limit_pair.is_some_and(|lim| pair >= lim) {
+                    cursor.nearby = Some((np, nword, nep, nver, n_idx));
+                    return Some((last_pair, take_n));
+                }
+                last_pair = pair;
+                take_n += 1;
+                n_idx += 1;
+            }
+            if n_idx < 8 && Self::lane(nword, usize::from(n_idx)) != 0 {
+                cursor.nearby = Some((np, nword, nep, nver, n_idx));
+                return Some((last_pair, take_n));
+            }
+            if take_n == max_take {
+                cursor.nearby = iter.next().map(|(&xp, &(xw, xe, xv))| (xp, xw, xe, xv, 0));
+                return Some((last_pair, take_n));
+            }
+        }
+        cursor.nearby = None;
+        Some((last_pair, take_n))
+    }
+    /// Read-only successor returning `(pair, verified_epoch_or_zero)`.
     pub(super) fn next_verified(
         &self,
         after: Option<Pair>,
         cursor: &mut Cursor,
-    ) -> Option<(Pair, bool)> {
+    ) -> Option<(Pair, u64)> {
         use std::ops::Bound::{Excluded, Unbounded};
         #[cfg(test)]
         if self.reference.is_some() {
@@ -490,49 +747,57 @@ impl Front {
                 Some(prev) => self.after(prev),
                 None => self.first(),
             };
-            return next.map(|p| (p, false));
+            return next.map(|p| (p, 0));
         }
         self.sync_cursor(after, cursor);
-        let head_word = cursor.word.map(|(w, bits, _)| {
+        let head_word = cursor.word.map(|(w, bits, _, _)| {
             let p = (w << 6) | u64::from(bits.trailing_zeros());
             (p, p)
         });
         let head_nearby = cursor
             .nearby
-            .map(|(p, word, _, i)| Self::absolute(p, Self::lane(word, usize::from(i))));
+            .map(|(p, word, _, _, i)| Self::absolute(p, Self::lane(word, usize::from(i))));
         let head_branch = cursor.branch;
         let best = [head_word, head_nearby, head_branch]
             .into_iter()
             .flatten()
             .min()?;
-        let is_verified = if head_word == Some(best) {
-            let (w, mut bits, verified) = cursor.word.unwrap();
+        let ver_epoch = if head_word == Some(best) {
+            let (w, mut bits, verified, ep) = cursor.word.unwrap();
             let lowest = bits & bits.wrapping_neg();
-            let v = self.verified_profile.is_some() && (verified & lowest != 0);
+            let v = if self.verified_profile.is_some() && (verified & lowest != 0) {
+                ep
+            } else {
+                0
+            };
             bits &= !lowest;
             cursor.word = if bits != 0 {
-                Some((w, bits, verified))
+                Some((w, bits, verified, ep))
             } else {
                 w.checked_add(1).and_then(|nw| {
                     self.words
                         .range(nw..)
                         .next()
-                        .map(|(&nw, &(nb, nv))| (nw, nb, nv))
+                        .map(|(&nw, &(nb, nv, ne))| (nw, nb, nv, ne))
                 })
             };
             v
         } else if head_nearby == Some(best) {
-            let (p, word, verified, i) = cursor.nearby.unwrap();
-            let v = self.verified_profile.is_some() && (verified & (1u8 << i) != 0);
+            let (p, word, ep, verified, i) = cursor.nearby.unwrap();
+            let v = if self.verified_profile.is_some() && (verified & (1u8 << i) != 0) {
+                ep
+            } else {
+                0
+            };
             let next_i = i + 1;
             cursor.nearby = if next_i < 8 && Self::lane(word, usize::from(next_i)) != 0 {
-                Some((p, word, verified, next_i))
+                Some((p, word, ep, verified, next_i))
             } else {
                 p.checked_add(1).and_then(|np| {
                     self.nearby
                         .range(np..)
                         .next()
-                        .map(|(&np, &(nw, nv))| (np, nw, nv, 0))
+                        .map(|(&np, &(nw, ne, nv))| (np, nw, ne, nv, 0))
                 })
             };
             v
@@ -542,9 +807,9 @@ impl Front {
                 .range((Excluded(best), Unbounded))
                 .next()
                 .copied();
-            false
+            0
         };
-        Some((best, is_verified))
+        Some((best, ver_epoch))
     }
     /// Read-only successor using cached per-stream heads inside an atomic call.
     /// Call `cursor.invalidate()` whenever `Front` is mutated (`insert`/`remove`).
@@ -557,7 +822,7 @@ impl Front {
         let (mut key, mut mask) = (0, 0u64);
         let mut contacts = std::iter::from_fn(move || {
             if mask == 0 {
-                let (&next_key, &(next_mask, _)) = words.next()?;
+                let (&next_key, &(next_mask, _, _)) = words.next()?;
                 key = next_key;
                 mask = next_mask;
             }
@@ -570,7 +835,7 @@ impl Front {
         let mut nearby = self
             .nearby
             .iter()
-            .flat_map(|(&p, &(word, _))| {
+            .flat_map(|(&p, &(word, _, _))| {
                 (0..8)
                     .map(move |i| Self::lane(word, i))
                     .take_while(|&code| code != 0)

@@ -25,9 +25,16 @@ impl BlastRange {
             ai::AiOrder::Hold => Order::Hold,
             ai::AiOrder::Auto => Order::Auto,
         };
+        if self.units[id].kind == RangeUnitKind::Commander
+            && battle.actors[id].order == Order::Move
+            && self.units[id].motion.destination.is_some()
+        {
+            return true;
+        }
         if battle.actors[id].order == order && !matches!(decision.order, ai::AiOrder::Move(_)) {
             return true;
         }
+        self.units[id].motion.pilot = None;
         if let ai::AiOrder::Move(p) = decision.order {
             if self.units[id].kind.emplacement() {
                 return false;
@@ -43,13 +50,14 @@ impl BlastRange {
                     return true;
                 }
             }
-            let others: Vec<_> = self
+            let mut others: Vec<_> = self
                 .units
                 .iter()
                 .enumerate()
                 .filter(|(other, _)| *other != id)
                 .map(|(_, u)| motion::Obstacle::of_unit(u))
                 .collect();
+            self.append_large_debris_obstacles(&mut others);
             let u = &mut self.units[id];
             // The whole-map search is walked by the range (ADR-680).
             u.motion.allow_coarse(Some(0));
@@ -62,6 +70,9 @@ impl BlastRange {
             }
         } else if order == Order::Hold {
             self.units[id].motion.stop();
+        }
+        if self.units[id].kind == RangeUnitKind::Commander {
+            self.units[id].update_pose(battle.actors[id].turret.angle);
         }
         let actor = &mut battle.actors[id];
         actor.order = order;
@@ -101,6 +112,9 @@ impl BlastRange {
                 return false;
             }
         }
+        if !matches!(order, Order::Pilot { .. }) {
+            self.units[id].motion.pilot = None;
+        }
         if order == Order::Move {
             if self.units[id].kind.emplacement() {
                 return false;
@@ -108,26 +122,34 @@ impl BlastRange {
             let Some(p) = destination else {
                 return false;
             };
-            let others: Vec<_> = self
+            let mut others: Vec<_> = self
                 .units
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| *i != id)
                 .map(|(_, u)| motion::Obstacle::of_unit(u))
                 .collect();
+            self.append_large_debris_obstacles(&mut others);
             // Between ticks: the rubble of the present state (ADR-426).
             let rubble = self.current_rubble();
             let u = &mut self.units[id];
             u.motion.route.clear();
             // The whole-map search is walked by the range (ADR-680).
             u.motion.allow_coarse(Some(0));
-            let accepted = u.motion.move_to(&self.world, p, &u.body, &others, &rubble);
+            let accepted = if u.motion.can_retarget_in_stride(p) {
+                u.motion.retarget(&self.world, p, &u.body, &others, &rubble)
+            } else {
+                u.motion.move_to(&self.world, p, &u.body, &others, &rubble)
+            };
             u.motion.allow_coarse(None);
             if !accepted {
                 return false;
             }
         } else if order == Order::Hold {
             self.units[id].motion.stop();
+        }
+        if self.units[id].kind == RangeUnitKind::Commander {
+            self.units[id].update_pose(self.battle.actors[id].turret.angle);
         }
         let a = &mut self.battle.actors[id];
         a.order = order;
@@ -160,6 +182,9 @@ impl BlastRange {
             let moved = unit.motion.queue_move(&self.world, target)
                 || unit.motion.queue_move(&self.world, fallback);
             if moved {
+                if unit.kind == RangeUnitKind::Commander {
+                    unit.update_pose(self.battle.actors[id].turret.angle);
+                }
                 let actor = &mut self.battle.actors[id];
                 actor.order = Order::Move;
                 actor.target = None;

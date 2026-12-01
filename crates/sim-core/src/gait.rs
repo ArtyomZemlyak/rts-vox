@@ -228,14 +228,58 @@ impl Contact {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sole {
     probes: Vec<V3>,
+    min_x: Fx,
+    max_x: Fx,
+    min_y: Fx,
+    max_neg_y: Fx,
+    width: Fx,
+    max_y_abs: Fx,
+    l1_radius: i32,
+    sole_sig: u64,
 }
 
 impl Sole {
+    /// Build a sole from its probe points, precomputing all invariant extents.
+    pub fn from_probes(probes: Vec<V3>) -> Sole {
+        use nav::vehicle::support::mix;
+        let min_x = probes.iter().map(|p| p.x).min().unwrap_or(ZERO);
+        let max_x = probes.iter().map(|p| p.x).max().unwrap_or(ZERO);
+        let min_z = probes.iter().map(|p| p.z).min().unwrap_or(ZERO);
+        let max_z = probes.iter().map(|p| p.z).max().unwrap_or(ZERO);
+        let min_y = probes.iter().map(|p| p.y).min().unwrap_or(ZERO);
+        let max_neg_y = probes.iter().map(|p| p.y.neg()).max().unwrap_or(ZERO);
+        let width = max_x.sub(min_x).min(max_z.sub(min_z));
+        let max_y_abs = probes.iter().map(|p| p.y.abs()).max().unwrap_or(ZERO);
+        let l1_radius = probes
+            .iter()
+            .map(|p| p.x.abs().add(p.y.abs()).add(p.z.abs()))
+            .max()
+            .unwrap_or(ZERO)
+            .to_int_trunc()
+            .saturating_add(1);
+        let mut sole_sig = mix(0xcbf2_9ce4_8422_2325u64, probes.len() as u64);
+        for p in &probes {
+            sole_sig = mix(
+                mix(mix(sole_sig, p.x.raw() as u64), p.y.raw() as u64),
+                p.z.raw() as u64,
+            );
+        }
+        Sole {
+            probes,
+            min_x,
+            max_x,
+            min_y,
+            max_neg_y,
+            width,
+            max_y_abs,
+            l1_radius,
+            sole_sig,
+        }
+    }
+
     /// A single probe this far below the ankle.
     pub fn point(depth: Fx) -> Sole {
-        Sole {
-            probes: vec![V3::new(ZERO, depth.neg(), ZERO)],
-        }
+        Self::from_probes(vec![V3::new(ZERO, depth.neg(), ZERO)])
     }
 
     /// Up to nine occupied bottom cells of the segment nearest to a 3×3
@@ -296,19 +340,43 @@ impl Sole {
                 }
             }
         }
-        Sole { probes }
+        Self::from_probes(probes)
     }
 
     pub fn probes(&self) -> &[V3] {
         &self.probes
     }
+    #[inline]
+    pub(crate) fn min_x(&self) -> Fx {
+        self.min_x
+    }
+    #[inline]
+    pub(crate) fn max_x(&self) -> Fx {
+        self.max_x
+    }
+    #[inline]
+    pub(crate) fn min_y(&self) -> Fx {
+        self.min_y
+    }
+    #[inline]
+    pub(crate) fn max_neg_y(&self) -> Fx {
+        self.max_neg_y
+    }
+    #[inline]
     pub(crate) fn width(&self) -> Fx {
-        let extent = |axis: fn(&V3)->Fx| {
-            let lo=self.probes.iter().map(axis).min().unwrap_or(ZERO);
-            let hi=self.probes.iter().map(axis).max().unwrap_or(ZERO);
-            hi.sub(lo)
-        };
-        extent(|p|p.x).min(extent(|p|p.z))
+        self.width
+    }
+    #[inline]
+    pub(crate) fn max_y_abs(&self) -> Fx {
+        self.max_y_abs
+    }
+    #[inline]
+    pub(crate) fn l1_radius(&self) -> i32 {
+        self.l1_radius
+    }
+    #[inline]
+    pub(crate) fn sole_sig(&self) -> u64 {
+        self.sole_sig
     }
 
     /// Fit a plane over the sole at `at` with the given heading, then lift
@@ -753,13 +821,7 @@ impl LegRig {
             profile.max_step_cm,
             (i32::from(voxel::unit::WORLD_MM) / 10).max(1),
         );
-        let rest_sole_depth = self
-            .sole
-            .probes
-            .iter()
-            .map(|p| p.y.neg())
-            .max()
-            .unwrap_or(ZERO);
+        let rest_sole_depth = self.sole.max_neg_y();
         if surface_y.sub(rest_ankle_y.sub(rest_sole_depth)) <= max_step {
             return true;
         }
@@ -774,13 +836,7 @@ impl LegRig {
         max_step: Fx,
         floor: &dyn Fn(Fx, Fx) -> Fx,
     ) -> bool {
-        let rest_sole_depth = self
-            .sole
-            .probes
-            .iter()
-            .map(|p| p.y.neg())
-            .max()
-            .unwrap_or(ZERO);
+        let rest_sole_depth = self.sole.max_neg_y();
         let mut high = rest_ankle_y
             .sub(rest_sole_depth)
             .max(floor(root.base.x, root.base.z));
@@ -1172,7 +1228,7 @@ impl LegRig {
             Fx::from_ratio(p.min_up_pct, 100)
         });
         let mid_x = self.hip.x.max(self.lane.min[0]).min(self.lane.max[0]);
-        let check_mid_fold = self.sole.probes.iter().any(|p| p.y.abs() > ONE);
+        let check_mid_fold = self.sole.max_y_abs() > ONE;
         let milli_sq = MILLI.mul(MILLI);
         let sign_z = if self.ankle.z < ZERO || (self.ankle.z == ZERO && nom_local.z < ZERO) {
             ONE.neg()
@@ -1791,6 +1847,96 @@ pub struct AnchorEvent {
     pub planted_after: bool,
 }
 
+/// Opt-in diagnostic snapshot of one `NeighborEye` slot in `NavHead` (`0` snapshot bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NeighborTrace {
+    pub valid: bool,
+    pub world_pos: [Fx; 2],
+    pub world_vel: [Fx; 2],
+    pub dx: i8,
+    pub dz: i8,
+    pub closing_vx: i8,
+    pub cross_vz: i8,
+}
+
+/// Opt-in diagnostic snapshot of Level-2 `NavHead` (`3x5` terrain + `3x4` traffic).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NavTrace {
+    pub sampled: bool,
+    pub evaluated: bool,
+    pub active: bool,
+    pub any_hazard: bool,
+    pub floor_y: i32,
+    pub nav_head: i32,
+    pub raw_want: i32,
+    pub steered_want: i32,
+    pub steer_applied: bool,
+    pub steer_yaw_delta: i32,
+    pub speed_scale: Fx,
+    pub veer_pref_bias: i32,
+    pub turn_caution: Fx,
+    pub dh_grid: [[i32; 5]; 3],
+    pub probe_xz: [[[i32; 2]; 5]; 3],
+    pub neighbors: [NeighborTrace; 3],
+}
+
+/// Opt-in diagnostic snapshot of Level-1 `MotorHead` and support-window trial selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MotorTrace {
+    pub support_window: bool,
+    pub nominal_accepted: bool,
+    pub evaluated: bool,
+    pub first_refusal: Option<&'static str>,
+    pub nom_cap: u16,
+    pub actual_cap: u16,
+    pub veer_cap: u16,
+    pub trials_built: u8,
+    pub trials_rejected: u16,
+    pub selected_tag: i16,
+    pub speed_share_pref: Fx,
+    pub yaw_share_pref: Fx,
+    pub veer_sign_pref: i32,
+    pub hold_bias: Fx,
+    pub proactive_speed_scale: Fx,
+    pub rim_evals_used: u16,
+    pub rim_evals_budget: u16,
+}
+
+/// Opt-in diagnostic snapshot of `FootholdHead` + `RimTable` candidate scoring.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FootholdTrace {
+    pub ml_active: bool,
+    pub calls: u16,
+    pub candidates_scored: u16,
+    pub candidate_len: u8,
+    pub candidate_pts: [V3; 8],
+    pub chosen: Option<V3>,
+    pub chosen_rank: u8,
+}
+
+/// Opt-in diagnostic snapshot of `LimpHullHead` / damaged-leg posture compensation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LimpTrace {
+    pub active: bool,
+    pub healthy_legs: u8,
+    pub damaged_legs: u8,
+    pub speed_scale: Fx,
+    pub sway_local_x: Fx,
+    pub sway_local_z: Fx,
+    pub preload_boost: Fx,
+    pub lift_mult: Fx,
+}
+
+/// Combined per-tick locomotion controller diagnostic snapshot; never enters save/hash state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MlStepTrace {
+    pub mode: modding::walking_ml::LocomotionMode,
+    pub nav: NavTrace,
+    pub motor: MotorTrace,
+    pub foothold: FootholdTrace,
+    pub limp: LimpTrace,
+}
+
 /// Opt-in diagnostic scratch. It never enters a foot's saved/hashed state.
 /// A full buffer drops events instead of allocating an unbounded transcript.
 #[derive(Clone, Debug, Default)]
@@ -1812,19 +1958,40 @@ pub struct AnchorTrace {
     pub transition:Option<nav::vehicle::transition::TransitionProof>,
     /// Requested/support/executed cadence, root admission and contact alternative.
     pub motor_step:Option<[i64;5]>,
+    /// Per-tick ML & locomotion decision trace, populated only when tracing is enabled.
+    pub ml: MlStepTrace,
 }
 impl AnchorTrace {
     pub const LIMIT: usize = 32;
     pub fn events(&self) -> &[AnchorEvent] { &self.events }
-    pub fn clear(&mut self) { self.events.clear(); self.dropped=0;self.lift_phase_count=0;self.lift_urgent_count=0;self.window_rejected=0;self.window_limited=0;self.window_unready=0;self.window_reason=None;self.motor_command=None;self.motor_terrain=None;self.motor_step=None;self.transition=None; }
+    pub fn clear(&mut self) { self.events.clear(); self.dropped=0;self.lift_phase_count=0;self.lift_urgent_count=0;self.window_rejected=0;self.window_limited=0;self.window_unready=0;self.window_reason=None;self.motor_command=None;self.motor_terrain=None;self.motor_step=None;self.transition=None;self.ml=MlStepTrace::default(); }
     pub(crate) fn window(&mut self,rejected:u32,limited:bool,unready:bool) {
         self.window_rejected=self.window_rejected.saturating_add(rejected);
         self.window_limited=self.window_limited.saturating_add(u32::from(limited));self.window_unready=self.window_unready.saturating_add(u32::from(unready));
+    }
+    pub(crate) fn merge_foothold(&mut self, fh: FootholdTrace) {
+        if fh.calls == 0 {
+            return;
+        }
+        self.ml.foothold.ml_active |= fh.ml_active;
+        self.ml.foothold.calls = self.ml.foothold.calls.saturating_add(fh.calls);
+        self.ml.foothold.candidates_scored = self
+            .ml
+            .foothold
+            .candidates_scored
+            .saturating_add(fh.candidates_scored);
+        if fh.chosen.is_some() || self.ml.foothold.candidate_len == 0 {
+            self.ml.foothold.candidate_len = fh.candidate_len;
+            self.ml.foothold.candidate_pts = fh.candidate_pts;
+            self.ml.foothold.chosen = fh.chosen;
+            self.ml.foothold.chosen_rank = fh.chosen_rank;
+        }
     }
     pub(crate) fn append(&mut self,other:Self) {
         self.dropped=self.dropped.saturating_add(other.dropped);
         self.lift_phase_count=self.lift_phase_count.saturating_add(other.lift_phase_count);
         self.lift_urgent_count=self.lift_urgent_count.saturating_add(other.lift_urgent_count);
+        self.merge_foothold(other.ml.foothold);
         for e in other.events {
             self.leg=e.leg;
             self.record(e.reason,e.before,e.proposed,e.after,e.planted_before,e.planted_after);
@@ -1975,6 +2142,8 @@ pub(crate) struct AlternativeMemo {
     rim_evals: std::cell::Cell<u16>,
     max_rim_evals: u16,
     pub(crate) direct_pilot: bool,
+    pub(crate) trace_footholds: bool,
+    foothold_trace: std::cell::RefCell<FootholdTrace>,
 }
 
 impl Default for AlternativeMemo {
@@ -1987,6 +2156,8 @@ impl Default for AlternativeMemo {
             rim_evals: std::cell::Cell::new(0),
             max_rim_evals: u16::MAX,
             direct_pilot: false,
+            trace_footholds: false,
+            foothold_trace: std::cell::RefCell::new(FootholdTrace::default()),
         }
     }
 }
@@ -2014,6 +2185,19 @@ impl AlternativeMemo {
             direct_pilot,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn with_foothold_tracing(mut self, enabled: bool) -> Self {
+        self.trace_footholds = enabled;
+        self
+    }
+
+    pub(crate) fn rim_evals_used(&self) -> u16 {
+        self.rim_evals.get()
+    }
+
+    pub(crate) fn take_foothold_trace(&self) -> FootholdTrace {
+        *self.foothold_trace.borrow()
     }
 
     pub(crate) fn active_ml(&self) -> &modding::walking_ml::Tuning {
@@ -2059,11 +2243,7 @@ impl AlternativeMemo {
     }
     fn rim_sole_sig(rig: &LegRig, profile: modding::walking_terrain::Capability) -> u64 {
         use nav::vehicle::support::mix;
-        let mut h = 0xcbf2_9ce4_8422_2325u64;
-        h = mix(h, rig.sole.probes.len() as u64);
-        for p in &rig.sole.probes {
-            h = mix(mix(mix(h, p.x.raw() as u64), p.y.raw() as u64), p.z.raw() as u64);
-        }
+        let mut h = rig.sole.sole_sig();
         h = mix(h, rig.lane.head as u32 as u64);
         h = mix(h, profile.sole_ready_pct as u64);
         h = mix(h, profile.sole_gap_mm as u32 as u64);
@@ -2340,8 +2520,8 @@ impl Foot {
     fn eval_ready_alternative(entry:&mut AltEntry,rig:&LegRig,root:&Frame,head:i32,contact:Contact,
         sign_neg:bool,surface:&dyn nav::vehicle::support::Surface,floor:&dyn Fn(Fx,Fx)->Fx,
         profile:modding::walking_terrain::Capability)->Option<Contact> {
-        let low=rig.sole.probes.iter().map(|p|p.x).min().unwrap_or(ZERO);
-        let high=rig.sole.probes.iter().map(|p|p.x).max().unwrap_or(ZERO);
+        let low=rig.sole.min_x();
+        let high=rig.sole.max_x();
         let span=high.sub(low).max(ONE.div(root.scale));
         let (ch,sh)=(angle::cos(head),angle::sin(head));
         let forward=V3::new(ch,ZERO,sh);
@@ -2514,7 +2694,7 @@ impl Foot {
         {
             return false;
         }
-        let sole_depth = rig.sole.probes().iter().map(|p| p.y.abs()).max().unwrap_or(ZERO);
+        let sole_depth = rig.sole.max_y_abs();
         if sole_depth > ONE {
             let mid_x = rig.hip.x.max(rig.lane.min[0]).min(rig.lane.max[0]);
             if !rig.contact_reachable(V3::new(mid_x, goal_local.y, goal_local.z)) {
@@ -2694,8 +2874,8 @@ impl Foot {
         }
         let unit_scale = root.scale.max(MILLI);
         let two_vox = Fx::from_int(2).div(unit_scale);
-        let low = probes.iter().map(|p| p.x).min().unwrap_or(ZERO);
-        let high = probes.iter().map(|p| p.x).max().unwrap_or(ZERO);
+        let low = rig.sole.min_x();
+        let high = rig.sole.max_x();
         let span = high.sub(low).max(two_vox);
         let w = rig.sole.width().max(two_vox);
         let (ch, sh) = (angle::cos(head), angle::sin(head));
@@ -3004,15 +3184,15 @@ impl Foot {
             }
         };
 
-        let sole_depth = probes.iter().map(|p| p.y.abs()).max().unwrap_or(ZERO);
+        let sole_depth = rig.sole.max_y_abs();
         let mid_x = rig.hip.x.max(rig.lane.min[0]).min(rig.lane.max[0]);
-        let mut best: Option<(usize, Fx, Contact)> = None;
+        let mut best: Option<(usize, Fx, Contact, u8)> = None;
         for (cand_idx, &(base_cost, _, mut at, is_retracted)) in
             candidates[..cand_count].iter().enumerate()
         {
             let lb_cost = if !ml.is_classical() { base_cost } else { xz_cost(at) };
             if !cliff_mode
-                && best.as_ref().is_some_and(|(count, old_cost, _)| {
+                && best.as_ref().is_some_and(|(count, old_cost, _, _)| {
                     *count == probes_len
                         && (level_root && lb_cost >= *old_cost
                             || cand_idx >= 6 && lb_cost >= old_cost.add(Fx::from_int(4)))
@@ -3078,7 +3258,7 @@ impl Foot {
                 let cost = cand_cost(goal_local, goal.pos, is_retracted).add(cliff_pen);
                 if best
                     .as_ref()
-                    .is_some_and(|(count, old_cost, _)| *count == probes_len && cost >= *old_cost)
+                    .is_some_and(|(count, old_cost, _, _)| *count == probes_len && cost >= *old_cost)
                 {
                     continue;
                 }
@@ -3108,14 +3288,32 @@ impl Foot {
                 if let Some(count) = count_opt {
                     if best
                         .as_ref()
-                        .is_none_or(|(old_cnt, old_cost, _)| count > *old_cnt || count == *old_cnt && cost < *old_cost)
+                        .is_none_or(|(old_cnt, old_cost, _, _)| count > *old_cnt || count == *old_cnt && cost < *old_cost)
                     {
-                        best = Some((count, cost, goal));
+                        best = Some((count, cost, goal, cand_idx.min(255) as u8));
                     }
                 }
             }
         }
-        if let Some((_, _, goal)) = best {
+        if let Some(memo) = alt_memo.filter(|m| m.trace_footholds) {
+            let mut ft = memo.foothold_trace.borrow_mut();
+            ft.ml_active |= crate::walking_ml::foothold_ml_active(ml);
+            ft.calls = ft.calls.saturating_add(1);
+            ft.candidates_scored = ft.candidates_scored.saturating_add(cand_count as u16);
+            let n_vis = cand_count.min(8);
+            if best.is_some() || ft.candidate_len == 0 {
+                ft.candidate_len = n_vis as u8;
+                for (k, &(_, _, at_p, _)) in candidates[..n_vis].iter().enumerate() {
+                    let y = floor(at_p.x, at_p.z);
+                    ft.candidate_pts[k] = V3::new(at_p.x, y, at_p.z);
+                }
+                if let Some((_, _, goal, rank)) = best {
+                    ft.chosen = Some(goal.pos);
+                    ft.chosen_rank = rank;
+                }
+            }
+        }
+        if let Some((_, _, goal, _)) = best {
             return Some(goal);
         }
 
@@ -3377,6 +3575,11 @@ impl Foot {
     /// Raw swing flag, normalized progress, and peak swing cadence for diagnostics.
     pub fn swing_progress_raw(&self) -> (bool, Fx, Fx) {
         (self.swing, self.progress, self.cadence)
+    }
+
+    /// Consecutive grounded stance ticks since last touchdown (diagnostics only).
+    pub fn stance_age_ticks(&self) -> u16 {
+        self.stance_age
     }
 
     pub(crate) fn set_planted_touchdown(&mut self, root: &Frame, head: i32, contact: Contact) {
@@ -3849,6 +4052,11 @@ impl Foot {
         self.anchor = Some(contact);
         self.swing = false;
         self.support.readiness = Readiness::Ready;
+    }
+    #[cfg(test)]
+    pub(crate) fn set_swing_for_test(&mut self, goal: Contact) {
+        self.pending_support();
+        self.recover_to(goal);
     }
     /// Revalidate only a sole whose supporting columns changed. Losing ground
     /// starts an ordinary saved swing, rather than retaining a fictitious
@@ -4555,7 +4763,7 @@ impl Foot {
             let reach=reach.mul(Fx::from_ratio(98,100));
             let step_profile=support.map(|(_,profile)|profile);
             let mid_x=rig.hip.x.max(rig.lane.min[0]).min(rig.lane.max[0]);
-            let check_mid_fold=rig.sole.probes().iter().any(|p|p.y.abs()>ONE);
+            let check_mid_fold=rig.sole.max_y_abs()>ONE;
             let keep_reach = full_reach.mul(Fx::from_ratio(992, 1000));
             let fits_with = |c: Contact, r_lim: Fx| {
                 let local = to_local(&landing, c.pos);
@@ -5692,7 +5900,7 @@ impl Foot {
                 3=>SupportReason::PartialSole,4=>SupportReason::Moving,5=>SupportReason::Removed,6=>SupportReason::Unsupported,
                 7=>SupportReason::Obstructed,8=>SupportReason::Unreachable,9=>SupportReason::Normal,_=>return None};
             let source=if s.bool(){let source=nav::vehicle::support::SupportRef{kind:s.u8(),id:s.u64(),content:s.u64(),pose:s.u64()};
-                if source.kind>2{return None;} Some(source)}else{None};
+                if source.kind>nav::vehicle::support::STRUCTURE_KIND{return None;} Some(source)}else{None};
             let proof=SupportEvidence{readiness,reason,source,signature:s.u64(),supported_mask:s.u16(),samples:s.u8()};
             if proof.samples>9 || u32::from(proof.supported_mask)>=(1u32<<proof.samples)
                 || readiness==Readiness::Ready && (source.is_none() || proof.supported_mask==0 || anchor.is_none() || swing) {return None;}
@@ -5752,6 +5960,29 @@ impl Foot {
             stance_age,
             local,
         })
+    }
+}
+
+impl LegRig {
+    /// Exact world `(hip, knee, ankle, knee_rest_pole)` solved for `contact` in `root`.
+    pub fn world_joints(&self, root: &Frame, contact: &Contact) -> (V3, V3, V3, V3) {
+        let pose = self.solve_contact(to_local(root, contact.pos));
+        (
+            to_world(root, self.hip),
+            to_world(root, pose.knee),
+            to_world(root, pose.ankle),
+            to_world(root, self.knee),
+        )
+    }
+
+    /// Exact world positions of this leg's representative sole probes for `contact`.
+    pub fn sole_world_probes(&self, contact: &Contact) -> Vec<V3> {
+        let axes = contact.axes();
+        self.sole
+            .probes()
+            .iter()
+            .map(|&p| contact.pos.add(apply(&axes, p)))
+            .collect()
     }
 }
 
@@ -5940,7 +6171,7 @@ mod tests {
     }
     fn live_fixture()->(LegRig,Frame,Foot,LiveSurface,modding::walking_terrain::Capability) {
         let mut r=rig();let depth=r.ankle.y;
-        r.sole=Sole {probes:(-1..=1).flat_map(|x|(-1..=1).map(move|z|V3::new(Fx::from_ratio(x,5),depth.neg(),Fx::from_ratio(z,5)))).collect()};
+        r.sole=Sole::from_probes((-1..=1).flat_map(|x|(-1..=1).map(move|z|V3::new(Fx::from_ratio(x,5),depth.neg(),Fx::from_ratio(z,5)))).collect());
         let contact=Contact{pos:r.ankle,head:0,normal:V3::UP};
         let foot=Foot{contact:Some(contact),anchor:Some(contact),from:contact,goal:contact,..Default::default()};
         let surface=LiveSurface{source:std::cell::Cell::new(nav::vehicle::support::SupportRef{kind:1,id:7,content:1,pose:1}),
@@ -6147,7 +6378,11 @@ mod tests {
         let floor=|_:Fx,_:Fx|ZERO;let contact=foot.contact.unwrap();
         for different_sole in [true,false] {
             let mut other=rig.clone();
-            if different_sole {for p in &mut other.sole.probes {p.y=p.y.sub(Fx::from_ratio(1,10));}}
+            if different_sole {
+                let mut probes = other.sole.probes;
+                for p in &mut probes {p.y=p.y.sub(Fx::from_ratio(1,10));}
+                other.sole = Sole::from_probes(probes);
+            }
             else {other.lane.head=angle::FULL/4;}
             let memo=AlternativeMemo::default();
             let first=foot.ready_alternative_memo(&rig,&root,0,contact,&surface,&floor,profile,Some(&memo));
@@ -6397,12 +6632,12 @@ mod tests {
 
     #[test]
     fn a_sloping_sole_matches_the_plane_without_penetration() {
-        let sole = Sole {
-            probes: [-0.4, 0.0, 0.4]
+        let sole = Sole::from_probes(
+            [-0.4, 0.0, 0.4]
                 .into_iter()
                 .flat_map(|x| [-0.25, 0.0, 0.25].map(|z| v(x, -0.15, z)))
                 .collect(),
-        };
+        );
         let floor = |x: Fx, z: Fx| fx(0.3).mul(x).sub(fx(0.2).mul(z));
         for head in [0, radians(0.7), radians(2.8)] {
             let c = sole.contact(v(2.0, 0.0, 4.0), head, &floor);
@@ -6867,8 +7102,8 @@ mod tests {
 
     #[test]
     fn a_level_sole_reuses_samples_without_losing_a_high_centre_probe() {
-        let sole = Sole { probes: (-1..=1).flat_map(|x| (-1..=1).map(move |z|
-            V3::new(Fx::from_int(x), Fx::from_ratio(-1, 4), Fx::from_int(z)))).collect() };
+        let sole = Sole::from_probes((-1..=1).flat_map(|x| (-1..=1).map(move |z|
+            V3::new(Fx::from_int(x), Fx::from_ratio(-1, 4), Fx::from_int(z)))).collect());
         let calls = std::cell::Cell::new(0usize);
         let floor = |x: Fx, z: Fx| {
             calls.set(calls.get() + 1);
@@ -7196,7 +7431,11 @@ mod tests {
                     2=>root.base.y=Fx::from_ratio(1,2),
                     3=>rig.hip.x=rig.hip.x.add(Fx::from_ratio(1,3)),
                     4=>rig.ankle.z=rig.ankle.z.sub(Fx::from_ratio(1,3)),
-                    5=>rig.sole.probes[0].y=rig.sole.probes[0].y.sub(Fx::from_ratio(1,4)),
+                    5=>{
+                        let mut probes = rig.sole.probes;
+                        probes[0].y=probes[0].y.sub(Fx::from_ratio(1,4));
+                        rig.sole = Sole::from_probes(probes);
+                    }
                     6=>rig.lane.head=733,
                     7=>{root.y=unit_or(v(0.18,1.0,-0.14),V3::UP);root.x=unit_or(X.sub(root.y.scale(X.dot(root.y))),X);root.z=root.x.cross(root.y);},
                     8=>root.base.x=Fx::from_int(20),_=>{}

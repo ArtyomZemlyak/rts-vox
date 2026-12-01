@@ -117,6 +117,7 @@ pub struct Rubble(
     std::sync::OnceLock<([u32; 2], std::sync::Arc<coarse::DebrisTiles>)>,
     support::Sources,
     Changed,
+    support::Structures,
 );
 impl Rubble {
     pub fn new() -> Self {
@@ -126,7 +127,14 @@ impl Rubble {
     /// gather gives them.
     pub fn from_sorted(columns: Vec<([i32; 2], u16)>) -> Self {
         debug_assert!(columns.windows(2).all(|p| p[0].0 < p[1].0));
-        Self(columns, Default::default(), Default::default(), Default::default(), Default::default())
+        Self(
+            columns,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
     }
     /// Only rectangle readers need the derived tree. A freshly gathered map
     /// may compare equal to the previous map and be discarded without any
@@ -688,7 +696,7 @@ fn pages_across(size: [u32; 2]) -> [i32; 2] {
 /// the footprint or the supports, whichever reaches further, the contact
 /// run along the heading, the corner patch (no wider than the step) and
 /// the neighbour a surface sample blends in.
-fn reach(s: Shape) -> i32 {
+pub fn reach(s: Shape) -> i32 {
     s.half[0].max(s.support[0]) + s.half[1].max(s.support[1]) + s.span.max(0) + s.step.max(0) + s.detail_halo() + 2
 }
 /// Cached column answers for a suspended search. Pages are bounded and moved
@@ -791,6 +799,31 @@ impl StartSweep {
     }
 }
 impl Columns {
+    /// Reset cached column, ground-cell, and tile-block answers in place while
+    /// retaining allocated slot directories for reuse by the next pass.
+    pub fn clear(&mut self) {
+        for slot in &mut self.pages {
+            *slot = None;
+        }
+        self.replacement.fill(0);
+        if let Some(gc) = &mut self.ground_cells {
+            if let Some(gc) = Arc::get_mut(gc) {
+                gc.slots = [[(0, 0, 0, Fx::ZERO); 4]; GROUND_CELL_BUCKETS];
+                gc.replacement = [0; GROUND_CELL_BUCKETS];
+                gc.bounds = None;
+            } else {
+                self.ground_cells = None;
+            }
+        }
+        if let Some(tb) = &mut self.tile_blocks {
+            if let Some(tb) = Arc::get_mut(tb) {
+                tb.slots.fill(TileBlock::default());
+                tb.replacement = [0; TILE_BLOCK_SLOTS / 4];
+            } else {
+                self.tile_blocks = None;
+            }
+        }
+    }
     /// Drop the pages a change touched; the rest still answer for the
     /// world as it is (ADR-427).
     fn forget(&mut self, changed: &Changed) {
@@ -918,17 +951,29 @@ impl<'a> Probe<'a> {
     fn window(world: &'a World, yielding: &[Mat], lo: [i32; 2], hi: [i32; 2]) -> Self {
         let w = (hi[0] - lo[0]).max(0) as usize;
         let h = (hi[1] - lo[1]).max(0) as usize;
+        // Windows above 512x512 (such as `Probe::with_yield` on the 5120x4608
+        // 1-km battle map, where a dense `heights + yields` allocation costs
+        // 141.6 MB per helper call) automatically use bounded 32x32 pages.
+        let paged = w.saturating_mul(h) > 262_144;
         Self {
             ground_cells: None,
             tile_blocks: None,
             world,
-            pages: Vec::new(),
-            replacement: Vec::new(),
+            pages: if paged {
+                (0..PAGE_SLOTS).map(|_| None).collect()
+            } else {
+                Vec::new()
+            },
+            replacement: if paged {
+                vec![0; PAGE_SLOTS / 4]
+            } else {
+                Vec::new()
+            },
             last_page: 0,
             x0: lo[0],
             z0: lo[1],
-            w,
-            h,
+            w: if paged { 0 } else { w },
+            h: if paged { 0 } else { h },
             // A prepared flat pose needs no columns at all. Allocate the
             // dense cache only if an exact column query actually follows.
             heights: Vec::new(),

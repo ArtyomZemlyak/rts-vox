@@ -620,3 +620,102 @@ fn one_off_unload_drives_to_dock_and_stays_there_without_starting_reclaim() {
     assert!(r.units[0].motion.destination.is_none());
     assert!(r.matter.economy.ledger.balanced());
 }
+
+#[test]
+fn crawler_completes_multiple_borehole_haul_cycles_beside_greben_and_base_without_oscillating() {
+    for dock_kind in [RangeUnitKind::GrebenStorage, RangeUnitKind::Base] {
+        let mut l = RangeLayout::from_ron(include_str!("../../../data/fixture-drive.ron")).unwrap();
+        l.size[1] = 512;
+        let face = if dock_kind == RangeUnitKind::GrebenStorage {
+            // Borehole off the +X/-Z corner of GrebenStorage so the building sits
+            // between the unloading bay on -X and the excavated shaft on +X/-Z.
+            [560, 14, 276]
+        } else {
+            [220, 14, 240]
+        };
+        l.blocks = vec![RangeBlock {
+            min: [face[0] - 40, 1, face[2] - 40],
+            max: [face[0] + 40, 15, face[2] + 40],
+            material: 6,
+        }];
+        l.units = vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Crawler,
+                allied: true,
+                at: [220, 16, 260],
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: dock_kind,
+                allied: true,
+                at: [480, 16, 420],
+                weapon: None,
+            },
+        ];
+        let mut e = RangeEconomy::stock();
+        e.kind_mut(RangeUnitKind::Crawler).unwrap().tank = 200 * ROCK;
+        l.economy = Some(e);
+        let mut r = range(l);
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        assert!(r.battle_order(0, Order::Dig(face), None));
+
+        let mut completed_unloads = 0u32;
+        let mut was_hauling = false;
+        let mut after_first_unload = 0u64;
+        let mut checked_return_restore = false;
+        let mut escapes_started = 0u32;
+        for tick in 0..4200 {
+            let prev_esc_left = r.units[0].motion.recovery_state()[1];
+            r.step();
+            if prev_esc_left == 0 && r.units[0].motion.recovery_state()[1] > 0 {
+                escapes_started += 1;
+            }
+            let now_hauling = r.hauling(0);
+            if was_hauling && !now_hauling {
+                completed_unloads += 1;
+                let held = r.side_store(true).unwrap().0;
+                if completed_unloads == 1 {
+                    assert!(held > 0, "{dock_kind:?}: first unload delivered nothing");
+                    after_first_unload = held;
+                    let snap = r.snapshot();
+                    let restored =
+                        BlastRange::restore(r.config, &snap).expect("restore on return leg");
+                    assert_eq!(restored.state_hash(), r.state_hash());
+                    checked_return_restore = true;
+                } else {
+                    assert!(
+                        held > after_first_unload,
+                        "{dock_kind:?}: second unload did not increase store ({held} <= {after_first_unload})"
+                    );
+                    break;
+                }
+            }
+            was_hauling = now_hauling;
+            assert!(
+                escapes_started <= 6,
+                "{dock_kind:?}: crawler entered back-and-forth recovery loop at tick {tick}: pos={:?} dest={:?} esc={:?}",
+                r.units[0].motion.pos,
+                r.units[0].motion.destination,
+                r.units[0].motion.recovery_state()
+            );
+        }
+        assert!(
+            checked_return_restore,
+            "{dock_kind:?}: never completed first unload (pos={:?}, dest={:?}, hauling={}, held={:?}, store={:?})",
+            r.units[0].motion.pos,
+            r.units[0].motion.destination,
+            r.hauling(0),
+            r.tank_held(0),
+            r.side_store(true)
+        );
+        assert!(
+            completed_unloads >= 2,
+            "{dock_kind:?}: crawler failed second borehole round trip (completed={completed_unloads}, pos={:?}, dest={:?}, held={:?})",
+            r.units[0].motion.pos,
+            r.units[0].motion.destination,
+            r.tank_held(0)
+        );
+        assert_books(&r);
+    }
+}

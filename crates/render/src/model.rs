@@ -262,9 +262,11 @@ fn body_to_mesh_region(
                 }
                 // Отделка воксела решает и цвет, и буфер: код тела,
                 // а без него — роль (ADR-231).
-                let f = crate::look::finish_of(b.finish_at(x, y, z), b.part_at(x, y, z));
+                let surface = b.surface_at(x, y, z);
+                let f = crate::look::finish_of(surface & !voxel::unit::RAISED_TOP, b.part_at(x, y, z));
                 let c = crate::look::to_linear(crate::look::finish_srgb(f, tint));
                 let out = &mut outs[f as usize];
+                let first = out.pos.len();
                 let at = [x as i32, y as i32, z as i32];
                 // Местная точка воксела → мировая.
                 let put = |p: [f32; 3]| -> [f32; 3] {
@@ -286,11 +288,75 @@ fn body_to_mesh_region(
                     face(axis, positive, bevel, c, &free, &put, out);
                 }
                 corners(bevel, c, &free, &put, out);
+                if surface & voxel::unit::RAISED_TOP != 0 && free(1, 1) && first < out.pos.len() {
+                    // Only shared corners inside an intact patch rise. Its perimeter
+                    // stays flush, including edges newly exposed by damage.
+                    let capped = |dx: i32, dz: i32| {
+                        let p = [at[0] + dx, at[1], at[2] + dz];
+                        solid(p) && !solid([p[0], p[1] + 1, p[2]])
+                            && b.surface_at(p[0] as usize, y, p[2] as usize)
+                                & voxel::unit::RAISED_TOP != 0
+                    };
+                    let heights = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(|[dx, dz]| {
+                        if capped(dx, 0) && capped(0, dz) && capped(dx, dz) { 0.4 } else { 0.0 }
+                    });
+                    if heights != [0.0; 4] {
+                        let origin = put([0.0; 3]);
+                        for p in &mut out.pos[first..] {
+                            let u = (p[0] - origin[0]) / scale;
+                            let v = (p[2] - origin[2]) / scale;
+                            let near = heights[0] + (heights[1] - heights[0]) * u;
+                            let far = heights[2] + (heights[3] - heights[2]) * u;
+                            p[1] += (p[1] - origin[1]) * (near + (far - near) * v);
+                        }
+                        update_shaped_normals(out, first);
+                    }
+                }
             }
         }
     }
     for (buf, start) in outs.iter_mut().zip(starts) {
+        if b.piston_rod {
+            shape_piston_rod(buf, start, b, scale, centre);
+        }
         crate::unit_surface::map(buf, start, b.mm as f32 / (1000.0 * scale));
+    }
+}
+
+/// Taper the sliding rod between its two end fittings. Work in template
+/// coordinates so damage excerpts and detached pieces retain the same profile.
+fn shape_piston_rod(buf: &mut MeshBuf, start: usize, b: &UnitBody, scale: f32, centre: [f32; 3]) {
+    let length = f32::from(b.vol.nx);
+    let size = [length, f32::from(b.vol.ny), f32::from(b.vol.nz)];
+    for p in &mut buf.pos[start..] {
+        let x = p[0] / scale + centre[0];
+        let from_end = x.min(length - x) / length;
+        let taper = ((from_end - 0.1875) * 16.0).clamp(0.0, 1.0);
+        // Each exterior cell keeps its centre inside the drawn cross-section.
+        let inset = taper * 0.45;
+        for a in [1, 2] {
+            let mid = (0.5 * size[a] - centre[a]) * scale;
+            p[a] -= (p[a] - mid) * (2.0 * inset / size[a]);
+        }
+    }
+    update_shaped_normals(buf, start);
+}
+
+// tri() emits three distinct vertices per triangle. Preserve its original
+// outward orientation after shaping a surface.
+fn update_shaped_normals(buf: &mut MeshBuf, start: usize) {
+    for (points, normals) in buf.pos[start..]
+        .chunks_exact(3)
+        .zip(buf.nrm[start..].chunks_exact_mut(3))
+    {
+        let a = Vec3::from(points[0]);
+        let n = (Vec3::from(points[1]) - a)
+            .cross(Vec3::from(points[2]) - a)
+            .normalize_or_zero();
+        let outward = Vec3::from(normals[0]);
+        if n.length_squared() > 0.0 {
+            normals.fill((if n.dot(outward) < 0.0 { -n } else { n }).to_array());
+        }
     }
 }
 
@@ -880,6 +946,63 @@ pub fn damage_marks(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raised_panel_uses_existing_triangles_and_opens_around_missing_backing() {
+        use super::*;
+        use voxel::unit::{Part, FINISH_PLATE, RAISED_TOP};
+        let mut body = UnitBody::new_scaled(4, 1, 4, 1, 500);
+        for z in 0..4 {
+            for x in 0..4 {
+                body.set(x, 0, z, Part::Armour);
+                body.set_finish(x, 0, z, FINISH_PLATE);
+            }
+        }
+        let mesh = |b: &UnitBody| {
+            let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+            body_to_mesh(b, [1.0; 3], 1.0, (0, 1), 0.0, [0.0; 3], &mut buffers);
+            buffers.into_iter().find(|b| !b.is_empty()).unwrap()
+        };
+        let height = |b: &MeshBuf, x: f32, z: f32| {
+            b.pos.iter().filter(|p| p[0] == x && p[2] == z)
+                .map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max)
+        };
+        let flat = mesh(&body);
+        for z in 0..4 {
+            for x in 0..4 {
+                body.set_finish(x, 0, z, FINISH_PLATE | RAISED_TOP);
+            }
+        }
+        let raised = mesh(&body);
+        assert_eq!(raised.idx.len(), flat.idx.len());
+        assert_eq!(raised.col, flat.col);
+        assert_eq!(height(&raised, 0.0, 2.0), 1.0);
+        assert!((height(&raised, 2.0, 2.0) - 1.4).abs() < 0.0001);
+        body.remove(1, 0, 1);
+        assert_eq!(height(&mesh(&body), 2.0, 2.0), 1.0);
+    }
+
+    #[test]
+    fn spider_piston_tapers_between_full_width_fittings_in_its_own_frame() {
+        use super::*;
+        let spider = voxel::unit::spider();
+        for leg in &spider.legs {
+            assert!(spider.segments[usize::from(leg.shin)].body.piston_rod);
+            assert!(!spider.segments[usize::from(leg.thigh)].body.piston_rod);
+        }
+        let rod = &spider.segments[usize::from(spider.legs[0].shin)].body;
+        for centre in [[0.0; 3], [4.0, 2.0, 3.0]] {
+            let mut buffers = std::array::from_fn(|_| MeshBuf::default());
+            body_to_mesh(rod, [1.0; 3], 1.0, (0, 5), 0.0, centre, &mut buffers);
+            for (x, expected) in [(1.0, 5.0), (8.0, 4.55), (15.0, 5.0)] {
+                let top = buffers.iter().flat_map(|b| &b.pos)
+                    .filter(|p| (p[0] + centre[0] - x).abs() < 0.001)
+                    .map(|p| p[1] + centre[1])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!((top - expected).abs() < 0.001, "rod at {x}: {top}");
+            }
+        }
+    }
+
     #[test]
     fn bounded_section_meshes_match_full_scans_for_every_unit_and_attachment() {
         use sim_core::{

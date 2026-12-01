@@ -281,7 +281,6 @@ pub fn draw(
     mut cache: Local<Cache>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    old: Query<Entity, With<Surface>>,
 ) {
     let section = lab.as_ref().and_then(|l| l.section_cut());
     let section_changed = cache.section != section;
@@ -305,6 +304,7 @@ pub fn draw(
     let mut dirty_regions: BTreeSet<Region> = BTreeSet::new();
     if reset {
         for batch in cache.regions.values() {
+            meshes.remove(batch.mesh.id());
             commands.entity(batch.entity).despawn();
         }
         cache.regions.clear();
@@ -332,13 +332,6 @@ pub fn draw(
             cache.switching = true;
         }
     }
-    if cache.switching {
-        // Hide stale region geometry while rebuilding for a new section or
-        // metric mode so old and new slices never mix on screen.
-        for batch in cache.regions.values() {
-            commands.entity(batch.entity).insert(Visibility::Hidden);
-        }
-    }
     let versions: BTreeMap<_, _> = scene.sim.water.chunks().collect();
     let removed: Vec<Chunk> = cache
         .chunks
@@ -355,13 +348,18 @@ pub fn draw(
         cache.has_pending = false;
         cache.switching = false;
         for batch in cache.regions.values() {
+            meshes.remove(batch.mesh.id());
             commands.entity(batch.entity).despawn();
         }
         cache.regions.clear();
-        for e in &old {
-            commands.entity(e).insert(Visibility::Hidden);
-        }
         return;
+    }
+    if cache.switching {
+        // Hide stale region geometry while rebuilding for a new section or
+        // metric mode so old and new slices never mix on screen.
+        for batch in cache.regions.values() {
+            commands.entity(batch.entity).insert(Visibility::Hidden);
+        }
     }
     let ordinary = cache
         .material
@@ -438,6 +436,7 @@ pub fn draw(
             let has_chunks = cache.chunks.keys().any(|&c| region_of(c) == region);
             if !has_chunks {
                 if let Some(batch) = cache.regions.remove(&region) {
+                    meshes.remove(batch.mesh.id());
                     commands.entity(batch.entity).despawn();
                 }
             } else if let Some(batch) = cache.regions.get_mut(&region) {
@@ -621,5 +620,65 @@ mod tests {
         assert!(b.col.iter().all(|c| (0.30..=0.50).contains(&c[3])));
         assert!(b.col.iter().any(|c| c[3] < 0.40));
         assert!(w.amount([2, 2, 2]) > 0);
+    }
+    #[test]
+    fn water_surface_lifecycle_handles_last_volume_removal_and_dry_generation_without_ecs_panic() {
+        let mut app = panel::hud::tests::app();
+        app.insert_resource(Assets::<Mesh>::default());
+        app.insert_resource(Assets::<StandardMaterial>::default());
+        app.add_systems(Update, draw);
+
+        let count_surfaces = |app: &mut App| -> (usize, usize) {
+            let surfaces = app
+                .world_mut()
+                .query_filtered::<Entity, With<Surface>>()
+                .iter(app.world())
+                .count();
+            let meshes = app.world().resource::<Assets<Mesh>>().len();
+            (surfaces, meshes)
+        };
+
+        // 1. Initially dry -> 0 surfaces, 0 meshes.
+        app.update();
+        assert_eq!(count_surfaces(&mut app), (0, 0));
+
+        // 2. Water appears -> 1 regional Surface, 1 allocated Mesh.
+        assert!(app
+            .world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .water
+            .edit_volume([20, 20, 20], true));
+        app.update();
+        assert_eq!(count_surfaces(&mut app), (1, 1));
+
+        // 3. Last water volume disappears -> despawns cleanly with deferred command flush (no Entity despawned panic).
+        assert!(app
+            .world_mut()
+            .resource_mut::<Scene>()
+            .sim
+            .water
+            .edit_volume([20, 20, 20], false));
+        app.update();
+        assert_eq!(count_surfaces(&mut app), (0, 0));
+
+        // 4. Water reappears across two regions -> 2 regional Surfaces, 2 allocated Meshes.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            assert!(scene.sim.water.edit_volume([20, 20, 20], true));
+            assert!(scene.sim.water.edit_volume([180, 20, 180], true));
+        }
+        app.update();
+        assert_eq!(count_surfaces(&mut app), (2, 2));
+
+        // 5. Scene generation switch directly onto a dry map -> cleans up all regional Surfaces & Meshes in one command pass.
+        {
+            let mut scene = app.world_mut().resource_mut::<Scene>();
+            assert!(scene.sim.water.edit_volume([20, 20, 20], false));
+            assert!(scene.sim.water.edit_volume([180, 20, 180], false));
+            scene.generation = scene.generation.wrapping_add(1);
+        }
+        app.update();
+        assert_eq!(count_surfaces(&mut app), (0, 0));
     }
 }

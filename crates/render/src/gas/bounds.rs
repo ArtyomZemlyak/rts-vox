@@ -37,7 +37,7 @@ pub(super) struct Bounds {
 impl Bounds {
     pub fn new(
         slot: usize,
-        gas_pool: &Buffer,
+        gas_pools: &[Buffer; 2],
         bounds_pool: &Buffer,
         pipeline: &BoundsPipeline,
         device: &RenderDevice,
@@ -55,7 +55,7 @@ impl Bounds {
                 "gas visible bounds",
                 &layout,
                 &BindGroupEntries::with_indices((
-                    (4, gas_slice_binding(gas_pool, slot, i)),
+                    (4, gas_slice_binding(gas_pools, slot, i)),
                     (12, bounds_binding.clone()),
                 )),
             )

@@ -12,6 +12,7 @@ pub struct Chunk {
     /// A whole segment of the template rather than a piece of its root:
     /// cells and shape are in the segment's own volume (ADR-278).
     pub segment: Option<u8>,
+    pub turret_y: u8,
     pub cells: Vec<Cell>,
     pub body: Option<Arc<UnitBody>>,
     pub dents: Dents,
@@ -19,6 +20,7 @@ pub struct Chunk {
     pub centre: V3,
     pub bounds: ([Fx; 3], [Fx; 3]),
     fingerprint: u64,
+    geom_fingerprint: u64,
 }
 /// Accumulated alongside staged cell removals, not a second full pass at commit.
 #[derive(Clone)]
@@ -172,6 +174,7 @@ impl Chunk {
             template,
             owner,
             segment: None,
+            turret_y: 0,
             cells,
             body: None,
             dents: Dents::new(),
@@ -179,6 +182,7 @@ impl Chunk {
             centre,
             bounds: (low, high),
             fingerprint,
+            geom_fingerprint: fingerprint,
         }
     }
     pub fn from_body(
@@ -188,15 +192,24 @@ impl Chunk {
         frames: [Frame; 2],
         shape: Shape,
     ) -> Self {
+        let turret_y = body.turret_y;
         let mut out = Self::new(template, owner, Vec::new(), frames, shape);
         mix(&mut out.fingerprint, 1);
+        out.geom_fingerprint = out.fingerprint;
+        out.turret_y = turret_y;
         out.body = Some(body);
         out
     }
     /// Mark the chunk as segment `seg` of its template.
     pub fn in_segment(mut self, seg: u8) -> Self {
         mix(&mut self.fingerprint, 1000 + u64::from(seg));
+        mix(&mut self.geom_fingerprint, 1000 + u64::from(seg));
         self.segment = Some(seg);
+        self.turret_y = 0;
+        self
+    }
+    pub fn with_turret_y(mut self, turret_y: u8) -> Self {
+        self.turret_y = turret_y;
         self
     }
     pub fn with_dents(mut self, dents: Dents) -> Self {
@@ -211,6 +224,9 @@ impl Chunk {
     }
     pub fn hash(&self) -> u64 {
         self.fingerprint
+    }
+    pub fn geom_hash(&self) -> u64 {
+        self.geom_fingerprint
     }
     pub(super) fn save(&self, b: &mut Blob) {
         b.u16(self.template);
@@ -365,7 +381,7 @@ impl Chunk {
         }
         s.ok().then(|| match segment {
             Some(i) => Self::new(template, owner, cells, frames, shape).in_segment(i),
-            None => Self::new(template, owner, cells, frames, shape),
+            None => Self::new(template, owner, cells, frames, shape).with_turret_y(body.turret_y),
         })
     }
 }

@@ -311,6 +311,8 @@ pub struct PilotText;
 #[derive(Component)]
 pub struct PilotPhaseText;
 #[derive(Component)]
+pub struct PilotTitle;
+#[derive(Component)]
 pub struct PilotPip(usize);
 #[derive(Component)]
 pub struct PilotCrosshair;
@@ -451,7 +453,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             ))
             .with_children(|p| {
                 p.spawn((
-                    Text::new("КАБИНА ПРЯМОГО УПРАВЛЕНИЯ"),
+                    PilotTitle, Text::new("КАБИНА ПРЯМОГО УПРАВЛЕНИЯ"),
                     TextFont {
                         font_size: FontSize::Px(12.0),
                         ..font.clone()
@@ -509,9 +511,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             });
             p.spawn((
                 PilotHintText,
-                Text::new(
-                    "W/S ход · A/D курс · Мышь прицел · Квадрат — сведение ствола · ЛКМ огонь · V/Esc выход · F1 подсказка",
-                ),
+                Text::new(""),
                 TextFont {
                     font_size: FontSize::Px(12.0),
                     ..font.clone()
@@ -673,9 +673,9 @@ pub fn hud(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mut text: Query<&mut Text, (With<PilotText>, Without<PilotPhaseText>, Without<PilotCompassText>)>,
     mut phase_text: Query<
-        (&mut Text, &mut TextColor),
+        (Has<PilotTitle>, &mut Text, &mut TextColor),
         (
-            With<PilotPhaseText>,
+            Or<(With<PilotPhaseText>, With<PilotTitle>)>,
             Without<PilotText>,
             Without<PilotCompassText>,
             Without<PilotHintText>,
@@ -685,7 +685,7 @@ pub fn hud(
         (&PilotCompassText, &mut Text),
         (Without<PilotText>, Without<PilotPhaseText>),
     >,
-    mut hint_text: Query<&mut TextColor, (With<PilotHintText>, Without<PilotPhaseText>)>,
+    mut hint_text: Query<(&mut Text, &mut TextColor), (With<PilotHintText>, Without<PilotPhaseText>, Without<PilotCompassText>, Without<PilotText>)>,
     mut pips: Query<
         (&PilotPip, &mut BackgroundColor),
         (Without<PilotReticleStroke>, Without<PilotReloadFill>),
@@ -748,6 +748,9 @@ pub fn hud(
     ),
 ) {
     let active = pilot.active();
+    let actor = pilot.actor.and_then(|id| scene.sim.units.get(id));
+    let armed = actor.is_some_and(|unit| unit.status.weapon)
+        && pilot.actor.is_some_and(|id| scene.sim.battle_attack_range(id).is_some());
     for mut visibility in &mut decks {
         *visibility = if active {
             Visibility::Hidden
@@ -789,7 +792,15 @@ pub fn hud(
         let fade_t = ((hint_state.1 - 6.0) / 1.2).clamp(0.0, 1.0);
         let smooth = fade_t * fade_t * (3.0 - 2.0 * fade_t);
         let hint_color = panel::theme::MUTED.with_alpha(1.0 - 0.82 * smooth);
-        for mut c in &mut hint_text {
+        let mobile = actor.is_some_and(|u| !u.kind.emplacement());
+        let hint = match (mobile, armed && scene.sim.battle.phase == Phase::Fighting) {
+            (true, true) => "W/S ход · A/D курс · Мышь прицел · Квадрат — сведение ствола · ЛКМ огонь · V/Esc выход · F1 подсказка",
+            (false, true) => "Мышь прицел · Квадрат — сведение ствола · ЛКМ огонь · V/Esc выход · F1 подсказка",
+            (true, false) => "W/S ход · A/D курс · Мышь обзор · V/Esc выход · F1 подсказка",
+            (false, false) => "Мышь обзор · V/Esc выход · F1 подсказка",
+        };
+        for (mut label, mut c) in &mut hint_text {
+            if label.0 != hint { label.0 = hint.into(); }
             if c.0 != hint_color {
                 c.0 = hint_color;
             }
@@ -869,12 +880,21 @@ pub fn hud(
         }
     }
     let setup = scene.sim.battle.phase == Phase::Setup;
-    for (mut t, mut c) in &mut phase_text {
+    for (title, mut t, mut c) in &mut phase_text {
+        if title {
+            let label = pilot.actor.and_then(|id|scene.sim.units.get(id)).map_or("", |u| {
+                if !u.kind.emplacement() {"КАБИНА ПРЯМОГО УПРАВЛЕНИЯ"}
+                else if u.status.weapon {"СТАЦИОНАРНОЕ ОРУДИЕ"}
+                else {"НАБЛЮДЕНИЕ ЗА ОБЪЕКТОМ"}
+            });
+            if t.0 != label { t.0 = label.into(); }
+            continue;
+        }
         t.0 = if !active {
             String::new()
         } else if setup {
             "ЛКМ — НАЧАТЬ БОЙ".into()
-        } else if pilot.fire {
+        } else if pilot.fire && armed {
             "ВЕДЕНИЕ ОГНЯ".into()
         } else {
             "ОНЛАЙН".into()

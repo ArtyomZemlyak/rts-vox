@@ -263,6 +263,28 @@ fn linear_i8_from_acc(acc: i32) -> i8 {
     (acc >> 6).clamp(-127, 127) as i8
 }
 
+#[inline(always)]
+fn dot_row_i8<const IN: usize>(row: &[i8], bias: i16, x: &[i8; IN]) -> i32 {
+    debug_assert_eq!(row.len(), IN);
+    let mut acc0 = i32::from(bias).wrapping_shl(6);
+    let mut acc1 = 0i32;
+    let mut acc2 = 0i32;
+    let mut acc3 = 0i32;
+    let mut w_chunks = row.chunks_exact(4);
+    let mut x_chunks = x.chunks_exact(4);
+    for (wc, xc) in w_chunks.by_ref().zip(x_chunks.by_ref()) {
+        acc0 = acc0.wrapping_add(i32::from(wc[0]).wrapping_mul(i32::from(xc[0])));
+        acc1 = acc1.wrapping_add(i32::from(wc[1]).wrapping_mul(i32::from(xc[1])));
+        acc2 = acc2.wrapping_add(i32::from(wc[2]).wrapping_mul(i32::from(xc[2])));
+        acc3 = acc3.wrapping_add(i32::from(wc[3]).wrapping_mul(i32::from(xc[3])));
+    }
+    let mut acc = (acc0.wrapping_add(acc1)).wrapping_add(acc2.wrapping_add(acc3));
+    for (&wv, &xv) in w_chunks.remainder().iter().zip(x_chunks.remainder()) {
+        acc = acc.wrapping_add(i32::from(wv).wrapping_mul(i32::from(xv)));
+    }
+    acc
+}
+
 #[inline]
 fn dense_screlu<const IN: usize, const OUT: usize>(
     w: &[i8],
@@ -272,11 +294,7 @@ fn dense_screlu<const IN: usize, const OUT: usize>(
     let mut out = [0i8; OUT];
     for j in 0..OUT {
         let row = &w[j * IN..(j + 1) * IN];
-        let mut acc = i32::from(b[j]).wrapping_shl(6);
-        for k in 0..IN {
-            acc = acc.wrapping_add(i32::from(row[k]).wrapping_mul(i32::from(x[k])));
-        }
-        out[j] = screlu_from_acc(acc);
+        out[j] = screlu_from_acc(dot_row_i8(row, b[j], x));
     }
     out
 }
@@ -290,11 +308,7 @@ fn dense_linear_i8<const IN: usize, const OUT: usize>(
     let mut out = [0i8; OUT];
     for j in 0..OUT {
         let row = &w[j * IN..(j + 1) * IN];
-        let mut acc = i32::from(b[j]).wrapping_shl(6);
-        for k in 0..IN {
-            acc = acc.wrapping_add(i32::from(row[k]).wrapping_mul(i32::from(x[k])));
-        }
-        out[j] = linear_i8_from_acc(acc);
+        out[j] = linear_i8_from_acc(dot_row_i8(row, b[j], x));
     }
     out
 }
@@ -308,11 +322,7 @@ fn dense_raw_i32<const IN: usize, const OUT: usize>(
     let mut out = [0i32; OUT];
     for j in 0..OUT {
         let row = &w[j * IN..(j + 1) * IN];
-        let mut acc = i32::from(b[j]).wrapping_shl(6);
-        for k in 0..IN {
-            acc = acc.wrapping_add(i32::from(row[k]).wrapping_mul(i32::from(x[k])));
-        }
-        out[j] = acc;
+        out[j] = dot_row_i8(row, b[j], x);
     }
     out
 }
@@ -722,5 +732,67 @@ mod tests {
         m.leg_b2.fill(-MAX_BIAS);
         let emb = m.encode_leg(&[127; LEG_IN]);
         assert!(emb.iter().all(|&v| (-127..=127).contains(&v)));
+    }
+
+    #[test]
+    fn unrolled_dense_kernels_match_scalar_reference_across_even_and_odd_widths() {
+        fn scalar_dot<const IN: usize>(row: &[i8], bias: i16, x: &[i8; IN]) -> i32 {
+            let mut acc = i32::from(bias).wrapping_shl(6);
+            for k in 0..IN {
+                acc = acc.wrapping_add(i32::from(row[k]).wrapping_mul(i32::from(x[k])));
+            }
+            acc
+        }
+        fn check_width<const IN: usize, const OUT: usize>(seed0: u64) {
+            let mut rng = seed0;
+            let mut next = || {
+                rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+                rng
+            };
+            for case in 0..32 {
+                let w: Vec<i8> = (0..IN * OUT)
+                    .map(|i| match case {
+                        0 => 127,
+                        1 => -127,
+                        2 if i % 2 == 0 => 127,
+                        2 => -127,
+                        _ => ((next() >> 32) as i32 % 255 - 127) as i8,
+                    })
+                    .collect();
+                let b: [i16; OUT] = std::array::from_fn(|j| match case {
+                    0 => MAX_BIAS,
+                    1 => -MAX_BIAS,
+                    _ => ((next() >> 32) as i32 % (2 * i32::from(MAX_BIAS) + 1)
+                        - i32::from(MAX_BIAS)) as i16
+                        + (j as i16 % 3),
+                });
+                let x: [i8; IN] = std::array::from_fn(|k| match case {
+                    0 | 1 => 127,
+                    2 if k % 3 == 0 => -127,
+                    _ => ((next() >> 32) as i32 % 255 - 127) as i8,
+                });
+                let got_raw = dense_raw_i32::<IN, OUT>(&w, &b, &x);
+                let got_lin = dense_linear_i8::<IN, OUT>(&w, &b, &x);
+                let got_act = dense_screlu::<IN, OUT>(&w, &b, &x);
+                for j in 0..OUT {
+                    let row = &w[j * IN..(j + 1) * IN];
+                    let exp = scalar_dot(row, b[j], &x);
+                    assert_eq!(got_raw[j], exp);
+                    assert_eq!(got_lin[j], linear_i8_from_acc(exp));
+                    assert_eq!(got_act[j], screlu_from_acc(exp));
+                }
+            }
+        }
+        check_width::<1, 3>(11);
+        check_width::<3, 5>(22);
+        check_width::<4, 4>(33);
+        check_width::<7, 6>(44);
+        check_width::<12, 16>(55);
+        check_width::<16, 16>(66);
+        check_width::<20, 6>(77);
+        check_width::<24, 20>(88);
+        check_width::<31, 4>(99);
+        check_width::<32, 20>(111);
+        check_width::<35, 7>(222);
     }
 }

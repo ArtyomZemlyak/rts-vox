@@ -40,6 +40,35 @@ fn factory_gate_opens_before_departure_and_closes_afterwards() {
     assert_eq!(gate_open(false, 0.25), 0.0);
     assert_eq!(gate_open(false, f32::INFINITY), 0.0);
 }
+
+#[test]
+fn building_fittings_follow_simulation_time_and_the_surviving_sensor_mount() {
+    use super::buildings::{self, BuildingArt, Fitting};
+    let mut s = scene();
+    let at = s.sim.units[0].at;
+    s.sim.units[0] = RangeUnit::of_kind(RangeUnitKind::KilFactoryT1, at);
+    let base = s.sim.units.iter().position(|u| u.kind == RangeUnitKind::Base).unwrap();
+    let mut app = App::new();
+    let art = BuildingArt::new(&mut Assets::default(), &mut Assets::default());
+    app.insert_resource(s).insert_resource(art).init_resource::<Visual>().add_systems(Update, buildings::animate);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let fittings: Vec<_> = world.query::<(Entity, &Fitting)>().iter(world)
+        .map(|(e, f)| (e, matches!(f, Fitting::Scanner { .. }))).collect();
+    assert_eq!(fittings.len(), 3);
+    let scanner = fittings.iter().find(|(_, scanner)| *scanner).unwrap().0;
+    assert_eq!(world.get::<Visibility>(scanner), Some(&Visibility::Visible));
+    let initial = world.get::<Transform>(scanner).unwrap().rotation;
+    app.update();
+    assert_eq!(app.world().get::<Transform>(scanner).unwrap().rotation, initial);
+    app.world_mut().resource_mut::<Scene>().sim.tick += sim_core::TICKS_PER_SECOND as u32;
+    app.update();
+    assert_ne!(app.world().get::<Transform>(scanner).unwrap().rotation, initial);
+    assert!(app.world_mut().resource_mut::<Scene>().sim.units[base].body.remove(40, 54, 40));
+    app.update();
+    assert_eq!(app.world().get::<Visibility>(scanner), Some(&Visibility::Hidden));
+}
 use fx::Fx;
 use sim_core::damage::V3;
 

@@ -10,6 +10,8 @@ use workbench::{Selection, Tool};
 
 #[path = "panel/hud.rs"]
 pub mod hud;
+#[path = "panel/scrolling.rs"]
+pub mod scrolling;
 #[path = "panel/minimap.rs"]
 pub mod minimap;
 #[path = "panel/theme.rs"]
@@ -305,7 +307,7 @@ impl MissionRun {
             })
             .collect()
     }
-    pub(super) fn readout(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         if let Some(reason) = self.failure {
             return reason.into();
         }
@@ -313,7 +315,7 @@ impl MissionRun {
             None if self.complete => "ЗАДАЧА ВЫПОЛНЕНА · все этапы завершены".into(),
             None => "ЭТАПЫ ВЫПОЛНЕНЫ · дождитесь завершения боя".into(),
             Some(step) => format!(
-                "ЗАДАЧА {}/{} · {}{}{}",
+                "ЗАДАЧА {}/{} · {}{}",
                 self.step + 1,
                 self.definition.steps.len(),
                 step.text,
@@ -324,13 +326,19 @@ impl MissionRun {
                             modding::range_skirmish::MissionGoal::Reach { .. } => "Юниты в зоне",
                             _ => "Цели уничтожены",
                         }
-                    )),
-                self.waypoint().map_or(String::new(), |(p, _)| format!(
-                    "\nЗолотой круг: {}, {}",
-                    p[0], p[1]
-                ))
+                    ))
             ),
         }
+    }
+
+    pub(super) fn readout(&self) -> String {
+        let mut text = self.summary();
+        if self.failure.is_none() && !self.complete {
+            if let Some((point, _)) = self.waypoint() {
+                text.push_str(&format!("\nЗолотой круг: {}, {}", point[0], point[1]));
+            }
+        }
+        text
     }
 }
 
@@ -364,6 +372,7 @@ pub struct Panel {
     pub roster_page: usize,
     pub roster_grouped: Option<bool>,
     pub briefing: String,
+    briefing_expanded: bool,
     pub scenario_run: Option<ScenarioRun>,
     pub mission: Option<MissionRun>,
     pub script: Vec<modding::range_skirmish::ScriptOrder>,
@@ -413,6 +422,7 @@ impl Panel {
             roster_page: 0,
             roster_grouped: None,
             briefing: String::new(),
+            briefing_expanded: false,
             scenario_run: None,
             mission: None,
             script: Vec::new(),
@@ -429,10 +439,27 @@ pub enum CrawlerMode {
     Drill,
 }
 
+fn command_keys_enabled(
+    battle: bool,
+    edit: &Workshop,
+    pilot: Option<&pilot::Pilot>,
+    settings: Option<&knobs::Overrides>,
+    catalog: Option<&construction::Catalog>,
+) -> bool {
+    battle && !edit.editing && !pilot.is_some_and(|p| p.active())
+        && !settings.is_some_and(|s| s.editing.is_some())
+        && !catalog.is_some_and(|c| c.placing())
+}
+
+fn command_key_available(key: KeyCode, catalog_open: bool) -> bool {
+    !catalog_open || !matches!(key, KeyCode::KeyT | KeyCode::KeyI)
+}
+
 #[derive(Component, Clone, Copy, PartialEq)]
 pub enum Action {
     Laboratory,
     Drawer(u8),
+    DrawerTab(u8),
     Ranges,
     ProjectileMarkers,
     SelectUnit(usize),
@@ -498,6 +525,7 @@ pub enum Action {
     Own,
     FirstPerson,
     Target,
+    ToggleBriefing,
     MissionTarget,
     MissionParticipants,
     Zoom(f32),
@@ -516,7 +544,11 @@ pub struct Readout;
 #[derive(Component)]
 pub struct SectorLabel;
 #[derive(Component)]
+pub(super) struct DrawerWarning;
+#[derive(Component)]
 pub struct ScrollPanel;
+#[derive(Component)]
+pub(super) struct DrawerBody;
 #[derive(Component)]
 pub struct EditorOnly;
 #[derive(Component)]
@@ -583,8 +615,6 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
         hud::Drawer,
         theme::Style::Pixel,
         ui_motion::Target::panel(ui_motion::Role::Panel),
-        ScrollPanel,
-        ScrollPosition::default(),
         bevy::ui::RelativeCursorPosition::default(),
         Node {
             position_type: PositionType::Absolute,
@@ -593,7 +623,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             width: px(336),
             bottom: px(196),
             display: Display::None,
-            overflow: Overflow::scroll_y(),
+            overflow: Overflow::clip(),
             padding: UiRect::all(px(14)),
             row_gap: px(6),
             flex_direction: FlexDirection::Column,
@@ -620,35 +650,21 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             BackgroundColor(Color::srgba(0.62, 0.86, 1.0, 0.10)),
             Pickable::IGNORE,
         ));
-        p.spawn(Node { width: percent(100), justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() })
-            .with_children(|p| {
-                p.spawn((
-                    Text::new("КОНТУР / СИСТЕМЫ"),
-                    TextFont {
-                        font_size: FontSize::Px(12.0),
-                        ..text_font.clone()
-                    },
-                    bevy::text::LetterSpacing::Px(1.8),
-                    TextColor(theme::LAVENDER),
-                ));
-            });
-        p.spawn((
-            Text::new("ЦЕНТР УПРАВЛЕНИЯ"),
-            TextFont {
-                font_size: FontSize::Px(22.0),
-                ..text_font.clone()
-            },
-            bevy::text::LetterSpacing::Px(1.5),
-            TextColor(theme::TEXT),
-        ));
-        p.spawn((
-            Text::new("Операции на километровой карте"),
-            TextFont {
-                font_size: FontSize::Px(13.0),
-                ..text_font.clone()
-            },
-            TextColor(theme::MUTED),
-        ));
+        p.spawn(Node {
+            width: percent(100),
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            flex_shrink: 0.,
+            ..default()
+        }).with_children(|p| {
+            p.spawn((
+                Text::new("ЦЕНТР УПРАВЛЕНИЯ"),
+                TextFont { font_size: FontSize::Px(20.), ..text_font.clone() },
+                bevy::text::LetterSpacing::Px(1.5),
+                TextColor(theme::TEXT),
+            ));
+            hud::button(p, &text_font, "Закрыть", Action::Drawer(0));
+        });
         p.spawn((
             Text::new(""),
             TextFont {
@@ -658,6 +674,27 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             TextColor(theme::CYAN),
             SectorLabel,
         ));
+        p.spawn((
+            DrawerWarning,
+            Node {
+                display: Display::None,
+                width: percent(100),
+                flex_shrink: 0.,
+                padding: UiRect::axes(px(9), px(6)),
+                border: UiRect::left(px(2)),
+                ..default()
+            },
+            BackgroundColor(theme::AMBER.with_alpha(0.07)),
+            BorderColor::all(theme::AMBER.with_alpha(0.65)),
+            Pickable::IGNORE,
+        )).with_children(|p| {
+            p.spawn((
+                Text::new("Новый сценарий заменит текущий бой"),
+                TextFont { font_size: FontSize::Px(14.), ..text_font.clone() },
+                TextColor(theme::AMBER),
+                Pickable::IGNORE,
+            ));
+        });
         // Persistent frameless submenu tab bar across all Drawer 1..6 sections.
         p.spawn(Node {
             width: percent(100),
@@ -679,9 +716,10 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             ] {
                 p.spawn((
                     Button,
-                    Action::Drawer(tab_id),
+                    Action::DrawerTab(tab_id),
                     theme::Style::Pixel,
                     Node {
+                        min_height: px(32),
                         padding: UiRect::axes(px(7), px(3)),
                         border: UiRect::bottom(px(2)),
                         align_items: AlignItems::Center,
@@ -693,12 +731,32 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                 .with_children(|p| {
                     p.spawn((
                         Text::new(tab_name),
-                        TextFont { font_size: FontSize::Px(12.5), ..text_font.clone() },
+                        TextFont { font_size: FontSize::Px(14.), ..text_font.clone() },
                         TextColor(theme::TEXT),
                     ));
                 });
             }
         });
+    });
+    let drawer = root.id();
+    let content = commands.spawn((
+        ChildOf(drawer),
+        Node { width: percent(100), min_height: px(0), flex_grow: 1., flex_basis: px(0), column_gap: px(6), ..default() },
+    )).id();
+    let body = commands.spawn((
+        ChildOf(content), DrawerBody, ScrollPanel, ScrollPosition::default(),
+        bevy::ui::RelativeCursorPosition::default(),
+        Node {
+            min_width: px(0),
+            min_height: px(0),
+            flex_grow: 1.,
+            flex_basis: px(0),
+            row_gap: px(6),
+            flex_direction: FlexDirection::Column,
+            overflow: Overflow::scroll_y(),
+            ..default()
+        },
+    )).with_children(|p| {
         p.spawn((hud::DrawerSection(6),Node{width:percent(100),row_gap:px(5),column_gap:px(6),
             flex_wrap:FlexWrap::Wrap,..default()})).with_children(|p| {
             for (name,action) in [("Начать бой",Action::BattleStart),("Сражения",Action::Drawer(1)),("Опыты",Action::Drawer(2)),
@@ -952,20 +1010,40 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                 ],
             ),
         ];
-        let mission_rows = encounters
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.mission.is_some())
-            .map(|(id, s)| (false, vec![(s.title.as_str(), Action::Skirmish(id as u8))]));
-        rows.splice(0..0, mission_rows);
-        let scenario_rows = stock.zones.iter().enumerate().filter_map(|(id, zone)| {
-            zone.scenario
-                .as_ref()
-                .map(|s| (false, vec![(s.title.as_str(), Action::Scenario(id as u8))]))
-        });
-        rows.splice(5..5, scenario_rows);
+        let family = |title: &str| -> (&str, &str) {
+            let name=title.to_lowercase();
+            if ["киль","скоба","гребень","краулер","crawler","завод"].iter().any(|key|name.contains(key)) {
+                ("02 / ЭКОНОМИКА И ПРОИЗВОДСТВО", "Добыча, снабжение, строительство и выпуск техники")
+            } else { ("01 / БОЕВЫЕ ОПЕРАЦИИ", "Штурм, оборона, манёвр и применение оружия") }
+        };
+        let mut mission_rows:Vec<_> = encounters.iter().enumerate().filter(|(_,s)|s.mission.is_some())
+            .map(|(id,s)|(false,vec![(s.title.as_str(),Action::Skirmish(id as u8))])).collect();
+        mission_rows.sort_by_key(|(_,row)|family(row[0].0).0);
+        let mission_count=mission_rows.len();
+        rows.splice(0..0,mission_rows);
+        let scenario_rows=stock.zones.iter().enumerate().filter_map(|(id,zone)|zone.scenario.as_ref()
+            .map(|s|(false,vec![(s.title.as_str(),Action::Scenario(id as u8))])));
+        rows.splice(mission_count..mission_count,scenario_rows);
+        let mut last_family="";
         for (editor, row) in rows {
             let section = hud::section(editor, row[0].1);
+            let group=match row[0].1 {
+                Action::Skirmish(_)=>Some(family(row[0].0)),
+                Action::Scenario(_)=>Some(("03 / ИСПЫТАТЕЛЬНЫЙ ПОЛИГОН","Проверка движения, оружия и взаимодействия с миром")),
+                _=>None,
+            };
+            if let Some((title,description))=group {
+                if last_family!=title {
+                    last_family=title;
+                    p.spawn((hud::DrawerSection(section),Node{width:percent(100),flex_direction:FlexDirection::Column,
+                        row_gap:px(4),margin:UiRect::top(px(14)),padding:UiRect::bottom(px(8)),border:UiRect::bottom(px(1)),..default()},BorderColor::all(theme::FRAME)))
+                    .with_children(|p|{
+                        p.spawn((Text::new(title),TextFont{font_size:FontSize::Px(14.),..text_font.clone()},TextColor(theme::INSTRUMENT)));
+                        p.spawn((Text::new(description),TextFont{font_size:FontSize::Px(13.),..text_font.clone()},TextColor(theme::MUTED)));
+                    });
+                }
+            }
+
             let mut parent = p.spawn(Node {
                 width: percent(100),
                 flex_shrink: 0.0,
@@ -1001,7 +1079,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                         theme::Style::Pixel,
                         Node {
                             width: percent(width),
-                            height: px(30),
+                            min_height: px(36),
                             align_items: AlignItems::Center,
                             justify_content: if width > 99.0 { JustifyContent::FlexStart } else { JustifyContent::Center },
                             padding: UiRect::horizontal(px(8)),
@@ -1014,7 +1092,7 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
                     ))
                     .with_children(|b| {
                         let mut text =
-                            b.spawn((Text::new(label), TextFont { font_size: FontSize::Px(13.0), ..text_font.clone() }, TextColor(theme::TEXT)));
+                            b.spawn((Text::new(label), TextFont { font_size: FontSize::Px(14.0), ..text_font.clone() }, TextColor(theme::TEXT)));
                         if action == Action::ProjectileMarkers {
                             text.insert(hud::HudText(7));
                         }
@@ -1029,7 +1107,17 @@ pub fn setup(mut commands: Commands, edit: Res<Workshop>, mut fonts: ResMut<Asse
             Readout,
             hud::DrawerSection(5),
         ));
-    });
+    }).id();
+    scrolling::build(&mut commands, content, body);
+    commands.spawn((
+        ChildOf(drawer),
+        scrolling::Hint, Visibility::Hidden,
+        Text::new("Колесо · перетащите полосу справа"),
+        TextFont { font_size: FontSize::Px(12.), ..text_font.clone() },
+        TextColor(theme::MUTED),
+        Node { flex_shrink: 0., padding: UiRect::top(px(5)), ..default() },
+        Pickable::IGNORE,
+    ));
 }
 
 /// A panel's root node: the cursor over it belongs to the panel, not the
@@ -1105,7 +1193,7 @@ pub fn actions(
     interactions: Query<(&Action, &Interaction), Changed<Interaction>>,
     windows: Query<&Window>,
     roots: Query<&bevy::ui::RelativeCursorPosition, (Or<(With<PanelRoot>, With<laboratory::Root>, With<HitIsland>)>, Without<LayoutOnly>)>,
-    mut scrolls: Query<&mut ScrollPosition, With<ScrollPanel>>,
+    mut scrolls: Query<&mut ScrollPosition, With<DrawerBody>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut gas: ResMut<GasInput>,
     (scale, mut overrides, laboratory, menu): (
@@ -1198,26 +1286,24 @@ pub fn actions(
 
     // Combat command matrix hotkeys: M (Move), T/F (Attack), S (Stop), P (Patrol), D/A (Fire-at-will), I (More).
     let mut hotkey_actions: Vec<Action> = Vec::new();
-    let pilot_active = pilot.as_ref().is_some_and(|p| p.active());
-    let knob_editing = overrides.as_ref().is_some_and(|o| o.editing.is_some());
-    let placing = catalog.as_ref().is_some_and(|c| c.placing());
+    let command_keys = command_keys_enabled(scene.sim.battle_mode(), &edit, pilot.as_deref(), overrides.as_deref(), catalog.as_deref());
     let catalog_open = catalog.as_ref().is_some_and(|c| !c.is_hidden());
     let ctrl_or_alt = keys.pressed(KeyCode::ControlLeft)
         || keys.pressed(KeyCode::ControlRight)
         || keys.pressed(KeyCode::AltLeft)
         || keys.pressed(KeyCode::AltRight);
-    if scene.sim.battle_mode() && !edit.editing && !pilot_active && !knob_editing && !placing && !ctrl_or_alt {
-        for (code, allow, act) in [
-            (KeyCode::KeyM, true, Action::MoveOrder),
-            (KeyCode::KeyT, !catalog_open, Action::Fire),
-            (KeyCode::KeyF, true, Action::Fire),
-            (KeyCode::KeyS, true, Action::Stop),
-            (KeyCode::KeyP, true, Action::Patrol),
-            (KeyCode::KeyD, true, Action::AutoAttack),
-            (KeyCode::KeyA, true, Action::AutoAttack),
-            (KeyCode::KeyI, !catalog_open, Action::Drawer(5)),
+    if command_keys && !ctrl_or_alt {
+        for (code, act) in [
+            (KeyCode::KeyM, Action::MoveOrder),
+            (KeyCode::KeyT, Action::Fire),
+            (KeyCode::KeyF, Action::Fire),
+            (KeyCode::KeyS, Action::Stop),
+            (KeyCode::KeyP, Action::Patrol),
+            (KeyCode::KeyD, Action::AutoAttack),
+            (KeyCode::KeyA, Action::AutoAttack),
+            (KeyCode::KeyI, Action::Drawer(5)),
         ] {
-            if allow && keys.just_pressed(code) {
+            if command_key_available(code, catalog_open) && keys.just_pressed(code) {
                 keys.clear_just_pressed(code);
                 hotkey_actions.push(act);
             }
@@ -1235,6 +1321,7 @@ pub fn actions(
         .chain(hotkey_actions)
         .chain(navigation)
     {
+        if matches!(action, Action::DrawerTab(id) if panel.drawer == id) { continue; }
         scene.notice.clear();
         if scene.sim.battle_mode()
             && scene.sim.battle.phase == sim_core::blast::battle::Phase::Setup
@@ -1248,7 +1335,7 @@ pub fn actions(
         }
         if !matches!(
             action,
-            Action::Drawer(_)
+            Action::Drawer(_) | Action::DrawerTab(_)
                 | Action::Ranges
                 | Action::ProjectileMarkers
                 | Action::Settings
@@ -1275,6 +1362,7 @@ pub fn actions(
                 | Action::FirstPerson
                 | Action::Laboratory
                 | Action::Target
+                | Action::ToggleBriefing
                 | Action::MissionTarget
                 | Action::MissionParticipants
         ) {
@@ -1293,6 +1381,7 @@ pub fn actions(
                 | Action::Scenario(_)
         ) {
             panel.briefing.clear();
+            panel.briefing_expanded = false;
             panel.mission = None;
             panel.battle_launch = false;
             panel.battle_auto = false;
@@ -1334,8 +1423,8 @@ pub fn actions(
         }
         match action {
             Action::Laboratory => {}
-            Action::Drawer(id) => {
-                panel.drawer = if panel.drawer == id { 0 } else { id };
+            Action::Drawer(id) | Action::DrawerTab(id) => {
+                panel.drawer = if matches!(action, Action::Drawer(_)) && panel.drawer == id { 0 } else { id };
                 if panel.drawer != 0 {
                     if logical_width < 2200.0 {
                         if let Some(ref mut o) = overrides {
@@ -2199,6 +2288,7 @@ pub fn actions(
                 edit.pan = Vec2::ZERO;
                 edit.zoom = 1.0;
             }
+            Action::ToggleBriefing => panel.briefing_expanded = !panel.briefing_expanded,
             Action::MissionTarget | Action::MissionParticipants => {
                 let Some(view) = snapshot
                     .view
@@ -2468,12 +2558,14 @@ pub fn refresh(
             Option<&RangeOnly>,
             Option<&ScenarioOnly>,
             Option<&hud::DrawerSection>,
+            Option<&DrawerWarning>,
         ),
         Or<(
             With<EditorOnly>,
             With<RangeOnly>,
             With<ScenarioOnly>,
             With<hud::DrawerSection>,
+            With<DrawerWarning>,
         )>,
     >,
     mut buttons: Query<(
@@ -2506,7 +2598,7 @@ pub fn refresh(
             } else {
                 &panel.battle_name
             };
-            format!("Сейчас: {name}\nНовый сценарий заменит текущий бой")
+            format!("Сейчас: {name}")
         } else if panel.drawer == 1 {
             "Выберите сценарий боя".into()
         } else {
@@ -2516,11 +2608,12 @@ pub fn refresh(
             **t = next;
         }
     }
-    for (mut n, editor, range, scenario, section) in &mut rows {
+    for (mut n, editor, range, scenario, section, warning) in &mut rows {
         let next = if (editor.is_none() || edit.editing)
             && (range.is_none() || !view.battle)
             && (scenario.is_none() || panel.scenarios_open)
             && section.is_none_or(|s| s.0 == panel.drawer)
+            && (warning.is_none() || (view.battle && panel.drawer == 1))
         {
             Display::Flex
         } else {
@@ -2550,7 +2643,7 @@ pub fn refresh(
         .filter(|weapon| weapons.iter().all(|other| other == weapon));
     for (a, interaction, mut color, border, style, fixed_cmd) in &mut buttons {
         let active = match *a {
-            Action::Drawer(id) => panel.drawer == id,
+            Action::Drawer(id) | Action::DrawerTab(id) => id != 0 && panel.drawer == id,
             Action::Ranges => panel.ranges,
             Action::ProjectileMarkers => panel.projectile_markers,
             Action::SelectUnit(id) => {
@@ -2630,7 +2723,7 @@ pub fn refresh(
             }
         } else if frameless_tile && !active && *interaction == Interaction::None {
             Color::NONE
-        } else if matches!(*a, Action::Drawer(_)) && !active && *interaction == Interaction::None {
+        } else if matches!(*a, Action::Drawer(_) | Action::DrawerTab(_)) && !active && *interaction == Interaction::None {
             Color::NONE
         } else {
             style.button(*interaction, active)
@@ -2880,12 +2973,14 @@ pub fn scroll(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     mut panels: Query<
         (
+            Entity,
             &bevy::ui::RelativeCursorPosition,
             &ComputedNode,
             &mut ScrollPosition,
         ),
         With<ScrollPanel>,
     >,
+    tracks: Query<(&scrolling::Track, &bevy::ui::RelativeCursorPosition)>,
 ) {
     use bevy::input::mouse::MouseScrollUnit;
     let delta: f32 = wheel
@@ -2898,8 +2993,8 @@ pub fn scroll(
             }
         })
         .sum();
-    for (cursor, node, mut pos) in &mut panels {
-        if cursor.cursor_over() {
+    for (entity, cursor, node, mut pos) in &mut panels {
+        if node.size().y > 0. && (cursor.cursor_over() || tracks.iter().any(|(scrolling::Track(viewport), cursor)| *viewport == entity && cursor.cursor_over())) {
             let max =
                 ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
             let value = (pos.y + delta).clamp(0.0, max);

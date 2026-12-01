@@ -6,7 +6,7 @@ mod bricks;
 mod display;
 pub mod distant;
 mod regions;
-mod shadows;
+pub(crate) mod shadows;
 pub use regions::Atmosphere;
 use regions::REGIONS;
 
@@ -37,6 +37,12 @@ use std::sync::{
 
 pub const GAS_N: usize = 48;
 pub const GAS_CELLS: usize = GAS_N * GAS_N * GAS_N;
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GasSystems {
+    TerrainPrepass,
+    ShadeTerrain,
+}
 const GAS_SLICE_BYTES: u64 = (GAS_CELLS * 32) as u64;
 const DISPLAY_MAX_SIDE: u32 = 64;
 const DISPLAY_MAX_CELLS: usize = (DISPLAY_MAX_SIDE as usize).pow(3);
@@ -44,16 +50,16 @@ const DISPLAY_SLICE_BYTES: u64 = (DISPLAY_MAX_CELLS * 32) as u64;
 const BOUNDS_STRIDE_U32S: usize = 64;
 const BOUNDS_SLICE_BYTES: u64 = (BOUNDS_STRIDE_U32S * 4) as u64;
 
-fn gas_slice_cell_offset(slot: usize, buf: usize) -> u32 {
-    ((slot * 2 + buf) * GAS_CELLS) as u32
+fn gas_slice_cell_offset(slot: usize) -> u32 {
+    (slot * GAS_CELLS) as u32
 }
-fn gas_slice_byte_offset(slot: usize, buf: usize) -> u64 {
-    ((slot * 2 + buf) as u64) * GAS_SLICE_BYTES
+fn gas_slice_byte_offset(slot: usize) -> u64 {
+    (slot as u64) * GAS_SLICE_BYTES
 }
-fn gas_slice_binding<'a>(pool: &'a Buffer, slot: usize, buf: usize) -> BindingResource<'a> {
+fn gas_slice_binding<'a>(pools: &'a [Buffer; 2], slot: usize, buf: usize) -> BindingResource<'a> {
     BindingResource::Buffer(BufferBinding {
-        buffer: pool,
-        offset: gas_slice_byte_offset(slot, buf),
+        buffer: &pools[buf],
+        offset: gas_slice_byte_offset(slot),
         size: std::num::NonZeroU64::new(GAS_SLICE_BYTES),
     })
 }
@@ -701,11 +707,14 @@ mod window_tests {
         assert_eq!(BOUNDS_SLICE_BYTES % 256, 0);
         assert!(BOUNDS_SLICE_BYTES >= 24);
         for slot in 0..REGIONS {
-            for buf in 0..2 {
-                assert_eq!(gas_slice_byte_offset(slot, buf) % 256, 0);
-                assert_eq!(
-                    gas_slice_byte_offset(slot, buf),
-                    u64::from(gas_slice_cell_offset(slot, buf)) * 32
+            assert_eq!(gas_slice_byte_offset(slot) % 256, 0);
+            assert_eq!(
+                gas_slice_byte_offset(slot),
+                u64::from(gas_slice_cell_offset(slot)) * 32
+            );
+            if slot + 1 < REGIONS {
+                assert!(
+                    gas_slice_byte_offset(slot) + GAS_SLICE_BYTES <= gas_slice_byte_offset(slot + 1)
                 );
             }
             assert_eq!(display_slice_byte_offset(slot) % 256, 0);
@@ -720,8 +729,8 @@ mod window_tests {
             );
         }
         assert!(
-            (REGIONS * 2) as u64 * GAS_SLICE_BYTES <= 128 * 1024 * 1024,
-            "gas pool fits within default 128 MiB storage binding limit"
+            REGIONS as u64 * GAS_SLICE_BYTES <= 128 * 1024 * 1024,
+            "each gas parity pool fits within default 128 MiB storage binding limit"
         );
         assert!(
             REGIONS as u64 * DISPLAY_SLICE_BYTES <= 128 * 1024 * 1024,
@@ -850,12 +859,14 @@ impl Plugin for GasPlugin {
             Core3d,
             terrain_prepass
                 .in_set(Core3dSystems::Prepass)
+                .in_set(GasSystems::TerrainPrepass)
                 .after(late_deferred_prepass),
         )
         .add_systems(
             Core3d,
             shade_terrain
                 .in_set(Core3dSystems::MainPass)
+                .in_set(GasSystems::ShadeTerrain)
                 .before(main_opaque_pass_3d),
         )
         .add_systems(
@@ -905,7 +916,7 @@ struct Pipeline {
     sampler: Sampler,
     uniform: UniformBuffer<GasParams>,
     regions_uniform: UniformBuffer<GpuRegionsUniform>,
-    gas_pool: Buffer,
+    gas_pools: [Buffer; 2],
     display_pool: Buffer,
     bounds_pool: Buffer,
     regions: [Option<GpuRegion>; REGIONS],
@@ -927,6 +938,7 @@ struct GpuRegion {
     id: u64,
     display: Option<display::Display>,
     state_dirty: bool,
+    composite_synced: Option<(u32, u64)>,
     mask: Buffer,
     mask_revision: u64,
     mask_dirty: bool,
@@ -955,7 +967,7 @@ fn compute_groups(
     device: &RenderDevice,
     layout: &BindGroupLayout,
     uniform: &UniformBuffer<GasParams>,
-    gas_pool: &Buffer,
+    gas_pools: &[Buffer; 2],
     slot: usize,
     mask: &Buffer,
 ) -> [BindGroup; 2] {
@@ -965,8 +977,8 @@ fn compute_groups(
             layout,
             &BindGroupEntries::sequential((
                 uniform.binding().unwrap(),
-                gas_slice_binding(gas_pool, slot, i),
-                gas_slice_binding(gas_pool, slot, 1 - i),
+                gas_slice_binding(gas_pools, slot, i),
+                gas_slice_binding(gas_pools, slot, 1 - i),
                 mask.as_entire_binding(),
             )),
         )
@@ -1174,11 +1186,17 @@ fn init(
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let gas_pool = device.create_buffer(&BufferDescriptor {
-        label: Some("gas state pool"),
-        size: (REGIONS * 2) as u64 * GAS_SLICE_BYTES,
-        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+    let gas_pools = std::array::from_fn(|buf| {
+        device.create_buffer(&BufferDescriptor {
+            label: Some(if buf == 0 {
+                "gas state pool 0"
+            } else {
+                "gas state pool 1"
+            }),
+            size: REGIONS as u64 * GAS_SLICE_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
     });
     let display_pool = device.create_buffer(&BufferDescriptor {
         label: Some("gas display pool"),
@@ -1207,7 +1225,7 @@ fn init(
         sampler: device.create_sampler(&SamplerDescriptor::default()),
         uniform: UniformBuffer::from(GasParams::default()),
         regions_uniform: UniformBuffer::from(GpuRegionsUniform::default()),
-        gas_pool,
+        gas_pools,
         display_pool,
         bounds_pool,
         regions: std::array::from_fn(|_| None),
@@ -1441,7 +1459,7 @@ fn prepare(
         regions,
         display,
         bounds,
-        gas_pool,
+        gas_pools,
         display_pool,
         bounds_pool,
         ..
@@ -1501,11 +1519,11 @@ fn prepare(
             );
             let mut uniform = UniformBuffer::from(p);
             uniform.write_buffer(&device, &queue);
-            let groups = compute_groups(&device, &layout, &uniform, gas_pool, slot_index, &mask);
+            let groups = compute_groups(&device, &layout, &uniform, gas_pools, slot_index, &mask);
             *slot = Some(GpuRegion {
                 bounds: bounds::Bounds::new(
                     slot_index,
-                    gas_pool,
+                    gas_pools,
                     bounds_pool,
                     bounds,
                     &device,
@@ -1514,6 +1532,7 @@ fn prepare(
                 id: source.id,
                 display: None,
                 state_dirty: true,
+                composite_synced: None,
                 mask,
                 mask_revision: 0,
                 mask_dirty: false,
@@ -1538,7 +1557,7 @@ fn prepare(
             slot_index,
             &p,
             &r.uniform,
-            gas_pool,
+            gas_pools,
             display_pool,
             display,
             &device,
@@ -1570,7 +1589,7 @@ fn prepare(
             };
             let mut uniform = UniformBuffer::from(p);
             uniform.write_buffer(&device, &queue);
-            let groups = compute_groups(&device, &layout, &uniform, gas_pool, slot_index, &r.mask);
+            let groups = compute_groups(&device, &layout, &uniform, gas_pools, slot_index, &r.mask);
             if let Some(work) = &mut work {
                 work.deposits += 1;
             }
@@ -1751,7 +1770,7 @@ fn draw_gas(
     }
     mask_span.end(ctx.command_encoder());
     let simulation_span = diagnostics.time_span(ctx.command_encoder(), "gas-simulation");
-    let gas_pool = pipeline.gas_pool.clone();
+    let gas_pools = pipeline.gas_pools.clone();
     for (slot_index, (slot, source)) in pipeline
         .regions
         .iter_mut()
@@ -1762,12 +1781,13 @@ fn draw_gas(
             continue;
         };
         if r.state_dirty {
-            ctx.command_encoder().clear_buffer(
-                &gas_pool,
-                gas_slice_byte_offset(slot_index, 0),
-                Some(GAS_SLICE_BYTES * 2),
-            );
+            let offset = gas_slice_byte_offset(slot_index);
+            ctx.command_encoder()
+                .clear_buffer(&gas_pools[0], offset, Some(GAS_SLICE_BYTES));
+            ctx.command_encoder()
+                .clear_buffer(&gas_pools[1], offset, Some(GAS_SLICE_BYTES));
             r.state_dirty = false;
+            r.composite_synced = None;
         }
         let mut pass = ctx
             .command_encoder()
@@ -1798,6 +1818,21 @@ fn draw_gas(
             pass.dispatch_workgroups(12, 12, 12);
             r.read = 1 - r.read;
             r.simulated += 1;
+        }
+        drop(pass);
+        let sync_key = (r.simulated, r.applied);
+        if r.read == 1 && r.composite_synced != Some(sync_key) {
+            let offset = gas_slice_byte_offset(slot_index);
+            ctx.command_encoder().copy_buffer_to_buffer(
+                &gas_pools[1],
+                offset,
+                &gas_pools[0],
+                offset,
+                GAS_SLICE_BYTES,
+            );
+            r.composite_synced = Some(sync_key);
+        } else if r.read == 0 {
+            r.composite_synced = Some(sync_key);
         }
         source.applied.store(r.applied, Ordering::Relaxed);
     }
@@ -1857,7 +1892,7 @@ fn draw_gas(
             charge: p.charge,
             control: p.control,
             offsets: UVec4::new(
-                gas_slice_cell_offset(slot, r.read),
+                gas_slice_cell_offset(slot),
                 display_slice_cell_offset(slot),
                 bounds_slice_u32_offset(slot),
                 r.display.as_ref().map_or(0, display::Display::side),
@@ -1962,7 +1997,7 @@ fn composite(
             (1, &pipeline.sampler),
             (2, depth),
             (3, pipeline.uniform.binding().unwrap()),
-            (4, pipeline.gas_pool.as_entire_binding()),
+            (4, pipeline.gas_pools[0].as_entire_binding()),
             (5, pipeline.terrain.as_entire_binding()),
             (6, normals),
             (7, pipeline.bricks.buffer.as_entire_binding()),

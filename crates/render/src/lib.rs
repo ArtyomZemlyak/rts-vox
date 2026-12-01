@@ -18,6 +18,7 @@
 pub mod dust;
 pub mod edge;
 pub mod footing;
+pub mod fragment_gpu;
 pub mod gait;
 pub mod gas;
 pub mod geom;

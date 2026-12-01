@@ -1,6 +1,7 @@
 //! Enemy decisions are deterministic tick inputs. A model runner may inspect an
 //! observation and submit a plan, but inference and wall clocks stay outside sim-core.
 use super::*;
+use crate::battle_ai_ml::trace::{self, Reason, SideTrace, TargetScore};
 use fx::blob::{Blob, Scan};
 use modding::battle_ai::Tuning;
 use modding::range::RangeRoad;
@@ -464,6 +465,16 @@ impl Rules<'_> {
 
 impl Policy for Rules<'_> {
     fn decide(&self, observation: &Observation) -> Vec<Decision> {
+        self.decide_traced(observation, None)
+    }
+}
+
+impl Rules<'_> {
+    pub(crate) fn decide_traced(
+        &self,
+        observation: &Observation,
+        mut trace: Option<&mut SideTrace>,
+    ) -> Vec<Decision> {
         let allies: Vec<_> = observation
             .units
             .iter()
@@ -570,6 +581,20 @@ impl Policy for Rules<'_> {
             .iter()
             .map(|u| {
                 let support = self.support(u, &allies);
+                let mut actor_trace = trace::start(&trace, u);
+                let mut score = |v: &UnitObservation| {
+                    let cost = self.score(u, v, &support);
+                    if let Some(actor) = &mut actor_trace {
+                        actor.score(TargetScore {
+                            priority_group: 0,
+                            target: v.id,
+                            cost,
+                            in_reach: u.in_weapon_reach(v),
+                            model: None,
+                        });
+                    }
+                    cost
+                };
                 // An emplacement cannot close the distance, so only targets
                 // its weapon reaches are executable (EP-09, analysis 240 C2).
                 // With none in reach it stays on Auto and engages whatever
@@ -579,7 +604,7 @@ impl Policy for Rules<'_> {
                     let best = targets
                         .iter()
                         .filter(|v| u.in_weapon_reach(v))
-                        .min_by_key(|v| (self.score(u, v, &support), v.id));
+                        .min_by_key(|v| (score(v), v.id));
                     let order = best.map_or(AiOrder::Auto, |best| {
                         let kept = targets
                             .iter()
@@ -592,11 +617,12 @@ impl Policy for Rules<'_> {
                             });
                         AiOrder::Attack(kept.unwrap_or(best).id)
                     });
+                    trace::finish_order(&mut trace, actor_trace, order, Reason::Emplacement);
                     return Decision { actor: u.id, order };
                 }
-                Decision {
-                    actor: u.id,
-                    order: if guard == Some(u.id) {
+                let mut reason = Reason::Ranked;
+                let order = if guard == Some(u.id) {
+                        reason = Reason::Guard;
                         if let Some(base) = own_base {
                             targets
                                 .iter()
@@ -611,7 +637,7 @@ impl Policy for Rules<'_> {
                                                 i64::from(self.radii.defend)
                                             }
                                 })
-                                .min_by_key(|v| (self.score(u, v, &support), v.id))
+                                .min_by_key(|v| (score(v), v.id))
                                 .map_or(AiOrder::Move(guard_post.unwrap()), |v| {
                                     AiOrder::Attack(v.id)
                                 })
@@ -630,6 +656,7 @@ impl Policy for Rules<'_> {
                                     .or_else(|| targets.iter().find(|v| v.kind == RangeUnitKind::Commander)))
                                 .flatten();
                             if let Some(base) = siege {
+                                reason = Reason::Siege;
                                 let threat_radius = self.radii.siege_threat
                                     + if u.ordered_target == Some(base.id) {
                                         0
@@ -643,7 +670,7 @@ impl Policy for Rules<'_> {
                                             && v.armed
                                             && Self::distance(u, v) <= i64::from(threat_radius)
                                     })
-                                    .min_by_key(|v| (self.score(u, v, &support), v.id))
+                                    .min_by_key(|v| (score(v), v.id))
                                 {
                                     threat.id
                                 } else {
@@ -652,7 +679,7 @@ impl Policy for Rules<'_> {
                             } else {
                                 let best = targets
                                     .iter()
-                                    .min_by_key(|v| (self.score(u, v, &support), v.id))
+                                    .min_by_key(|v| (score(v), v.id))
                                     .expect("nonempty targets");
                                 targets
                                     .iter()
@@ -666,8 +693,9 @@ impl Policy for Rules<'_> {
                                     .id
                             }
                         })
-                    },
-                }
+                    };
+                trace::finish_order(&mut trace, actor_trace, order, reason);
+                Decision { actor: u.id, order }
             })
             .collect()
     }

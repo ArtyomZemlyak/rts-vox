@@ -68,7 +68,7 @@ impl Display {
         region_slot: usize,
         p: &GasParams,
         uniform: &UniformBuffer<GasParams>,
-        gas_pool: &Buffer,
+        gas_pools: &[Buffer; 2],
         display_pool: &Buffer,
         pipeline: &DisplayPipeline,
         device: &RenderDevice,
@@ -94,7 +94,7 @@ impl Display {
                 &layout,
                 &BindGroupEntries::with_indices((
                     (3, uniform.binding().unwrap()),
-                    (4, gas_slice_binding(gas_pool, region_slot, i)),
+                    (4, gas_slice_binding(gas_pools, region_slot, i)),
                     (8, display_binding.clone()),
                 )),
             )

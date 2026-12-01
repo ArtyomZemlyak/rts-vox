@@ -56,6 +56,10 @@ fn greben_preview_distinguishes_headroom_from_real_terrain() {
 }
 
 pub(super) fn fixture() -> (BlastRange, Workshop) {
+    fixture_with_store(1 << 36)
+}
+
+fn fixture_with_store(store: u64) -> (BlastRange, Workshop) {
     let mut layout = modding::laboratory::Definition::stock().layout;
     layout.battle = true;
     layout.idle_enemies = true;
@@ -97,7 +101,7 @@ pub(super) fn fixture() -> (BlastRange, Workshop) {
     economy.bank.as_mut().unwrap().base_store = 1 << 40;
     layout.economy = Some(economy);
     layout.ready = Some(modding::range::RangeReady {
-        store: 1 << 36, // Covers the complete current T1→T4 physical body quotes.
+        store,
         ..default()
     });
     let mut sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
@@ -108,7 +112,10 @@ pub(super) fn fixture() -> (BlastRange, Workshop) {
     (sim, Workshop::new(Some(layout), false))
 }
 pub(crate) fn app() -> App {
-    let (sim, edit) = fixture();
+    app_for_fixture(fixture())
+}
+
+fn app_for_fixture((sim, edit): (BlastRange, Workshop)) -> App {
     let mut app = panel::hud::tests::app_with_scene(sim, edit);
     app.init_resource::<Catalog>()
         .insert_resource(laboratory::Laboratory::new(false))
@@ -127,6 +134,21 @@ fn select(app: &mut App, id: usize) {
     app.world_mut().resource_mut::<Workshop>().controlled = Some(id);
     app.world_mut().resource_mut::<Workshop>().selected_units = vec![id];
     app.update();
+}
+
+#[test]
+fn empty_store_accepts_factory_card_but_locked_tier_preserves_queue() {
+    let mut app = app_for_fixture(fixture_with_store(0));
+    select(&mut app, 1);
+    assert_eq!(app.world().resource::<Scene>().sim.side_store(true).unwrap().0, 0);
+    click(&mut app, Action::Choose(0));
+    let expected = Some(vec![RangeUnitKind::Tank]);
+    assert_eq!(app.world().resource::<Scene>().sim.production_queue(1), expected);
+    click(&mut app, Action::Tier(2));
+    click(&mut app, Action::Choose(1));
+    let scene = app.world().resource::<Scene>();
+    assert_eq!(scene.sim.production_queue(1), expected);
+    assert!(scene.notice.contains("нужен завод T2"), "{}", scene.notice);
 }
 
 fn finish_timed_factory_upgrade(sim: &mut BlastRange, next: RangeUnitKind) {
@@ -337,6 +359,18 @@ fn all_tiers_filter_real_recipes_and_factory_clicks_queue_and_refund() {
             .unwrap(),
         vec![RangeUnitKind::Tank]
     );
+    click(&mut app, Action::Tier(1));
+    click(&mut app, Action::Category(2));
+    let catalog = app.world().resource::<Catalog>();
+    assert!(catalog.filtered());
+    assert!(choices(catalog, &app.world().resource::<Scene>().sim).is_empty());
+    click(&mut app, Action::ResetFilters);
+    let catalog = app.world().resource::<Catalog>();
+    assert_eq!((catalog.tier, catalog.category, catalog.page), (0, 0, 0));
+    assert_eq!(catalog.motion_selected(Action::Category(0)), Some(true));
+    let sim = &app.world().resource::<Scene>().sim;
+    assert!(choices(catalog, sim).contains(&RangeUnitKind::Tank));
+    assert_eq!(sim.production_queue(1), Some(vec![RangeUnitKind::Tank]));
     click(&mut app, Action::Cancel);
     assert!(app
         .world()
@@ -559,8 +593,13 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
             .icons
             .insert(kind.index(), Handle::default());
     }
+    let line = app.world_mut().spawn((FactoryLine, Node::default())).id();
+    let live_progress = app.world_mut().spawn((Caption::LineProgress, Text::new(""))).id();
+    let live_clock = app.world_mut().spawn((Caption::LineClock, Text::new(""))).id();
+    let summary_key = app.world_mut()
+        .spawn((panel::hud::HudPart::CommandKey(KeyCode::KeyI), Node::default())).id();
     let queue_row = app.world_mut().spawn((QueueWidget, QueueRow, Node::default())).id();
-    let queue_card = app.world_mut().spawn((QueueWidget, QueueCard(0), Node::default(), BackgroundColor(theme::BUTTON), BorderColor::all(theme::FRAME))).id();
+    let queue_card = app.world_mut().spawn((QueueWidget, QueueCard(0), Interaction::default(), Node::default(), BackgroundColor(theme::BUTTON), BorderColor::all(theme::FRAME))).id();
     let queue_pip = app.world_mut().spawn((QueueWidget, QueuePip(0, 0), Node::default(), BackgroundColor(theme::FRAME))).id();
     let queue_number = app.world_mut().spawn((QueueText(Some(0)), Text::new(""))).id();
     let queue_header = app.world_mut().spawn((QueueText(None), Text::new(""))).id();
@@ -610,7 +649,12 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
         Display::Flex
     );
     let recipe = choices(app.world().resource::<Catalog>(), &app.world().resource::<Scene>().sim)[0];
-    assert_eq!(app.world().get::<Text>(caption).unwrap().0, name(recipe));
+    assert_eq!(app.world().get::<Text>(caption).unwrap().0, unit_names::names(recipe).short);
+    assert_eq!(app.world().get::<Node>(line).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Text>(live_progress).unwrap().0, "—");
+    assert!(app.world().get::<Text>(live_clock).unwrap().0.is_empty());
+    app.update();
+    assert_eq!(app.world().get::<Node>(summary_key).unwrap().display, Display::None);
     let details = recipe_details(app.world().resource::<Catalog>(), &app.world().resource::<Scene>().sim, recipe);
     assert!(details.contains("Масса") && details.contains("Энергия"),
         "live quotes stay in hover details, not recipe cells");
@@ -626,7 +670,19 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
     assert_eq!(app.world().get::<Node>(queue_card).unwrap().display, Display::None);
     assert!(app.world().get::<Text>(queue_header).unwrap().0.contains("пусто"));
     click(&mut app, Action::Choose(0));
+    assert_eq!(app.world().get::<Text>(live_progress).unwrap().0, "0%");
+    assert!(!app.world().get::<Text>(live_clock).unwrap().0.is_empty());
     assert_eq!(app.world().get::<Node>(queue_card).unwrap().display, Display::Flex);
+    let queued_before_hover = app.world().resource::<Scene>().sim.production_queue(1);
+    let idle_ink = app.world().get::<BackgroundColor>(queue_card).unwrap().0;
+    *app.world_mut().get_mut::<Interaction>(queue_card).unwrap() = Interaction::Hovered;
+    app.update();
+    assert_ne!(app.world().get::<BackgroundColor>(queue_card).unwrap().0, idle_ink);
+    assert_eq!(app.world().resource::<Scene>().sim.production_queue(1), queued_before_hover,
+        "hover highlights a future order without submitting or cancelling production");
+    *app.world_mut().get_mut::<Interaction>(queue_card).unwrap() = Interaction::None;
+    app.update();
+    assert_eq!(app.world().get::<BackgroundColor>(queue_card).unwrap().0, idle_ink);
     assert_eq!(app.world().get::<Text>(queue_number).unwrap().0, "1");
     assert_eq!(app.world().get::<Node>(queue_pip).unwrap().display, Display::Flex);
     assert!(app.world().get::<Text>(queue_header).unwrap().0.contains("1 / 1"));
@@ -643,6 +699,8 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
         .0
         .contains("заказов: 1"));
     click(&mut app, Action::Cancel);
+    assert_eq!(app.world().get::<Text>(live_progress).unwrap().0, "—");
+    assert!(app.world().get::<Text>(live_clock).unwrap().0.is_empty());
     assert!(app.world_mut().resource_mut::<Scene>().sim.battle_order(
         3, sim_core::blast::battle::Order::Hold, None,
     ));
@@ -658,6 +716,7 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
         Display::None
     );
     select(&mut app, 0);
+    assert_eq!(app.world().get::<Node>(line).unwrap().display, Display::None);
     assert_eq!(app.world().get::<Node>(queue_row).unwrap().display, Display::None,
         "Greben crew queue is owned by the upper global island");
     assert_eq!(
@@ -669,11 +728,11 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
         app.world().resource::<Catalog>(),
         &app.world().resource::<Scene>().sim,
     )[0];
-    assert!(app.world().get::<Text>(caption).unwrap().0.contains(name(first_building)),
+    assert!(app.world().get::<Text>(caption).unwrap().0.contains(unit_names::names(first_building).short),
         "Greben's engineer catalogue must show its selected building");
     select(&mut app, 2);
     let recipe = choices(app.world().resource::<Catalog>(), &app.world().resource::<Scene>().sim)[0];
-    assert_eq!(app.world().get::<Text>(caption).unwrap().0, name(recipe),
+    assert_eq!(app.world().get::<Text>(caption).unwrap().0, unit_names::names(recipe).short,
         "recipe cells keep the name only; the real quote belongs in the tooltip");
     app.insert_resource(frontend::Menu::new(true));
     app.update();
@@ -702,7 +761,7 @@ fn catalogue_refresh_tracks_recipes_costs_upgrade_controls_and_hidden_modes() {
     );
     app.world_mut().resource_mut::<panel::Panel>().sandbox = true;
     app.update();
-    assert_eq!(app.world().resource::<Catalog>().per_page, 4);
+    assert_eq!(app.world().resource::<Catalog>().per_page, 3);
     click(&mut app, Action::Page(100));
     let c = app.world().resource::<Catalog>();
     let real_recipes = choices(c, &app.world().resource::<Scene>().sim);
@@ -838,7 +897,7 @@ fn actual_hover_and_capture_preview_share_the_real_quote_island() {
     assert!(!hover.contains("Пит.")&&!hover.contains("М "));
     let node=app.world().get::<Node>(tip).unwrap();
     let placement=(node.left,node.top,node.bottom,node.width);
-    assert_eq!(placement,(px(186),Val::Auto,px(quote_bottom(Vec2::new(960.,540.))),px(212)));
+    assert_eq!(placement,(px(186),Val::Auto,px(quote_bottom(Vec2::new(960.,540.))),px(248)));
     *app.world_mut().get_mut::<Interaction>(card).unwrap()=Interaction::None;
     app.insert_resource(spatial_ui::State::default().with_tooltip_preview(Some(0)));
     app.update();
@@ -923,7 +982,7 @@ fn hidden_combat_context_hides_filters_and_deselection_preserves_projection_togg
     }
     let mut parts = app.world_mut().query::<(&CatalogPart, &Node)>();
     assert!(
-        parts.iter(app.world()).all(|(_, n)| n.display == Display::None),
+        parts.iter(app.world()).filter(|(p, _)| !matches!(p, CatalogPart::QueuePreview)).all(|(_, n)| n.display == Display::None),
         "combat unit without build/produce capability must hide both Filters and Row"
     );
     let qroot = app.world_mut().query_filtered::<Entity, With<production_hud::Root>>().iter(app.world()).next().unwrap();
@@ -933,10 +992,11 @@ fn hidden_combat_context_hides_filters_and_deselection_preserves_projection_togg
         for _ in 0..5 {app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(100));app.update();}
     }
     fn catalog_display(app: &mut App, filters: Display, row: Display) {
+        let preview = Display::Flex;
         let mut parts = app.world_mut().query::<(&CatalogPart, &Node)>();
-        assert_eq!(parts.iter(app.world()).count(), 2);
+        assert_eq!(parts.iter(app.world()).count(), 3);
         for (part, node) in parts.iter(app.world()) {
-            assert_eq!(node.display, match part {CatalogPart::Filters=>filters,CatalogPart::Row=>row});
+            assert_eq!(node.display, match part {CatalogPart::Filters=>filters,CatalogPart::Row=>row,CatalogPart::QueuePreview=>preview});
         }
     }
     fn part(app: &mut App, want: spatial_ui::Part) -> Entity {
@@ -986,6 +1046,10 @@ fn construction_systems_initialize_without_ecs_aliasing_and_avoid_forbidden_glyp
     let camera = app.world_mut().spawn_empty().id();
     build(&mut app.world_mut().commands(), camera, &TextFont::default());
     app.world_mut().flush();
+    let mut queue_visuals = app.world_mut().query_filtered::<Has<QueueWidget>, Or<(With<QueueCard>, With<QueuePip>)>>();
+    assert_eq!(queue_visuals.iter(app.world()).count(), QUEUE_RING_SEGMENTS + 2);
+    assert!(queue_visuals.iter(app.world()).all(|connected| connected),
+        "native progress ticks and upcoming cards must participate in the real queue refresh");
 
     let texts: Vec<String> = app
         .world_mut()
@@ -1001,7 +1065,8 @@ fn construction_systems_initialize_without_ecs_aliasing_and_avoid_forbidden_glyp
             );
         }
     }
-    assert!(!texts.iter().any(|t| t == "Все" || t == "Всё"));
+    assert_eq!(texts.iter().filter(|t| t.as_str() == "Все").count(), 1, "one category reset, no duplicate tier reset");
+    assert!(!texts.iter().any(|t| t == "Всё"));
     assert!(texts.iter().any(|t| t == "Техника"));
     assert!(texts.iter().any(|t| t == "Постройки"));
     for &(_, hk) in &SLOT_HOTKEYS {
@@ -1214,7 +1279,7 @@ fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
             (responsive, refresh, sync_visibility, tooltip).chain(),
         );
 
-    // Check PANEL_SHEET surface and 10x5 notch on RecipeTooltip.
+    // Check quote surface and thin leader on RecipeTooltip.
     let tip = app
         .world_mut()
         .query_filtered::<Entity, With<RecipeTooltip>>()
@@ -1227,14 +1292,14 @@ fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
         .unwrap();
     assert_eq!(
         app.world().get::<BackgroundColor>(tip).unwrap().0,
-        theme::PANEL_SHEET
+        theme::PANEL_TOOLTIP
     );
     assert_eq!(
         app.world().get::<BackgroundColor>(notch).unwrap().0,
-        theme::PANEL_SHEET
+        Color::NONE
     );
     let notch_node = app.world().get::<Node>(notch).unwrap();
-    assert_eq!((notch_node.width, notch_node.height), (px(10.), px(5.)));
+    assert_eq!((notch_node.width, notch_node.height), (px(1.), px(14.)));
 
     // AuxRoot must not contain duplicate factory Upgrade or catalog Page buttons.
     assert_eq!(
@@ -1340,7 +1405,7 @@ fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
         .unwrap();
     assert_eq!(prog_disp, Display::Flex);
 
-    // Mass deficit colors slot mass cost in DANGER and surfaces explicit shortfall in tooltip.
+    // The card and tooltip use the same high-contrast shortfall ink.
     app.insert_resource(ui_snapshot::UiSnapshot {
         matter_total: Some((0, 1_000_000)),
         ..default()
@@ -1353,7 +1418,7 @@ fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
         .iter(app.world())
         .find_map(|(p, c)| matches!(p, SlotCostPart::MassText(0)).then_some(c.0))
         .unwrap();
-    assert_eq!(mass_col, theme::DANGER);
+    assert_eq!(mass_col, SHORTFALL_INK);
     let deficit_status = app
         .world_mut()
         .query::<(&RecipeTooltipMeta, &Text)>()
@@ -1364,8 +1429,10 @@ fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
         deficit_status.starts_with("Не хватает ") && deficit_status.ends_with(" массы"),
         "unexpected deficit status: {deficit_status:?}"
     );
+    assert!(app.world_mut().query::<(&RecipeTooltipMeta, &Text)>().iter(app.world())
+        .any(|(part, t)| matches!(part, RecipeTooltipMeta::Footer) && t.as_str().contains("оплата по частям")));
 
-    // Compact 960x540 hides SlotCostRow and shrinks CatalogPart::Row to 82px.
+    // Compact 960x540 preserves SlotCostRow and shrinks CatalogPart::Row to 82px.
     app.world_mut().get_mut::<Window>(window).unwrap().resolution = (960, 540).into();
     app.update();
     assert_eq!(app.world().get::<Node>(row_entity).unwrap().height, px(82.));
@@ -1373,5 +1440,110 @@ fn tooltip_grid_tier_locks_deficit_states_and_dock_bounds_fit_cleanly() {
         .world_mut()
         .query::<(&SlotCostRow, &Node)>()
         .iter(app.world())
-        .all(|(_, n)| n.display == Display::None));
+        .all(|(_, n)| n.display == Display::Flex));
+}
+
+#[test]
+fn slot_e_hotkey_respects_sandbox_reservation_across_card_tooltip_and_input() {
+    let mut app = app();
+    let _window = app
+        .world_mut()
+        .spawn(Window {
+            resolution: (1920, 1080).into(),
+            focused: true,
+            ..default()
+        })
+        .id();
+    let camera = app.world_mut().spawn(Camera2d).id();
+    build(&mut app.world_mut().commands(), camera, &TextFont::default());
+    app.world_mut().flush();
+    app.insert_resource(Assets::<Image>::default())
+        .insert_resource(Templates::default())
+        .insert_resource(frontend::Menu::new(false))
+        .init_resource::<Time>()
+        .init_resource::<UiScale>()
+        .init_resource::<spatial_ui::State>()
+        .add_systems(
+            PostUpdate,
+            (responsive, refresh, sync_visibility, tooltip).chain(),
+        );
+
+    select(&mut app, 0);
+    app.insert_resource(spatial_ui::State::default().with_tooltip_preview(Some(2)));
+
+    let read_slot2_labels = |app: &mut App| -> (String, String) {
+        let card = app
+            .world_mut()
+            .query::<(&Caption, &Text)>()
+            .iter(app.world())
+            .find_map(|(c, t)| matches!(c, Caption::Hotkey(2)).then_some(t.0.clone()))
+            .unwrap();
+        let tip = app
+            .world_mut()
+            .query::<(&RecipeTooltipMeta, &Text)>()
+            .iter(app.world())
+            .find_map(|(m, t)| matches!(m, RecipeTooltipMeta::Key).then_some(t.0.clone()))
+            .unwrap();
+        (card, tip)
+    };
+
+    // 1. Sandbox with free_placement=false: E is reserved by editor -> card & tooltip show mouse LMB, KeyE does not pick slot 2.
+    {
+        let mut p = app.world_mut().resource_mut::<panel::Panel>();
+        p.sandbox = true;
+        p.free_placement = false;
+    }
+    app.update();
+    assert_eq!(read_slot2_labels(&mut app), ("ЛКМ".to_string(), "[ЛКМ]".to_string()));
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(app.world().resource::<Catalog>().pending, None);
+
+    // 2. Sandbox with free_placement=true: E is available -> card & tooltip show E/[E], KeyE picks slot 2.
+    {
+        let mut p = app.world_mut().resource_mut::<panel::Panel>();
+        p.sandbox = true;
+        p.free_placement = true;
+    }
+    app.update();
+    assert_eq!(read_slot2_labels(&mut app), ("E".to_string(), "[E]".to_string()));
+    let want_free = choices(
+        app.world().resource::<Catalog>(),
+        &app.world().resource::<Scene>().sim,
+    )[2];
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(app.world().resource::<Catalog>().pending, Some(want_free));
+    app.world_mut().resource_mut::<Catalog>().pending = None;
+
+    // 3. Normal match (sandbox=false): E is available -> card & tooltip show E/[E], KeyE picks slot 2.
+    {
+        let mut p = app.world_mut().resource_mut::<panel::Panel>();
+        p.sandbox = false;
+        p.free_placement = false;
+    }
+    app.update();
+    assert_eq!(read_slot2_labels(&mut app), ("E".to_string(), "[E]".to_string()));
+    let want_match = choices(
+        app.world().resource::<Catalog>(),
+        &app.world().resource::<Scene>().sim,
+    )[2];
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::KeyE);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .reset_all();
+    assert_eq!(app.world().resource::<Catalog>().pending, Some(want_match));
 }

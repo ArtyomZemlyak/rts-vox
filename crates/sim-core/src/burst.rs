@@ -60,6 +60,10 @@ pub mod chunk;
 #[path = "hull_queries.rs"]
 mod hull_queries;
 pub use hull_queries::HullQueries;
+#[path = "burst_hull_grid.rs"]
+mod hull_grid;
+#[path = "burst_settled_grid.rs"]
+mod settled_grid;
 #[path = "corpse.rs"]
 mod corpse;
 #[path = "fragment_join.rs"]
@@ -72,6 +76,9 @@ mod ground_claim_tests;
 #[cfg(test)]
 #[path = "hull_query_tests.rs"]
 mod hull_query_tests;
+#[cfg(test)]
+#[path = "burst_stage_a_oracle_tests.rs"]
+mod stage_a_oracle_tests;
 #[path = "shape_geometry.rs"]
 mod shape_geometry;
 #[path = "unit_debris.rs"]
@@ -1326,6 +1333,35 @@ mod tests {
                     "physics_rubble_publish",
                 ]);
             }
+            b.sync_settled_index(4);
+            for pool in &pools {
+                let mut scratch = RubbleScratch::default();
+                let chg = nav::vehicle::Changed::everywhere();
+                let trace_idx = crate::task_trace::Trace::default();
+                let actual_idx = pool.install(|| {
+                    b.rubble_with_scratch_incremental(
+                        &w,
+                        &[],
+                        &[],
+                        &mut scratch,
+                        &|stage, event| trace_idx.record(stage, event),
+                        Some(&chg),
+                        None,
+                    )
+                });
+                assert_eq!(
+                    actual_idx,
+                    expected,
+                    "indexed count={count} workers={}",
+                    pool.current_num_threads()
+                );
+                trace_idx.balanced(&[
+                    "physics_rubble_floor",
+                    "physics_rubble_gather",
+                    "physics_rubble_columns",
+                    "physics_rubble_publish",
+                ]);
+            }
         }
     }
     #[test]
@@ -2005,8 +2041,19 @@ mod tests {
                     .build()
                     .unwrap();
                 let mut mask = vec![u64::MAX; 9];
+                let mut src_scratch = SourcesScratch::default();
+                let mut non_floor = Vec::new();
                 let actual = pool.install(|| {
-                    b.support_sources_with_bounds(&floor, &yielding, &partial_bounds, &mut mask)
+                    b.support_sources_with_bounds(
+                        &floor,
+                        false,
+                        &mut non_floor,
+                        &yielding,
+                        &partial_bounds,
+                        &mut mask,
+                        &mut src_scratch,
+                        None,
+                    )
                 });
                 assert_eq!(actual, expected, "reversed={reversed} workers={workers}");
                 assert!(mask.is_empty());
@@ -6064,6 +6111,13 @@ pub trait Voxels: Sync {
     /// Whether the world cell `p` lies in the hull's voxels.
     fn solid(&self, p: [i32; 3]) -> bool;
 
+    /// Whether pieces in open space beneath elevated hull voxels leave the
+    /// hull's footprint horizontally (`true` for low-bellied hulls; `false`
+    /// for legged walkers with open undercarriages).
+    fn evicts_under(&self) -> bool {
+        true
+    }
+
     /// Conservative rejection before the bounded exact scan or box fallback.
     fn may_overlap_box(&self, _lo: [i32; 3], _hi: [i32; 3]) -> bool { true }
 
@@ -6071,6 +6125,18 @@ pub trait Voxels: Sync {
     fn any_solid_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
         (lo[1]..=hi[1])
             .any(|y| (lo[2]..=hi[2]).any(|z| (lo[0]..=hi[0]).any(|x| self.solid([x, y, z]))))
+    }
+
+    /// Exact voxel contact within `lo..=hi`, falling back to `true` only when
+    /// the candidate overlap exceeds `cap` world cells.
+    fn any_solid_box_capped(&self, lo: [i32; 3], hi: [i32; 3], cap: i64) -> bool {
+        if (0..3).any(|a| lo[a] > hi[a]) {
+            return false;
+        }
+        let cells = (0..3).fold(1i64, |n, a| {
+            n.saturating_mul(i64::from(hi[a]) - i64::from(lo[a]) + 1)
+        });
+        cells > cap || self.any_solid_box(lo, hi)
     }
 
     /// Lowest solid `y` in `base..end` along world column `(x, z)`.
@@ -6091,27 +6157,13 @@ impl std::fmt::Debug for Solid<'_> {
         f.write_str("Solid")
     }
 }
-/// The most cells a piece's box asks of a hull's voxels, wherever it
-/// lies; a larger piece — a whole section — meets a hull by its box
-/// (ADR-469). Larger pieces retain the original conservative fallback;
-/// articulated-frame rejection excludes proven empty space first.
-const SOLID_SAMPLES: i64 = 64;
-/// The most cells of the box a piece sweeps in a tick asked of a hull's
-/// voxels at once; past it, each substep asks its own (ADR-469).
-const SWEPT_SAMPLES: i64 = 512;
-/// Whether a piece's box `low..high` meets hulls by their voxels
-/// (ADR-469): nowhere does it cover more than `SOLID_SAMPLES` cells —
-/// `floor(extent) + 2` along each axis at most.
-fn by_voxels(low: [Fx; 3], high: [Fx; 3]) -> bool {
-    (0..3).fold(1i64, |n, a| {
-        n * (high[a].sub(low[a]).to_int_trunc() as i64 + 2)
-    }) <= SOLID_SAMPLES
-}
+/// Maximum candidate overlap cells queried against a hull's voxels for a single
+/// piece or swept tick box before falling back conservatively (ADR-469, ADR-904).
+/// Raised from `64`/`512` to `4096` so `fragment_box = 4` forest fragments and
+/// merged `pile_cell = 32` piles always test real voxels rather than empty AABBs.
+const SOLID_SAMPLES: i64 = 4096;
+const SWEPT_SAMPLES: i64 = 4096;
 impl Hull<'_> {
-    fn may_meet(&self, lo: [Fx; 3], hi: [Fx; 3]) -> bool {
-        self.solid.is_none_or(|Solid(voxels)| voxels.may_overlap_box(
-            lo.map(|v| (v.raw() >> 32) as i32), hi.map(|v| (v.raw() >> 32) as i32)))
-    }
     /// Whether the world box `lo..hi` shares a cell with the hull's voxels
     /// (ADR-469): the cells it covers, floor of each corner, as the
     /// world's are asked. Without the voxels, or past `cap` cells, it does.
@@ -6121,12 +6173,7 @@ impl Hull<'_> {
         };
         let lo = lo.map(|v| (v.raw() >> 32) as i32);
         let hi = hi.map(|v| (v.raw() >> 32) as i32);
-        let cells = (0..3).fold(1i64, |n, a| n * i64::from(hi[a] - lo[a] + 1));
-        if !voxels.may_overlap_box(lo, hi) { return false; }
-        if cells > cap {
-            return true;
-        }
-        voxels.any_solid_box(lo, hi)
+        voxels.may_overlap_box(lo, hi) && voxels.any_solid_box_capped(lo, hi, cap)
     }
     /// Whether a piece's box at `p`, lying within the hull's box, meets
     /// the hull (ADR-469): its voxels, or its box for a piece too large
@@ -6134,7 +6181,7 @@ impl Hull<'_> {
     fn meets_piece(&self, p: [Fx; 3], low: [Fx; 3], high: [Fx; 3]) -> bool {
         let lo = std::array::from_fn(|a| p[a].add(low[a]));
         let hi = std::array::from_fn(|a| p[a].add(high[a]));
-        self.may_meet(lo, hi) && (!by_voxels(low, high) || self.meets(lo, hi, i64::MAX))
+        self.meets(lo, hi, SOLID_SAMPLES)
     }
     /// Whether a point of the ground plane lies under the hull's box.
     pub fn covers_point(&self, p: [Fx; 2]) -> bool {
@@ -6211,6 +6258,9 @@ impl Hull<'_> {
     /// and the hull's voxels in that column all above it — under the
     /// belly, or dug from under it.
     fn shelters(&self, bottom: Fx, centre: V3) -> bool {
+        if self.solid.is_some_and(|Solid(voxels)| !voxels.evicts_under()) {
+            return false;
+        }
         let reach = bottom.add(Fx::from_ratio(1, 2));
         self.lowest(centre, None).is_some_and(|roof| roof > reach)
     }
@@ -6289,6 +6339,9 @@ pub struct Bursts {
     /// Reused only within a tick; neither cache affects save or ordering.
     settled_scratch: Settled,
     query_scratch: SettledQueries,
+    /// Persistent derived spatial slab, support-verified set, active flying list & pile index.
+    pub(crate) index: settled_grid::SettledIndexState,
+    trusted_env_active: bool,
     /// Query ranges prepared by the last fragment phase; diagnostic only.
     pub settled_queries: usize,
     pub fragments: Vec<Fragment>,
@@ -6715,6 +6768,18 @@ impl Bursts {
     #[inline]
     pub fn claimed(&self, p: [u32; 3]) -> bool {
         !self.claims.is_empty() && self.claims.contains_key(&p)
+    }
+    /// Fast read-only spatial filter: whether any pending claim lies inside `lo..=hi`.
+    #[inline]
+    pub(crate) fn claims_touch_box(&self, lo: [u32; 3], hi: [u32; 3]) -> bool {
+        !self.claims.is_empty()
+            && lo[0] <= hi[0]
+            && lo[1] <= hi[1]
+            && lo[2] <= hi[2]
+            && self
+                .claims
+                .range(lo..=hi)
+                .any(|(p, _)| p[1] >= lo[1] && p[1] <= hi[1] && p[2] >= lo[2] && p[2] <= hi[2])
     }
     /// Fast read-only filter when `*room == 0` and `motion_mj == 0`: a voxel can
     /// only be admitted without room if it joins or bridges an already-open group.
@@ -7485,6 +7550,25 @@ impl Bursts {
         );
     }
 
+    pub(crate) fn sync_settled_index(&mut self, pile_cell: u32) {
+        self.index.ensure_synced(&self.fragments, pile_cell);
+    }
+
+    pub(crate) fn begin_trusted_step_env(&mut self, edits: &[Edit]) {
+        self.index.flush_post_step(&self.fragments);
+        self.index.notify_world_edits(edits);
+        self.trusted_env_active = true;
+    }
+
+    #[inline]
+    pub(crate) fn notify_hull_dirty_box(&mut self, lo: [Fx; 3], hi: [Fx; 3]) {
+        self.index.dirty_world_box(lo, hi);
+    }
+
+    pub(crate) fn invalidate_all_support_verified(&mut self) {
+        self.index.invalidate_all_support_verified();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_fragments_reserved(
         &mut self,
@@ -7499,6 +7583,21 @@ impl Bursts {
         completed: impl FnMut(&'static str),
         task: &(impl Fn(usize, &'static str) + Sync),
     ) {
+        if is_dense_oracle_override() {
+            self.step_fragments_kernel::<false, false>(
+                world,
+                e,
+                t,
+                gravity,
+                tick,
+                around,
+                thermal_reserve,
+                damage_waiting,
+                completed,
+                task,
+            );
+            return;
+        }
         self.step_fragments_kernel::<true, true>(
             world,
             e,
@@ -7526,6 +7625,7 @@ impl Bursts {
         mut completed: impl FnMut(&'static str),
         task: &(impl Fn(usize, &'static str) + Sync),
     ) {
+        let trusted_env = std::mem::replace(&mut self.trusted_env_active, false);
         let (hulls, yielding) = (around.hulls, around.yielding);
         let hull_queries = if INDEXED_HULLS {
             HullQueries::new(hulls)
@@ -7533,23 +7633,487 @@ impl Bursts {
             HullQueries::scalar(hulls)
         };
         let motion = FragmentMotion::new(t);
-        // Tilted hulls on a crater floor can shed cells whose captured centre
-        // is below the map. Apply the common boundary rule before freezing
-        // support queries, including newly admitted sections and resting pieces.
-        let (mut flying, mut parked, mut parked_end) = (0, 0, 0);
-        for (i, f) in self.fragments.iter_mut().enumerate() {
-            flying += usize::from(!f.resting);
-            if parked < t.max_resting_fragments as usize && f.parkable() {
-                parked += 1;
-                parked_end = i + 1;
+
+        let compute_push = |f: &Fragment,
+                            (low, high): ([Fx; 3], [Fx; 3]),
+                            can_wake: bool,
+                            is_molten: bool|
+         -> Option<V3> {
+            let mut push = None;
+            if f.chunk.is_none() && !is_molten && t.push_pct > 0 && (!f.resting || can_wake) {
+                if let Some(h) = hull_queries.hit_moving(arr(f.position), low, high, 0) {
+                    let climbs = !yielding.contains(&f.material)
+                        && f.position.y.add(high[1]) <= h.pos[1].add(h.step);
+                    if h.vel != [Fx::ZERO; 3] && !climbs {
+                        let along = V3::new(h.vel[0], Fx::ZERO, h.vel[2]).scale(motion.push);
+                        let len = along.len_sq().sqrt();
+                        let below_y =
+                            (f.position.y.add(low[1]).sub(Fx::from_ratio(1, 2)).raw() >> 32) as i32;
+                        let cx = (f.position.x.raw() >> 32) as i32;
+                        let cz = (f.position.z.raw() >> 32) as i32;
+                        let on_solid_ground = below_y < 0
+                            || (cx >= 0
+                                && cz >= 0
+                                && (cx as u32) < world.nx
+                                && (below_y as u32) < world.ny
+                                && (cz as u32) < world.nz
+                                && {
+                                    let m = world.material(cx as u32, below_y as u32, cz as u32);
+                                    m != AIR && !yielding.contains(&m)
+                                });
+                        if f.resting && on_solid_ground {
+                            let lift = len.mul(motion.push_up);
+                            push = Some(V3::new(
+                                along.x,
+                                h.vel[1].mul(motion.push).add(lift),
+                                along.z,
+                            ));
+                        } else if f.resting {
+                            let nudge = along.scale(motion.bounce);
+                            push = Some(V3::new(
+                                nudge.x,
+                                h.vel[1].mul(motion.bounce).max(Fx::ZERO),
+                                nudge.z,
+                            ));
+                        } else if len > Fx::ZERO {
+                            let target_along = if on_solid_ground {
+                                along
+                            } else {
+                                along.scale(motion.bounce)
+                            };
+                            let target_len = if on_solid_ground {
+                                len
+                            } else {
+                                len.mul(motion.bounce)
+                            };
+                            let (ux, uz) = (along.x.div(len), along.z.div(len));
+                            let v_fwd = f.velocity.x.mul(ux).add(f.velocity.z.mul(uz));
+                            if v_fwd < target_len {
+                                let v_side = f.velocity.z.mul(ux).sub(f.velocity.x.mul(uz));
+                                push = Some(V3::new(
+                                    target_along.x.sub(uz.mul(v_side)),
+                                    f.velocity.y,
+                                    target_along.z.add(ux.mul(v_side)),
+                                ));
+                            }
+                        } else if h.vel[1] > Fx::ZERO {
+                            let up = h.vel[1].mul(if on_solid_ground {
+                                motion.push
+                            } else {
+                                motion.bounce
+                            });
+                            if f.velocity.y < up {
+                                push = Some(V3::new(f.velocity.x, up, f.velocity.z));
+                            }
+                        }
+                    }
+                }
             }
-            f.keep_on_map([world.nx, world.nz]);
-        }
-        let pool = FragmentPools {
-            working: self.fragments.len() - parked,
-            parked,
-            flying,
+            push
         };
+
+        if COMPACT_WAKE {
+            self.index.ensure_synced(&self.fragments, t.pile_cell);
+            if !trusted_env {
+                self.index.observe_standalone_env(world, hulls);
+            }
+            let (pool, parked_end) = self.index.keep_fragments_on_map_synced(
+                &mut self.fragments,
+                [world.nx, world.nz],
+                t.max_resting_fragments as usize,
+            );
+            for f in self.corpses.values_mut() {
+                f.keep_on_map([world.nx, world.nz]);
+            }
+            let mut merged = BTreeSet::new();
+            let mut stale_wrecks = BTreeSet::new();
+
+            let mut room = (t.max_flying as usize)
+                .saturating_sub(pool.flying + self.reserved + thermal_reserve as usize);
+            let mut working_room = (t.max_fragments as usize)
+                .saturating_sub(pool.working + self.reserved + thermal_reserve as usize);
+            if damage_waiting {
+                let free = room.min(working_room);
+                let routine = routine_fragment_share(
+                    (free + thermal_reserve as usize) as u32,
+                    true,
+                    tick.wrapping_add(1),
+                )
+                .saturating_sub(thermal_reserve) as usize;
+                let reserve = free.saturating_sub(routine);
+                room -= reserve;
+                working_room -= reserve;
+            }
+            let init_room = room;
+            let init_working_room = working_room;
+
+            let (wake_candidates, requests) = self.index.prepare_debris_phase(
+                &self.fragments,
+                hulls,
+                tick,
+                t,
+                damage_waiting,
+                init_room > 0,
+                task,
+            );
+            self.settled_queries = requests;
+            self.settled_query_words = self.index.flying_want.word_counts();
+            completed("debris_settled");
+
+            let has_molten = !self.molten.cells.is_empty();
+            let settled_view = settled_grid::SettledPhaseView {
+                state: &self.index,
+                carried_words: &self.index.phase_carried_words,
+                bounds_override: None,
+                tuning: Some(t),
+            };
+            let eval_candidate = |idx32: u32| -> Option<(usize, Option<V3>, bool, bool)> {
+                let i = idx32 as usize;
+                let f = &self.fragments[i];
+                let can_wake = init_room > 0
+                    && (!(i < parked_end && f.parkable()) || init_working_room > 0);
+                let is_molten = has_molten && self.molten.cells.contains_key(&f.id);
+                let push = if f.chunk.is_none() && !is_molten && t.push_pct > 0 && (!f.resting || can_wake) {
+                    let bounds = settled_grid::SettledRead::fragment_bounds(&settled_view, idx32, f);
+                    compute_push(f, bounds, can_wake, is_molten)
+                } else {
+                    None
+                };
+                let slot = self.index.frag_meta[i].settled_slot;
+                let already_verified = slot != settled_grid::NO_SLOT
+                    && self.index.entries[slot as usize].is_verified();
+                let (unsupported, newly_verified) = if !already_verified
+                    && can_wake
+                    && push.is_none()
+                    && f.resting
+                    && support_due(f.id, tick, t, damage_waiting)
+                {
+                    if supported_with_queries(f, world, &hull_queries, &settled_view, idx32) {
+                        (false, true)
+                    } else {
+                        (true, false)
+                    }
+                } else {
+                    (false, false)
+                };
+                (push.is_some() || unsupported || newly_verified)
+                    .then_some((i, push, unsupported, newly_verified))
+            };
+
+            let wake_actions: Vec<(usize, Option<V3>, bool, bool)> =
+                if wake_candidates.len() >= 256 && rayon::current_num_threads() > 1 {
+                    let groups: Vec<Vec<_>> = wake_candidates
+                        .par_chunks(64)
+                        .map(|chunk| {
+                            let _task =
+                                PhysicsTask::new(task, "physics_wake_begin", "physics_wake_end");
+                            chunk.iter().copied().filter_map(eval_candidate).collect()
+                        })
+                        .collect();
+                    let mut out = Vec::with_capacity(groups.iter().map(Vec::len).sum());
+                    for g in groups {
+                        out.extend(g);
+                    }
+                    out
+                } else {
+                    let _task = PhysicsTask::new(task, "physics_wake_begin", "physics_wake_end");
+                    wake_candidates.iter().copied().filter_map(eval_candidate).collect()
+                };
+
+            let mut motion_pending = pool.flying > 0;
+            let mut newly_woken: Vec<u32> = Vec::new();
+            for (i, push, unsupported, newly_verified) in wake_actions {
+                if newly_verified {
+                    let slot = self.index.frag_meta[i].settled_slot;
+                    if slot != settled_grid::NO_SLOT {
+                        self.index.mark_slot_verified(slot);
+                    }
+                    continue;
+                }
+                let f = &mut self.fragments[i];
+                let was_resting = f.resting;
+                let parked = i < parked_end && f.parkable();
+                let can_wake = room > 0 && (!parked || working_room > 0);
+                if let Some(velocity) = push.filter(|_| !f.resting || can_wake) {
+                    if f.resting {
+                        f.resting = false;
+                        self.wakeups += 1;
+                        room -= 1;
+                        working_room -= usize::from(parked);
+                        stale_wrecks.insert(f.held);
+                    }
+                    f.velocity = velocity;
+                    motion_pending = true;
+                }
+                if can_wake && f.resting && unsupported {
+                    f.resting = false;
+                    motion_pending = true;
+                    self.wakeups += 1;
+                    room -= 1;
+                    working_room -= usize::from(parked);
+                    stale_wrecks.insert(f.held);
+                }
+                if was_resting && !f.resting {
+                    let was_due = support_due(f.id, tick, t, damage_waiting);
+                    newly_woken.push(i as u32);
+                    self.index.record_wake(i, f, was_due, t);
+                } else if !was_resting && push.is_some() {
+                    self.index.sync_flying_fragment(i, f);
+                }
+            }
+            completed("debris_wake");
+
+            let mut all_flying = std::mem::take(&mut self.index.active_flying);
+            if !newly_woken.is_empty() {
+                all_flying.extend(newly_woken);
+                all_flying.sort_unstable();
+                all_flying.dedup();
+            }
+
+            let mut landed: Vec<Wreck> = if !motion_pending || all_flying.is_empty() {
+                self.index.finish_translate(&self.fragments, all_flying, &[]);
+                Vec::new()
+            } else {
+                let placeholder = || Fragment {
+                    id: 0,
+                    position: V3::ZERO,
+                    velocity: V3::ZERO,
+                    material: AIR,
+                    paint: None,
+                    mm: 100,
+                    basis: IDENTITY,
+                    mass_g: 0,
+                    count: 0,
+                    shape: 0,
+                    side: 1,
+                    chunk: None,
+                    held: u32::MAX,
+                    resting: true,
+                };
+                let mut work: Vec<(u32, Fragment)> = Vec::with_capacity(all_flying.len());
+                for &idx32 in &all_flying {
+                    let f = std::mem::replace(&mut self.fragments[idx32 as usize], placeholder());
+                    work.push((idx32, f));
+                }
+                let molten_cells = &self.molten.cells;
+                let settled_view = settled_grid::SettledPhaseView {
+                    state: &self.index,
+                    carried_words: &self.index.phase_carried_words,
+                    bounds_override: None,
+                    tuning: Some(t),
+                };
+                let run_one =
+                    |(idx32, f): &mut (u32, Fragment), cand_buf: &mut Vec<usize>| -> Option<Wreck> {
+                        if f.resting || (!molten_cells.is_empty() && molten_cells.contains_key(&f.id)) {
+                            return None;
+                        }
+                        advance_fragment_with_queries(
+                            f,
+                            world,
+                            t,
+                            &motion,
+                            gravity,
+                            &hull_queries,
+                            &settled_view,
+                            *idx32,
+                            true,
+                            cand_buf,
+                        )
+                        .then(|| {
+                            let p = arr(f.position).map(|v| v.to_int_trunc());
+                            Wreck {
+                                held: f.held,
+                                x: p[0],
+                                y: p[1],
+                                z: p[2],
+                            }
+                        })
+                    };
+                let results: Vec<Option<Wreck>> =
+                    if work.len() >= 128 && rayon::current_num_threads() > 1 {
+                        work.par_iter_mut()
+                            .map_init(
+                                || {
+                                    (
+                                        PhysicsTask::new(
+                                            task,
+                                            "physics_translate_begin",
+                                            "physics_translate_end",
+                                        ),
+                                        Vec::with_capacity(8),
+                                    )
+                                },
+                                |(_, cand_buf), item| run_one(item, cand_buf),
+                            )
+                            .collect()
+                    } else {
+                        let _task = PhysicsTask::new(
+                            task,
+                            "physics_translate_begin",
+                            "physics_translate_end",
+                        );
+                        let mut cand_buf = Vec::with_capacity(8);
+                        work.iter_mut()
+                            .map(|item| run_one(item, &mut cand_buf))
+                            .collect()
+                    };
+                let mut next_flying = Vec::with_capacity(work.len());
+                let mut landed_indices = Vec::new();
+                let mut wrecks = Vec::new();
+                for ((idx32, f), w_opt) in work.into_iter().zip(results) {
+                    if f.resting {
+                        landed_indices.push(idx32);
+                    } else {
+                        next_flying.push(idx32);
+                    }
+                    self.fragments[idx32 as usize] = f;
+                    if let Some(w) = w_opt {
+                        wrecks.push(w);
+                    }
+                }
+                self.index
+                    .finish_translate(&self.fragments, next_flying, &landed_indices);
+                wrecks
+            };
+            completed("debris_translate");
+
+            let parallel = self.fragments.len() >= 1024;
+            let mut shards = std::mem::take(&mut self.join_shards);
+            let mut memo = std::mem::take(&mut self.join_memo);
+            let has_dirty =
+                self.index
+                    .take_dirty_pile_shards(&self.fragments, &mut shards, parallel, &mut memo);
+            self.join_memo = memo;
+            completed("debris_merge_keys");
+
+            let group = |entries: &Vec<(RestingPile, usize)>| {
+                let _task = PhysicsTask::new(task, "physics_merge_begin", "physics_merge_end");
+                let mut piles: FxLookup<RestingPile, Vec<(usize, fragment_join::Geometry)>> =
+                    FxLookup::with_capacity(entries.len());
+                let mut pairs = Vec::new();
+                for &(key, donor) in entries {
+                    let geometry = fragment_join::Geometry::of(&self.fragments[donor]).unwrap();
+                    let heads = piles.entry(key).or_default();
+                    let joined = heads.iter_mut().find_map(|(head, shape)| {
+                        let next = shape.join(geometry)?;
+                        *shape = next;
+                        Some((*head, next))
+                    });
+                    if let Some((head, shape)) = joined {
+                        pairs.push((head, donor, shape));
+                    } else if heads.len() < fragment_join::HEADS {
+                        heads.push((donor, geometry));
+                    }
+                }
+                pairs
+            };
+            let groups: Vec<_> = if !has_dirty {
+                Vec::new()
+            } else if parallel {
+                shards.par_iter().map(group).collect()
+            } else {
+                shards[..1].iter().map(group).collect()
+            };
+            self.join_shards = shards;
+            completed("debris_merge_groups");
+
+            let mut transfers: Vec<_> = groups.into_iter().flatten().collect();
+            let mut moved_heads: FxLookup<u32, [i32; 3]> =
+                FxLookup::with_capacity(transfers.len());
+            transfers.sort_unstable_by_key(|&(_, donor, _)| donor);
+            let first_donor = transfers.first().map(|&(_, donor, _)| donor);
+            let mut moved_min = u32::MAX;
+            let mut moved_max = 0u32;
+            for (head, donor, shape) in transfers {
+                let (a, b) = self.fragments.split_at_mut(donor);
+                let to = &mut a[head];
+                let from = &b[0];
+                e.ledger.transfer(from.held, to.held, u64::MAX);
+                to.mass_g += from.mass_g;
+                to.count += from.count;
+                shape.apply(to);
+                let head_held = to.held;
+                moved_min = moved_min.min(head_held);
+                moved_max = moved_max.max(head_held);
+                moved_heads.insert(head_held, arr(to.position).map(Fx::to_int_trunc));
+                merged.insert(from.held);
+                self.index.record_merge(head, donor, &self.fragments);
+            }
+            completed("debris_advance");
+            if !merged.is_empty() {
+                if let Some(first_idx) =
+                    self.index
+                        .compact_by_held(&self.fragments, &merged, false, first_donor)
+                {
+                    retain_live_from(&mut self.fragments, first_idx, &merged, |f| f.held, true);
+                }
+                stale_wrecks.extend(merged.iter().copied());
+            }
+            completed("debris_compact");
+            prune_and_update_wrecks(
+                &mut e.wrecks,
+                &stale_wrecks,
+                &moved_heads,
+                (moved_min, moved_max),
+            );
+            completed("debris_wreck_prune");
+            if !moved_heads.is_empty() {
+                for w in &mut landed {
+                    if let Some(&p) = moved_heads.get(&w.held) {
+                        w.x = p[0];
+                        w.y = p[1];
+                        w.z = p[2];
+                    }
+                }
+            }
+            e.wrecks
+                .extend(landed.into_iter().filter(|w| !merged.contains(&w.held)));
+            completed("debris_wreck_append");
+            for held in merged {
+                e.ledger.retire_empty_debris(held);
+            }
+            completed("debris_retire");
+            for f in self.corpses.values_mut() {
+                if f.resting
+                    && due(f.id, tick, t)
+                    && !supported(f, world, &[], &Settled::default(), u32::MAX)
+                {
+                    f.resting = false;
+                }
+                advance_fragment(
+                    f,
+                    world,
+                    t,
+                    &motion,
+                    gravity,
+                    &[],
+                    &Settled::default(),
+                    u32::MAX,
+                    false,
+                );
+            }
+            completed("debris_corpses");
+            if !self.corpses.is_empty() {
+                for w in &mut e.wrecks {
+                    if let Some(f) = self.corpses.get(&w.held) {
+                        let p = arr(f.position).map(|v| v.to_int_trunc());
+                        w.x = p[0];
+                        w.y = p[1];
+                        w.z = p[2];
+                    }
+                }
+            }
+            completed("debris_finish");
+            return;
+        }
+
+        // Dense reference oracle (`COMPACT_WAKE == false`):
+        self.index.initialized = false;
+        let (pool, parked_end) = keep_fragments_on_map(
+            &mut self.fragments,
+            [world.nx, world.nz],
+            t.max_resting_fragments as usize,
+        );
         for f in self.corpses.values_mut() {
             f.keep_on_map([world.nx, world.nz]);
         }
@@ -7571,19 +8135,11 @@ impl Bursts {
         self.settled_queries = settled.requests;
         self.settled_query_words = queries.word_counts();
         completed("debris_settled");
-        // Waking pieces count against the flying budget like new ones; a
-        // piece without room waits for its next turn. A claim holds its
-        // flying slot until its dig lands and it becomes a piece: a
-        // waking piece does not take it (ADR-443). A group of claims holds
-        // a slot per component, not per cell (ADR-659).
         let mut room = (t.max_flying as usize)
             .saturating_sub(pool.flying + self.reserved + thermal_reserve as usize);
         let mut working_room = (t.max_fragments as usize)
             .saturating_sub(pool.working + self.reserved + thermal_reserve as usize);
         if damage_waiting {
-            // The routine queue (heat, felling, wakeups) shares free capacity
-            // with waiting damage. Keep the damage share for the next tick;
-            // otherwise old pieces can repeatedly take every newly free slot.
             let free = room.min(working_room);
             let routine = routine_fragment_share(
                 (free + thermal_reserve as usize) as u32,
@@ -7595,39 +8151,15 @@ impl Bursts {
             room -= reserve;
             working_room -= reserve;
         }
-        // Wakeups claim working slots in the frozen source order. A parked
-        // piece never borrows a slot reserved by a pending terrain dig.
-        // These queries read the frozen surroundings and only this piece.
-        // Compute candidates independently; the ordered pass below still
-        // allocates flying slots and therefore resolves competing wakeups.
+        let has_molten = !self.molten.cells.is_empty();
         let query = |(i, f): (usize, &Fragment)| {
             let can_wake = room > 0 && (!(i < parked_end && f.parkable()) || working_room > 0);
-            let mut push = None;
-            if f.chunk.is_none() && t.push_pct > 0 && (!f.resting || can_wake) {
-                let (low, high) = settled.fragment_bounds(i as u32, f);
-                if let Some(h) = hull_queries.hit_moving(arr(f.position), low, high, 0) {
-                    // What the hull climbs as floor it does not push: a
-                    // piece of a yielding material, or one rising above
-                    // the hull's step, is bulldozed; the rest is ridden.
-                    let climbs = !yielding.contains(&f.material)
-                        && f.position.y.add(high[1]) <= h.pos[1].add(h.step);
-                    if h.vel != [Fx::ZERO; 3] && !climbs {
-                        // A moving hull bulldozes the piece it drove into
-                        // (ADR-294): the piece leaves ahead of it at the
-                        // hull's pace and a little up.
-                        let along = V3::new(h.vel[0], Fx::ZERO, h.vel[2]).scale(motion.push);
-                        let lift = along.len_sq().sqrt().mul(motion.push_up);
-                        push = Some(V3::new(
-                            along.x,
-                            h.vel[1].mul(motion.push).add(lift),
-                            along.z,
-                        ));
-                    }
-                }
-            }
-            // A single free slot alternates between damage and wakeups. Check
-            // the missed deadline too: otherwise that alternation can alias an
-            // even rest-check period and leave a piece unsupported forever.
+            let is_molten = has_molten && self.molten.cells.contains_key(&f.id);
+            let push = if f.chunk.is_none() && !is_molten && t.push_pct > 0 && (!f.resting || can_wake) {
+                compute_push(f, settled.fragment_bounds(i as u32, f), can_wake, is_molten)
+            } else {
+                None
+            };
             let unsupported = can_wake
                 && push.is_none()
                 && f.resting
@@ -7855,12 +8387,14 @@ impl Bursts {
             );
         }
         completed("debris_corpses");
-        for w in &mut e.wrecks {
-            if let Some(f) = self.corpses.get(&w.held) {
-                let p = arr(f.position).map(|v| v.to_int_trunc());
-                w.x = p[0];
-                w.y = p[1];
-                w.z = p[2];
+        if !self.corpses.is_empty() {
+            for w in &mut e.wrecks {
+                if let Some(f) = self.corpses.get(&w.held) {
+                    let p = arr(f.position).map(|v| v.to_int_trunc());
+                    w.x = p[0];
+                    w.y = p[1];
+                    w.z = p[2];
+                }
             }
         }
         self.settled_scratch = settled;
@@ -7917,206 +8451,722 @@ impl Bursts {
         task: &(impl Fn(usize, &'static str) + Sync),
         changed: Option<&nav::vehicle::Changed>,
     ) -> nav::vehicle::Rubble {
+        self.rubble_with_scratch_incremental(world, yielding, hulls, scratch, task, changed, None)
+    }
+    #[cfg(test)]
+    fn dense_oracle_rubble(
+        &self,
+        world: &voxel::World,
+        yielding: &[Mat],
+        hulls: &[Hull],
+    ) -> nav::vehicle::Rubble {
+        // Pure pre-Stage-A cold reference: un-indexed world contact + dense `Settled`
+        // + dense column merge + `legacy26_support_sources`.
+        let reach: Vec<([Fx; 2], [Fx; 2])> = hulls.iter().map(Hull::footprint_box).collect();
+        let mut bounds = vec![None; self.fragments.len()];
+        let mut floor = Vec::new();
+        let mut stacked = Vec::new();
+        for (i, f) in self.fragments.iter().enumerate() {
+            if !f.parkable() || yielding.contains(&f.material) {
+                continue;
+            }
+            let (low, high) = f.bounds();
+            let mut p = arr(f.position);
+            p[1] = p[1].sub(Fx::from_ratio(1, 2));
+            let on_world = fragment_contact(f, world, p, low, high, [world.nx, world.ny, world.nz]);
+            bounds[i] = Some((low, high));
+            if on_world {
+                floor.push(i);
+            } else {
+                let bottom = f.position.y.add(low[1]);
+                if !hulls.iter().zip(&reach).any(|(h, &(min, max))| {
+                    f.position.x >= min[0]
+                        && f.position.x <= max[0]
+                        && f.position.z >= min[1]
+                        && f.position.z <= max[1]
+                        && h.carries(bottom, f.position)
+                }) {
+                    stacked.push(i);
+                }
+            }
+        }
+        if !stacked.is_empty() {
+            let mut mask = vec![0u64; self.fragments.len().div_ceil(64)];
+            for &i in &stacked {
+                mask[i / 64] |= 1u64 << (i % 64);
+            }
+            let mut settled = Settled::default();
+            let mut queries = SettledQueries::default();
+            Settled::around_bounds_into(
+                &self.fragments,
+                hulls,
+                |i, _| mask[i / 64] & (1u64 << (i % 64)) != 0,
+                |i, f| bounds[i].unwrap_or_else(|| f.bounds()),
+                SettledReach::Support,
+                &mut settled,
+                &mut queries,
+                &mut |_| {},
+                &|_, _| {},
+            );
+            for i in stacked {
+                let f = &self.fragments[i];
+                let (low, high) = bounds[i].unwrap();
+                if settled.supports(arr(f.position), low, high, i as u32) {
+                    floor.push(i);
+                }
+            }
+        }
+        let mut columns = Vec::new();
+        for &i in &floor {
+            let f = &self.fragments[i];
+            let (low, high) = bounds[i].unwrap();
+            let p = arr(f.position);
+            let lo = [p[0].add(low[0]), p[2].add(low[2])].map(|v| (v.raw() >> 32) as i32);
+            let hi = [p[0].add(high[0]), p[2].add(high[2])].map(|v| (v.raw() >> 32) as i32);
+            let lo_clamped = lo.map(|v| v.max(0));
+            if !(0..2).all(|a| lo_clamped[a] <= hi[a]) {
+                continue;
+            }
+            let top = (-(p[1].add(high[1]).neg().raw() >> 32)).clamp(0, i64::from(u16::MAX)) as u16;
+            let against: Vec<&Hull> = hulls
+                .iter()
+                .zip(&reach)
+                .filter_map(|(h, &(b0, b1))| {
+                    let near = (0..2).all(|a| {
+                        Fx::from_int(lo[a]) <= b1[a] && Fx::from_int(hi[a]).add(Fx::ONE) >= b0[a]
+                    });
+                    (near && !h.covers_point([p[0], p[2]])).then_some(h)
+                })
+                .collect();
+            for z in lo_clamped[1]..=hi[1] {
+                for x in lo_clamped[0]..=hi[0] {
+                    if !against.iter().any(|h| h.covers(x, z)) {
+                        columns.push(([x, z], top));
+                    }
+                }
+            }
+        }
+        merge_columns_observed(&mut columns, &|_, _| {}, &mut ColumnMergeScratch::default());
+        let sources = self.legacy26_support_sources(&floor, yielding);
+        nav::vehicle::Rubble::from_sorted(columns).with_sources(sources)
+    }
+
+    #[cfg(not(test))]
+    fn dense_oracle_rubble(
+        &self,
+        _world: &voxel::World,
+        _yielding: &[Mat],
+        _hulls: &[Hull],
+    ) -> nav::vehicle::Rubble {
+        unreachable!()
+    }
+
+    pub(crate) fn rubble_with_scratch_incremental(
+        &self,
+        world: &voxel::World,
+        yielding: &[Mat],
+        hulls: &[Hull],
+        scratch: &mut RubbleScratch,
+        task: &(impl Fn(usize, &'static str) + Sync),
+        changed: Option<&nav::vehicle::Changed>,
+        prev_sources: Option<&nav::vehicle::support::Sources>,
+    ) -> nav::vehicle::Rubble {
+        if is_dense_oracle_override() {
+            return self.dense_oracle_rubble(world, yielding, hulls);
+        }
         // Floor is what something holds: the world, or a resting piece
         // under it — a pile on a rock piece is floor at the pile's top.
         // Only the world was asked, and a stacked piece was missing from
         // the map (ADR-458). A piece on a roof, or one whose support was
         // taken and whose turn to fall has not come, is not floor; one a
         // hull carries is not asked about the pieces (ADR-469).
-        // Reuse local boxes only within this immutable query: support edits,
-        // hull movement and fragment changes are visible on the next call.
+        let use_index = self.index.is_ready_for_rubble(&self.fragments);
         let RubbleScratch {
             bounds,
             settled,
             queries,
             stacked_mask,
+            carried_words,
             column_merge,
             floor_proofs,
+            prev_proofs,
+            prev_proofs_sorted,
+            prev_proof_map,
+            scratch_cold_epoch,
+            scratch_index_ptr,
+            scratch_world_ptr,
+            slot_proofs,
+            slot_supporters,
+            classify_stripes,
+            stacked_stripes,
+            floor_buf,
+            stacked_buf,
+            curr_non_floor_slots,
+            sources_scratch,
         } = scratch;
-        {
-            let _task = PhysicsTask::new(
-                task,
-                "physics_rubble_prepare_begin",
-                "physics_rubble_prepare_end",
-            );
-            bounds.clear();
-            bounds.resize(self.fragments.len(), None);
-            if changed.is_some() {
-                floor_proofs.resize(self.fragments.len(), None);
-            } else {
-                floor_proofs.clear();
+
+        let mut yield_low62 = 0u64;
+        for &m in yielding {
+            if m < 62 {
+                yield_low62 |= 1u64 << m;
             }
-            stacked_mask.clear();
         }
-        let mut floor = Vec::new();
-        let mut stacked = Vec::new();
-        // Each batch owns its boxes and candidate lists. World/hulls/fragments
-        // stay immutable; indexed collection preserves the original ascending
-        // fragment order required by the ordered column gather.
-        let classify = |start: usize,
-                        boxes: &mut [Option<([Fx; 3], [Fx; 3])>],
-                        proofs: &mut [Option<RubbleFloorProof>]| {
-            let _task = PhysicsTask::new(
-                task,
-                "physics_rubble_floor_begin",
-                "physics_rubble_floor_end",
-            );
-            let mut floor = Vec::new();
-            let mut stacked = Vec::new();
-            for (offset, slot) in boxes.iter_mut().enumerate() {
-                let i = start + offset;
-                let f = &self.fragments[i];
-                if !f.parkable() || yielding.contains(&f.material) {
-                    if let Some(proof) = proofs.get_mut(offset) {
-                        *proof = None;
-                    }
-                    continue;
-                }
-                let old = proofs.get(offset).copied().flatten().filter(|proof| {
-                    proof.matches(f)
-                        && changed.is_some_and(|dirty| !dirty.touches(proof.lo, proof.hi))
-                });
-                let (low, high, on_world) = if let Some(proof) = old {
-                    (proof.low, proof.high, proof.on_world)
-                } else {
-                    let (low, high) = f.bounds();
-                    let mut p = arr(f.position);
-                    p[1] = p[1].sub(Fx::from_ratio(1, 2));
-                    let contact =
-                        fragment_contact(f, world, p, low, high, [world.nx, world.ny, world.nz]);
-                    if let Some(proof) = proofs.get_mut(offset) {
-                        *proof = (f.basis == IDENTITY)
-                            .then(|| RubbleFloorProof::new(f, low, high, contact));
-                    }
-                    (low, high, contact)
-                };
-                *slot = Some((low, high));
-                if on_world {
-                    floor.push(i);
-                } else if !hulls
-                    .iter()
-                    .any(|h| h.carries(f.position.y.add(low[1]), f.position))
+        let reach: Vec<([Fx; 2], [Fx; 2])> = hulls.iter().map(Hull::footprint_box).collect();
+        let hull_grid = hull_grid::HullFootprintGrid::new(hulls, &reach);
+        floor_buf.clear();
+        stacked_buf.clear();
+        curr_non_floor_slots.clear();
+
+        if use_index {
+            {
+                let _task = PhysicsTask::new(
+                    task,
+                    "physics_rubble_prepare_begin",
+                    "physics_rubble_prepare_end",
+                );
+                bounds.clear();
+                stacked_mask.clear();
+                let cur_index_ptr = std::ptr::from_ref(&self.index) as usize;
+                let cur_world_ptr = std::ptr::from_ref(world) as usize;
+                if *scratch_cold_epoch != self.index.cold_epoch
+                    || *scratch_index_ptr != cur_index_ptr
+                    || *scratch_world_ptr != cur_world_ptr
                 {
-                    stacked.push(i);
+                    slot_proofs.clear();
+                    slot_supporters.clear();
+                    if *scratch_index_ptr != cur_index_ptr {
+                        sources_scratch.slot_synced = false;
+                    }
+                    *scratch_cold_epoch = self.index.cold_epoch;
+                    *scratch_index_ptr = cur_index_ptr;
+                    *scratch_world_ptr = cur_world_ptr;
                 }
-            }
-            (floor, stacked)
-        };
-        {
-            // Includes dispatch, pool join and ordered candidate concatenation.
-            // Leaf timings alone cannot explain waiting at the join.
-            let _task = PhysicsTask::new(
-                task,
-                "physics_rubble_classify_begin",
-                "physics_rubble_classify_end",
-            );
-            if self.fragments.len() >= 1024 {
-                let groups: Vec<_> = if floor_proofs.is_empty() {
-                    bounds
-                        .par_chunks_mut(256)
-                        .enumerate()
-                        .map(|(batch, boxes)| classify(batch * 256, boxes, &mut []))
-                        .collect()
-                } else {
-                    bounds
-                        .par_chunks_mut(256)
-                        .zip(floor_proofs.par_chunks_mut(256))
-                        .enumerate()
-                        .map(|(batch, (boxes, proofs))| classify(batch * 256, boxes, proofs))
-                        .collect()
-                };
-                for (on_world, on_pieces) in groups {
-                    floor.extend(on_world);
-                    stacked.extend(on_pieces);
-                }
-            } else {
-                (floor, stacked) = classify(0, bounds, floor_proofs);
-            }
-        }
-        if !stacked.is_empty() {
-            {
-                let _task = PhysicsTask::new(
-                    task,
-                    "physics_rubble_support_build_begin",
-                    "physics_rubble_support_build_end",
-                );
-                // Dense source indices need only one bit each. This is the
-                // same immutable candidate set, rebuilt on every call; no
-                // binary search per fragment or cross-tick membership cache.
-                stacked_mask.resize(self.fragments.len().div_ceil(64), 0);
-                for &i in &stacked {
-                    stacked_mask[i / 64] |= 1u64 << (i % 64);
-                }
-                Settled::around_bounds_into(
-                    &self.fragments,
-                    hulls,
-                    |i, _| stacked_mask[i / 64] & (1u64 << (i % 64)) != 0,
-                    |i, f| bounds[i].unwrap_or_else(|| f.bounds()),
-                    SettledReach::Support,
-                    settled,
-                    queries,
-                    &mut |_| {},
-                    task,
-                );
-            }
-            // These pieces already failed the world support test above.
-            // No world or hull changes occur while this query is running.
-            {
-                let _task = PhysicsTask::new(
-                    task,
-                    "physics_rubble_support_query_begin",
-                    "physics_rubble_support_query_end",
-                );
-                let supported = |&i: &usize| {
-                    let f = &self.fragments[i];
-                    let (low, high) = bounds[i].unwrap();
-                    settled.supports(arr(f.position), low, high, i as u32)
-                };
-                if stacked.len() >= 1024 && rayon::current_num_threads() > 1 {
-                    // Every query reads the same frozen index. Keep each
-                    // cell's contact order and join indexed batches in source
-                    // order; no landing, wakeup or world edits occur here.
-                    let groups: Vec<Vec<_>> = stacked
-                        .par_chunks(256)
-                        .map(|indices| {
-                            let _task = PhysicsTask::new(
-                                task,
-                                "physics_rubble_support_read_begin",
-                                "physics_rubble_support_read_end",
-                            );
-                            indices.iter().copied().filter(supported).collect()
-                        })
-                        .collect();
-                    for group in groups {
-                        floor.extend(group);
+                if changed.is_some() {
+                    if slot_proofs.len() < self.index.entries.len() {
+                        slot_proofs.resize(self.index.entries.len(), SlotFloorProof::default());
+                    }
+                    if slot_supporters.len() < self.index.entries.len() {
+                        slot_supporters
+                            .resize(self.index.entries.len(), StackedWitness::default());
                     }
                 } else {
+                    slot_proofs.clear();
+                    slot_supporters.clear();
+                }
+            }
+            {
+                let _task = PhysicsTask::new(
+                    task,
+                    "physics_rubble_classify_begin",
+                    "physics_rubble_classify_end",
+                );
+                let n = self.fragments.len();
+                let parallel = n >= 1024 && rayon::current_num_threads() > 1;
+                let stripe_size = if parallel {
+                    n.div_ceil(64).max(256)
+                } else {
+                    n.max(1)
+                };
+                let num_stripes = n.div_ceil(stripe_size).max(1);
+                classify_stripes.resize_with(num_stripes, ClassifyStripe::default);
+                let slot_proofs_ref: &[SlotFloorProof] = slot_proofs.as_slice();
+                let run_stripe = |batch: usize, stripe: &mut ClassifyStripe| {
                     let _task = PhysicsTask::new(
                         task,
-                        "physics_rubble_support_read_begin",
-                        "physics_rubble_support_read_end",
+                        "physics_rubble_floor_begin",
+                        "physics_rubble_floor_end",
                     );
-                    floor.extend(stacked.into_iter().filter(supported));
+                    stripe.clear();
+                    let start = batch * stripe_size;
+                    let end = (start + stripe_size).min(n);
+                    let packed_slice = &self.index.frag_parkable_packed[start..end];
+                    for (offset, &packed) in packed_slice.iter().enumerate() {
+                        if packed == settled_grid::PACKED_NOT_PARKABLE {
+                            continue;
+                        }
+                        let mat_tag = packed >> 26;
+                        let slot = packed & settled_grid::PACKED_SLOT_MASK;
+                        if mat_tag < 62 {
+                            if yield_low62 & (1u64 << mat_tag) != 0 {
+                                continue;
+                            }
+                        } else if yielding.contains(&self.index.entries[slot as usize].material) {
+                            continue;
+                        }
+                        let i = start + offset;
+                        let e = &self.index.entries[slot as usize];
+                        let on_world = if let Some(dirty) = changed {
+                            if let Some(proof) = slot_proofs_ref.get(slot as usize).filter(|p| {
+                                p.slot_gen == e.gen
+                                    && p.self_id == e.id
+                                    && !dirty.touches(p.lo, p.hi)
+                            }) {
+                                proof.on_world
+                            } else {
+                                let f = &self.fragments[i];
+                                let p = arr(e.position);
+                                let low = [0, 1, 2].map(|a| e.lo[a].sub(p[a]));
+                                let high = [0, 1, 2].map(|a| e.hi[a].sub(p[a]));
+                                let mut probe = p;
+                                probe[1] = probe[1].sub(Fx::from_ratio(1, 2));
+                                let contact = fragment_contact(
+                                    f,
+                                    world,
+                                    probe,
+                                    low,
+                                    high,
+                                    [world.nx, world.ny, world.nz],
+                                );
+                                stripe.missed_proofs.push((
+                                    slot,
+                                    SlotFloorProof::new(e.gen, e.id, f, e.lo, e.hi, contact),
+                                ));
+                                contact
+                            }
+                        } else {
+                            let f = &self.fragments[i];
+                            let p = arr(e.position);
+                            let low = [0, 1, 2].map(|a| e.lo[a].sub(p[a]));
+                            let high = [0, 1, 2].map(|a| e.hi[a].sub(p[a]));
+                            let mut probe = p;
+                            probe[1] = probe[1].sub(Fx::from_ratio(1, 2));
+                            fragment_contact(
+                                f,
+                                world,
+                                probe,
+                                low,
+                                high,
+                                [world.nx, world.ny, world.nz],
+                            )
+                        };
+                        if on_world {
+                            stripe.floor.push(i);
+                        } else {
+                            let bottom = e.lo[1];
+                            let carried = if hulls.len() <= usize::from(OVERFLOW_SPAN_HULL) {
+                                let cands = hull_grid.point_candidates(
+                                    e.position.x,
+                                    e.position.z,
+                                    &mut stripe.hull_scratch,
+                                );
+                                cands.iter().any(|&id16| {
+                                    let id = usize::from(id16);
+                                    let (min, max) = reach[id];
+                                    e.position.x >= min[0]
+                                        && e.position.x <= max[0]
+                                        && e.position.z >= min[1]
+                                        && e.position.z <= max[1]
+                                        && hulls[id].carries(bottom, e.position)
+                                })
+                            } else {
+                                hulls.iter().zip(&reach).any(|(h, &(min, max))| {
+                                    e.position.x >= min[0]
+                                        && e.position.x <= max[0]
+                                        && e.position.z >= min[1]
+                                        && e.position.z <= max[1]
+                                        && h.carries(bottom, e.position)
+                                })
+                            };
+                            if carried {
+                                stripe.carried_parkable_slots.push(slot);
+                            } else {
+                                stripe.stacked.push(i);
+                            }
+                        }
+                    }
+                };
+                if parallel {
+                    classify_stripes
+                        .par_iter_mut()
+                        .enumerate()
+                        .for_each(|(b, s)| run_stripe(b, s));
+                } else {
+                    for (b, s) in classify_stripes.iter_mut().enumerate() {
+                        run_stripe(b, s);
+                    }
+                }
+                for s in classify_stripes.iter() {
+                    if changed.is_some() {
+                        for &(slot, proof) in &s.missed_proofs {
+                            slot_proofs[slot as usize] = proof;
+                        }
+                    }
+                    floor_buf.extend_from_slice(&s.floor);
+                    stacked_buf.extend_from_slice(&s.stacked);
+                    curr_non_floor_slots.extend_from_slice(&s.carried_parkable_slots);
                 }
             }
-            // Temporary contact tables can own many small lists. Their release
-            // must be visible separately from support queries and pool waits.
-            let _task = PhysicsTask::new(
-                task,
-                "physics_rubble_support_drop_begin",
-                "physics_rubble_support_drop_end",
-            );
-            // Release logical entries, keeping their empty buffers for the
-            // next full rebuild. No support information survives this call.
-            settled.cells.clear();
-            for requests in &mut settled.cells.requests {
-                requests.clear();
+            if !stacked_buf.is_empty() {
+                {
+                    let _task = PhysicsTask::new(
+                        task,
+                        "physics_rubble_support_build_begin",
+                        "physics_rubble_support_build_end",
+                    );
+                    self.index.build_carried_mask(hulls, carried_words, None);
+                }
+                let view = settled_grid::SettledPhaseView {
+                    state: &self.index,
+                    carried_words,
+                    bounds_override: None,
+                    tuning: None,
+                };
+                {
+                    let _task = PhysicsTask::new(
+                        task,
+                        "physics_rubble_support_query_begin",
+                        "physics_rubble_support_query_end",
+                    );
+                    let use_witness = changed.is_some();
+                    let slot_supporters_ref: &[StackedWitness] = slot_supporters.as_slice();
+                    if stacked_buf.len() >= 1024 && rayon::current_num_threads() > 1 {
+                        let s_len = stacked_buf.len();
+                        let s_chunk = s_len.div_ceil(64).max(256);
+                        let n_s = s_len.div_ceil(s_chunk);
+                        stacked_stripes.resize_with(n_s, StackedStripe::default);
+                        let stacked_ref: &[usize] = stacked_buf.as_slice();
+                        stacked_stripes
+                            .par_iter_mut()
+                            .enumerate()
+                            .for_each(|(b, stripe)| {
+                                let _task = PhysicsTask::new(
+                                    task,
+                                    "physics_rubble_support_read_begin",
+                                    "physics_rubble_support_read_end",
+                                );
+                                stripe.clear();
+                                let s0 = b * s_chunk;
+                                let s1 = (s0 + s_chunk).min(s_len);
+                                for &i in &stacked_ref[s0..s1] {
+                                    let slot = self.index.frag_parkable_packed[i]
+                                        & settled_grid::PACKED_SLOT_MASK;
+                                    let e = &self.index.entries[slot as usize];
+                                    if use_witness
+                                        && slot_supporters_ref.get(slot as usize).is_some_and(|w| {
+                                            w.self_gen == e.gen
+                                                && w.self_id == e.id
+                                                && w.supporter_slot != settled_grid::NO_SLOT
+                                                && self
+                                                    .index
+                                                    .entries
+                                                    .get(w.supporter_slot as usize)
+                                                    .is_some_and(|se| {
+                                                        se.is_published()
+                                                            && se.gen == w.supporter_gen
+                                                            && se.id == w.supporter_id
+                                                            && !view.is_carried(w.supporter_slot)
+                                                    })
+                                        })
+                                    {
+                                        stripe.sup.push(i);
+                                    } else if let Some(sup_slot) =
+                                        view.supports_world_box_with_witness(e.lo, e.hi, i as u32)
+                                    {
+                                        stripe.sup.push(i);
+                                        if use_witness {
+                                            let se = &self.index.entries[sup_slot as usize];
+                                            stripe.missed_witnesses.push((
+                                                slot,
+                                                StackedWitness {
+                                                    self_gen: e.gen,
+                                                    self_id: e.id,
+                                                    supporter_slot: sup_slot,
+                                                    supporter_gen: se.gen,
+                                                    supporter_id: se.id,
+                                                },
+                                            ));
+                                        }
+                                    } else {
+                                        stripe.unsup.push(slot);
+                                    }
+                                }
+                            });
+                        for stripe in stacked_stripes.iter() {
+                            if use_witness {
+                                for &(slot, w) in &stripe.missed_witnesses {
+                                    slot_supporters[slot as usize] = w;
+                                }
+                            }
+                            floor_buf.extend_from_slice(&stripe.sup);
+                            curr_non_floor_slots.extend_from_slice(&stripe.unsup);
+                        }
+                    } else {
+                        let _task = PhysicsTask::new(
+                            task,
+                            "physics_rubble_support_read_begin",
+                            "physics_rubble_support_read_end",
+                        );
+                        for &i in stacked_buf.iter() {
+                            let slot =
+                                self.index.frag_parkable_packed[i] & settled_grid::PACKED_SLOT_MASK;
+                            let e = &self.index.entries[slot as usize];
+                            let hit_witness = use_witness
+                                && slot_supporters.get(slot as usize).is_some_and(|w| {
+                                    w.self_gen == e.gen
+                                        && w.self_id == e.id
+                                        && w.supporter_slot != settled_grid::NO_SLOT
+                                        && self
+                                            .index
+                                            .entries
+                                            .get(w.supporter_slot as usize)
+                                            .is_some_and(|se| {
+                                                se.is_published()
+                                                    && se.gen == w.supporter_gen
+                                                    && se.id == w.supporter_id
+                                                    && !view.is_carried(w.supporter_slot)
+                                            })
+                                });
+                            if hit_witness {
+                                floor_buf.push(i);
+                            } else if let Some(sup_slot) =
+                                view.supports_world_box_with_witness(e.lo, e.hi, i as u32)
+                            {
+                                floor_buf.push(i);
+                                if use_witness {
+                                    let se = &self.index.entries[sup_slot as usize];
+                                    slot_supporters[slot as usize] = StackedWitness {
+                                        self_gen: e.gen,
+                                        self_id: e.id,
+                                        supporter_slot: sup_slot,
+                                        supporter_gen: se.gen,
+                                        supporter_id: se.id,
+                                    };
+                                }
+                            } else {
+                                curr_non_floor_slots.push(slot);
+                            }
+                        }
+                    }
+                }
+                carried_words.clear();
             }
-            settled.boxes.clear();
-            settled.requests = 0;
-            queries.clear();
-            stacked_mask.clear();
+        } else {
+            {
+                let _task = PhysicsTask::new(
+                    task,
+                    "physics_rubble_prepare_begin",
+                    "physics_rubble_prepare_end",
+                );
+                bounds.clear();
+                bounds.resize(self.fragments.len(), None);
+                floor_proofs.clear();
+                if changed.is_some() {
+                    floor_proofs.resize(self.fragments.len(), None);
+                } else {
+                    prev_proofs.clear();
+                    *prev_proofs_sorted = true;
+                    prev_proof_map.clear();
+                }
+                stacked_mask.clear();
+            }
+            let prev_slice: &[RubbleFloorProof] = prev_proofs.as_slice();
+            let prev_sorted = *prev_proofs_sorted;
+            let prev_map: &FxLookup<u64, usize> = prev_proof_map;
+            let classify = |start: usize,
+                            boxes: &mut [Option<([Fx; 3], [Fx; 3])>],
+                            proofs: &mut [Option<RubbleFloorProof>]| {
+                let _task = PhysicsTask::new(
+                    task,
+                    "physics_rubble_floor_begin",
+                    "physics_rubble_floor_end",
+                );
+                let mut floor = Vec::new();
+                let mut stacked = Vec::new();
+                let mut hull_scratch = Vec::new();
+                for (offset, slot) in boxes.iter_mut().enumerate() {
+                    let i = start + offset;
+                    let f = &self.fragments[i];
+                    if !f.parkable() || yielding.contains(&f.material) {
+                        if let Some(proof) = proofs.get_mut(offset) {
+                            *proof = None;
+                        }
+                        continue;
+                    }
+                    let old = if changed.is_some() && !prev_slice.is_empty() {
+                        let found = if let Some(p) = prev_slice.get(i).filter(|p| p.id == f.id) {
+                            Some(*p)
+                        } else if prev_sorted {
+                            prev_slice
+                                .binary_search_by_key(&f.id, |p| p.id)
+                                .ok()
+                                .map(|idx| prev_slice[idx])
+                        } else {
+                            prev_map.get(&f.id).map(|&idx| prev_slice[idx])
+                        };
+                        found.filter(|proof| {
+                            proof.matches(f)
+                                && changed.is_some_and(|dirty| !dirty.touches(proof.lo, proof.hi))
+                        })
+                    } else {
+                        None
+                    };
+                    let (low, high, on_world) = if let Some(proof) = old {
+                        if let Some(slot_proof) = proofs.get_mut(offset) {
+                            *slot_proof = Some(proof);
+                        }
+                        (proof.low, proof.high, proof.on_world)
+                    } else {
+                        let (low, high) = f.bounds();
+                        let mut p = arr(f.position);
+                        p[1] = p[1].sub(Fx::from_ratio(1, 2));
+                        let contact = fragment_contact(
+                            f,
+                            world,
+                            p,
+                            low,
+                            high,
+                            [world.nx, world.ny, world.nz],
+                        );
+                        if let Some(proof) = proofs.get_mut(offset) {
+                            *proof = Some(RubbleFloorProof::new(f, low, high, contact));
+                        }
+                        (low, high, contact)
+                    };
+                    *slot = Some((low, high));
+                    if on_world {
+                        floor.push(i);
+                    } else {
+                        let bottom = f.position.y.add(low[1]);
+                        let cands = hull_grid.point_candidates(
+                            f.position.x,
+                            f.position.z,
+                            &mut hull_scratch,
+                        );
+                        if !cands.iter().any(|&id16| {
+                            let id = usize::from(id16);
+                            let (min, max) = reach[id];
+                            f.position.x >= min[0]
+                                && f.position.x <= max[0]
+                                && f.position.z >= min[1]
+                                && f.position.z <= max[1]
+                                && hulls[id].carries(bottom, f.position)
+                        }) {
+                            stacked.push(i);
+                        }
+                    }
+                }
+                (floor, stacked)
+            };
+            {
+                let _task = PhysicsTask::new(
+                    task,
+                    "physics_rubble_classify_begin",
+                    "physics_rubble_classify_end",
+                );
+                if self.fragments.len() >= 1024 {
+                    let groups: Vec<_> = if floor_proofs.is_empty() {
+                        bounds
+                            .par_chunks_mut(256)
+                            .enumerate()
+                            .map(|(batch, boxes)| classify(batch * 256, boxes, &mut []))
+                            .collect()
+                    } else {
+                        bounds
+                            .par_chunks_mut(256)
+                            .zip(floor_proofs.par_chunks_mut(256))
+                            .enumerate()
+                            .map(|(batch, (boxes, proofs))| classify(batch * 256, boxes, proofs))
+                            .collect()
+                    };
+                    for (on_world, on_pieces) in groups {
+                        floor_buf.extend(on_world);
+                        stacked_buf.extend(on_pieces);
+                    }
+                } else {
+                    let (on_world, on_pieces) = classify(0, bounds, floor_proofs);
+                    floor_buf.extend(on_world);
+                    stacked_buf.extend(on_pieces);
+                }
+                if changed.is_some() {
+                    prev_proofs.clear();
+                    prev_proofs.extend(floor_proofs.iter().flatten().copied());
+                    *prev_proofs_sorted = prev_proofs.windows(2).all(|w| w[0].id < w[1].id);
+                    prev_proof_map.clear();
+                    if !*prev_proofs_sorted {
+                        for (idx, p) in prev_proofs.iter().enumerate() {
+                            prev_proof_map.insert(p.id, idx);
+                        }
+                    }
+                }
+            }
+            if !stacked_buf.is_empty() {
+                {
+                    let _task = PhysicsTask::new(
+                        task,
+                        "physics_rubble_support_build_begin",
+                        "physics_rubble_support_build_end",
+                    );
+                    stacked_mask.resize(self.fragments.len().div_ceil(64), 0);
+                    for &i in stacked_buf.iter() {
+                        stacked_mask[i / 64] |= 1u64 << (i % 64);
+                    }
+                    Settled::around_bounds_into(
+                        &self.fragments,
+                        hulls,
+                        |i, _| stacked_mask[i / 64] & (1u64 << (i % 64)) != 0,
+                        |i, f| bounds[i].unwrap_or_else(|| f.bounds()),
+                        SettledReach::Support,
+                        settled,
+                        queries,
+                        &mut |_| {},
+                        task,
+                    );
+                }
+                {
+                    let _task = PhysicsTask::new(
+                        task,
+                        "physics_rubble_support_query_begin",
+                        "physics_rubble_support_query_end",
+                    );
+                    let supported = |&i: &usize| {
+                        let f = &self.fragments[i];
+                        let (low, high) = bounds[i].unwrap();
+                        settled.supports(arr(f.position), low, high, i as u32)
+                    };
+                    if stacked_buf.len() >= 1024 && rayon::current_num_threads() > 1 {
+                        let groups: Vec<Vec<_>> = stacked_buf
+                            .par_chunks(256)
+                            .map(|indices| {
+                                let _task = PhysicsTask::new(
+                                    task,
+                                    "physics_rubble_support_read_begin",
+                                    "physics_rubble_support_read_end",
+                                );
+                                indices.iter().copied().filter(supported).collect()
+                            })
+                            .collect();
+                        for group in groups {
+                            floor_buf.extend(group);
+                        }
+                    } else {
+                        let _task = PhysicsTask::new(
+                            task,
+                            "physics_rubble_support_read_begin",
+                            "physics_rubble_support_read_end",
+                        );
+                        for &i in stacked_buf.iter() {
+                            if supported(&i) {
+                                floor_buf.push(i);
+                            }
+                        }
+                    }
+                }
+                let _task = PhysicsTask::new(
+                    task,
+                    "physics_rubble_support_drop_begin",
+                    "physics_rubble_support_drop_end",
+                );
+                settled.cells.clear();
+                for requests in &mut settled.cells.requests {
+                    requests.clear();
+                }
+                settled.boxes.clear();
+                settled.requests = 0;
+                queries.clear();
+                stacked_mask.clear();
+            }
         }
+
         // A hull covers no column outside the box around its footprint:
         // a piece far from every hull asks none of them (ADR-465).
         let _columns_task = PhysicsTask::new(
@@ -8124,14 +9174,16 @@ impl Bursts {
             "physics_rubble_columns_begin",
             "physics_rubble_columns_end",
         );
-        let reach: Vec<([Fx; 2], [Fx; 2])> = hulls.iter().map(Hull::footprint_box).collect();
-        if floor.len() >= 1024 && hulls.len() <= 64 {
-            if let Some(columns) = gather_column_spans(
+        let floor_slice: &[usize] = floor_buf.as_slice();
+        if floor_slice.len() >= 1024 && hulls.len() <= usize::from(OVERFLOW_SPAN_HULL) {
+            if let Some(columns) = gather_column_spans_with_grid(
                 &self.fragments,
                 bounds,
-                &floor,
+                use_index.then_some(&self.index),
+                floor_slice,
                 hulls,
                 &reach,
+                Some(&hull_grid),
                 column_merge,
                 task,
             ) {
@@ -8141,7 +9193,16 @@ impl Bursts {
                         "physics_rubble_publish_begin",
                         "physics_rubble_publish_end",
                     );
-                    self.support_sources_with_bounds(&floor, yielding, bounds, stacked_mask)
+                    self.support_sources_with_bounds(
+                        floor_slice,
+                        use_index,
+                        curr_non_floor_slots,
+                        yielding,
+                        bounds,
+                        stacked_mask,
+                        sources_scratch,
+                        prev_sources,
+                    )
                 };
                 bounds.clear();
                 let _publish = PhysicsTask::new(
@@ -8160,27 +9221,57 @@ impl Bursts {
                 "physics_rubble_gather_begin",
                 "physics_rubble_gather_end",
             );
-            let mut against: Vec<&Hull> = Vec::with_capacity(hulls.len());
+            let mut against: Vec<&Hull> = Vec::with_capacity(hulls.len().min(16));
+            let mut hull_scratch: Vec<u16> = Vec::new();
             let mut columns: Vec<([i32; 2], u16)> = Vec::new();
             for &i in floor {
-                let f = &self.fragments[i];
-                let (low, high) = bounds[i].unwrap();
-                let p = arr(f.position);
-                // Floor of the bottom corners, ceiling of the top: the columns
-                // the box covers and the height it reaches.
-                let lo = [p[0].add(low[0]), p[2].add(low[2])].map(|v| (v.raw() >> 32) as i32);
-                let hi = [p[0].add(high[0]), p[2].add(high[2])].map(|v| (v.raw() >> 32) as i32);
-                let top = -(p[1].add(high[1]).neg().raw() >> 32);
+                let (lo_fx, hi_fx, p) = if use_index {
+                    let slot = self.index.frag_parkable_packed[i] & settled_grid::PACKED_SLOT_MASK;
+                    let e = &self.index.entries[slot as usize];
+                    (e.lo, e.hi, arr(e.position))
+                } else {
+                    let f = &self.fragments[i];
+                    let (low, high) = bounds[i].unwrap();
+                    let p = arr(f.position);
+                    (
+                        [0, 1, 2].map(|a| p[a].add(low[a])),
+                        [0, 1, 2].map(|a| p[a].add(high[a])),
+                        p,
+                    )
+                };
+                let lo = [lo_fx[0], lo_fx[2]].map(|v| (v.raw() >> 32) as i32);
+                let hi = [hi_fx[0], hi_fx[2]].map(|v| (v.raw() >> 32) as i32);
+                let lo_clamped = lo.map(|v| v.max(0));
+                if !(0..2).all(|a| lo_clamped[a] <= hi[a]) {
+                    continue;
+                }
+                let top = -(hi_fx[1].neg().raw() >> 32);
                 let top = top.clamp(0, i64::from(u16::MAX)) as u16;
                 against.clear();
-                against.extend(hulls.iter().zip(&reach).filter_map(|(h, (b0, b1))| {
-                    let near = (0..2).all(|a| {
-                        Fx::from_int(lo[a]) <= b1[a] && Fx::from_int(hi[a]).add(Fx::ONE) >= b0[a]
-                    });
-                    (near && !h.covers_point([p[0], p[2]])).then_some(h)
-                }));
-                for z in lo[1].max(0)..=hi[1] {
-                    for x in lo[0].max(0)..=hi[0] {
+                if hulls.len() <= usize::from(OVERFLOW_SPAN_HULL) {
+                    let cands = hull_grid.box_candidates(lo, hi, &mut hull_scratch);
+                    for &id16 in cands {
+                        let id = usize::from(id16);
+                        let (b0, b1) = reach[id];
+                        let near = (0..2).all(|a| {
+                            Fx::from_int(lo[a]) <= b1[a]
+                                && Fx::from_int(hi[a]).add(Fx::ONE) >= b0[a]
+                        });
+                        if near && !hulls[id].covers_point([p[0], p[2]]) {
+                            against.push(&hulls[id]);
+                        }
+                    }
+                } else {
+                    against.extend(hulls.iter().zip(&reach).filter_map(|(h, (b0, b1))| {
+                        let near = (0..2).all(|a| {
+                            Fx::from_int(lo[a]) <= b1[a]
+                                && Fx::from_int(hi[a]).add(Fx::ONE) >= b0[a]
+                        });
+                        (near && !h.covers_point([p[0], p[2]])).then_some(h)
+                    }));
+                }
+                for z in lo_clamped[1]..=hi[1] {
+                    for x in lo_clamped[0]..=hi[0] {
                         if against.iter().any(|h| h.covers(x, z)) {
                             continue;
                         }
@@ -8196,19 +9287,17 @@ impl Bursts {
                 "physics_rubble_gather_dispatch_begin",
                 "physics_rubble_gather_dispatch_end",
             );
-            if floor.len() >= 1024 {
-                let groups: Vec<_> = floor.par_chunks(256).map(gather).collect();
+            if floor_slice.len() >= 1024 {
+                let groups: Vec<_> = floor_slice.par_chunks(256).map(gather).collect();
                 let mut columns = Vec::with_capacity(groups.iter().map(Vec::len).sum());
                 for group in groups {
                     columns.extend(group);
                 }
                 columns
             } else {
-                gather(&floor)
+                gather(floor_slice)
             }
         };
-        // A column under several pieces holds the highest top. Collapse
-        // duplicate heights while ordering, without sorting every copy by Z.
         {
             let _task = PhysicsTask::new(
                 task,
@@ -8222,43 +9311,48 @@ impl Bursts {
             "physics_rubble_publish_begin",
             "physics_rubble_publish_end",
         );
-        let sources = self.support_sources_with_bounds(&floor, yielding, bounds, stacked_mask);
+        let sources = self.support_sources_with_bounds(
+            floor_slice,
+            use_index,
+            curr_non_floor_slots,
+            yielding,
+            bounds,
+            stacked_mask,
+            sources_scratch,
+            prev_sources,
+        );
         bounds.clear();
         nav::vehicle::Rubble::from_sorted(columns).with_sources(sources)
     }
+
+    #[allow(clippy::too_many_arguments)]
     fn support_sources_with_bounds(
         &self,
         floor: &[usize],
+        use_index: bool,
+        curr_non_floor_slots: &mut Vec<u32>,
         yielding: &[Mat],
         bounds: &[Option<([Fx; 3], [Fx; 3])>],
         mask_buf: &mut Vec<u64>,
+        sources_scratch: &mut SourcesScratch,
+        prev_sources: Option<&nav::vehicle::support::Sources>,
     ) -> nav::vehicle::support::Sources {
         use nav::vehicle::support::{mix, Piece, Sources, SupportRef};
-        mask_buf.clear();
-        mask_buf.resize(self.fragments.len().div_ceil(64), 0);
-        for &i in floor {
-            mask_buf[i / 64] |= 1u64 << (i % 64);
-        }
         let mut yield_low = 0u64;
         for &m in yielding {
             if m < 64 {
                 yield_low |= 1u64 << m;
             }
         }
-        let eligible_mask: &[u64] = mask_buf.as_slice();
-        let build_chunk = |start: usize, frags: &[Fragment]| -> Vec<Piece> {
-            let mut out = Vec::with_capacity(frags.len());
-            for (offset, f) in frags.iter().enumerate() {
-                let is_yield = if f.material < 64 {
-                    yield_low & (1u64 << f.material) != 0
-                } else {
-                    yielding.contains(&f.material)
-                };
-                if f.chunk.is_some() || f.shape == 0 || is_yield {
-                    continue;
-                }
-                let i = start + offset;
-                let (low, high) = bounds.get(i).copied().flatten().unwrap_or_else(|| f.bounds());
+        let is_yield_mat = |m: Mat| -> bool {
+            if m < 64 {
+                yield_low & (1u64 << m) != 0
+            } else {
+                yielding.contains(&m)
+            }
+        };
+        let make_piece_from_world_box =
+            |f: &Fragment, world_lo: [Fx; 3], world_hi: [Fx; 3], stable: bool, moving: bool| -> Piece {
                 let position = arr(f.position);
                 let basis = f.basis.map(arr);
                 let content = mix(
@@ -8269,41 +9363,281 @@ impl Bursts {
                     .iter()
                     .chain(basis.iter().flatten())
                     .fold(0xcbf29ce484222325, |h, p| mix(h, p.raw() as u64));
-                let eligible = eligible_mask[i / 64] & (1u64 << (i % 64)) != 0;
-                out.push(Piece {
-                    source: SupportRef { kind: 1, id: f.id, content, pose },
+                Piece {
+                    source: SupportRef {
+                        kind: 1,
+                        id: f.id,
+                        content,
+                        pose,
+                    },
                     position,
                     basis,
-                    low: std::array::from_fn(|a| position[a].add(low[a])),
-                    high: std::array::from_fn(|a| position[a].add(high[a])),
+                    low: world_lo,
+                    high: world_hi,
                     shape: f.shape,
                     centre: arr(shape_centre(f.shape, f.side)),
                     side: f.side,
                     mm: f.mm,
-                    stable: eligible && f.parkable(),
-                    moving: !f.resting || f.velocity != V3::ZERO,
-                });
+                    stable,
+                    moving,
+                }
+            };
+        let make_piece = |i: usize, f: &Fragment, stable: bool, moving: bool| -> Piece {
+            if use_index && f.resting {
+                let slot = self.index.frag_meta[i].settled_slot;
+                if slot != settled_grid::NO_SLOT {
+                    let e = &self.index.entries[slot as usize];
+                    if e.is_alive() {
+                        return make_piece_from_world_box(f, e.lo, e.hi, stable, moving);
+                    }
+                }
             }
-            out
+            let (low, high) = bounds.get(i).copied().flatten().unwrap_or_else(|| f.bounds());
+            let p = arr(f.position);
+            make_piece_from_world_box(
+                f,
+                std::array::from_fn(|a| p[a].add(low[a])),
+                std::array::from_fn(|a| p[a].add(high[a])),
+                stable,
+                moving,
+            )
         };
-        let pieces = if self.fragments.len() >= 1024 && rayon::current_num_threads() > 1 {
-            let groups: Vec<Vec<Piece>> = self
-                .fragments
-                .par_chunks(256)
-                .enumerate()
-                .map(|(batch, frags)| build_chunk(batch * 256, frags))
-                .collect();
-            let total: usize = groups.iter().map(Vec::len).sum();
-            let mut joined = Vec::with_capacity(total);
-            for group in groups {
-                joined.extend(group);
+
+        // Fast `O(dirty + flying + non_floor)` steady-tick path (`0 MB/tick` churn):
+        if use_index && self.index.has_unique_ids {
+            if let Some(prev) = prev_sources.filter(|prev| {
+                prev.is_catalogued()
+                    && sources_scratch.slot_synced
+                    && sources_scratch.generation != 0
+                    && prev.generation() == sources_scratch.generation
+                    && sources_scratch.synced_cold_epoch == self.index.cold_epoch
+                    && sources_scratch.prev_yielding.as_slice() == yielding
+                    && sources_scratch.synced_event_seq >= self.index.slot_event_base
+            }) {
+                curr_non_floor_slots.sort_unstable();
+                curr_non_floor_slots.dedup();
+                if sources_scratch.slot_static.len() < self.index.entries.len() {
+                    sources_scratch
+                        .slot_static
+                        .resize(self.index.entries.len(), SlotStaticEntry::default());
+                }
+
+                let event_offset =
+                    (sources_scratch.synced_event_seq - self.index.slot_event_base) as usize;
+                sources_scratch.cand_slots.clear();
+                sources_scratch
+                    .cand_slots
+                    .extend_from_slice(&self.index.slot_events[event_offset..]);
+                sources_scratch
+                    .cand_slots
+                    .extend_from_slice(&sources_scratch.prev_non_floor_slots);
+                sources_scratch
+                    .cand_slots
+                    .extend_from_slice(curr_non_floor_slots);
+                sources_scratch.cand_slots.sort_unstable();
+                sources_scratch.cand_slots.dedup();
+
+                sources_scratch.removed_buf.clear();
+                let mut upserted_static: Vec<Piece> = Vec::new();
+                for idx_c in 0..sources_scratch.cand_slots.len() {
+                    let s = sources_scratch.cand_slots[idx_c];
+                    let Some(&old) = sources_scratch.slot_static.get(s as usize) else {
+                        continue;
+                    };
+                    let was_static = old.slot_gen != 0;
+                    let now_entry = self.index.entries.get(s as usize).filter(|e| {
+                        e.is_published()
+                            && e.is_parkable()
+                            && e.has_shape()
+                            && !is_yield_mat(e.material)
+                            && curr_non_floor_slots.binary_search(&s).is_err()
+                    });
+                    match (was_static, now_entry) {
+                        (false, None) => {}
+                        (true, None) => {
+                            sources_scratch
+                                .removed_buf
+                                .push((old.id, old.lo_page, old.hi_page));
+                            sources_scratch.slot_static[s as usize].slot_gen = 0;
+                        }
+                        (false, Some(e)) => {
+                            let f = &self.fragments[e.frag_idx as usize];
+                            let p = make_piece_from_world_box(f, e.lo, e.hi, true, false);
+                            let (lo_page, hi_page) = p.page_bounds();
+                            sources_scratch.slot_static[s as usize] = SlotStaticEntry {
+                                slot_gen: e.gen,
+                                id: e.id,
+                                lo_page,
+                                hi_page,
+                            };
+                            upserted_static.push(p);
+                        }
+                        (true, Some(e)) => {
+                            if old.slot_gen != e.gen || old.id != e.id {
+                                sources_scratch
+                                    .removed_buf
+                                    .push((old.id, old.lo_page, old.hi_page));
+                                let f = &self.fragments[e.frag_idx as usize];
+                                let p = make_piece_from_world_box(f, e.lo, e.hi, true, false);
+                                let (lo_page, hi_page) = p.page_bounds();
+                                sources_scratch.slot_static[s as usize] = SlotStaticEntry {
+                                    slot_gen: e.gen,
+                                    id: e.id,
+                                    lo_page,
+                                    hi_page,
+                                };
+                                upserted_static.push(p);
+                            }
+                        }
+                    }
+                }
+
+                let mut dynamic: Vec<Piece> = Vec::with_capacity(
+                    self.index.active_flying.len()
+                        + self.index.resting_nonzero_vel.len()
+                        + curr_non_floor_slots.len(),
+                );
+                for &idx32 in &self.index.active_flying {
+                    let f = &self.fragments[idx32 as usize];
+                    if f.chunk.is_some() || f.shape == 0 || is_yield_mat(f.material) {
+                        continue;
+                    }
+                    dynamic.push(make_piece(idx32 as usize, f, false, true));
+                }
+                for &s in &self.index.resting_nonzero_vel {
+                    let e = &self.index.entries[s as usize];
+                    if !e.is_published() || !e.has_shape() || is_yield_mat(e.material) {
+                        continue;
+                    }
+                    let f = &self.fragments[e.frag_idx as usize];
+                    dynamic.push(make_piece_from_world_box(f, e.lo, e.hi, false, true));
+                }
+                for &s in curr_non_floor_slots.iter() {
+                    let e = &self.index.entries[s as usize];
+                    if !e.has_shape() {
+                        continue;
+                    }
+                    let f = &self.fragments[e.frag_idx as usize];
+                    dynamic.push(make_piece_from_world_box(f, e.lo, e.hi, false, false));
+                }
+
+                std::mem::swap(
+                    &mut sources_scratch.prev_non_floor_slots,
+                    curr_non_floor_slots,
+                );
+                sources_scratch.synced_event_seq = self.index.current_event_seq();
+                let next_gen = sources_scratch.generation.wrapping_add(1).max(1);
+                sources_scratch.generation = next_gen;
+                return prev.update_incremental(
+                    next_gen,
+                    &sources_scratch.removed_buf,
+                    upserted_static,
+                    dynamic,
+                );
             }
-            joined
-        } else {
-            build_chunk(0, &self.fragments)
-        };
+        }
+
         mask_buf.clear();
-        Sources::new(pieces)
+        mask_buf.resize(self.fragments.len().div_ceil(64), 0);
+        for &i in floor {
+            mask_buf[i / 64] |= 1u64 << (i % 64);
+        }
+        let eligible_mask: &[u64] = mask_buf.as_slice();
+        let record_slot_scratch = use_index && prev_sources.is_some() && self.index.has_unique_ids;
+
+        struct ColdChunk {
+            static_pieces: Vec<Piece>,
+            slot_entries: Vec<(u32, SlotStaticEntry)>,
+            dynamic: Vec<Piece>,
+        }
+        let build_cold_chunk = |start: usize, frags: &[Fragment]| -> ColdChunk {
+            let mut static_pieces = Vec::new();
+            let mut slot_entries = Vec::new();
+            let mut dynamic = Vec::new();
+            for (offset, f) in frags.iter().enumerate() {
+                if f.chunk.is_some() || f.shape == 0 || is_yield_mat(f.material) {
+                    continue;
+                }
+                let i = start + offset;
+                let eligible = eligible_mask[i / 64] & (1u64 << (i % 64)) != 0;
+                let stable = eligible && f.parkable();
+                let moving = !f.resting || f.velocity != V3::ZERO;
+                let p = make_piece(i, f, stable, moving);
+                if stable {
+                    if record_slot_scratch {
+                        let slot = self.index.frag_meta[i].settled_slot;
+                        let e = &self.index.entries[slot as usize];
+                        let (lo_page, hi_page) = p.page_bounds();
+                        slot_entries.push((
+                            slot,
+                            SlotStaticEntry {
+                                slot_gen: e.gen,
+                                id: e.id,
+                                lo_page,
+                                hi_page,
+                            },
+                        ));
+                    }
+                    static_pieces.push(p);
+                } else {
+                    dynamic.push(p);
+                }
+            }
+            ColdChunk {
+                static_pieces,
+                slot_entries,
+                dynamic,
+            }
+        };
+        let chunks: Vec<ColdChunk> =
+            if self.fragments.len() >= 1024 && rayon::current_num_threads() > 1 {
+                self.fragments
+                    .par_chunks(256)
+                    .enumerate()
+                    .map(|(batch, frags)| build_cold_chunk(batch * 256, frags))
+                    .collect()
+            } else {
+                vec![build_cold_chunk(0, &self.fragments)]
+            };
+        let total_s: usize = chunks.iter().map(|c| c.static_pieces.len()).sum();
+        let total_d: usize = chunks.iter().map(|c| c.dynamic.len()).sum();
+        let mut static_pieces = Vec::with_capacity(total_s);
+        let mut dynamic = Vec::with_capacity(total_d);
+        if record_slot_scratch {
+            sources_scratch.slot_static.clear();
+            sources_scratch
+                .slot_static
+                .resize(self.index.entries.len(), SlotStaticEntry::default());
+        }
+        for c in chunks {
+            static_pieces.extend(c.static_pieces);
+            dynamic.extend(c.dynamic);
+            if record_slot_scratch {
+                for (slot, entry) in c.slot_entries {
+                    sources_scratch.slot_static[slot as usize] = entry;
+                }
+            }
+        }
+        mask_buf.clear();
+        if record_slot_scratch {
+            curr_non_floor_slots.sort_unstable();
+            curr_non_floor_slots.dedup();
+            std::mem::swap(
+                &mut sources_scratch.prev_non_floor_slots,
+                curr_non_floor_slots,
+            );
+            sources_scratch.prev_yielding.clear();
+            sources_scratch.prev_yielding.extend_from_slice(yielding);
+            sources_scratch.synced_cold_epoch = self.index.cold_epoch;
+            sources_scratch.synced_event_seq = self.index.current_event_seq();
+            sources_scratch.slot_synced = true;
+            let next_gen = sources_scratch.generation.wrapping_add(1).max(1);
+            sources_scratch.generation = next_gen;
+            Sources::from_partitioned(next_gen, static_pieces, dynamic)
+        } else {
+            sources_scratch.clear();
+            Sources::from_partitioned(0, static_pieces, dynamic)
+        }
     }
     #[cfg(test)]
     fn legacy26_support_sources(&self,floor:&[usize],yielding:&[Mat])->nav::vehicle::support::Sources {
@@ -8327,7 +9661,17 @@ impl Bursts {
     /// containers, in order and in the tick they were taken. What rested on
     /// them finds no support at its next rest check and falls (ADR-291).
     pub(crate) fn retire_reclaimed(&mut self, e: &mut Economy, taken: &BTreeSet<u32>) {
-        retain_live(&mut self.fragments, taken, |f| f.held, true);
+        if self.index.initialized {
+            self.index.ensure_synced(&self.fragments, 0);
+            if let Some(first_idx) = self
+                .index
+                .compact_by_held(&self.fragments, taken, true, None)
+            {
+                retain_live_from(&mut self.fragments, first_idx, taken, |f| f.held, true);
+            }
+        } else {
+            retain_live(&mut self.fragments, taken, |f| f.held, true);
+        }
         retain_live(&mut e.wrecks, taken, |w| w.held, true);
         for &held in taken {
             assert!(
@@ -8339,8 +9683,13 @@ impl Bursts {
     /// Before empty wreck containers are released/reused, remove their geometry.
     pub fn sweep(&mut self, e: &Economy) {
         self.corpses.retain(|held, _| e.ledger.held(*held) > 0);
-        self.fragments
-            .retain(|f| !f.resting || e.ledger.held(f.held) > 0);
+        if self.index.initialized {
+            self.index
+                .retain_fragments_with(&mut self.fragments, |_, f| !f.resting || e.ledger.held(f.held) > 0);
+        } else {
+            self.fragments
+                .retain(|f| !f.resting || e.ledger.held(f.held) > 0);
+        }
     }
 
     pub fn hash(&self) -> u64 {
@@ -8906,11 +10255,11 @@ fn fragment_wake_queries<const COMPACT: bool>(
 }
 /// Whether material or a live hull still holds the piece up: its box half
 /// a unit lower, the most a settling step moves, meets the world or a hull.
-fn supported(
+fn supported<S: settled_grid::SettledRead>(
     f: &Fragment,
     world: &voxel::World,
     hulls: &[Hull],
-    settled: &Settled,
+    settled: &S,
     skip: u32,
 ) -> bool {
     let (low, high) = settled.fragment_bounds(skip, f);
@@ -8918,6 +10267,21 @@ fn supported(
     p[1] = p[1].sub(Fx::from_ratio(1, 2));
     fragment_contact(f, world, p, low, high, [world.nx, world.ny, world.nz])
         || hull_hit(p, low, high, hulls, 0).is_some()
+        || settled.supports(arr(f.position), low, high, skip)
+}
+
+fn supported_with_queries<S: settled_grid::SettledRead>(
+    f: &Fragment,
+    world: &voxel::World,
+    hull_queries: &HullQueries<'_, '_>,
+    settled: &S,
+    skip: u32,
+) -> bool {
+    let (low, high) = settled.fragment_bounds(skip, f);
+    let mut p = arr(f.position);
+    p[1] = p[1].sub(Fx::from_ratio(1, 2));
+    fragment_contact(f, world, p, low, high, [world.nx, world.ny, world.nz])
+        || hull_queries.hit(p, low, high, 0).is_some()
         || settled.supports(arr(f.position), low, high, skip)
 }
 /// Canonical maxima in X/Z order. A dense gather scatters once by X, then
@@ -8983,6 +10347,7 @@ fn merge_columns_observed(
                 } = stripe;
                 cache.input_ends.clear();
                 cache.output_ends.clear();
+                cache.overflow.clear();
                 out.clear();
                 let _task = PhysicsTask::new(
                     task,
@@ -9040,6 +10405,7 @@ fn merge_columns_observed(
                 stripe.out.clear();
                 stripe.cache.input_ends.clear();
                 stripe.cache.output_ends.clear();
+                stripe.cache.overflow.clear();
             }
             columns.clear();
             let ends = &starts[..starts.len() - 1];
@@ -9316,7 +10682,126 @@ impl SettledShape {
         false
     }
 }
-/// A bounded bit mask replaces repeated tree lookups for dense container IDs.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DENSE_ORACLE_OVERRIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[inline]
+fn is_dense_oracle_override() -> bool {
+    DENSE_ORACLE_OVERRIDE.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn is_dense_oracle_override() -> bool {
+    false
+}
+
+/// Remove `stale_wrecks` and update `moved_heads` coordinates on `wrecks` in a single pass,
+/// fast-skipping wrecks outside `[min_id, max_id]` and leaving `0..first_stale` unshifted.
+fn prune_and_update_wrecks(
+    wrecks: &mut Vec<Wreck>,
+    stale: &BTreeSet<u32>,
+    moved_heads: &FxLookup<u32, [i32; 3]>,
+    (moved_min, moved_max): (u32, u32),
+) {
+    if (stale.is_empty() && moved_heads.is_empty()) || wrecks.is_empty() {
+        return;
+    }
+    let has_moved = !moved_heads.is_empty();
+    let update = |w: &mut Wreck| {
+        if has_moved && w.held >= moved_min && w.held <= moved_max {
+            if let Some(&p) = moved_heads.get(&w.held) {
+                w.x = p[0];
+                w.y = p[1];
+                w.z = p[2];
+            }
+        }
+    };
+    if stale.is_empty() {
+        for w in wrecks.iter_mut() {
+            update(w);
+        }
+        return;
+    }
+
+    let stale_min = *stale.first().expect("nonempty");
+    let stale_max = *stale.last().expect("nonempty");
+    let eff_min = if has_moved {
+        stale_min.min(moved_min)
+    } else {
+        stale_min
+    };
+    let eff_max = if has_moved {
+        stale_max.max(moved_max)
+    } else {
+        stale_max
+    };
+
+    let mut mask: Option<Vec<u64>> = None;
+    let mut lookup: Option<FxLookup<u32, ()>> = None;
+    if wrecks.len() >= 1024 && stale.len() >= 8 {
+        let span = u64::from(stale_max) - u64::from(stale_min) + 1;
+        if span <= 262_144 && span.div_ceil(4) <= wrecks.len() as u64 {
+            let mut m = vec![0u64; span.div_ceil(64) as usize];
+            for &id in stale {
+                let offset = id - stale_min;
+                m[(offset / 64) as usize] |= 1u64 << (offset % 64);
+            }
+            mask = Some(m);
+        } else {
+            let mut l = FxLookup::with_capacity(stale.len());
+            for &id in stale {
+                l.insert(id, ());
+            }
+            lookup = Some(l);
+        }
+    }
+
+    let is_stale = |id: u32| -> bool {
+        if id < stale_min || id > stale_max {
+            return false;
+        }
+        if let Some(m) = &mask {
+            let offset = id - stale_min;
+            m[(offset / 64) as usize] & (1u64 << (offset % 64)) != 0
+        } else if let Some(l) = &lookup {
+            l.contains_key(&id)
+        } else {
+            stale.contains(&id)
+        }
+    };
+
+    let mut write = wrecks.len();
+    for i in 0..wrecks.len() {
+        let h = wrecks[i].held;
+        if h < eff_min || h > eff_max {
+            continue;
+        }
+        if is_stale(h) {
+            write = i;
+            break;
+        }
+        update(&mut wrecks[i]);
+    }
+    if write == wrecks.len() {
+        return;
+    }
+    for read in (write + 1)..wrecks.len() {
+        let h = wrecks[read].held;
+        if h >= eff_min && h <= eff_max {
+            if is_stale(h) {
+                continue;
+            }
+            update(&mut wrecks[read]);
+        }
+        wrecks.swap(write, read);
+        write += 1;
+    }
+    wrecks.truncate(write);
+}
 /// Compaction and destruction keep their original slot order.
 fn retain_live<T>(
     values: &mut Vec<T>,
@@ -9324,48 +10809,333 @@ fn retain_live<T>(
     held: impl Fn(&T) -> u32,
     indexed: bool,
 ) {
-    if indexed && values.len() >= 1024 && removed.len() >= 8 {
-        let first = *removed.first().expect("nonempty");
-        let last = *removed.last().expect("nonempty");
-        let span = u64::from(last) - u64::from(first) + 1;
-        // Sparse or restored extreme IDs never cause an unbounded allocation.
-        if span <= 262_144 && span.div_ceil(4) <= values.len() as u64 {
-            let mut mask = vec![0u64; span.div_ceil(64) as usize];
+    retain_live_from(values, 0, removed, held, indexed);
+}
+
+fn retain_live_from<T>(
+    values: &mut Vec<T>,
+    start_idx: usize,
+    removed: &BTreeSet<u32>,
+    held: impl Fn(&T) -> u32,
+    indexed: bool,
+) {
+    if removed.is_empty() || start_idx >= values.len() {
+        return;
+    }
+    let min_id = *removed.first().expect("nonempty");
+    let max_id = *removed.last().expect("nonempty");
+    if start_idx == 0 {
+        if indexed && values.len() >= 1024 && removed.len() >= 8 {
+            let span = u64::from(max_id) - u64::from(min_id) + 1;
+            // Sparse or restored extreme IDs never cause an unbounded allocation.
+            if span <= 262_144 && span.div_ceil(4) <= values.len() as u64 {
+                let mut mask = vec![0u64; span.div_ceil(64) as usize];
+                for &id in removed {
+                    let offset = id - min_id;
+                    mask[(offset / 64) as usize] |= 1u64 << (offset % 64);
+                }
+                values.retain(|v| {
+                    let h = held(v);
+                    !(h >= min_id && h <= max_id && {
+                        let offset = h - min_id;
+                        mask[(offset / 64) as usize] & (1u64 << (offset % 64)) != 0
+                    })
+                });
+                return;
+            }
+            let mut lookup: FxLookup<u32, ()> = FxLookup::with_capacity(removed.len());
             for &id in removed {
-                let offset = id - first;
-                mask[(offset / 64) as usize] |= 1u64 << (offset % 64);
+                lookup.insert(id, ());
             }
             values.retain(|v| {
-                !held(v).checked_sub(first).is_some_and(|offset| {
-                    mask.get((offset / 64) as usize)
-                        .is_some_and(|word| word & (1u64 << (offset % 64)) != 0)
-                })
+                let h = held(v);
+                !(h >= min_id && h <= max_id && lookup.contains_key(&h))
             });
             return;
         }
+        values.retain(|v| {
+            let h = held(v);
+            !(h >= min_id && h <= max_id && removed.contains(&h))
+        });
+        return;
     }
-    values.retain(|v| !removed.contains(&held(v)));
+
+    let tail_len = values.len() - start_idx;
+    let mut lookup: Option<FxLookup<u32, ()>> = None;
+    if indexed && tail_len >= 64 && removed.len() >= 8 {
+        let mut m = FxLookup::with_capacity(removed.len());
+        for &id in removed {
+            m.insert(id, ());
+        }
+        lookup = Some(m);
+    }
+    let is_removed = |h: u32| -> bool {
+        if h < min_id || h > max_id {
+            return false;
+        }
+        if let Some(m) = &lookup {
+            m.contains_key(&h)
+        } else {
+            removed.contains(&h)
+        }
+    };
+    let mut write = start_idx;
+    for read in start_idx..values.len() {
+        if !is_removed(held(&values[read])) {
+            if write != read {
+                values.swap(write, read);
+            }
+            write += 1;
+        }
+    }
+    values.truncate(write);
+}
+/// Parallel map-edge clamping and pool snapshot without banned Rayon reductions.
+fn keep_fragments_on_map(
+    fragments: &mut [Fragment],
+    columns: [u32; 2],
+    max_resting: usize,
+) -> (FragmentPools, usize) {
+    if fragments.len() < 1024 {
+        let (mut flying, mut parked, mut parked_end) = (0, 0, 0);
+        for (i, f) in fragments.iter_mut().enumerate() {
+            flying += usize::from(!f.resting);
+            if parked < max_resting && f.parkable() {
+                parked += 1;
+                parked_end = i + 1;
+            }
+            f.keep_on_map(columns);
+        }
+        return (
+            FragmentPools {
+                working: fragments.len() - parked,
+                parked,
+                flying,
+            },
+            parked_end,
+        );
+    }
+    let stats: Vec<(usize, usize, u16)> = fragments
+        .par_chunks_mut(256)
+        .map(|chunk| {
+            let (mut c_fly, mut c_park, mut last_park) = (0usize, 0usize, 0u16);
+            for (offset, f) in chunk.iter_mut().enumerate() {
+                c_fly += usize::from(!f.resting);
+                if f.parkable() {
+                    c_park += 1;
+                    last_park = offset as u16;
+                }
+                f.keep_on_map(columns);
+            }
+            (c_fly, c_park, last_park)
+        })
+        .collect();
+    let (mut flying, mut parked, mut parked_end) = (0usize, 0usize, 0usize);
+    for (batch, &(c_fly, c_park, last_park)) in stats.iter().enumerate() {
+        flying += c_fly;
+        if c_park > 0 && parked < max_resting {
+            if parked + c_park <= max_resting {
+                parked += c_park;
+                parked_end = batch * 256 + usize::from(last_park) + 1;
+            } else {
+                let needed = max_resting - parked;
+                let mut seen = 0usize;
+                let base = batch * 256;
+                let end = (base + 256).min(fragments.len());
+                for (offset, f) in fragments[base..end].iter().enumerate() {
+                    if f.parkable() {
+                        seen += 1;
+                        if seen == needed {
+                            parked = max_resting;
+                            parked_end = base + offset + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (
+        FragmentPools {
+            working: fragments.len() - parked,
+            parked,
+            flying,
+        },
+        parked_end,
+    )
 }
 /// Side of a cell of the settled index, world units.
 const SETTLED_CELL: i32 = 4;
+const NO_SPAN_HULL: u16 = u16::MAX;
+const OVERFLOW_SPAN_HULL: u16 = u16::MAX - 1;
+const _: () = assert!(std::mem::size_of::<RubbleRowSpan>() == 12);
+
+#[derive(Default)]
+struct ClassifyStripe {
+    floor: Vec<usize>,
+    stacked: Vec<usize>,
+    carried_parkable_slots: Vec<u32>,
+    missed_proofs: Vec<(u32, SlotFloorProof)>,
+    hull_scratch: Vec<u16>,
+}
+impl ClassifyStripe {
+    fn clear(&mut self) {
+        self.floor.clear();
+        self.stacked.clear();
+        self.carried_parkable_slots.clear();
+        self.missed_proofs.clear();
+        self.hull_scratch.clear();
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SlotFloorProof {
+    pub(crate) slot_gen: u64,
+    pub(crate) self_id: u64,
+    pub(crate) lo: [i32; 2],
+    pub(crate) hi: [i32; 2],
+    pub(crate) on_world: bool,
+}
+impl SlotFloorProof {
+    #[inline]
+    fn new(
+        slot_gen: u64,
+        self_id: u64,
+        f: &Fragment,
+        world_lo: [Fx; 3],
+        world_hi: [Fx; 3],
+        on_world: bool,
+    ) -> Self {
+        let margin = floor_proof_margin(f);
+        Self {
+            slot_gen,
+            self_id,
+            lo: [0, 2].map(|a| world_lo[a].to_int_trunc().saturating_sub(margin)),
+            hi: [0, 2].map(|a| world_hi[a].to_int_trunc().saturating_add(margin)),
+            on_world,
+        }
+    }
+}
+
+#[inline]
+fn floor_proof_margin(f: &Fragment) -> i32 {
+    let scale = Fx::from_ratio(i32::from(f.mm), i32::from(voxel::unit::WORLD_MM));
+    let half = Fx::from_ratio(49, 100).mul(scale);
+    let max_r = [0, 2]
+        .map(|a| {
+            arr(f.basis[0])[a]
+                .abs()
+                .add(arr(f.basis[1])[a].abs())
+                .add(arr(f.basis[2])[a].abs())
+                .mul(half)
+        })
+        .into_iter()
+        .fold(Fx::ZERO, Fx::max);
+    max_r
+        .to_int_trunc()
+        .saturating_add(i32::from(max_r.raw() & 0xffff_ffff != 0))
+        .saturating_add(2)
+}
+
+#[derive(Clone, Copy, Default)]
+struct StackedWitness {
+    self_gen: u64,
+    self_id: u64,
+    supporter_slot: u32,
+    supporter_gen: u64,
+    supporter_id: u64,
+}
+
+#[derive(Default)]
+struct StackedStripe {
+    sup: Vec<usize>,
+    unsup: Vec<u32>,
+    missed_witnesses: Vec<(u32, StackedWitness)>,
+}
+impl StackedStripe {
+    fn clear(&mut self) {
+        self.sup.clear();
+        self.unsup.clear();
+        self.missed_witnesses.clear();
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RubbleScratch {
     bounds: Vec<Option<([Fx; 3], [Fx; 3])>>,
     settled: Settled,
     queries: SettledQueries,
     stacked_mask: Vec<u64>,
+    carried_words: Vec<u64>,
     column_merge: ColumnMergeScratch,
     floor_proofs: Vec<Option<RubbleFloorProof>>,
+    prev_proofs: Vec<RubbleFloorProof>,
+    prev_proofs_sorted: bool,
+    prev_proof_map: FxLookup<u64, usize>,
+    scratch_cold_epoch: u64,
+    scratch_index_ptr: usize,
+    scratch_world_ptr: usize,
+    pub(crate) slot_proofs: Vec<SlotFloorProof>,
+    slot_supporters: Vec<StackedWitness>,
+    classify_stripes: Vec<ClassifyStripe>,
+    stacked_stripes: Vec<StackedStripe>,
+    floor_buf: Vec<usize>,
+    stacked_buf: Vec<usize>,
+    curr_non_floor_slots: Vec<u32>,
+    sources_scratch: SourcesScratch,
 }
-/// Exact world-contact answer for upright geometry. Source slot/id and every
-/// shape input are checked; dirty X/Z pages include a conservative margin.
+impl RubbleScratch {
+    #[inline]
+    pub(crate) fn sync_sources_gen(&mut self, generation: u64) {
+        self.sources_scratch.generation = generation;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SlotStaticEntry {
+    slot_gen: u64,
+    id: u64,
+    lo_page: [i32; 2],
+    hi_page: [i32; 2],
+}
+
+#[derive(Default)]
+struct SourcesScratch {
+    generation: u64,
+    slot_synced: bool,
+    synced_cold_epoch: u64,
+    synced_event_seq: u64,
+    prev_yielding: Vec<Mat>,
+    slot_static: Vec<SlotStaticEntry>,
+    prev_non_floor_slots: Vec<u32>,
+    cand_slots: Vec<u32>,
+    removed_buf: Vec<(u64, [i32; 2], [i32; 2])>,
+}
+impl SourcesScratch {
+    fn clear(&mut self) {
+        self.generation = 0;
+        self.slot_synced = false;
+        self.synced_cold_epoch = 0;
+        self.synced_event_seq = 0;
+        self.prev_yielding.clear();
+        self.slot_static.clear();
+        self.prev_non_floor_slots.clear();
+        self.cand_slots.clear();
+        self.removed_buf.clear();
+    }
+}
+
+/// Exact world-contact answer for any basis and scale. Source id and every
+/// shape/pose input are checked; dirty X/Z pages include L1 contact margin.
 #[derive(Clone, Copy)]
 struct RubbleFloorProof {
     id: u64,
     position: V3,
+    basis: [V3; 3],
     shape: u64,
     mm: u16,
     side: u8,
+    material: Mat,
     low: [Fx; 3],
     high: [Fx; 3],
     lo: [i32; 2],
@@ -9376,27 +11146,54 @@ impl RubbleFloorProof {
     fn matches(&self, f: &Fragment) -> bool {
         self.id == f.id
             && self.position == f.position
+            && self.basis == f.basis
             && self.shape == f.shape
             && self.mm == f.mm
             && self.side == f.side
-            && f.basis == IDENTITY
+            && self.material == f.material
     }
     fn new(f: &Fragment, low: [Fx; 3], high: [Fx; 3], on_world: bool) -> Self {
         let p = arr(f.position);
+        let margin = floor_proof_margin(f);
         Self {
             id: f.id,
             position: f.position,
+            basis: f.basis,
             shape: f.shape,
             mm: f.mm,
             side: f.side,
+            material: f.material,
             low,
             high,
-            lo: [0, 2].map(|a| p[a].add(low[a]).to_int_trunc() - 2),
-            hi: [0, 2].map(|a| p[a].add(high[a]).to_int_trunc() + 2),
+            lo: [0, 2].map(|a| p[a].add(low[a]).to_int_trunc().saturating_sub(margin)),
+            hi: [0, 2].map(|a| p[a].add(high[a]).to_int_trunc().saturating_add(margin)),
             on_world,
         }
     }
 }
+
+#[derive(Default)]
+struct PrepareStripe {
+    out: Vec<RubbleColumnSpan>,
+    local_overflow: Vec<u16>,
+    hull_scratch: Vec<u16>,
+    covers: Vec<u16>,
+    max_xz: [usize; 2],
+    cells: u64,
+    exceeded: bool,
+}
+impl PrepareStripe {
+    fn clear(&mut self) {
+        self.out.clear();
+        self.local_overflow.clear();
+        self.hull_scratch.clear();
+        self.covers.clear();
+        self.max_xz = [0; 2];
+        self.cells = 0;
+        self.exceeded = false;
+    }
+}
+
 /// Scratch only: support membership is rebuilt from current inputs. Exact row
 /// results may be reused only after comparing their complete current inputs.
 #[derive(Default)]
@@ -9404,22 +11201,33 @@ struct ColumnMergeScratch {
     starts: Vec<usize>,
     rows: Vec<u32>,
     groups: Vec<ColumnRows>,
-    spans: Vec<RubbleColumnSpan>,
+    prepare_stripes: Vec<PrepareStripe>,
     span_rows: Vec<RubbleRowSpan>,
+    hull_overflow: Vec<u16>,
     cover_keys: Vec<HullCoverKey>,
+    changed_hulls: Vec<u64>,
 }
 #[derive(Clone, Copy)]
 struct RubbleColumnSpan {
     lo: [i32; 2],
     hi: [i32; 2],
     top: u16,
-    hulls: u64,
+    hulls: [u16; 2],
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct RubbleRowSpan {
     z: u32,
     top: u16,
-    hulls: u64,
+    hulls: [u16; 2],
+}
+impl Default for RubbleRowSpan {
+    fn default() -> Self {
+        Self {
+            z: 0,
+            top: 0,
+            hulls: [NO_SPAN_HULL; 2],
+        }
+    }
 }
 /// Exactly the fields read by Hull::covers/covers_point. Roof/voxel support
 /// is classified afresh before gathering; it is never cached here.
@@ -9433,13 +11241,88 @@ struct HullCoverKey {
 struct ColumnRowCache {
     first_x: usize,
     inputs: Vec<RubbleRowSpan>,
+    overflow: Vec<u16>,
     input_ends: Vec<usize>,
     output_ends: Vec<usize>,
+    scratch_output_ends: Vec<usize>,
     previous: Vec<([i32; 2], u16)>,
+}
+#[inline]
+fn row_span_equal(
+    old: &RubbleRowSpan,
+    old_overflow: &[u16],
+    curr: &RubbleRowSpan,
+    curr_overflow: &[u16],
+) -> bool {
+    if old.z != curr.z || old.top != curr.top {
+        return false;
+    }
+    match (
+        old.hulls[0] == OVERFLOW_SPAN_HULL,
+        curr.hulls[0] == OVERFLOW_SPAN_HULL,
+    ) {
+        (false, false) => old.hulls == curr.hulls,
+        (true, true) => {
+            let oa = usize::from(old.hulls[1]);
+            let ca = usize::from(curr.hulls[1]);
+            let olen = usize::from(*old_overflow.get(oa).unwrap_or(&0));
+            let clen = usize::from(*curr_overflow.get(ca).unwrap_or(&0));
+            olen == clen
+                && old_overflow.get(oa + 1..oa + 1 + olen)
+                    == curr_overflow.get(ca + 1..ca + 1 + clen)
+        }
+        _ => false,
+    }
+}
+#[inline]
+fn row_span_touches_changed(
+    span: &RubbleRowSpan,
+    overflow: &[u16],
+    changed_hulls: &[u64],
+) -> bool {
+    let is_changed = |id: u16| {
+        let idx = usize::from(id);
+        changed_hulls
+            .get(idx / 64)
+            .is_some_and(|&w| w & (1u64 << (idx % 64)) != 0)
+    };
+    if span.hulls[0] == NO_SPAN_HULL {
+        false
+    } else if span.hulls[0] == OVERFLOW_SPAN_HULL {
+        let off = usize::from(span.hulls[1]);
+        let len = usize::from(overflow[off]);
+        overflow[off + 1..off + 1 + len].iter().copied().any(is_changed)
+    } else {
+        is_changed(span.hulls[0])
+            || (span.hulls[1] != NO_SPAN_HULL && is_changed(span.hulls[1]))
+    }
+}
+#[inline]
+fn row_span_covered(
+    span: &RubbleRowSpan,
+    overflow: &[u16],
+    hulls: &[Hull<'_>],
+    x: i32,
+    z: i32,
+) -> bool {
+    if span.hulls[0] == NO_SPAN_HULL {
+        false
+    } else if span.hulls[0] == OVERFLOW_SPAN_HULL {
+        let off = usize::from(span.hulls[1]);
+        let len = usize::from(overflow[off]);
+        overflow[off + 1..off + 1 + len]
+            .iter()
+            .any(|&id| hulls[usize::from(id)].covers(x, z))
+    } else {
+        hulls[usize::from(span.hulls[0])].covers(x, z)
+            || (span.hulls[1] != NO_SPAN_HULL
+                && hulls[usize::from(span.hulls[1])].covers(x, z))
+    }
 }
 /// Gather exact footprint ranges before enumerating cells. Each X row then
 /// consumes its ranges directly into maxima, avoiding a duplicate-heavy voxel
 /// list and its second scatter. Unusual sparse/wide inputs keep the old builder.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn gather_column_spans(
     fragments: &[Fragment],
@@ -9450,94 +11333,208 @@ fn gather_column_spans(
     scratch: &mut ColumnMergeScratch,
     task: &(impl Fn(usize, &'static str) + Sync),
 ) -> Option<Vec<([i32; 2], u16)>> {
+    gather_column_spans_with_grid(
+        fragments,
+        bounds,
+        None,
+        floor,
+        hulls,
+        reach,
+        None,
+        scratch,
+        task,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn gather_column_spans_with_grid(
+    fragments: &[Fragment],
+    bounds: &[Option<([Fx; 3], [Fx; 3])>],
+    settled_index: Option<&settled_grid::SettledIndexState>,
+    floor: &[usize],
+    hulls: &[Hull],
+    reach: &[([Fx; 2], [Fx; 2])],
+    grid: Option<&hull_grid::HullFootprintGrid>,
+    scratch: &mut ColumnMergeScratch,
+    task: &(impl Fn(usize, &'static str) + Sync),
+) -> Option<Vec<([i32; 2], u16)>> {
+    if hulls.len() > usize::from(OVERFLOW_SPAN_HULL) {
+        return None;
+    }
+    let owned_grid;
+    let hull_grid = match grid {
+        Some(g) => g,
+        None => {
+            owned_grid = hull_grid::HullFootprintGrid::new(hulls, reach);
+            &owned_grid
+        }
+    };
     let ColumnMergeScratch {
         starts,
         groups,
-        spans,
+        prepare_stripes,
         span_rows,
+        hull_overflow,
         cover_keys,
+        changed_hulls,
         ..
     } = scratch;
+    let mut maximum = [0usize; 2];
     {
         let _task = PhysicsTask::new(
             task,
             "physics_rubble_gather_dispatch_begin",
             "physics_rubble_gather_dispatch_end",
         );
-        let prepare = |floor: &[usize]| {
+        let f_len = floor.len();
+        let parallel_prep = f_len >= 1024 && rayon::current_num_threads() > 1;
+        let p_chunk = if parallel_prep {
+            f_len.div_ceil(64).max(256)
+        } else {
+            f_len.max(1)
+        };
+        let num_prep = if f_len == 0 { 0 } else { f_len.div_ceil(p_chunk) };
+        prepare_stripes.resize_with(num_prep, PrepareStripe::default);
+
+        let run_prepare = |batch: usize, ps: &mut PrepareStripe| {
             let _task = PhysicsTask::new(
                 task,
                 "physics_rubble_gather_begin",
                 "physics_rubble_gather_end",
             );
-            let mut out = Vec::with_capacity(floor.len());
-            for &i in floor {
-                let f = &fragments[i];
-                let (low, high) = bounds[i].unwrap();
-                let p = arr(f.position);
-                let lo = [p[0].add(low[0]), p[2].add(low[2])].map(|v| (v.raw() >> 32) as i32);
-                let hi = [p[0].add(high[0]), p[2].add(high[2])].map(|v| (v.raw() >> 32) as i32);
-                let mut covers = 0u64;
-                for (id, (h, (b0, b1))) in hulls.iter().zip(reach).enumerate() {
+            ps.clear();
+            let s0 = batch * p_chunk;
+            let s1 = (s0 + p_chunk).min(f_len);
+            let slice = &floor[s0..s1];
+            if ps.out.capacity() < slice.len() {
+                ps.out.reserve(slice.len() - ps.out.len());
+            }
+            for &i in slice {
+                let (lo_fx, hi_fx, px, pz) = if let Some(idx_state) = settled_index {
+                    let slot = idx_state.frag_parkable_packed[i] & settled_grid::PACKED_SLOT_MASK;
+                    let e = &idx_state.entries[slot as usize];
+                    (e.lo, e.hi, e.position.x, e.position.z)
+                } else {
+                    let f = &fragments[i];
+                    let (low, high) = bounds[i].unwrap();
+                    let p = arr(f.position);
+                    (
+                        [0, 1, 2].map(|a| p[a].add(low[a])),
+                        [0, 1, 2].map(|a| p[a].add(high[a])),
+                        p[0],
+                        p[2],
+                    )
+                };
+                let lo = [lo_fx[0], lo_fx[2]].map(|v| (v.raw() >> 32) as i32);
+                let hi = [hi_fx[0], hi_fx[2]].map(|v| (v.raw() >> 32) as i32);
+                let lo_clamped = lo.map(|v| v.max(0));
+                if !(0..2).all(|a| lo_clamped[a] <= hi[a]) {
+                    continue;
+                }
+                if hi.iter().any(|&v| v >= 65_536) {
+                    ps.exceeded = true;
+                    break;
+                }
+                ps.covers.clear();
+                let cands = hull_grid.box_candidates(lo, hi, &mut ps.hull_scratch);
+                for &id16 in cands {
+                    let id = usize::from(id16);
+                    let (b0, b1) = reach[id];
                     let near = (0..2).all(|a| {
                         Fx::from_int(lo[a]) <= b1[a] && Fx::from_int(hi[a]).add(Fx::ONE) >= b0[a]
                     });
-                    if near && !h.covers_point([p[0], p[2]]) {
-                        covers |= 1u64 << id;
+                    if near && !hulls[id].covers_point([px, pz]) {
+                        ps.covers.push(id16);
                     }
                 }
-                let top = -(p[1].add(high[1]).neg().raw() >> 32);
-                let lo = lo.map(|v| v.max(0));
-                if (0..2).all(|a| lo[a] <= hi[a]) {
-                    out.push(RubbleColumnSpan {
-                        lo,
-                        hi,
-                        top: top.clamp(0, i64::from(u16::MAX)) as u16,
-                        hulls: covers,
-                    });
+                let encoded = match ps.covers.len() {
+                    0 => [NO_SPAN_HULL, NO_SPAN_HULL],
+                    1 => [ps.covers[0], NO_SPAN_HULL],
+                    2 => [ps.covers[0], ps.covers[1]],
+                    len => {
+                        let off = ps.local_overflow.len();
+                        if off > usize::from(u16::MAX) {
+                            ps.exceeded = true;
+                            break;
+                        }
+                        ps.local_overflow.push(len as u16);
+                        ps.local_overflow.extend_from_slice(&ps.covers);
+                        [OVERFLOW_SPAN_HULL, off as u16]
+                    }
+                };
+                for a in 0..2 {
+                    ps.max_xz[a] = ps.max_xz[a].max(hi[a] as usize);
                 }
+                ps.cells += (hi[0] - lo_clamped[0] + 1) as u64 * (hi[1] - lo_clamped[1] + 1) as u64;
+                let top = -(hi_fx[1].neg().raw() >> 32);
+                ps.out.push(RubbleColumnSpan {
+                    lo: lo_clamped,
+                    hi,
+                    top: top.clamp(0, i64::from(u16::MAX)) as u16,
+                    hulls: encoded,
+                });
             }
-            out
         };
-        spans.clear();
-        let prepared: Vec<_> = floor.par_chunks(256).map(prepare).collect();
-        for mut group in prepared {
-            spans.append(&mut group);
+        if parallel_prep {
+            prepare_stripes
+                .par_iter_mut()
+                .enumerate()
+                .for_each(|(b, ps)| run_prepare(b, ps));
+        } else {
+            for (b, ps) in prepare_stripes.iter_mut().enumerate() {
+                run_prepare(b, ps);
+            }
         }
-        let mut maximum = [0usize; 2];
+        hull_overflow.clear();
         let mut cells = 0u64;
-        for span in spans.iter() {
-            if span.hi.iter().any(|&v| v >= 65_536) {
+        for ps in prepare_stripes.iter_mut() {
+            if ps.exceeded {
                 return None;
             }
-            for a in 0..2 {
-                maximum[a] = maximum[a].max(span.hi[a] as usize);
+            if !ps.local_overflow.is_empty() {
+                let base = hull_overflow.len();
+                for s in &mut ps.out {
+                    if s.hulls[0] == OVERFLOW_SPAN_HULL {
+                        let rebased = base + usize::from(s.hulls[1]);
+                        if rebased > usize::from(u16::MAX) {
+                            return None;
+                        }
+                        s.hulls[1] = rebased as u16;
+                    }
+                }
+                hull_overflow.extend_from_slice(&ps.local_overflow);
             }
-            cells += (span.hi[0] - span.lo[0] + 1) as u64 * (span.hi[1] - span.lo[1] + 1) as u64;
+            for a in 0..2 {
+                maximum[a] = maximum[a].max(ps.max_xz[a]);
+            }
+            cells += ps.cells;
         }
         if cells < (maximum[0] + maximum[1] + 2) as u64 {
             return None;
         }
         starts.clear();
         starts.resize(maximum[0] + 2, 0);
-        for span in spans.iter() {
-            for x in span.lo[0]..=span.hi[0] {
-                starts[x as usize + 1] += 1;
+        for ps in prepare_stripes.iter() {
+            for span in &ps.out {
+                for x in span.lo[0]..=span.hi[0] {
+                    starts[x as usize + 1] += 1;
+                }
             }
         }
         for x in 0..starts.len() - 1 {
             starts[x + 1] += starts[x];
         }
         span_rows.resize(*starts.last().unwrap(), RubbleRowSpan::default());
-        for span in spans.iter() {
-            let row = RubbleRowSpan {
-                z: ((span.lo[1] as u32) << 16) | span.hi[1] as u32,
-                top: span.top,
-                hulls: span.hulls,
-            };
-            for x in span.lo[0]..=span.hi[0] {
-                span_rows[starts[x as usize]] = row;
-                starts[x as usize] += 1;
+        for ps in prepare_stripes.iter() {
+            for span in &ps.out {
+                let row = RubbleRowSpan {
+                    z: ((span.lo[1] as u32) << 16) | span.hi[1] as u32,
+                    top: span.top,
+                    hulls: span.hulls,
+                };
+                for x in span.lo[0]..=span.hi[0] {
+                    span_rows[starts[x as usize]] = row;
+                    starts[x as usize] += 1;
+                }
             }
         }
     }
@@ -9546,32 +11543,86 @@ fn gather_column_spans(
         "physics_rubble_merge_begin",
         "physics_rubble_merge_end",
     );
-    let max_z = spans.iter().map(|s| s.hi[1] as usize).max().unwrap_or(0);
+    let max_z = maximum[1];
     let words = max_z / 64 + 1;
     let ends = &starts[..starts.len() - 1];
     let parallel =
         span_rows.len() >= 16_384 && ends.len() > 512 && rayon::current_num_threads() > 1;
-    let keys: Vec<_> = hulls
-        .iter()
-        .map(|h| HullCoverKey {
+    let max_hulls = hulls.len().max(cover_keys.len());
+    changed_hulls.clear();
+    changed_hulls.resize(max_hulls.div_ceil(64), 0);
+    let mut any_hull_changed = false;
+    for id in 0..max_hulls {
+        let new_k = hulls.get(id).map(|h| HullCoverKey {
             pos: [h.pos[0], h.pos[2]],
             half: h.half,
             head: h.head,
-        })
-        .collect();
-    let mut changed_hulls = 0u64;
-    for id in 0..keys.len().max(cover_keys.len()) {
-        if keys.get(id) != cover_keys.get(id) {
-            changed_hulls |= 1u64 << id;
+        });
+        if new_k != cover_keys.get(id).copied() {
+            changed_hulls[id / 64] |= 1u64 << (id % 64);
+            any_hull_changed = true;
         }
     }
-    *cover_keys = keys;
+    cover_keys.clear();
+    cover_keys.extend(hulls.iter().map(|h| HullCoverKey {
+        pos: [h.pos[0], h.pos[2]],
+        half: h.half,
+        head: h.head,
+    }));
+    let curr_overflow: &[u16] = hull_overflow.as_slice();
     let emit = |start: usize, ends: &[usize], stripe: &mut ColumnRows| {
         let _task = PhysicsTask::new(
             task,
             "physics_rubble_merge_rows_begin",
             "physics_rubble_merge_rows_end",
         );
+        let input_start = if start == 0 { 0 } else { starts[start - 1] };
+        let is_row_same = |cache: &ColumnRowCache, offset: usize, begin: usize, end: usize| -> bool {
+            let current = &span_rows[begin..end];
+            let old_begin = if offset == 0 {
+                0
+            } else {
+                cache.input_ends.get(offset - 1).copied().unwrap_or(0)
+            };
+            cache.first_x == start
+                && cache.input_ends.get(offset).is_some_and(|&old_end| {
+                    cache.inputs.get(old_begin..old_end).is_some_and(|old_slice| {
+                        if cache.overflow.is_empty()
+                            && current.iter().all(|s| s.hulls[0] != OVERFLOW_SPAN_HULL)
+                        {
+                            old_slice == current
+                        } else {
+                            old_slice.len() == current.len()
+                                && old_slice.iter().zip(current).all(|(a, b)| {
+                                    row_span_equal(a, &cache.overflow, b, curr_overflow)
+                                })
+                        }
+                    })
+                })
+                && (!any_hull_changed
+                    || current
+                        .iter()
+                        .all(|s| !row_span_touches_changed(s, curr_overflow, changed_hulls)))
+        };
+
+        // Fast whole-stripe cache hit: when all rows in this stripe match, `stripe.out`,
+        // `cache.inputs`, `cache.overflow`, `cache.input_ends`, and `cache.output_ends`
+        // are already exact — skip all copies and allocations!
+        if stripe.cache.first_x == start && stripe.cache.input_ends.len() == ends.len() {
+            let mut probe_begin = input_start;
+            let mut all_same = true;
+            for (offset, &end) in ends.iter().enumerate() {
+                if !is_row_same(&stripe.cache, offset, probe_begin, end) {
+                    all_same = false;
+                    break;
+                }
+                probe_begin = end;
+            }
+            if all_same {
+                return;
+            }
+        }
+
         // Keep last outputs while writing this call's output. Every reused row
         // compares full descriptors (not just a hash) and all its cover inputs.
         let cache = &mut stripe.cache;
@@ -9580,24 +11631,11 @@ fn gather_column_spans(
         stripe.tops.resize(max_z + 1, 0);
         stripe.present.resize(words, 0);
         stripe.blocks.resize(words.div_ceil(64), 0);
-        let mut begin = if start == 0 { 0 } else { starts[start - 1] };
-        let input_start = begin;
-        let mut new_output_ends = Vec::with_capacity(ends.len());
+        let mut begin = input_start;
+        cache.scratch_output_ends.clear();
         for (offset, &end) in ends.iter().enumerate() {
             let x = start + offset;
-            let current = &span_rows[begin..end];
-            let old_begin = if offset == 0 {
-                0
-            } else {
-                cache.input_ends.get(offset - 1).copied().unwrap_or(0)
-            };
-            let same = cache.first_x == start
-                && cache
-                    .input_ends
-                    .get(offset)
-                    .is_some_and(|&old_end| cache.inputs.get(old_begin..old_end) == Some(current))
-                && (changed_hulls == 0 || current.iter().all(|s| s.hulls & changed_hulls == 0));
-            if same {
+            if is_row_same(cache, offset, begin, end) {
                 let out_begin = if offset == 0 {
                     0
                 } else {
@@ -9606,7 +11644,7 @@ fn gather_column_spans(
                 stripe
                     .out
                     .extend_from_slice(&cache.previous[out_begin..cache.output_ends[offset]]);
-                new_output_ends.push(stripe.out.len());
+                cache.scratch_output_ends.push(stripe.out.len());
                 begin = end;
                 continue;
             }
@@ -9617,17 +11655,7 @@ fn gather_column_spans(
                     if stripe.tops[z] >= top {
                         continue;
                     }
-                    let mut mask = span.hulls;
-                    let mut covered = false;
-                    while mask != 0 {
-                        let id = mask.trailing_zeros() as usize;
-                        if hulls[id].covers(x as i32, z as i32) {
-                            covered = true;
-                            break;
-                        }
-                        mask &= mask - 1;
-                    }
-                    if covered {
+                    if row_span_covered(span, curr_overflow, hulls, x as i32, z as i32) {
                         continue;
                     }
                     stripe.tops[z] = top;
@@ -9655,7 +11683,7 @@ fn gather_column_spans(
                 }
                 active &= active - 1;
             }
-            new_output_ends.push(stripe.out.len());
+            cache.scratch_output_ends.push(stripe.out.len());
             begin = end;
         }
         cache.first_x = start;
@@ -9663,11 +11691,39 @@ fn gather_column_spans(
         cache
             .inputs
             .extend_from_slice(&span_rows[input_start..begin]);
+        cache.overflow.clear();
+        if cache.inputs.iter().any(|s| s.hulls[0] == OVERFLOW_SPAN_HULL) {
+            let mut remap: FxLookup<u16, u16> = FxLookup::default();
+            for s in &mut cache.inputs {
+                if s.hulls[0] == OVERFLOW_SPAN_HULL {
+                    let orig = s.hulls[1];
+                    let local = if let Some(&mapped) = remap.get(&orig) {
+                        mapped
+                    } else if cache.overflow.len() <= usize::from(u16::MAX) {
+                        let mapped = cache.overflow.len() as u16;
+                        let off = usize::from(orig);
+                        let len = usize::from(curr_overflow[off]);
+                        cache
+                            .overflow
+                            .extend_from_slice(&curr_overflow[off..=off + len]);
+                        remap.insert(orig, mapped);
+                        mapped
+                    } else {
+                        cache.inputs.clear();
+                        cache.overflow.clear();
+                        cache.input_ends.clear();
+                        cache.output_ends.clear();
+                        return;
+                    };
+                    s.hulls[1] = local;
+                }
+            }
+        }
         cache.input_ends.clear();
         cache
             .input_ends
             .extend(ends.iter().map(|&end| end - input_start));
-        cache.output_ends = new_output_ends;
+        std::mem::swap(&mut cache.output_ends, &mut cache.scratch_output_ends);
     };
     groups.resize_with(
         if parallel { ends.len().div_ceil(64) } else { 1 },
@@ -10508,7 +12564,8 @@ impl Settled {
         // against a conservative box before doing the rotated voxel roof
         // query, without changing which hull can carry a piece.
         let hull_boxes: Vec<_> = hulls.iter().map(Hull::footprint_box).collect();
-        let candidate = |(i, f): (usize, &Fragment)| {
+        let hull_grid = hull_grid::HullFootprintGrid::new(hulls, &hull_boxes);
+        let candidate = |(i, f): (usize, &Fragment), hull_scratch: &mut Vec<u16>| {
             if !f.resting {
                 return None;
             }
@@ -10522,9 +12579,22 @@ impl Settled {
             // it: riders held what fell on them (ADR-458). Asked of the
             // pieces the queries reach alone: a hull's voxels answer it
             // (ADR-469).
-            if hulls.iter().zip(&hull_boxes).any(|(h, (min, max))| {
-                let x = f.position.x;
-                let z = f.position.z;
+            let x = f.position.x;
+            let z = f.position.z;
+            if hulls.len() <= usize::from(OVERFLOW_SPAN_HULL) {
+                let cands = hull_grid.point_candidates(x, z, hull_scratch);
+                if cands.iter().any(|&id16| {
+                    let id = usize::from(id16);
+                    let (min, max) = hull_boxes[id];
+                    x >= min[0]
+                        && x <= max[0]
+                        && z >= min[1]
+                        && z <= max[1]
+                        && hulls[id].carries(lo[1], f.position)
+                }) {
+                    return None;
+                }
+            } else if hulls.iter().zip(&hull_boxes).any(|(h, (min, max))| {
                 x >= min[0]
                     && x <= max[0]
                     && z >= min[1]
@@ -10540,12 +12610,26 @@ impl Settled {
                 .par_iter()
                 .enumerate()
                 .map_init(
-                    || PhysicsTask::new(task, "physics_candidates_begin", "physics_candidates_end"),
-                    |_, item| candidate(item),
+                    || {
+                        (
+                            PhysicsTask::new(
+                                task,
+                                "physics_candidates_begin",
+                                "physics_candidates_end",
+                            ),
+                            Vec::new(),
+                        )
+                    },
+                    |(_, scratch), item| candidate(item, scratch),
                 )
                 .collect()
         } else {
-            fragments.iter().enumerate().map(candidate).collect()
+            let mut scratch = Vec::new();
+            fragments
+                .iter()
+                .enumerate()
+                .map(|item| candidate(item, &mut scratch))
+                .collect()
         };
         completed("settled_candidates");
         let Settled {
@@ -10708,6 +12792,15 @@ fn hull_hit<'h, 's>(
 ) -> Option<&'h Hull<'s>> {
     hull_box_hit(p, low, high, hulls, skip, true)
 }
+fn hull_hit_mask<'h, 's>(
+    p: [Fx; 3],
+    low: [Fx; 3],
+    high: [Fx; 3],
+    hulls: &'h [Hull<'s>],
+    skip: &hull_grid::HullMask,
+) -> Option<&'h Hull<'s>> {
+    hull_box_hit_mask(p, low, high, hulls, skip, true)
+}
 /// [`hull_hit`] by the hulls' boxes alone, or with their voxels when
 /// `exact` (ADR-469).
 fn hull_box_hit<'h, 's>(
@@ -10718,13 +12811,36 @@ fn hull_box_hit<'h, 's>(
     skip: u128,
     exact: bool,
 ) -> Option<&'h Hull<'s>> {
+    if skip == 0 {
+        return hull_box_hit_mask(p, low, high, hulls, &hull_grid::HullMask::empty(), exact);
+    }
+    let mask = hull_grid::HullMask::from_u64(skip as u64);
+    if skip <= u128::from(u64::MAX) {
+        return hull_box_hit_mask(p, low, high, hulls, &mask, exact);
+    }
+    let mut full = hull_grid::HullMask::empty();
+    for i in 0..128 {
+        if skip & (1u128 << i) != 0 {
+            full.set(i);
+        }
+    }
+    hull_box_hit_mask(p, low, high, hulls, &full, exact)
+}
+fn hull_box_hit_mask<'h, 's>(
+    p: [Fx; 3],
+    low: [Fx; 3],
+    high: [Fx; 3],
+    hulls: &'h [Hull<'s>],
+    skip: &hull_grid::HullMask,
+    exact: bool,
+) -> Option<&'h Hull<'s>> {
     if hulls.is_empty() {
         return None;
     }
     let reach = low[0].abs().max(high[0]).max(low[2].abs()).max(high[2]);
     let (bottom, top) = (p[1].add(low[1]), p[1].add(high[1]));
     hulls.iter().enumerate().find_map(|(i, h)| {
-        if (i < 128 && skip & (1 << i) != 0) || !hull_box_overlap(p, reach, bottom, top, h) {
+        if skip.contains(i) || !hull_box_overlap(p, reach, bottom, top, h) {
             return None;
         }
         (!exact || h.meets_piece(p, low, high)).then_some(h)
@@ -10797,20 +12913,50 @@ impl FragmentMotion {
 }
 /// Common translation/contact step for fragments and persistent dead hulls.
 #[allow(clippy::too_many_arguments)]
-fn advance_fragment(
+fn advance_fragment<S: settled_grid::SettledRead>(
     f: &mut Fragment,
     world: &voxel::World,
     t: &Blast,
     motion: &FragmentMotion,
     gravity: Fx,
     hulls: &[Hull],
-    settled: &Settled,
+    settled: &S,
     skip: u32,
     spin: bool,
+) -> bool {
+    let queries = HullQueries::scalar(hulls);
+    let mut cand_buf = Vec::new();
+    advance_fragment_with_queries(
+        f,
+        world,
+        t,
+        motion,
+        gravity,
+        &queries,
+        settled,
+        skip,
+        spin,
+        &mut cand_buf,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn advance_fragment_with_queries<S: settled_grid::SettledRead>(
+    f: &mut Fragment,
+    world: &voxel::World,
+    t: &Blast,
+    motion: &FragmentMotion,
+    gravity: Fx,
+    hull_queries: &HullQueries<'_, '_>,
+    settled: &S,
+    skip: u32,
+    spin: bool,
+    cand_buf: &mut Vec<usize>,
 ) -> bool {
     if f.resting {
         return false;
     }
+    let hulls = hull_queries.hulls();
     let bounds = [world.nx, world.ny, world.nz];
 
     f.velocity.y = f.velocity.y.sub(gravity);
@@ -10837,25 +12983,40 @@ fn advance_fragment(
     // do not pen it in (ADR-294): it may leave them, and only entering
     // one is a contact.
     let start = arr(f.position);
-    let (mut inside, mut under) = (0u128, 0u128);
+    let mut inside = hull_grid::HullMask::empty();
+    let mut under = hull_grid::HullMask::empty();
     let reach = low[0].abs().max(high[0]).max(low[2].abs()).max(high[2]);
     let (bottom, top) = (start[1].add(low[1]), start[1].add(high[1]));
-    for (i, h) in hulls.iter().enumerate().take(128) {
-        if !hull_box_overlap(start, reach, bottom, top, h) {
-            continue;
+    if let Some((q_lo, q_hi)) = hull_queries.safe_point_reach_box(start, reach, bottom, top) {
+        hull_queries.collect_box_candidates(q_lo, q_hi, cand_buf);
+        for &i in cand_buf.iter() {
+            let h = &hulls[i];
+            if !hull_box_overlap(start, reach, bottom, top, h) {
+                continue;
+            }
+            if !motion.liquid && h.shelters(bottom, f.position) {
+                under.set(i);
+                inside.set(i);
+            } else if h.meets_piece(start, low, high) {
+                inside.set(i);
+            }
         }
-        if !motion.liquid && h.shelters(start[1].add(low[1]), f.position) {
-            under |= 1 << i;
-            inside |= 1 << i;
-        } else if h.meets_piece(start, low, high) {
-            inside |= 1 << i;
+    } else {
+        for (i, h) in hulls.iter().enumerate() {
+            if !hull_box_overlap(start, reach, bottom, top, h) {
+                continue;
+            }
+            if !motion.liquid && h.shelters(bottom, f.position) {
+                under.set(i);
+                inside.set(i);
+            } else if h.meets_piece(start, low, high) {
+                inside.set(i);
+            }
         }
     }
-    for (i, h) in hulls.iter().enumerate().take(128) {
-        if under & (1 << i) != 0 {
-            evict(f, h, low, high, [bounds[0], bounds[2]]);
-        }
-    }
+    under.for_each_set(|i| {
+        evict(f, &hulls[i], low, high, [bounds[0], bounds[2]]);
+    });
     // Most pieces in flight meet nothing in a tick (ADR-465): when the box
     // they sweep through all the substeps is clear of the world, of every
     // hull they do not already overlap and of the settled pieces, no
@@ -10866,7 +13027,7 @@ fn advance_fragment(
         std::array::from_fn(|a| from[a].add(delta[a].mul(Fx::from_int(steps as i32))));
     let swept_lo: [Fx; 3] = std::array::from_fn(|a| from[a].min(to[a]).add(low[a]));
     let swept_hi: [Fx; 3] = std::array::from_fn(|a| from[a].max(to[a]).add(high[a]));
-    let (near, apart) = hull_near(from, to, low, high, hulls, inside);
+    let (near, apart) = hull_near_queries(from, to, low, high, hull_queries, &inside, cand_buf);
     if !box_contact(world, [Fx::ZERO; 3], swept_lo, swept_hi, bounds)
         && !near
         && !settled.hit(swept_lo, swept_hi, skip, None)
@@ -10877,12 +13038,12 @@ fn advance_fragment(
             f,
             world,
             motion,
-            hulls,
+            hull_queries,
             settled,
             skip,
             steps,
             delta,
-            apart,
+            apart.as_ref(),
             (low, high),
             &mut supported,
         );
@@ -10894,7 +13055,7 @@ fn advance_fragment(
             let (low, high) = f.bounds();
             let p = arr(f.position);
             if fragment_contact(f, world, p, low, high, bounds)
-                || hull_hit(p, low, high, hulls, inside).is_some()
+                || hull_queries.hit_mask(p, low, high, &inside).is_some()
                 || settled.hit(
                     [0, 1, 2].map(|a| p[a].add(low[a])),
                     [0, 1, 2].map(|a| p[a].add(high[a])),
@@ -10921,8 +13082,8 @@ fn advance_fragment(
 /// the hull's footprint, widened by the piece's reach and a unit for the
 /// rounding of the hull's own frame, against the centre's swept box; and
 /// the swept box against the hull's voxels (ADR-469). A bound from
-/// outside: [`hull_hit`] decides the contact itself. With it, `skip` and
-/// the first 128 hulls that no substep can meet.
+/// outside: [`hull_hit`] decides the contact itself.
+#[cfg(test)]
 fn hull_near(
     from: [Fx; 3],
     to: [Fx; 3],
@@ -10931,23 +13092,40 @@ fn hull_near(
     hulls: &[Hull],
     skip: u128,
 ) -> (bool, u128) {
+    let mask = hull_grid::HullMask::from_u128(skip);
+    let queries = HullQueries::scalar(hulls);
+    let mut cand_buf = Vec::new();
+    let (near, _) = hull_near_queries(from, to, low, high, &queries, &mask, &mut cand_buf);
+    (near, skip)
+}
+
+fn hull_near_queries(
+    from: [Fx; 3],
+    to: [Fx; 3],
+    low: [Fx; 3],
+    high: [Fx; 3],
+    hull_queries: &HullQueries<'_, '_>,
+    skip: &hull_grid::HullMask,
+    cand_buf: &mut Vec<usize>,
+) -> (bool, Option<hull_grid::HullMask>) {
+    let hulls = hull_queries.hulls();
+    if hulls.is_empty() {
+        return (false, None);
+    }
     let reach = low[0].abs().max(high[0]).max(low[2].abs()).max(high[2]);
     let (bottom, top) = (
         from[1].min(to[1]).add(low[1]),
         from[1].max(to[1]).add(high[1]),
     );
-    let exact = by_voxels(low, high);
     let swept_lo: [Fx; 3] = std::array::from_fn(|a| from[a].min(to[a]).add(low[a]));
     let swept_hi: [Fx; 3] = std::array::from_fn(|a| from[a].max(to[a]).add(high[a]));
     let horizontal_lo = [from[0].min(to[0]), from[2].min(to[2])];
     let horizontal_hi = [from[0].max(to[0]), from[2].max(to[2])];
-    let (mut near, mut apart) = (false, skip);
-    for (i, h) in hulls.iter().enumerate() {
-        if i < 128 && skip & (1 << i) != 0 {
-            continue;
+
+    let test_hull = |i: usize, h: &Hull<'_>| -> bool {
+        if skip.contains(i) {
+            return false;
         }
-        // Superset of the rotated footprint on both world axes. The exact
-        // rotated and voxel checks below still decide contact.
         let extent = h.half[0].add(h.half[1]).add(reach).add(reach).add(Fx::ONE);
         if top < h.pos[1]
             || bottom > h.pos[1].add(h.height)
@@ -10956,10 +13134,7 @@ fn hull_near(
             || horizontal_lo[1] > h.pos[2].add(extent)
             || horizontal_hi[1] < h.pos[2].sub(extent)
         {
-            if i < 128 {
-                apart |= 1 << i;
-            }
-            continue;
+            return false;
         }
         let reaches = top >= h.pos[1] && bottom <= h.pos[1].add(h.height) && {
             let (c, s) = (angle::cos(h.head).abs(), angle::sin(h.head).abs());
@@ -10970,12 +13145,39 @@ fn hull_near(
                     && from[k].max(to[k]) >= h.pos[k].sub(extent[e])
             })
         };
-        if reaches && h.may_meet(swept_lo, swept_hi) && (!exact || h.meets(swept_lo, swept_hi, SWEPT_SAMPLES)) {
-            near = true;
-        } else if i < 128 {
-            apart |= 1 << i;
+        reaches && h.meets(swept_lo, swept_hi, SWEPT_SAMPLES)
+    };
+
+    let pad_opt = reach
+        .raw()
+        .checked_mul(2)
+        .and_then(|r2| r2.checked_add(Fx::ONE.raw()))
+        .map(Fx);
+    if let Some((q_lo, q_hi)) = pad_opt.and_then(|pad| {
+        hull_queries.safe_swept_box(horizontal_lo, horizontal_hi, pad, bottom, top)
+    }) {
+        hull_queries.collect_box_candidates(q_lo, q_hi, cand_buf);
+        let mut apart: Option<hull_grid::HullMask> = None;
+        for &i in cand_buf.iter() {
+            if test_hull(i, &hulls[i]) {
+                apart
+                    .get_or_insert_with(|| hull_grid::HullMask::full(hulls.len()))
+                    .clear_bit(i);
+            }
+        }
+        let near = apart.is_some();
+        return (near, apart);
+    }
+
+    let mut apart: Option<hull_grid::HullMask> = None;
+    for (i, h) in hulls.iter().enumerate() {
+        if test_hull(i, h) {
+            apart
+                .get_or_insert_with(|| hull_grid::HullMask::full(hulls.len()))
+                .clear_bit(i);
         }
     }
+    let near = apart.is_some();
     (near, apart)
 }
 
@@ -10983,16 +13185,16 @@ fn hull_near(
 /// something: half a voxel at most per axis, each refused move bouncing
 /// its axis and rubbing the others.
 #[allow(clippy::too_many_arguments)]
-fn substeps(
+fn substeps<S: settled_grid::SettledRead>(
     f: &mut Fragment,
     world: &voxel::World,
     motion: &FragmentMotion,
-    hulls: &[Hull],
-    settled: &Settled,
+    hull_queries: &HullQueries<'_, '_>,
+    settled: &S,
     skip: u32,
     steps: usize,
     mut delta: [Fx; 3],
-    inside: u128,
+    apart: Option<&hull_grid::HullMask>,
     local_bounds: ([Fx; 3], [Fx; 3]),
     supported: &mut bool,
 ) {
@@ -11015,19 +13217,18 @@ fn substeps(
             } else {
                 fragment_contact(f, world, p, low, high, bounds)
             };
-            let blocked = world_contact
-                || hull_hit(p, low, high, hulls, inside).is_some()
-                || (if axis == 1 && delta[axis] < Fx::ZERO {
-                    Settled::hit_refined
+            let hit_hull = !world_contact
+                && apart.is_some_and(|mask| hull_queries.hit_mask(p, low, high, mask).is_some());
+            let qlo = [0, 1, 2].map(|a| p[a].add(low[a]));
+            let qhi = [0, 1, 2].map(|a| p[a].add(high[a]));
+            let hit_settled = !world_contact
+                && !hit_hull
+                && if axis == 1 && delta[axis] < Fx::ZERO {
+                    settled.hit_refined(qlo, qhi, skip, Some(f.position.y.add(low[1])))
                 } else {
-                    Settled::hit
-                })(
-                    settled,
-                    [0, 1, 2].map(|a| p[a].add(low[a])),
-                    [0, 1, 2].map(|a| p[a].add(high[a])),
-                    skip,
-                    (axis == 1 && delta[axis] < Fx::ZERO).then_some(f.position.y.add(low[1])),
-                );
+                    settled.hit(qlo, qhi, skip, None)
+                };
+            let blocked = world_contact || hit_hull || hit_settled;
             if blocked {
                 *supported |= axis == 1 && delta[axis] < Fx::ZERO;
                 delta[axis] = Fx::ZERO;
@@ -11035,7 +13236,18 @@ fn substeps(
                 velocity[axis] = velocity[axis].neg().mul(motion.bounce);
                 for (k, value) in velocity.iter_mut().enumerate() {
                     if k != axis {
-                        *value = value.mul(motion.friction);
+                        let keep = if motion.liquid {
+                            if k == 1 && *value < Fx::ZERO {
+                                Fx::ONE
+                            } else if hit_hull {
+                                Fx::from_ratio(3, 5)
+                            } else {
+                                motion.friction
+                            }
+                        } else {
+                            motion.friction
+                        };
+                        *value = value.mul(keep);
                     }
                 }
                 f.velocity = v3(velocity);

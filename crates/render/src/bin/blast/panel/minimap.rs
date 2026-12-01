@@ -19,6 +19,8 @@ pub struct ViewEdge {
     thickness: f32,
 }
 const MAP_PIXELS: f32 = 142.0;
+// A clipped quadrilateral has at most eight sides. Two more strokes form the heading chevron.
+const FOOTPRINT_EDGES: usize = 8;
 
 fn texture_side(ui_scale: f32) -> u32 {
     (MAP_PIXELS * ui_scale.max(1.0)).round().clamp(142.0, 284.0) as u32
@@ -47,7 +49,11 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             UiTargetCamera(camera),
         ))
         .with_children(|p| {
-            theme::corners_sized(p, 7.0, Color::srgba(0.80, 0.93, 1.0, 0.72));
+            theme::corners_sized(p, 7.0, Color::srgba(0.72, 0.84, 0.90, 0.38));
+            p.spawn((Text::new("РАДАР"),TextFont {font_size:FontSize::Px(12.),..font.clone()},TextColor(theme::INSTRUMENT),bevy::text::LetterSpacing::Px(1.2),Node {position_type:PositionType::Absolute,left:px(5),top:px(-18),..default()},Pickable::IGNORE));
+            for i in 0..12 {
+                p.spawn((Node {position_type:PositionType::Absolute,left:px(6.+i as f32*12.),bottom:px(-3),width:px(1),height:px(if i%3==0 {4.} else {2.}),..default()},BackgroundColor(theme::INSTRUMENT.with_alpha(0.25)),Pickable::IGNORE));
+            }
             p.spawn((
                 Button,
                 ImageNode::default(),
@@ -65,10 +71,11 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
             .with_children(|p| {
                 // Two strokes keep the view outline legible over both pale
                 // roads and dark woods. They pass clicks through to the map.
-                for index in 0..8 {
+                for index in 0..FOOTPRINT_EDGES + 2 {
+                    let heading = index >= FOOTPRINT_EDGES;
                     for (thickness, color) in [
-                        (3.0, Color::srgba(0.010, 0.026, 0.040, 0.92)),
-                        (1.0, theme::CYAN.with_alpha(0.92)),
+                        (if heading { 4.0 } else { 3.0 }, Color::srgba(0.010, 0.026, 0.040, 0.92)),
+                        (if heading { 2.0 } else { 1.0 }, if heading { theme::TEXT } else { theme::CYAN.with_alpha(0.92) }),
                     ] {
                         p.spawn((
                             ViewEdge { index, thickness },
@@ -88,6 +95,8 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
                 for i in 0..=modding::range::MAX_RANGE_UNITS + 1 {
                     p.spawn((
                         Marker(i),
+                        ZIndex(0),
+                        Outline::new(px(0), px(1), theme::CYAN),
                         FocusPolicy::Pass,
                         Pickable::IGNORE,
                         Node {
@@ -207,12 +216,35 @@ fn clip_to_map(corners: [Vec2; 4]) -> Vec<Vec2> {
         .collect()
 }
 
+fn heading_chevron(polygon: &[Vec2], direction: Vec2) -> Option<[Vec2; 3]> {
+    if polygon.len() < 3 { return None; }
+    let forward = direction.try_normalize()?;
+    let centre = polygon.iter().copied().sum::<Vec2>() / polygon.len() as f32;
+    // Intersect the heading ray with the visible footprint, including when the camera sees beyond the map.
+    let mut distance = f32::INFINITY;
+    for (&a, &b) in polygon.iter().zip(polygon.iter().cycle().skip(1)) {
+        let edge = b - a;
+        let det = forward.perp_dot(edge);
+        if det.abs() < 0.0001 { continue; }
+        let offset = a - centre;
+        let t = offset.perp_dot(edge) / det;
+        let u = offset.perp_dot(forward) / det;
+        if t >= 0.0 && (-0.001..=1.001).contains(&u) { distance = distance.min(t); }
+    }
+    if !distance.is_finite() || distance < 2.0 { return None; }
+    let tip = centre + forward * (distance - (distance * 0.15).min(3.0));
+    let length = (distance * 0.65).min(8.0);
+    let base = tip - forward * length;
+    let side = forward.perp() * (length * 0.65);
+    Some([base - side, tip, base + side])
+}
+
 pub fn update_view(
     snapshot: Res<super::super::ui_snapshot::UiSnapshot>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &Transform, &Projection), With<GasCamera>>,
     mut edges: Query<(&ViewEdge, &mut Node, &mut UiTransform)>,
-    mut previous: Local<Vec<Vec2>>,
+    mut previous: Local<(Vec<Vec2>, Option<[Vec2; 3]>)>,
 ) {
     let Some((camera, transform, projection)) = cameras.iter().next() else {
         return;
@@ -228,27 +260,30 @@ pub fn update_view(
         .unwrap_or(Vec2::new(1600.0, 900.0));
     let Some(view) = &snapshot.view else { return };
     let size = view.size;
-    let polygon = ground_footprint(transform, projection, viewport, view.ground_level as f32)
-        .map(|corners| {
-            clip_to_map(corners.map(|p| Vec2::new(p.x / size[0] as f32, p.y / size[2] as f32)))
-        })
-        .unwrap_or_default();
-    let pixels: Vec<Vec2> = polygon.into_iter().map(|p| p * MAP_PIXELS).collect();
-    if pixels.len() == previous.len()
+    let corners = ground_footprint(transform, projection, viewport, view.ground_level as f32)
+        .map(|corners| corners.map(|p| Vec2::new(p.x / size[0] as f32, p.y / size[2] as f32)));
+    let pixels: Vec<Vec2> = corners.map(clip_to_map).unwrap_or_default()
+        .into_iter().map(|p| p * MAP_PIXELS).collect();
+    let heading = corners.and_then(|c| heading_chevron(&pixels, (c[0] - c[3]) + (c[1] - c[2])));
+    if heading == previous.1 && pixels.len() == previous.0.len()
         && pixels
             .iter()
-            .zip(previous.iter())
+            .zip(previous.0.iter())
             .all(|(a, b)| a.distance_squared(*b) < 0.04)
     {
         return;
     }
     for (edge, mut node, mut transform) in &mut edges {
-        if pixels.len() < 3 || edge.index >= pixels.len() {
-            node.display = Display::None;
+        let segment = if edge.index >= FOOTPRINT_EDGES {
+            let i = edge.index - FOOTPRINT_EDGES;
+            heading.map(|h| (h[i], h[i + 1]))
+        } else if pixels.len() >= 3 && edge.index < pixels.len() {
+            Some((pixels[edge.index], pixels[(edge.index + 1) % pixels.len()]))
+        } else { None };
+        let Some((start, end)) = segment else {
+            if node.display != Display::None { node.display = Display::None; }
             continue;
-        }
-        let start = pixels[edge.index];
-        let end = pixels[(edge.index + 1) % pixels.len()];
+        };
         let delta = end - start;
         let length = delta.length();
         let middle = (start + end) * 0.5;
@@ -258,7 +293,7 @@ pub fn update_view(
         node.width = px(length);
         transform.rotation = Rot2::radians(delta.y.atan2(delta.x));
     }
-    *previous = pixels;
+    *previous = (pixels, heading);
 }
 fn build_terrain_pixels(sim: &BlastRange, side: u32) -> Vec<u8> {
     let size = sim.size();
@@ -372,16 +407,17 @@ fn build_terrain_pixels(sim: &BlastRange, side: u32) -> Vec<u8> {
             let hz_prev = heights[(z_prev * side + gx) as usize];
             let hz_next = heights[(z_next * side + gx) as usize];
             let normal = Vec3::new(hx_prev - hx_next, 2.0, hz_prev - hz_next).normalize_or_zero();
-            let mut l = (0.62 + 0.55 * normal.dot(sun)).clamp(0.35, 1.15);
+            let mut l = (0.66 + 0.24 * normal.dot(sun)).clamp(0.48, 0.88);
             if !is_water {
                 let band = (h / 8.0).floor() as i32;
                 let band_right = (hx_next / 8.0).floor() as i32;
                 let band_down = (hz_next / 8.0).floor() as i32;
                 if band != band_right || band != band_down {
-                    l *= 0.66;
+                    l *= 0.86;
                 }
             }
-            pixels.extend(base.map(|v| (f32::from(v) * l).round().clamp(0.0, 255.0) as u8));
+            let grey = (f32::from(base[0]) + f32::from(base[1]) + f32::from(base[2])) / 3.0;
+            pixels.extend(base.map(|v| ((f32::from(v) * 0.40 + grey * 0.60) * l).round().clamp(0.0, 255.0) as u8));
             pixels.push(255);
         }
     }
@@ -487,89 +523,65 @@ pub fn refresh_markers(
         &mut Node,
         &mut BackgroundColor,
         Option<&mut BorderColor>,
+        Option<&mut Outline>,
+        Option<&mut ZIndex>,
     )>,
 ) {
-    let Some(view) = &snapshot.view else { return };
-    let size = view.size;
-    for (Marker(i), mut node, mut color, border) in &mut markers {
-        if *i == modding::range::MAX_RANGE_UNITS + 1 {
-            let point = panel.mission.as_ref().and_then(MissionRun::waypoint);
-            node.display = if point.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            if let Some((p, _)) = point {
-                node.width = px(7.0);
-                node.height = px(7.0);
-                node.margin = UiRect {
-                    left: px(-3.5),
-                    top: px(-3.5),
-                    ..default()
-                };
-                node.border = UiRect::all(px(1.0));
-                node.left = percent(100.0 * p[0] as f32 / size[0] as f32);
-                node.top = percent(100.0 * p[1] as f32 / size[2] as f32);
-                *color = BackgroundColor(theme::ACCENT);
-                if let Some(mut border) = border {
-                    *border = BorderColor::all(Color::srgba(0.012, 0.028, 0.044, 0.90));
-                }
+    let waypoint_id = modding::range::MAX_RANGE_UNITS + 1;
+    for (Marker(i), mut node, mut color, border, outline, z_index) in &mut markers {
+        let visual = snapshot.view.as_ref().and_then(|view| {
+            let x = |v: f32| percent(100.0 * v / view.size[0] as f32);
+            let z = |v: f32| percent(100.0 * v / view.size[2] as f32);
+            let dark = Color::srgba(0.012, 0.028, 0.044, 0.92);
+            if *i == waypoint_id {
+                let (p, _) = panel.mission.as_ref()?.waypoint()?;
+                return Some((x(p[0] as f32), z(p[1] as f32), 7.0, false, false, theme::ACCENT, dark));
             }
-            continue;
-        }
-
-        let unit = if *i == modding::range::MAX_RANGE_UNITS {
-            (!view.battle).then_some(&view.gun)
-        } else {
-            view.units.get(*i)
-        };
-        node.display = if unit.is_some_and(|u| u.status.alive) {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if let Some(u) = unit {
+            let gun = *i == modding::range::MAX_RANGE_UNITS;
+            let unit = if gun { (!view.battle).then_some(&view.gun) } else { view.units.get(*i) }?;
+            if !unit.status.alive { return None; }
+            let allied = gun || unit.allied;
             let selected = edit.selected_units.contains(i)
                 || (edit.selected_units.is_empty() && edit.controlled == Some(*i));
-            let is_command = matches!(u.kind, RangeUnitKind::Base | RangeUnitKind::Commander);
-            let width = if is_command {
-                9.0
-            } else if u.kind.emplacement() {
-                6.0
-            } else {
-                4.0
-            };
-            node.width = px(width);
-            node.height = px(width);
-            node.margin = UiRect {
-                left: px(-width * 0.5),
-                top: px(-width * 0.5),
-                ..default()
-            };
-            node.left = percent(100.0 * u.position[0].to_f64_lossy() as f32 / size[0] as f32);
-            node.top = percent(100.0 * u.position[2].to_f64_lossy() as f32 / size[2] as f32);
-            let allied = *i == modding::range::MAX_RANGE_UNITS || u.allied;
-            if selected {
-                color.0 = Color::WHITE;
-                node.border = UiRect::all(px(1.0));
-                if let Some(mut border) = border {
-                    *border = BorderColor::all(theme::CYAN);
-                }
-            } else {
-                color.0 = if allied { theme::CYAN } else { theme::DANGER };
-                if is_command {
-                    node.border = UiRect::all(px(1.0));
-                    if let Some(mut border) = border {
-                        *border = BorderColor::all(Color::srgba(0.012, 0.028, 0.044, 0.92));
-                    }
-                } else {
-                    node.border = UiRect::ZERO;
-                    if let Some(mut border) = border {
-                        *border = BorderColor::all(Color::NONE);
-                    }
-                }
-            }
+            let command = matches!(unit.kind, RangeUnitKind::Base | RangeUnitKind::Commander);
+            let width = if command { 9.0 } else if unit.kind.emplacement() { 6.0 } else { 5.0 };
+            let width = if selected { width + 2.0 } else { width };
+            let fill = if selected { Color::WHITE } else if allied { theme::CYAN } else { theme::DANGER };
+            let stroke = if selected { theme::CYAN } else { dark };
+            Some((x(unit.position[0].to_f64_lossy() as f32), z(unit.position[2].to_f64_lossy() as f32),
+                width, allied, selected, fill, stroke))
+        });
+        let Some((left, top, width, round, selected, fill, stroke)) = visual else {
+            if node.display != Display::None { node.display = Display::None; }
+            continue;
+        };
+        if node.display != Display::Flex { node.display = Display::Flex; }
+        if node.left != left || node.top != top {
+            node.left = left;
+            node.top = top;
         }
+        let size = px(width);
+        let margin = UiRect { left: px(-width * 0.5), top: px(-width * 0.5), ..default() };
+        let radius = if round { BorderRadius::all(percent(50)) } else { BorderRadius::ZERO };
+        let edge = if stroke == Color::NONE { UiRect::ZERO } else { UiRect::all(px(1)) };
+        if node.width != size || node.height != size || node.margin != margin
+            || node.border_radius != radius || node.border != edge {
+            node.width = size;
+            node.height = size;
+            node.margin = margin;
+            node.border_radius = radius;
+            node.border = edge;
+        }
+        color.set_if_neq(BackgroundColor(fill));
+        if let Some(mut border) = border { border.set_if_neq(BorderColor::all(stroke)); }
+        if let Some(mut outline) = outline {
+            let waypoint = *i == waypoint_id;
+            let width = px(if selected || waypoint { 1 } else { 0 });
+            if outline.width != width { outline.width = width; }
+            let ink = if waypoint { theme::ACCENT } else { theme::CYAN };
+            if outline.color != ink { outline.color = ink; }
+        }
+        if let Some(mut z) = z_index { z.set_if_neq(ZIndex(if selected { 2 } else { i32::from(*i == waypoint_id) })); }
     }
 }
 
@@ -615,6 +627,13 @@ mod tests {
             app.world().get::<Node>(waypoint).unwrap().display,
             Display::None
         );
+        let node_tick = |app: &App, entity: Entity| {
+            app.world().entity(entity).get_ref::<Node>().unwrap().last_changed()
+        };
+        let before = (node_tick(&app, marker), node_tick(&app, waypoint));
+        app.update();
+        assert_eq!(before, (node_tick(&app, marker), node_tick(&app, waypoint)));
+
         app.world_mut().resource_mut::<Panel>().mission = modding::range_skirmish::stock(6)
             .unwrap()
             .mission
@@ -698,6 +717,13 @@ mod tests {
         assert!(clipped
             .iter()
             .all(|p| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y)));
+        let map: Vec<_> = clipped.iter().map(|p| *p * MAP_PIXELS).collect();
+        for heading in [Vec2::X, -Vec2::Y, Vec2::new(-1.0, 1.0).normalize()] {
+            let [left, tip, right] = heading_chevron(&map, heading).unwrap();
+            assert!((tip - (left + right) * 0.5).normalize().dot(heading) > 0.99);
+            assert!(tip.min_element() >= 0.0 && tip.max_element() <= MAP_PIXELS);
+        }
+        assert!(heading_chevron(&[], Vec2::X).is_none());
     }
 
     #[test]
@@ -777,6 +803,8 @@ mod tests {
                 Node::default(),
                 BackgroundColor::default(),
                 BorderColor::all(Color::NONE),
+                Outline::default(),
+                ZIndex(0),
             ))
             .id();
         let m1 = app
@@ -799,12 +827,15 @@ mod tests {
             .id();
         app.update();
 
-        // Selected mobile Tank: 4x4, centered (-2, -2), WHITE fill + CYAN 1px outline.
+        // The selected mobile unit gets an enlarged ring around its centered marker.
         let n0 = app.world().get::<Node>(m0).unwrap();
-        assert_eq!((n0.width, n0.height), (px(4.0), px(4.0)));
-        assert_eq!((n0.margin.left, n0.margin.top), (px(-2.0), px(-2.0)));
+        assert_eq!((n0.width, n0.height), (px(7.0), px(7.0)));
+        assert_eq!((n0.margin.left, n0.margin.top), (px(-3.5), px(-3.5)));
         assert_eq!(app.world().get::<BackgroundColor>(m0).unwrap().0, Color::WHITE);
         assert_eq!(*app.world().get::<BorderColor>(m0).unwrap(), BorderColor::all(theme::CYAN));
+
+        assert_eq!(app.world().get::<ZIndex>(m0).unwrap().0, 2);
+        assert_eq!(app.world().get::<Outline>(m0).unwrap().width, px(1));
 
         // Enemy building TurretT1: 6x6, centered (-3, -3), DANGER fill.
         let n1 = app.world().get::<Node>(m1).unwrap();

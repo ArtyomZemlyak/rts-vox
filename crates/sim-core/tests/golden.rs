@@ -71,8 +71,64 @@ use sim_core::blast::BlastRange;
 // are compared on workers1/2/4/8; actual combat-load assertions stay.
 // ADR-891..897: real_foot_supports, three-mode INT8 locomotion v5 (NavHead),
 // continuum-fixes + submerged limb quenching, and tactical battle_ai_ml Hybrid.
-// All 600 intermediate states agree on workers 1/2/4/8; combat-load assertions stay.
-const GOLDEN_600: u64 = 0x51f8_3ce9_a2b1_f5ce;
+// ADR-898..899: body column/cavity buoyancy, occluded full-donor water transfer,
+// intra-brick 6-connected basins, impact pore moisture, trajectory sheet quench,
+// bounded melt drain (87), snapshot modes/packs (88), exact voxel LOS + spatial
+// tactical filtering, Diagonal rim unwedge, chained NavHead probe, and biped
+// moving_steering corner handoff.
+// ADR-900: locality-bounded multi_traffic inside step_neighbor_region (max_rim_evals
+// 36, bounded allow_continuation, unconditional local_rubble), paged Probe::window
+// above 512x512, bare-tile bitmask fast path in walking_ml::sample_terrain_probe,
+// bounded flat_hull_detour span/pose budget, search_slice_limit 48 for Commander/RazlomT3,
+// deferred orders_retarget coarse guard, and LOS ridge scan guard. All 600 intermediate
+// states agree on workers 1/2/4/8; combat-load assertions stay.
+// ADR-902: dead-wreck clearance and collapsed walker hulk height in Obstacle::of_unit /
+// overlaps_obstacle, symmetric Spider footprint [56, 56], multi-leg StartCorridor / Entry
+// recovery and 8-leg max_rim_evals 28, SPIDER_SEARCH_SLICE 96 + stale blocked prefix
+// restart (>= 48 ticks), cached target aim geometry + double-buffered gas_pools, and
+// multiped head-on passing yaw/warning coordination + NavHead pass_break sign alignment.
+// ADR-904: tight occupied part bounds in UnitVoxels/HitFrames, 4096-cell part-clamped
+// voxel contact for forest fragments and merged piles, open-undercarriage walker
+// non-eviction, solid-ground-gated bulldoze impulse, and zero explosive launch on
+// mechanically crushed vegetation.
+// ADR-905: tracked building-bypass and anti-recollision invariants (concrete-pad pose
+// proof in flat_hull_detour, suppressed dead-end frontier prefixes near stationary
+// blockers or post-escape, chord-checked provisional hold, hull-clear rolling_correction,
+// preserved escape attempt count until waypoint arrival, symmetric plan_margin in
+// hunt_pose_clear, turn-radius local_goal guard, non-reversal orbit_passed, and
+// zero-displacement tangent yaw oscillation guard).
+// ADR-906: Crawler multi-trip borehole standoff (crawler_dig_standoff, crawler_store_standoff,
+// select_crawler_bay, dig_approach/reclaim_approach haul return, recovering() re-queue guard,
+// economic_face dock/borehole clearance, 32-slot thermal breach spill reserve), parallel-wall
+// reverse unwedge prefix (wall_reverse_unwedge_prefix + continuous astern escape), flank-aware
+// flat_hull_detour, stationary-only hunt_pose_clear margin, and Obstacle::has_goal final-slot
+// rollout inside step_neighbor_region.
+// ADR-907: every-tick 20 Hz ballistic gravity integration for airborne molten droplets (including
+// the solidification tick), restricting melt_moves_per_tick / divisor throttling strictly to
+// landed downhill viscous creep, preserving downward velocity along vertical liquid contacts,
+// excluding liquid droplets from debris_wake bulldozing, and inheriting exact Motion::velocity()
+// in melt_unit_with_room / step_sections_in.
+// ADR-908: non-omnidirectional walker (!omnidirectional_walk(), Strider/Spider) building-bypass
+// and anti-recollision parity with tracked hulls: 8-step in_place_rotation_clear and first-leg
+// OBB chord check in flat_hull_detour/try_unwedge_start_inner/try_direct_entry, stationary-blocker
+// initial-chord guard on prefer_global_coarse and corridor_fallback with 384-unit corridor_bypass_goal,
+// velocity/diagonal-scaled escape_left + astern escape continuation + preserved escape counter
+// until waypoint arrival, suppressed post-escape Hunt prefix_route(), and rejected zero-displacement
+// tangent yaw oscillation. All 600 intermediate states agree on workers 1/2/4/8; wire format is
+// unchanged.
+// ADR-909: Variant B physical foot support and clearance-gated hull collision for all large
+// destroyed/detached structures without polluting Rubble.0 terrain floor: Rubble.5 Structures
+// (SupportRef kind 3, cached by dent-free (id, content, pose) via Arc with in-place dense
+// column-bar splatting, 131_072/tick budget, and optional snapshot envelope 90) exposes exact
+// world column bounds for dead unit/building hulls, detached Chunk sections (f.chunk.is_some()),
+// and unbaked collapsed Body slabs to Probe::support_sample_at/cell (commutative merge, archway
+// gap), Probe::foot_floor_cell, Structures::touches posture checks, and leg_supports plateau
+// clamps; Obstacle::of_unit computes memoized actual remaining voxel height for all dead hulls
+// (preserving dead walker footprints, keeping full blocking-ruin footprints, and gating crossing
+// by per-chassis step/straddle caps), and tracked_step_height-derived debris obstacles/bounds
+// cover orders, battle, haul, economy, production, and traffic. All 600 intermediate states
+// agree on workers 1/2/4/8.
+const GOLDEN_600: u64 = 0xe650_bdc8_dc63_43f9;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

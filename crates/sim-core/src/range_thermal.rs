@@ -367,10 +367,21 @@ impl Thermals {
         // Nothing can free a fragment slot during this ordered melting pass.
         // Each successful melt emits exactly one flying piece; once full,
         // further attempts would only rescan every fragment to refuse it.
+        let cargo_reserve = if units
+            .iter()
+            .any(|u| u.status.alive && u.kind == modding::range::RangeUnitKind::Crawler)
+        {
+            32
+        } else {
+            0
+        };
         let mut room = if batch.is_empty() {
             0
         } else {
-            matter.debris.fragment_room(&matter.tuning)
+            matter
+                .debris
+                .fragment_room(&matter.tuning)
+                .saturating_sub(cargo_reserve)
         };
         for p in batch {
             let Some(body) = p.body(units) else {
@@ -859,7 +870,12 @@ mod tests {
     }
     #[test]
     fn dense_body_melt_rotates_bounded_moves_without_losing_heat_or_matter() {
+        struct Floor;
+        impl voxel::Generator for Floor {
+            fn material(&self, _x: u32, y: u32, _z: u32) -> u16 { if y < 2 { 1 } else { 0 } }
+        }
         let mut r = range();
+        r.world = voxel::World::new(512, 128, 512, 4096, Box::new(Floor));
         r.thermal_tuning.conduction_milli = 0;
         let mut cells = Vec::new();
         let b = &r.units[0].body;
@@ -868,14 +884,34 @@ mod tests {
                 cells.push(Cell { unit: 0, part: 0, at: [x, y, z] });
             }
         } } }
-        for p in cells { r.thermals.deposit_direct(p, 1000, &r.thermal_tuning); }
+        for p in cells { r.thermals.deposit_direct(p, 5000, &r.thermal_tuning); }
         r.step_unit_heat();
         assert_eq!(r.matter.debris.molten.cells.len(), 64);
         r.heat_tuning.melt_moves_per_tick = 2;
         r.heat_tuning.cooling_milli = 1;
-        let mut origins = BTreeMap::new();
+        // Airborne free-fall runs every tick for all 64 droplets despite `melt_moves_per_tick = 2`.
         for f in &mut r.matter.debris.fragments {
             f.position.y = Fx::from_int(100);
+        }
+        r.matter.debris.step_molten(&r.world, &mut r.matter.economy, &r.matter.tuning,
+            &r.heat_tuning, Fx::from_ratio(1, 2), 0, &[]);
+        assert!(
+            r.matter.debris.fragments.iter().all(|f| f.position.y < Fx::from_int(100)),
+            "airborne molten droplets hung in mid-air under low melt_moves_per_tick"
+        );
+        // Supported viscous downhill creep off a raised ridge obeys `melt_moves_per_tick = 2`.
+        for idx in 0..64u32 {
+            r.world.queue_transfer(voxel::Edit::put(32 + idx, 2, 64, 3));
+        }
+        r.world.flush_transfers();
+        let mut origins = BTreeMap::new();
+        for (idx, f) in r.matter.debris.fragments.iter_mut().enumerate() {
+            f.velocity = phys::V3::ZERO;
+            f.position = phys::V3::new(
+                Fx::from_int(32 + idx as i32).add(Fx::from_ratio(1, 2)),
+                Fx::from_ratio(7, 2),
+                Fx::from_ratio(129, 2),
+            );
             origins.insert(f.id, f.position);
         }
         for tick in 0..32 {
@@ -895,7 +931,7 @@ mod tests {
             fn material(&self, _x: u32, y: u32, _z: u32) -> u16 { if y < 2 { 1 } else { 0 } }
         }
         let mut r = range();
-        r.world = voxel::World::new(128, 128, 128, 4096, Box::new(Floor));
+        r.world = voxel::World::new(512, 128, 512, 4096, Box::new(Floor));
         r.thermal_tuning.conduction_milli = 0;
         let p = cell(&r, Part::Armour);
         r.thermals.deposit_direct(p, 5000, &r.thermal_tuning);
@@ -1279,9 +1315,11 @@ mod tests {
             Fx::from_ratio(1, 2),
             0,
             &[],
-            |q, energy| {
-                if water.amount(q) > 0 {
-                    water.absorb_heat(q, energy, size)
+            |lo, hi, energy| {
+                if energy == 0 {
+                    u32::from(water.has_water_in_box(lo, hi))
+                } else if water.amount(lo) > 0 {
+                    water.absorb_heat(lo, energy, size)
                 } else {
                     0
                 }
@@ -1326,7 +1364,7 @@ mod tests {
                 Fx::from_ratio(1, 2),
                 tick,
                 &[],
-                |_, _| 0,
+                |_, _, _| 0,
                 |q, share| heat.add(world, q, share),
             );
         }
@@ -1464,5 +1502,399 @@ mod tests {
         );
         assert_eq!(r.water.stats().units, initial_water, "total water ledger must stay conserved");
         assert!(r.matter.economy.balanced());
+    }
+
+    #[test]
+    fn ballistic_molten_droplet_quenches_across_single_voxel_water_sheet_before_landing() {
+        // Review #24: dry start (y=21), dry landing substrate (y=16), 1-voxel water
+        // sheet at y=18 along the wet path (`x=30`), alongside an identical dry
+        // control path (`x=36`) in the same world.
+        let mut r = range();
+        r.thermal_tuning.conduction_milli = 0;
+        // Spawn two genuine engine-created molten droplets via `deposit_direct` + `step_unit_heat`
+        // (same lifecycle as `molten_droplet_quenches_in_water_and_heats_landed_foliage`).
+        let p_a = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p_a, 900, &r.thermal_tuning);
+        r.step_unit_heat();
+        let p_b = cell(&r, Part::Armour);
+        r.thermals.deposit_direct(p_b, 900, &r.thermal_tuning);
+        r.step_unit_heat();
+        assert_eq!(r.matter.debris.fragments.len(), 2);
+        let wet_id = r.matter.debris.fragments[0].id;
+        r.matter.debris.fragments[0].position =
+            phys::V3::new(Fx::from_int(30), Fx::from_int(21), Fx::from_int(32));
+        r.matter.debris.fragments[0].velocity =
+            phys::V3::new(Fx::ZERO, Fx::from_int(-6), Fx::ZERO);
+        r.matter.debris.fragments[1].position =
+            phys::V3::new(Fx::from_int(36), Fx::from_int(21), Fx::from_int(32));
+        r.matter.debris.fragments[1].velocity =
+            phys::V3::new(Fx::ZERO, Fx::from_int(-6), Fx::ZERO);
+
+        for x in 28..=38 {
+            for z in 30..=34 {
+                r.world.queue_transfer(voxel::Edit::put(x, 16, z, 4)); // dry foliage floor
+                for y in 17..=23 {
+                    r.world.queue_transfer(voxel::Edit::put(x, y, z, 0));
+                }
+            }
+        }
+        r.world.flush_transfers();
+        assert!(r.water.edit_volume([30, 18, 32], true)); // 1-voxel thin water sheet at y=18
+        let initial_water = r.water.stats().initial_units;
+
+        // Snapshot before the ballistic crossing and verify restored execution matches live.
+        let mut restored = BlastRange::restore(r.config, &r.snapshot()).unwrap();
+        restored.thermal_tuning.conduction_milli = 0;
+        assert_eq!(r.state_hash(), restored.state_hash());
+
+        for tick in 0..4 {
+            for sim in [&mut r, &mut restored] {
+                let size = sim.size;
+                let world = &sim.world;
+                let water = &mut sim.water;
+                let heat = &mut sim.heat;
+                sim.matter.debris.step_molten_interacting(
+                    world,
+                    &mut sim.matter.economy,
+                    &sim.matter.tuning,
+                    &sim.heat_tuning,
+                    Fx::from_ratio(1, 2),
+                    tick,
+                    &[],
+                    |lo, hi, energy| {
+                        if energy == 0 {
+                            u32::from(water.has_water_in_box(lo, hi))
+                        } else if water.amount(lo) > 0 {
+                            water.absorb_heat(lo, energy, size)
+                        } else {
+                            0
+                        }
+                    },
+                    |q, share| heat.add(world, q, share),
+                );
+            }
+            assert_eq!(
+                r.state_hash(),
+                restored.state_hash(),
+                "swept quench snapshot/restore diverged at tick {tick}"
+            );
+        }
+
+        assert!(
+            r.matter.debris.molten_heat(wet_id).is_none(),
+            "droplet crossing 1-voxel water sheet must quench to solid steel"
+        );
+        assert!(
+            r.water.stats().vapor_units > 0,
+            "1-voxel water sheet must absorb droplet heat into conserved steam"
+        );
+        assert_eq!(
+            r.heat.cell([30, 16, 32]).heat,
+            0,
+            "quenched droplet must not deposit contact heat into the dry floor below the water sheet"
+        );
+        assert!(
+            r.heat.cell([36, 16, 32]).heat > 0,
+            "control droplet on the adjacent dry path must still heat its landing substrate"
+        );
+        assert_eq!(r.water.stats().units, initial_water);
+        assert!(r.matter.economy.balanced());
+    }
+
+    #[test]
+    fn molten_world_drain_bounds_candidate_checks_advances_cursor_and_roundtrips_snapshot() {
+        // Review #8: cloud of ineligible airborne molten droplets + one eligible
+        // settled full-voxel droplet at the end of `molten.cells`.
+        let mut r = range();
+        r.heat_tuning.melt_moves_per_tick = 4; // drain_check_cap = 16
+        let cap = crate::burst::molten::drain_check_cap(&r.heat_tuning);
+        assert_eq!(cap, 16);
+
+        let floor = [32u32, 16, 32];
+        for x in 30..=34 {
+            for z in 30..=34 {
+                r.world.queue_transfer(voxel::Edit::put(x, floor[1], z, 6));
+                r.world
+                    .queue_transfer(voxel::Edit::put(x, floor[1] + 1, z, 0));
+                r.world
+                    .queue_transfer(voxel::Edit::put(x, floor[1] + 2, z, 0));
+            }
+        }
+        r.world.flush_transfers();
+
+        // Spawn 40 airborne molten droplets (`id = 1..=40`) + 1 settled full-voxel
+        // droplet (`id = 41`) at the tail so a naive prefix scan without a bounded
+        // cursor would either inspect all 41 on every tick or starve if capped at 0.
+        // Spawn 41 genuine molten droplets via `deposit_direct` + `step_unit_heat`:
+        // 40 airborne droplets (`0..40`) + 1 settled full-voxel droplet (`40`) at the tail!
+        r.thermal_tuning.conduction_milli = 0;
+        let arm_cells: Vec<Cell> = {
+            let b = &r.units[0].body;
+            let mut v = Vec::new();
+            for z in 0..b.vol.nz {
+                for y in 0..b.vol.ny {
+                    for x in 0..b.vol.nx {
+                        if b.vol.get(x as usize, y as usize, z as usize)
+                            && b.part_at(x as usize, y as usize, z as usize) == Part::Armour
+                        {
+                            v.push(Cell {
+                                unit: 0,
+                                part: 0,
+                                at: [x, y, z],
+                            });
+                            if v.len() == 41 {
+                                break;
+                            }
+                        }
+                    }
+                    if v.len() == 41 {
+                        break;
+                    }
+                }
+                if v.len() == 41 {
+                    break;
+                }
+            }
+            v
+        };
+        assert_eq!(arm_cells.len(), 41);
+        for &c in &arm_cells {
+            r.thermals.deposit_direct(c, 4000, &r.thermal_tuning);
+        }
+        while r.matter.debris.fragments.len() < 41 {
+            r.step_unit_heat();
+        }
+        assert_eq!(r.matter.debris.fragments.len(), 41);
+        let full_vol = r.matter.economy.per_voxel(3);
+        for (k, f) in r.matter.debris.fragments.iter_mut().enumerate() {
+            let is_tail = k == 40;
+            if is_tail {
+                f.position = phys::V3::new(
+                    Fx::from_int(floor[0] as i32).add(Fx::from_ratio(1, 2)),
+                    Fx::from_int((floor[1] + 1) as i32).add(Fx::from_ratio(1, 2)),
+                    Fx::from_int(floor[2] as i32).add(Fx::from_ratio(1, 2)),
+                );
+                f.velocity = phys::V3::ZERO;
+                // Ensure the tail droplet holds at least `per_voxel(3)` so it drains into a world molten voxel.
+                let held_now = r.matter.economy.ledger.held(f.held);
+                if held_now < full_vol {
+                    let diff = full_vol - held_now;
+                    r.matter.economy.ledger.reveal(r.matter.economy.ground, diff);
+                    assert_eq!(
+                        r.matter
+                            .economy
+                            .ledger
+                            .transfer(r.matter.economy.ground, f.held, diff),
+                        diff
+                    );
+                    f.mass_g = full_vol
+                        .saturating_mul(u64::from(r.matter.tuning.density_kg_m3_per_density));
+                }
+            } else {
+                f.position = phys::V3::new(
+                    Fx::from_int(20 + (k % 10) as i32),
+                    Fx::from_int(34 + (k / 10) as i32),
+                    Fx::from_int(20),
+                );
+                f.velocity = phys::V3::new(Fx::ZERO, Fx::from_ratio(1, 4), Fx::ZERO);
+            }
+            f.resting = false;
+        }
+        let tail_id = r.matter.debris.fragments.last().unwrap().id;
+        assert!(r.matter.economy.balanced());
+
+        // Drain pass 1 inspects at most `cap == 16` droplets and saves a non-None `drain_cursor`.
+        let m1 = r.matter.debris.drain_settled_world_melt(
+            &r.world,
+            &mut r.matter.economy,
+            &r.heat_tuning,
+            |_| false,
+        );
+        assert!(m1.is_empty());
+        assert_eq!(r.matter.debris.last_molten_drain_checks(), cap);
+        assert!(r.matter.debris.molten.drain_cursor.is_some());
+
+        // Snapshot & restore mid-sweep (after pass 1): restored must carry `drain_cursor`
+        // (outer tag 87) and reach `tail_id` on the exact same pass (pass 3: 3*16 >= 41)!
+        let bytes = r.snapshot();
+        let mut restored = BlastRange::restore(r.config, &bytes).unwrap();
+        restored.heat_tuning.melt_moves_per_tick = 4;
+        assert_eq!(restored.snapshot(), bytes);
+        assert_eq!(r.state_hash(), restored.state_hash());
+
+        let m2_a = r.matter.debris.drain_settled_world_melt(
+            &r.world,
+            &mut r.matter.economy,
+            &r.heat_tuning,
+            |_| false,
+        );
+        let m2_b = restored.matter.debris.drain_settled_world_melt(
+            &restored.world,
+            &mut restored.matter.economy,
+            &restored.heat_tuning,
+            |_| false,
+        );
+        assert!(m2_a.is_empty() && m2_b.is_empty());
+        assert_eq!(r.matter.debris.last_molten_drain_checks(), cap);
+        assert_eq!(r.state_hash(), restored.state_hash());
+
+        let m3_a = r.matter.debris.drain_settled_world_melt(
+            &r.world,
+            &mut r.matter.economy,
+            &r.heat_tuning,
+            |_| false,
+        );
+        let m3_b = restored.matter.debris.drain_settled_world_melt(
+            &restored.world,
+            &mut restored.matter.economy,
+            &restored.heat_tuning,
+            |_| false,
+        );
+        assert_eq!(m3_a.len(), 1, "round-robin cursor must reach tail droplet on pass 3");
+        assert_eq!(m3_a, m3_b);
+        assert!(r.matter.debris.last_molten_drain_checks() <= cap);
+        assert!(r.matter.debris.molten_heat(tail_id).is_none());
+        assert_eq!(r.matter.debris.fragments.len(), 40);
+        assert!(r.matter.economy.wrecks.is_empty());
+        assert!(r.matter.economy.balanced());
+        assert_eq!(r.state_hash(), restored.state_hash());
+    }
+
+    #[test]
+    fn molten_armor_from_moving_tank_falls_at_real_gravity_without_midair_hanging_or_trailing() {
+        let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../data/explosion.ron"
+        ))
+        .unwrap();
+        let mut l = modding::range::RangeLayout::from_ron(include_str!(
+            "../../../data/range-cover.ron"
+        ))
+        .unwrap();
+        l.size = [1024, 128, 1024];
+        l.battle = true;
+        l.clear_min = [0, 0];
+        l.clear_max = [1024, 1024];
+        l.blocks.clear();
+        if let Some(c) = l.course.as_mut() {
+            c.min = [40, 40];
+            c.max = [984, 984];
+            c.ramps.clear();
+            c.patrols.clear();
+        }
+        l.units = vec![modding::range::RangeUnitDef {
+            allied: true,
+            kind: modding::range::RangeUnitKind::ArtilleryT2,
+            at: [200, 16, 512],
+            weapon: None,
+        }];
+        let mut r = BlastRange::with_layout(cfg, l).unwrap();
+        r.set_physics_workers(1);
+        r.set_navigation_workers(1);
+        r.start_free_control().unwrap();
+        assert!(r.battle_order(0, crate::blast::battle::Order::Move, Some([850, 512])));
+        for _ in 0..12 {
+            r.step();
+        }
+        assert!(
+            r.units[0].motion.drive.vel > Fx::from_int(60),
+            "tank did not reach cruising speed: {:?}",
+            r.units[0].motion.drive.vel
+        );
+        let b = &r.units[0].body;
+        let mut armor_cells = Vec::new();
+        // Collect >= 300 upper/flank armor cells (> 2 * melt_moves_per_tick = 256)
+        // so the dense-melt regime is exercised on a fast-moving tracked hull.
+        'collect: for y in (b.vol.ny / 3..b.vol.ny).rev() {
+            for z in 0..b.vol.nz {
+                for x in 0..b.vol.nx {
+                    if b.vol.get(x as usize, y as usize, z as usize)
+                        && b.part_at(x as usize, y as usize, z as usize) == Part::Armour
+                    {
+                        armor_cells.push(Cell {
+                            unit: 0,
+                            part: 0,
+                            at: [x, y, z],
+                        });
+                        if armor_cells.len() == 320 {
+                            break 'collect;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(armor_cells.len() >= 260, "too few armor cells: {}", armor_cells.len());
+        for p in armor_cells {
+            r.thermals.deposit_direct(p, 2500, &r.thermal_tuning);
+        }
+        r.step();
+        assert!(
+            r.matter.debris.molten.cells.len() >= 200,
+            "expected dense molten plume, got {}",
+            r.matter.debris.molten.cells.len()
+        );
+        let tank_x_at_melt = r.units[0].motion.pos[0];
+        let mut prev_y: BTreeMap<u64, Fx> = r
+            .matter
+            .debris
+            .fragments
+            .iter()
+            .map(|f| (f.id, f.position.y))
+            .collect();
+        let mut replica: Option<BlastRange> = None;
+        for step_idx in 0..36 {
+            r.step();
+            if let Some(copy) = replica.as_mut() {
+                copy.step();
+                assert_eq!(r.state_hash(), copy.state_hash(), "mid-fall restore diverged at {step_idx}");
+            } else if step_idx == 3 {
+                let mut copy = BlastRange::restore(cfg, &r.snapshot()).unwrap();
+                copy.set_physics_workers(1);
+                copy.set_navigation_workers(1);
+                replica = Some(copy);
+            }
+            // No airborne piece in open air behind the moving hull may freeze in mid-air between ticks.
+            let rear_clear_x = r.units[0].motion.pos[0].sub(Fx::from_int(52));
+            for f in &r.matter.debris.fragments {
+                if f.position.x < rear_clear_x {
+                    if let Some(&old_y) = prev_y.get(&f.id) {
+                        if old_y > Fx::from_int(20) && f.position.y > Fx::from_int(20) {
+                            assert!(
+                                f.position.y < old_y,
+                                "piece {} hung in mid-air behind tank at {:?} on step {step_idx}",
+                                f.id,
+                                f.position
+                            );
+                        }
+                    }
+                }
+            }
+            prev_y = r
+                .matter
+                .debris
+                .fragments
+                .iter()
+                .map(|f| (f.id, f.position.y))
+                .collect();
+            assert!(r.matter.economy.ledger.balanced());
+        }
+        assert!(
+            r.units[0].motion.pos[0] > tank_x_at_melt.add(Fx::from_int(60)),
+            "tank stopped moving during melt"
+        );
+        // Every piece that has cleared the moving tank's horizontal footprint must have
+        // reached the ground rather than floating in a mid-air ribbon behind the tank.
+        let tank_pos = r.units[0].motion.pos;
+        for f in &r.matter.debris.fragments {
+            let behind_tank = f.position.x < tank_pos[0].sub(Fx::from_int(60));
+            if behind_tank {
+                assert!(
+                    f.position.y <= Fx::from_int(20),
+                    "melted piece {} still floating behind moving tank at {:?} (tank at {:?})",
+                    f.id,
+                    f.position,
+                    tank_pos
+                );
+            }
+        }
     }
 }

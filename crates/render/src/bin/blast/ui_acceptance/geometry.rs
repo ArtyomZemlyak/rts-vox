@@ -2,7 +2,7 @@ use super::*;
 pub(super) type Nodes<'w,'s>=Query<'w,'s,(Entity,&'static Node,&'static ComputedNode,&'static UiGlobalTransform,
     Option<&'static ChildOf>,Has<laboratory::Root>,Option<&'static Text>,Option<&'static TextFont>,
     Has<panel::hud::BriefingCard>,Has<panel::PanelRoot>,Has<panel::minimap::MiniRoot>,Has<construction::Root>,
-    Has<construction::production_hud::Root>,Option<&'static spatial_ui::Part>,(Option<&'static panel::Action>,Option<&'static laboratory::Dock>,Has<frontend::ReadableInk>,Option<&'static frontend::Action>))>;
+    Has<construction::production_hud::Root>,Option<&'static spatial_ui::Part>,(Option<&'static panel::Action>,Option<&'static laboratory::Dock>,Has<frontend::ReadableInk>,Option<&'static frontend::Action>, Has<panel::hud::Drawer>))>;
 pub(super) const HEADER:&str="clock\ttick\tselected\tpage\tui_scale\tqueue_orders\tqueue_rect\tminimap\tcatalog\tstop\tprojection\tother_object_overlaps\tmin_panel_font_physical\tblocked\tcompleted\tproduced\tnotice\tnotice_projection_overlap\tlab_island_overlaps\tmin_menu_font_physical\tmenu_control\tcatalog_toggle\tprojected_recipes\trecipe_object_overlaps";
 pub(super) fn visible(n:&Node,parent:Option<&ChildOf>,ancestors:&Query<(&Node,Option<&ChildOf>)>)->bool {
     if n.display==Display::None{return false;}let mut p=parent.map(ChildOf::parent);
@@ -29,12 +29,14 @@ pub(super) fn sample(clock:f64,scene:&Scene,edit:&Workshop,panel:&panel::Panel,m
     windows:&Query<&Window>,nodes:&Nodes,ancestors:&Query<(&Node,Option<&ChildOf>)>,spatial:&spatial_ui::State,motion:&ui_motion::Registry)->(String,Option<String>) {
     let mut queue=None;let mut mini=None;let mut catalog=None;let mut stop=None;let mut deck=None;let mut notice=None;let mut min_font=f32::INFINITY;let mut docks=Vec::new();let mut min_menu=f32::INFINITY;let mut menu_control=None;
     let toggle_rect:Option<(Vec2,Vec2)>=None;let recipe_rects:Vec<(Vec2,Vec2)>=Vec::new();
-    for (_,n,c,g,parent,lab_root,text,font,briefing,root,m,cat,q,part,(action,dock,menu_ink,front)) in nodes.iter(){
+    let mut drawer = None;
+    for (_,n,c,g,parent,lab_root,text,font,briefing,root,m,cat,q,part,(action,dock,menu_ink,front,is_drawer)) in nodes.iter(){
         if !visible(n,parent,ancestors){continue;}let r=rect(c,g);
         if dock.is_some(){if let Some(r)=r{docks.push(r);}}
         if matches!(front,Some(frontend::Action::Menu)){menu_control=r;}
         if m{mini=r;}if cat{catalog=r;}if q{queue=r;}
         if briefing{notice=r;}
+        if is_drawer { drawer = r; }
         if matches!(part,Some(spatial_ui::Part::Deck)){deck=r;}
         if part.is_none()&&matches!(action,Some(panel::Action::Stop)){stop=r;}
         if menu_ink{if let Some(f)=font{if let FontSize::Px(value)=f.font_size{min_menu=min_menu.min(value*scale.0);}}}
@@ -52,6 +54,8 @@ pub(super) fn sample(clock:f64,scene:&Scene,edit:&Workshop,panel:&panel::Panel,m
     let viewport=windows.single().map_or(Vec2::new(1920.,1080.),|w|w.size()/scale.0);
     let error=if clock>0.5&&orders>0&&!menu.shown()&&queue.is_none(){Some("active production unavailable".into())}
         else if queue.is_some_and(|(p,s)|p.y>32.||p.x<0.||p.x+s.x>viewport.x+1.){Some("queue outside upper viewport".into())}
+        else if queue.zip(drawer).is_some_and(|(queue, drawer)| intersects(queue, drawer)) {Some("production queue overlaps command drawer".into())}
+        else if drawer.zip(stop).is_some_and(|(drawer, stop)| intersects(drawer, stop)) {Some("command drawer covers stop order".into())}
         else if clock>0.5&&lab_overlaps>0{Some(format!("{lab_overlaps} laboratory islands overlap"))}
         else if menu.shown()&&min_menu<11.99{Some("menu text below12 physical pixels".into())}
         else if overlaps>0{Some(format!("projection covers {overlaps} other actors"))}else if recipe_overlaps>0{Some(format!("recipes cover {recipe_overlaps} protected objects"))}else if notice_overlap{Some("notice overlaps projection".into())}else{None};

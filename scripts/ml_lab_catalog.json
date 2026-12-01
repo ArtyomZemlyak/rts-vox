@@ -1,0 +1,105 @@
+[
+  {
+    "id": "walking",
+    "name": "Шаги и опора",
+    "heads": "MotorHead · LimpHead · FootholdHead",
+    "description": "Куда поставить ногу, как удержаться на неровностях и как идти после потери опоры.",
+    "script": "train_walking_ml.py",
+    "worker": "train_walking_ml",
+    "seed": 20261121,
+    "quick": {"epochs": 12, "generations": [1, 1, 1], "population": 4},
+    "full": {"epochs": 650, "generations": [10, 10, 6], "population": 16},
+    "cli": {
+      "run_dir": "--report-dir",
+      "threads": "--threads",
+      "epochs": "--qat-epochs",
+      "population": "--popsize",
+      "generations": ["--cma-gens-intact", "--cma-gens-damaged", "--cma-gens-joint"],
+      "base": "--init-ron"
+    },
+    "options": [
+      {"id": "seed", "label": "Seed оптимизатора", "description": "Начальное состояние PyTorch, NumPy и последовательности CMA-ES.", "kind": "integer", "flag": "--seed", "default": 20261121, "min": 0, "max": 2147483647, "step": 1},
+      {"id": "learning_rate", "label": "Скорость обучения", "description": "Шаг AdamW. Без переопределения warm start использует свой прежний коэффициент.", "kind": "number", "flag": "--learning-rate", "default": 0.45, "min": 0.0001, "max": 2.0, "step": 0.05},
+      {"id": "weight_decay", "label": "Weight decay", "description": "Регуляризация весов в AdamW.", "kind": "number", "flag": "--weight-decay", "default": 0.0001, "min": 0.0, "max": 0.1, "step": 0.0001},
+      {"id": "gradient_clip", "label": "Предел градиента", "description": "Ограничение нормы градиента перед шагом оптимизатора.", "kind": "number", "flag": "--gradient-clip", "default": 25.0, "min": 0.1, "max": 1000.0, "step": 5.0},
+      {"id": "anchor_l2", "label": "Притяжение к исходной модели", "description": "Штраф CMA-ES за уход от исходной точки; меньше значение — свободнее поиск.", "kind": "number", "flag": "--anchor-l2", "default": 0.045, "min": 0.0, "max": 2.0, "step": 0.005},
+      {"id": "sigma_intact", "label": "Sigma · обычная ходьба", "description": "Начальный шаг поиска MotorHead и FootholdHead.", "kind": "number", "flag": "--sigma-intact", "default": 0.35, "min": 0.001, "max": 2.0, "step": 0.05},
+      {"id": "sigma_damaged", "label": "Sigma · повреждения", "description": "Начальный шаг поиска компенсации потери опоры.", "kind": "number", "flag": "--sigma-damaged", "default": 0.25, "min": 0.001, "max": 2.0, "step": 0.05},
+      {"id": "sigma_joint", "label": "Sigma · совместный отбор", "description": "Начальный шаг финальной совместной настройки голов.", "kind": "number", "flag": "--sigma-joint", "default": 0.2, "min": 0.001, "max": 2.0, "step": 0.05}
+    ]
+  },
+  {
+    "id": "navigation",
+    "name": "Навигация",
+    "heads": "NavHead · опционально MotorHead",
+    "description": "Выбор локального курса и скорости перед валунами, склонами и встречными юнитами.",
+    "script": "train_walking_v5.py",
+    "worker": "train_walking_v5",
+    "seed": 20261123,
+    "quick": {"epochs": 12, "generations": [1], "population": 4},
+    "full": {"epochs": 260, "generations": [20], "population": 16},
+    "cli": {
+      "epochs": "--warmstart-epochs",
+      "population": "--popsize",
+      "generations": ["--gens"],
+      "base": "--base-ron"
+    },
+    "options": [
+      {"id": "seed", "label": "Seed эксперимента", "description": "Синтетические примеры, инициализация PyTorch и последовательность CMA-ES.", "kind": "integer", "flag": "--seed", "default": 20261123, "min": 0, "max": 2147483647, "step": 1},
+      {"id": "learning_rate", "label": "Скорость обучения", "description": "Шаг AdamW при обучении NavHead на примерах.", "kind": "number", "flag": "--learning-rate", "default": 0.45, "min": 0.0001, "max": 2.0, "step": 0.05},
+      {"id": "weight_decay", "label": "Weight decay", "description": "Регуляризация весов NavHead в AdamW.", "kind": "number", "flag": "--weight-decay", "default": 0.0001, "min": 0.0, "max": 0.1, "step": 0.0001},
+      {"id": "dataset_samples", "label": "Примеры для QAT", "description": "Размер синтетической выборки рельефа и встречного движения.", "kind": "integer", "flag": "--dataset-samples", "default": 16000, "min": 128, "max": 200000, "step": 1024},
+      {"id": "cma_sigma", "label": "Sigma CMA-ES", "description": "Начальный шаг поиска в нормированных координатах.", "kind": "number", "flag": "--cma-sigma", "default": 1.0, "min": 0.001, "max": 2.0, "step": 0.05}
+    ]
+  },
+  {
+    "id": "battle",
+    "name": "Боевой ИИ",
+    "heads": "TargetHead · тактические пороги",
+    "description": "Кого атаковать, когда обойти препятствие, держать дистанцию или уйти под щит. Кандидаты играют против правил и чемпионов прошлых поколений.",
+    "script": "train_battle_ai_ml.py",
+    "worker": "train_battle_ai_ml",
+    "seed": 20261123,
+    "quick": {"epochs": 12, "generations": [1], "population": 4},
+    "full": {"epochs": 280, "generations": [16], "population": 12},
+    "cli": {
+      "epochs": "--warmstart-epochs",
+      "population": "--popsize",
+      "generations": ["--gens"]
+    },
+    "options": [
+      {"id": "seed", "label": "Seed QAT", "description": "Синтетические примеры и инициализация TargetHead.", "kind": "integer", "flag": "--seed", "default": 20261123, "min": 0, "max": 2147483647, "step": 1},
+      {"id": "learning_rate", "label": "Скорость обучения", "description": "Шаг AdamW при imitation pretraining.", "kind": "number", "flag": "--learning-rate", "default": 0.45, "min": 0.0001, "max": 2.0, "step": 0.05},
+      {"id": "weight_decay", "label": "Weight decay", "description": "Регуляризация TargetHead в AdamW.", "kind": "number", "flag": "--weight-decay", "default": 0.0001, "min": 0.0, "max": 0.1, "step": 0.0001},
+      {"id": "dataset_samples", "label": "Примеры для QAT", "description": "Размер синтетической тактической выборки.", "kind": "integer", "flag": "--dataset-samples", "default": 20000, "min": 128, "max": 200000, "step": 1024},
+      {"id": "qat_device", "label": "Устройство QAT", "description": "CUDA выбирается только при доступном PyTorch CUDA; точность matmul остаётся highest.", "kind": "choice", "flag": "--qat-device", "choices": ["cpu", "cuda"], "choice_labels": {"cpu": "CPU", "cuda": "CUDA"}, "default": "cpu"},
+      {"id": "start_ron", "label": "Исходная модель", "description": "RON для эволюции без imitation pretraining. Путь можно задать через --set start_ron=...", "kind": "path", "flag": "--start-ron"},
+      {"id": "search_seed", "label": "Seed поиска", "description": "Последовательность кандидатов CMA-ES независимо от seed QAT.", "kind": "integer", "flag": "--search-seed", "default": 20261123, "min": 0, "max": 2147483647, "step": 1},
+      {"id": "search_sigma", "label": "Sigma CMA-ES", "description": "Начальный шаг в нормированных тактических параметрах.", "kind": "number", "flag": "--search-sigma", "default": 1.0, "min": 0.001, "max": 2.0, "step": 0.05},
+      {"id": "pair_epochs", "label": "Эпохи парных предпочтений", "description": "Число эпох дообучения на target-pairs, если такие файлы переданы напрямую тренеру.", "kind": "integer", "flag": "--pair-epochs", "default": 80, "min": 1, "max": 10000, "step": 4},
+      {"id": "evolve", "label": "Что эволюционирует", "description": "Вся модель, TargetHead, маневренные выходы или только игровые коэффициенты.", "kind": "choice", "flag": "--evolve", "choices": ["all", "target", "maneuvers", "tactics"], "choice_labels": {"all": "Вся модель", "target": "TargetHead", "maneuvers": "Манёвры", "tactics": "Тактические коэффициенты"}, "default": "all"},
+      {"id": "policy_version", "label": "Версия политики", "description": "Экспериментальное поведение боевой политики в симуляторе; доступны версии 1–17.", "kind": "integer", "flag": "--policy-version", "default": 1, "min": 1, "max": 17, "step": 1},
+      {"id": "selection", "label": "Правило отбора", "description": "Слабейшая арена, нижняя треть, слабейшее семейство или средний балл лиги.", "kind": "choice", "flag": "--selection", "choices": ["weakest-arena", "lower-tail", "worst-family", "mean-score"], "choice_labels": {"weakest-arena": "Слабейшая арена", "lower-tail": "Нижняя треть", "worst-family": "Слабейшее семейство", "mean-score": "Средний балл"}, "default": "weakest-arena"},
+      {"id": "arena_seed", "label": "Seed разнообразных арен", "description": "Включает seeded семейства; обязателен для approach/both, worst-family и выбора arena_family.", "kind": "integer", "flag": "--arena-seed", "min": 0, "max": 2147483647, "step": 1},
+      {"id": "deployment", "label": "Начальное развёртывание", "description": "Близкая расстановка, дальний подход или обе дистанции одновременно.", "kind": "choice", "flag": "--deployment", "choices": ["close", "approach", "both"], "choice_labels": {"close": "Близко", "approach": "С подходом", "both": "Обе дистанции"}, "default": "close"},
+      {"id": "variants_per_family", "label": "Вариантов в семействе", "description": "Число дополнительных арен одного сгенерированного семейства.", "kind": "integer", "flag": "--variants-per-family", "default": 1, "min": 1, "max": 8, "step": 1},
+      {"id": "arena_family", "label": "Одно семейство арен", "description": "Необязательное ограничение обучения семейством ridge, shield, crossing, spider или open.", "kind": "choice", "flag": "--arena-family", "choices": ["ridge", "shield", "crossing", "spider", "open"]},
+      {"id": "fit_only", "label": "Только дообучение без лиги", "description": "Экспорт fitted weights без CMA-ES; требует ноль поколений.", "kind": "boolean", "flag": "--fit-only", "default": false},
+      {"id": "target_pairs", "label": "Наборы парных предпочтений", "description": "Список TSV для дообучения TargetHead; требует start_ron. Пути задаются через JSON или --set.", "kind": "path_list", "flag": "--target-pairs"},
+      {"id": "maneuver_trials", "label": "Наборы манёвренных исходов", "description": "Список TSV для дообучения выходов движения; требует start_ron.", "kind": "path_list", "flag": "--maneuver-trials"},
+      {"id": "maneuver_epochs", "label": "Эпохи манёвренного дообучения", "description": "Бюджет обучения по maneuver_trials.", "kind": "integer", "flag": "--maneuver-epochs", "default": 32, "min": 1, "max": 10000, "step": 4},
+      {"id": "pair_distill_maneuvers", "label": "Дистилляция манёвров из пар", "description": "Добавляет манёвренные каналы к pair training; требует target_pairs.", "kind": "boolean", "flag": "--pair-distill-maneuvers", "default": false},
+      {"id": "pair_runtime_costs", "label": "Стоимость времени исполнения", "description": "Учитывает задержку исполнения в парных предпочтениях; требует target_pairs.", "kind": "boolean", "flag": "--pair-runtime-costs", "default": false}
+    ],
+    "rules": [
+      {"when": {"deployment": ["approach", "both"]}, "require": ["arena_seed"], "message": "Для approach/both сначала задайте arena_seed"},
+      {"when": {"selection": "worst-family"}, "require": ["arena_seed"], "message": "Отбор worst-family требует arena_seed"},
+      {"when": {"arena_family": {"present": true}}, "require": ["arena_seed"], "message": "Выбор arena_family требует arena_seed"},
+      {"when": {"target_pairs": {"present": true}}, "require": ["start_ron"], "message": "target_pairs требует исходную модель start_ron"},
+      {"when": {"maneuver_trials": {"present": true}}, "require": ["start_ron"], "message": "maneuver_trials требует исходную модель start_ron"},
+      {"when": {"pair_distill_maneuvers": true}, "require": ["target_pairs"], "message": "pair_distill_maneuvers требует хотя бы один target_pairs"},
+      {"when": {"pair_runtime_costs": true}, "require": ["target_pairs"], "message": "pair_runtime_costs требует хотя бы один target_pairs"},
+      {"when": {"fit_only": true}, "require_zero": ["generations"], "message": "fit_only не запускает лигу: установите поколения в ноль"}
+    ]
+  }
+]

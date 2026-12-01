@@ -32,6 +32,7 @@ pub struct Visual {
     /// Previous physical drill position, for tick-rate-independent rendering.
     previous_bores: Vec<Option<(f32, Vec3)>>,
     pub fragments: super::fragments::history::History,
+    pub gpu_fragments: bool,
     pub turret: Option<i32>,
     pub battle_turrets: Vec<i32>,
     /// Previous authoritative weapon frames, including the fixed-point angle
@@ -55,8 +56,6 @@ pub struct Visual {
     pose_caches: Vec<UnitPoseCache>,
     #[cfg(test)]
     pose_rebuilds: usize,
-    gates_generation: Option<u64>,
-    gates_count: usize,
     cutter_clock: Option<(u64, f32)>,
     cutters: Vec<(f32, f32)>,
     cutter_depths: Vec<f32>,
@@ -218,65 +217,13 @@ pub fn skoba_thrusters(
     }
 }
 
-#[derive(Component)]
-pub(super) struct FactoryGate { factory: usize, side: f32 }
-
-fn factory_tier(kind: RangeUnitKind) -> Option<u8> {
-    match kind {
-        RangeUnitKind::KilFactoryT1 => Some(1),
-        RangeUnitKind::KilFactoryT2 => Some(2),
-        RangeUnitKind::KilFactoryT3 => Some(3),
-        RangeUnitKind::KilFactoryT4 => Some(4),
-        _ => None,
-    }
-}
+#[path = "moving/buildings.rs"]
+pub(crate) mod buildings;
 
 fn gate_open(active: bool, elapsed: f32) -> f32 {
     if active {
         if elapsed.is_finite() { (elapsed / 0.25).clamp(0.0, 1.0) } else { 1.0 }
     } else if elapsed.is_finite() { (1.0 - elapsed / 0.25).clamp(0.0, 1.0) } else { 0.0 }
-}
-
-/// The gate panels are presentation only; the factory voxel body remains the
-/// authoritative collision and damage geometry.
-pub fn factory_gates(
-    mut commands: Commands,
-    scene: Res<Scene>,
-    art: Res<Art>,
-    mut visual: ResMut<Visual>,
-    mut gates: Query<(Entity, &FactoryGate, &mut Transform, &mut Visibility)>,
-) {
-    if visual.gates_generation != Some(scene.generation) || visual.gates_count > scene.sim.units.len() {
-        for (entity, _, _, _) in &mut gates { commands.entity(entity).despawn(); }
-        visual.gates_generation = Some(scene.generation);
-        visual.gates_count = 0;
-    }
-    for id in visual.gates_count..scene.sim.units.len() {
-        if factory_tier(scene.sim.units[id].kind).is_some() {
-            for side in [-1.0, 1.0] {
-                commands.spawn((Mesh3d(art.cube.clone()), MeshMaterial3d(art.rock.clone()),
-                    Transform::default(), FactoryGate { factory: id, side }));
-            }
-        }
-    }
-    visual.gates_count = scene.sim.units.len();
-    for (_, gate, mut transform, mut visibility) in &mut gates {
-        let Some(u) = scene.sim.units.get(gate.factory) else { *visibility = Visibility::Hidden; continue };
-        let Some(tier) = factory_tier(u.kind) else { *visibility = Visibility::Hidden; continue };
-        if !u.status.alive { *visibility = Visibility::Hidden; continue }
-        *visibility = Visibility::Visible;
-        let (width, height) = match tier { 1 => (80.0, 56.0), 2 => (96.0, 80.0), 3 => (144.0, 112.0), _ => (224.0, 176.0) };
-        let tps = sim_core::TICKS_PER_SECOND as f32;
-        let elapsed = scene.sim.production_exit(gate.factory)
-            .map(|(_, tick)| scene.sim.tick.saturating_sub(tick) as f32 / tps)
-            .unwrap_or(f32::INFINITY);
-        let open = gate_open(scene.sim.factory_exiting_unit(gate.factory).is_some(), elapsed);
-        let pose = visible(u, visual.previous.get(gate.factory), &scene);
-        let rotation = render::realtime::hull_rotation(pose.up, pose.yaw);
-        let local = Vec3::new(-312.0, 16.0 + height * 0.5, gate.side * (width * 0.25 + open * width * 0.5));
-        *transform = Transform::from_translation(pose.pos + rotation * local)
-            .with_rotation(rotation).with_scale(Vec3::new(8.0, height, width * 0.5));
-    }
 }
 
 fn segment_picture(frame: &sim_core::damage::Frame) -> Transform {
@@ -500,6 +447,7 @@ impl ActorFrame {
 /// Keep the previous shadow cells so replacement actors remove old silhouettes.
 pub fn reset(v: &mut Visual) {
     *v = Visual {
+        gpu_fragments: v.gpu_fragments,
         occupied: std::mem::take(&mut v.occupied),
         scratch: std::mem::take(&mut v.scratch),
         sort_scratch: std::mem::take(&mut v.sort_scratch),
@@ -980,15 +928,23 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
     }).collect();
     v.gun_head = Some(weapon_picture(&sim.gun));
     v.previous_siege_pitches = sim.units.iter().chain(std::iter::once(&sim.gun)).map(|u| u.turret_pitch).collect();
-    // Capture resting pieces too: one may wake during the upcoming step.
-    // Reuse dense origins; each parallel picture leaf merges its sorted IDs.
-    v.fragments
-        .capture(sim.matter.debris.fragments.iter().map(|f| {
-            (
-                f.id,
-                super::fragments::pos([f.position.x, f.position.y, f.position.z]),
-            )
-        }));
+    // When the GPU fragment instancer is active, `chunk.is_none()` pieces read
+    // pre-wake poses directly from the persistent slot mirror, so `History` only
+    // captures the `< 300` detached multi-material `chunk.is_some()` sections.
+    let gpu_fragments = v.gpu_fragments;
+    v.fragments.capture(
+        sim.matter
+            .debris
+            .fragments
+            .iter()
+            .filter(|f| !gpu_fragments || f.chunk.is_some())
+            .map(|f| {
+                (
+                    f.id,
+                    super::fragments::pos([f.position.x, f.position.y, f.position.z]),
+                )
+            }),
+    );
     let actors = sim
         .units
         .iter()

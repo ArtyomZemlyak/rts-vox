@@ -13,6 +13,7 @@ pub fn commands(plan: &Plan) -> Vec<Command> {
             Input::Fire => Command::Gun(GunCommand::Refire),
             Input::Detonate { at } => Command::Gun(GunCommand::Detonate { at }),
             Input::FreeControl => Command::BattleLifecycle(BattleLifecycle::FreeControl),
+            Input::Autonomy => Command::BattleLifecycle(BattleLifecycle::Autonomy { enabled: true }),
             Input::StartBattle => Command::BattleLifecycle(BattleLifecycle::StartBattle),
             Input::Move { actor, to } => Command::Order {
                 actor,
@@ -58,13 +59,16 @@ pub fn launch(plan: &Plan, sim: &mut BlastRange) -> Result<(), String> {
             ));
         }
     }
+    if plan.name.contains("Limp ML") {
+        let _ = sim.lab_buckle_next_leg(0);
+    }
     Ok(())
 }
 pub fn select(lab: &mut Laboratory, index: usize) -> Result<(), String> {
     if lab.constructor.creating() {
         return Err("Сначала завершите свой элемент".into());
     }
-    let e = lab.experiments.get(index).ok_or("unknown experiment")?;
+    let e = lab.experiments.get(index).ok_or("unknown experiment")?.clone();
     sim_core::blast::placement::Validator::default()
         .validate(&e.layout)
         .map_err(|e| e.to_string())?;
@@ -95,13 +99,25 @@ pub fn select(lab: &mut Laboratory, index: usize) -> Result<(), String> {
     lab.ui.device = 0;
     scenario::materialize(lab)?;
     lab.browser = false;
-    lab.ui.tab = if lab.constructor.workspace.sources.is_empty() {
-        24
+    if battle_ai::is_scenario(&e.plan) {
+        lab.ui.tab = battle_ai::TAB;
+        lab.notice = "Сравнение ИИ готово. Настройте стороны и запустите бой клавишей F.".into();
+    } else if locomotion::is_traversal_experiment(&e.id) {
+        lab.ui.tab = locomotion::TAB_LOCOMOTION;
+        if !lab.locomotion.any_xray() {
+            lab.locomotion.enable_full_xray(true);
+        }
+        lab.notice =
+            "Трасса проходимости готова: F — пуск, вкладка «Ходовая / ИИ» меняет алгоритмы, время и рентген.".into();
     } else {
-        10
-    };
-    lab.notice =
-        "Сценарий открыт для редактирования: объекты, источники и команды. F — запустить.".into();
+        lab.ui.tab = if lab.constructor.workspace.sources.is_empty() {
+            24
+        } else {
+            10
+        };
+        lab.notice =
+            "Сценарий открыт для редактирования: объекты, источники и команды. F — запустить.".into();
+    }
     Ok(())
 }
 pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
@@ -110,7 +126,7 @@ pub fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
         flex_direction:FlexDirection::Column,overflow:Overflow::scroll_y(),display:Display::None,
         border:UiRect::all(px(1)),..default()},camera),Menu,panel::ScrollPanel,ScrollPosition::default()))
         .with_children(|p| {
-            label(p,font,"ФИЗИЧЕСКИЕ ОПЫТЫ · общий движок",None);
+            label(p,font,"СЦЕНАРИИ ЛАБОРАТОРИИ",None);
             for (i,e) in modding::laboratory::experiments::stock().iter().enumerate() {
                 row(p,font,&[(&e.plan.name,LabAction::Experiment(i))]);
             }

@@ -45,25 +45,25 @@ impl Target {pub const fn panel(role:Role)->Self {Self{role,group:0,active:None}
 #[derive(Component)]struct Tracked;
 #[derive(Clone,Copy,Debug,Default,PartialEq)]struct Box2 {at:Vec2,size:Vec2}
 impl Box2 {fn centre(self)->Vec2{self.at+self.size*0.5}fn corners(self)->[Vec2;4]{[self.at,self.at+Vec2::new(self.size.x,0.),self.at+self.size,self.at+Vec2::new(0.,self.size.y)]}}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub(super) enum Kind {Open,Close,Hover,Unhover,Select,Change,Advance,Complete}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]pub(super) enum Kind {Open,Close,Hover,Unhover,Press,Select,Change,Advance,Complete}
 impl Kind {
-    fn lifetime(self)->Duration {Duration::from_millis(match self{Self::Hover=>90,Self::Unhover=>60,Self::Select=>120,Self::Open=>240,Self::Close=>180,Self::Change=>180,Self::Advance=>200,Self::Complete=>280})}
+    fn lifetime(self)->Duration {Duration::from_millis(match self{Self::Hover=>90,Self::Unhover=>60,Self::Press=>140,Self::Select=>120,Self::Open=>240,Self::Close=>180,Self::Change=>180,Self::Advance=>200,Self::Complete=>280})}
     fn duration(self)->f32 {self.lifetime().as_secs_f32()}
 }
 #[derive(Clone,Copy)]struct Effect {owner:Entity,kind:Kind,from:Vec2,to:Vec2,rect:Box2,old:Option<Box2>,age:Duration,color:Color}
-struct Track {role:Role,shown:bool,over:bool,active:bool,rect:Box2,base:Color,output:Color,opening:f32,service:bool}
+struct Track {role:Role,shown:bool,over:bool,pressed:bool,active:bool,rect:Box2,base:Color,output:Color,opening:f32,service:bool}
 #[derive(Clone,Copy,Debug,PartialEq)]pub(super) struct ProductionSample {pub actor:usize,pub head:Option<usize>,pub count:usize,pub progress:u64,pub exit:Option<(usize,u32)>}
 fn production_change(old:ProductionSample,new:ProductionSample)->Option<Kind> {
     if new.exit.is_some() && new.exit.map(|x|x.0)!=old.exit.map(|x|x.0) {Some(Kind::Complete)}
     else if old.head!=new.head || old.count!=new.count {Some(Kind::Advance)}else{None}
 }
 #[derive(Resource)]pub(super) struct Registry {
-    tracks:BTreeMap<Entity,Track>,effects:Vec<Effect>,groups:BTreeMap<u8,(Entity,Box2)>,
+    tracks:BTreeMap<Entity,Track>,effects:Vec<Effect>,groups:BTreeMap<u8,Entity>,
     pub(super) production:BTreeMap<usize,ProductionSample>,production_revision:Option<u64>,generation:Option<u64>,scale:f32,
-    pressed:Option<Vec2>,hovered:Option<Vec2>,prepared:bool,pub completed:u64,pub advanced:u64,
+    pressed:Option<Vec2>,press_age:Duration,hovered:Option<Vec2>,prepared:bool,pub completed:u64,pub advanced:u64,
     pub emitted:u64,pub visible_effects:usize,
 }
-impl Default for Registry {fn default()->Self{Self{tracks:BTreeMap::new(),effects:Vec::new(),groups:BTreeMap::new(),production:BTreeMap::new(),production_revision:None,generation:None,scale:1.,pressed:None,hovered:None,prepared:false,completed:0,advanced:0,emitted:0,visible_effects:0}}}
+impl Default for Registry {fn default()->Self{Self{tracks:BTreeMap::new(),effects:Vec::new(),groups:BTreeMap::new(),production:BTreeMap::new(),production_revision:None,generation:None,scale:1.,pressed:None,press_age:Duration::ZERO,hovered:None,prepared:false,completed:0,advanced:0,emitted:0,visible_effects:0}}}
 impl Registry {
     fn follow_layout(&mut self) {
         for effect in &mut self.effects {
@@ -116,7 +116,8 @@ fn attach(mut commands:Commands,registry:Res<Registry>,
             else if button {Some(match (c,l,a) {
                 (Some(construction::Action::Tier(_)),_,_)=>Target::tab(1),(Some(construction::Action::Category(_)),_,_)=>Target::tab(2),
                 (_,Some(laboratory::LabAction::Category(_)),_)=>Target::tab(3),(_,Some(laboratory::LabAction::Tab(_)),_)=>Target::tab(4),
-                (_,Some(laboratory::LabAction::Tool(_)),_)=>Target::tab(5),(_,_,Some(panel::Action::Group(_)))=>Target::tab(6),_=>Target::panel(Role::Button)})}
+                (_,Some(laboratory::LabAction::Tool(_)),_)=>Target::tab(5),(_,_,Some(panel::Action::Group(_)))=>Target::tab(6),
+                (_,_,Some(panel::Action::DrawerTab(_)))=>Target::tab(9),_=>Target::panel(Role::Button)})}
             else{None});
         if let Some(role)=role {targets.push((e,role));}
     }
@@ -136,44 +137,63 @@ fn rect(n:&ComputedNode,global:&UiGlobalTransform)->Option<Box2> {
     (size.x>1. && size.y>1.).then_some(Box2{at:lo,size})
 }
 fn prepare(mut registry:ResMut<Registry>,time:Res<Time>,scale:Option<Res<UiScale>>,scene:Option<Res<Scene>>,
-    mut nodes:Query<(Entity,&Target,&Node,&ComputedNode,&UiGlobalTransform,Option<&ChildOf>,Option<&Interaction>,Option<&mut BackgroundColor>,Option<&construction::Action>,Option<&laboratory::LabAction>,Option<&panel::Action>),With<Tracked>>,
-    ancestors:Query<(&Node,Option<&ChildOf>)>,catalog:Option<Res<construction::Catalog>>,lab:Option<Res<laboratory::Laboratory>>,knobs:Option<Res<knobs::Overrides>>,mut commands:Commands) {
+    mut nodes:Query<(Entity,&Target,&Node,&ComputedNode,&UiGlobalTransform,Option<&ChildOf>,Option<&Interaction>,Option<&mut BackgroundColor>,Option<&construction::Action>,Option<&laboratory::LabAction>,Option<&panel::Action>,Has<bevy::ui::InteractionDisabled>),With<Tracked>>,
+    ancestors:Query<(&Node,Option<&ChildOf>)>,catalog:Option<Res<construction::Catalog>>,lab:Option<Res<laboratory::Laboratory>>,knobs:Option<Res<knobs::Overrides>>,panel:Option<Res<panel::Panel>>,mut commands:Commands) {
     // Prior effects age before this frame emits new ones. Keep Duration endpoints.
     registry.tick(time.delta().min(Duration::from_millis(100)));registry.prepared=true;
+    registry.press_age = registry.press_age.saturating_add(time.delta());
+    if registry.press_age >= Kind::Open.lifetime() { registry.pressed = None; }
     let dt=time.delta_secs().min(0.1);let scale=scale.map_or(1.,|s|s.0);
     registry.tracks.retain(|e,_|nodes.contains(*e));
     if registry.scale!=scale {
         let ratio=registry.scale/scale;for t in registry.tracks.values_mut(){t.rect.at*=ratio;t.rect.size*=ratio;}
         for f in &mut registry.effects {f.from*=ratio;f.to*=ratio;f.rect.at*=ratio;f.rect.size*=ratio;if let Some(old)=f.old.as_mut(){old.at*=ratio;old.size*=ratio;}}
-        for (_,r) in registry.groups.values_mut(){r.at*=ratio;r.size*=ratio;}registry.scale=scale;
+        registry.scale=scale;
         registry.pressed=registry.pressed.map(|p|p*ratio);registry.hovered=registry.hovered.map(|p|p*ratio);
     }
     if let Some(scene)=scene {if registry.generation.is_some_and(|g|g!=scene.generation){registry.effects.clear();registry.groups.clear();registry.production.clear();registry.production_revision=None;}registry.generation=Some(scene.generation);}
     let mut pending=Vec::new();
-    for (entity,target,node,computed,global,parent,interaction,mut background,c,l,k) in &mut nodes {
-        let is_shown=shown(node,parent,&ancestors);let measured=rect(computed,global);let i=interaction.copied().unwrap_or(Interaction::None);
+    for (entity,target,node,computed,global,parent,interaction,mut background,c,l,k,disabled) in &mut nodes {
+        let is_shown=shown(node,parent,&ancestors);let measured=rect(computed,global);
+        let i=if disabled {Interaction::None} else {interaction.copied().unwrap_or(Interaction::None)};
         let over=is_shown && i!=Interaction::None;
-        if let Some(r)=measured {if i==Interaction::Pressed && is_shown{registry.pressed=Some(r.centre());}if over{registry.hovered=Some(r.centre());}}
+        if let Some(r)=measured {if i==Interaction::Pressed && is_shown{registry.pressed=Some(r.centre());registry.press_age=Duration::ZERO;}if over{registry.hovered=Some(r.centre());}}
         let base=background.as_ref().map_or(Color::NONE,|b|b.0);
         let source=if target.role==Role::Tooltip{registry.hovered.or(registry.pressed)}else{registry.pressed};
-        let t=registry.tracks.entry(entity).or_insert_with(||Track{role:target.role,shown:false,over:false,active:false,rect:measured.unwrap_or_default(),base,output:base,opening:1.,service:matches!(target.role,Role::Service)||(3..=5).contains(&target.group)||(base.to_linear().red>0.4&&base.to_linear().green>0.4&&base.to_linear().blue>0.4)});
+        let t=registry.tracks.entry(entity).or_insert_with(||Track{role:target.role,shown:false,over:false,pressed:false,active:false,rect:measured.unwrap_or_default(),base,output:base,opening:1.,service:matches!(target.role,Role::Service)||l.is_some()||(3..=5).contains(&target.group)||(base.to_linear().red>0.4&&base.to_linear().green>0.4&&base.to_linear().blue>0.4)});
         if let Some(ref mut b)=background {if b.0!=t.output {t.base=b.0;}if b.0!=t.base{b.0=t.base;}}
         let state=c.and_then(|a|catalog.as_ref().and_then(|v|v.motion_selected(*a)))
             .or_else(||l.and_then(|a|lab.as_ref().map(|v|laboratory::motion_selected(v,*a))))
-            .or_else(||match k{Some(panel::Action::Group(g))=>knobs.as_ref().map(|v|v.group==usize::from(*g)),_=>None});
-        let active=target.active.or(state).unwrap_or_else(||selected(t.base));let visible=is_shown && (measured.is_some() || t.rect.size.x>1.);
+            .or_else(||match k{Some(panel::Action::Group(g))=>knobs.as_ref().map(|v|v.group==usize::from(*g)),Some(panel::Action::DrawerTab(id))=>panel.as_ref().map(|v|v.drawer==*id),_=>None});
+        let active=target.active.or(state).unwrap_or_else(||if i==Interaction::Pressed {t.active}else{selected(t.base)});let visible=is_shown && (measured.is_some() || t.rect.size.x>1.);
         if let Some(r)=measured {if visible{if t.shown && (r.size-t.rect.size).length()>8. && !matches!(target.role,Role::Button|Role::Tab){pending.push((entity,Kind::Change,r,source,0,Some(t.rect)));}t.rect=r;}}
         let r=t.rect;
         if visible!=t.shown && !matches!(target.role,Role::Button|Role::Tab) {
             t.opening=if visible{0.}else{1.};pending.push((entity,if visible{Kind::Open}else{Kind::Close},r,source,0,None));
         }
-        if over!=t.over {pending.push((entity,if over{Kind::Hover}else{Kind::Unhover},r,source,0,None));}
-        if visible && active && !t.active {pending.push((entity,Kind::Select,r,source,target.group,None));}
+        let pressed = visible && i == Interaction::Pressed;
+        if pressed && !t.pressed && matches!(target.role, Role::Tab | Role::Button) {
+            pending.push((entity,Kind::Press,r,None,0,None));
+        } else if over!=t.over && visible && !disabled {
+            pending.push((entity,if over{Kind::Hover}else{Kind::Unhover},r,source,0,None));
+        }
+        t.pressed = pressed;
+        let first_selection = visible && active && !t.shown && target.group > 0;
+        let lost_control = matches!(target.role, Role::Tab | Role::Button)
+            && ((t.shown && !visible) || (t.over && disabled));
+        if visible && t.shown && active && !t.active {pending.push((entity,Kind::Select,r,source,target.group,None));}
         t.shown=visible;t.over=over;t.active=active;t.opening=(t.opening+dt/0.24).min(1.);
+        if first_selection { registry.groups.insert(target.group, entity); }
+        if lost_control {
+            registry.effects.retain(|fx|fx.owner!=entity || !matches!(fx.kind,Kind::Hover|Kind::Unhover|Kind::Press|Kind::Select));
+        }
     }
     for (owner,kind,r,source,group,old) in pending {
-        let previous=if group>0 {registry.groups.get(&group).map(|(_,r)|*r)}else{old};
-        if group>0{registry.groups.insert(group,(owner,r));}
+        let previous=if group>0 {
+            registry.groups.get(&group).and_then(|prev|registry.tracks.get(prev))
+                .filter(|track|track.shown).map(|track|track.rect)
+        }else{old};
+        if group>0{registry.groups.insert(group,owner);}
         let is_service = registry.tracks.get(&owner).is_some_and(|t| t.service);
         let color = if is_service {
             if kind == Kind::Select { panel::theme::service::FOCUS } else { Color::srgb(0.22, 0.58, 0.66) }
@@ -228,17 +248,53 @@ fn smooth(t:f32)->f32 {let t=t.clamp(0.,1.);t*t*(3.-2.*t)}
 fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
     mut pieces:Query<(&Piece,&mut Node,&mut UiTransform,&mut BackgroundColor)>,
     mut backgrounds:Query<(Entity,&mut BackgroundColor),(Without<Piece>,With<Tracked>)>,
-    mut meters:Query<(&mut Progress,&mut Node),Without<Piece>>) {
+    mut meters:Query<(&mut Progress,&mut Node),Without<Piece>>,mut had_strokes:Local<bool>) {
     let dt=time.delta().min(Duration::from_millis(100));
     if !std::mem::take(&mut registry.prepared) {registry.tick(dt);}
     let strength=settings.strength();
+    let draw = strength > 0. && !registry.effects.is_empty();
+    // The pool starts hidden. Visit it once to clear the last frame, then leave idle UI alone.
+    if draw || *had_strokes {
     for (piece,mut n,mut transform,mut color) in &mut pieces {
         let Some(e)=registry.effects.get(piece.0)else{if n.display!=Display::None{n.display=Display::None;}continue;};
         if strength==0.{if n.display!=Display::None{n.display=Display::None;}continue;}
         let t=(e.age.as_secs_f32()/e.kind.duration()).clamp(0.,1.);let fade=(1.-t).min(0.7)*strength;
         let corners=e.rect.corners();let index=piece.1;let width=if matches!(e.kind,Kind::Hover|Kind::Unhover){1.}else{2.};
-        if e.kind==Kind::Select && e.old.is_some() {
-            let old=e.old.unwrap();let at=(old.at+Vec2::new(0.,old.size.y)).lerp(e.rect.at+Vec2::new(0.,e.rect.size.y),smooth(t));
+        if e.kind==Kind::Press {
+            // Two short strokes meet under the label. Hit boxes and text stay stationary.
+            if index < 2 {
+                let direction = if index == 0 { -Vec2::X } else { Vec2::X };
+                let centre = e.rect.at + Vec2::new(e.rect.size.x * 0.5, e.rect.size.y - 2.);
+                let reach = (e.rect.size.x * 0.42).min(26.);
+                let inset = if settings.reduced() { 0. } else { reach * 0.65 * (1. - smooth(t)) };
+                stroke(&mut n,&mut transform,centre+direction*inset,centre+direction*reach,2.);
+            } else if n.display!=Display::None { n.display=Display::None; }
+        } else if settings.reduced() || matches!(e.kind,Kind::Hover|Kind::Unhover|Kind::Change)
+            || matches!(e.kind,Kind::Open|Kind::Close) && registry.tracks.get(&e.owner).is_some_and(|track|track.role==Role::Service) {
+            // Reduced motion stays at the destination. The accent fades in place.
+            if index < 4 {
+                let opposite = index >= 2;
+                let corner = if e.kind == Kind::Complete {
+                    e.to + Vec2::splat(if opposite { 6. } else { -6. })
+                } else {
+                    let i = if opposite { 2 } else { 0 };
+                    if !settings.reduced() && e.kind==Kind::Change {
+                        e.old.map_or(corners[i], |old| old.corners()[i].lerp(corners[i], smooth(t)))
+                    } else { corners[i] }
+                };
+                let direction = if index % 2 == 0 { Vec2::X } else { Vec2::Y };
+                let direction = if opposite { -direction } else { direction };
+                let span = if index % 2 == 0 { e.rect.size.x } else { e.rect.size.y };
+                let amount = if settings.reduced() { 1. } else if matches!(e.kind,Kind::Unhover|Kind::Close) { 1.-smooth(t) } else { smooth(t) };
+                let reach = (span*0.35).min(4.+8.*amount);
+                stroke(&mut n,&mut transform,corner,corner+direction*reach,width);
+            } else if n.display!=Display::None { n.display=Display::None; }
+        } else if e.kind==Kind::Select {
+            let old=e.old.unwrap_or(Box2 {
+                at:e.rect.at+Vec2::X*(e.rect.size.x*0.25),
+                size:Vec2::new(e.rect.size.x*0.5,e.rect.size.y),
+            });
+            let at=(old.at+Vec2::new(0.,old.size.y)).lerp(e.rect.at+Vec2::new(0.,e.rect.size.y),smooth(t));
             let length=old.size.x+(e.rect.size.x-old.size.x)*smooth(t);
             if index<8{let a=at+Vec2::X*(length*index as f32/8.);stroke(&mut n,&mut transform,a,a+Vec2::X*(length/8.-2.).max(1.),2.);}else if n.display!=Display::None{n.display=Display::None;}
         } else if matches!(e.kind,Kind::Advance|Kind::Complete) {
@@ -247,13 +303,12 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
         } else if index<8 {
             let edge=index/2;let a=corners[edge].lerp(corners[(edge+1)%4],(index%2) as f32*0.5);
             let b=corners[edge].lerp(corners[(edge+1)%4],(index%2+1) as f32*0.5);
-            let progress=if matches!(e.kind,Kind::Close|Kind::Unhover){1.-smooth(t)}else{smooth((t*1.5-index as f32*0.065).clamp(0.,1.))};
-            let origin=if matches!(e.kind,Kind::Hover|Kind::Unhover){a}else{e.from};
-            stroke(&mut n,&mut transform,origin.lerp(a,progress),origin.lerp(b,progress),width);
-        } else if index==8 && !matches!(e.kind,Kind::Hover|Kind::Unhover) {
+            let progress=if e.kind==Kind::Close{1.-smooth(t)}else{smooth((t*1.5-index as f32*0.065).clamp(0.,1.))};
+            stroke(&mut n,&mut transform,e.from.lerp(a,progress),e.from.lerp(b,progress),width);
+        } else if index==8 {
             let destination=corners.into_iter().min_by(|a,b|a.distance_squared(e.from).total_cmp(&b.distance_squared(e.from))).unwrap();
             stroke(&mut n,&mut transform,e.from,e.from.lerp(destination,smooth((t*3.).min(1.))),1.);
-        } else if (9..12).contains(&index) && matches!(e.kind, Kind::Open | Kind::Select) {
+        } else if (9..12).contains(&index) && e.kind==Kind::Open {
             let c = corners[index - 9];
             let reach = 3.0 + smooth(t) * 6.0;
             let dir = if (index - 9) % 2 == 0 { Vec2::X } else { -Vec2::X };
@@ -261,6 +316,8 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
         } else if n.display!=Display::None{n.display=Display::None;}
         let next=e.color.with_alpha(fade*if index==8{0.20}else{0.75});if color.0!=next{color.0=next;}
     }
+    }
+    *had_strokes = draw;
     for (entity,mut b) in &mut backgrounds {
         if let Some(track)=registry.tracks.get_mut(&entity){
             let factor=if track.shown && !matches!(track.role,Role::Button|Role::Tab){1.-0.20*strength*(1.-smooth(track.opening))}else{1.};
@@ -306,7 +363,7 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
     }
     #[test]fn opening_frame_follows_measured_layout_but_closed_frame_keeps_its_origin(){
         let mut r=Registry::default();let mut w=World::new();let owner=w.spawn_empty().id();let old=Box2{at:Vec2::new(50.,30.),size:Vec2::new(300.,20.)};let current=Box2{at:Vec2::new(50.,200.),size:Vec2::new(300.,60.)};
-        r.tracks.insert(owner,Track{role:Role::Tooltip,shown:true,over:false,active:false,rect:current,base:Color::BLACK,output:Color::BLACK,opening:0.,service:false});
+        r.tracks.insert(owner,Track{role:Role::Tooltip,shown:true,over:false,pressed:false,active:false,rect:current,base:Color::BLACK,output:Color::BLACK,opening:0.,service:false});
         r.emit(Effect{owner,kind:Kind::Open,from:Vec2::ZERO,to:old.centre(),rect:old,old:None,age:Duration::ZERO,color:Color::WHITE});r.follow_layout();assert_eq!(r.effects[0].rect,current);
         r.effects[0].kind=Kind::Close;r.tracks.get_mut(&owner).unwrap().rect=old;r.follow_layout();assert_eq!(r.effects[0].rect,current);
     }
@@ -333,7 +390,7 @@ fn render(mut registry:ResMut<Registry>,time:Res<Time>,settings:Res<Settings>,
     }
     #[test]fn final_completion_can_leave_the_hidden_queue_island(){
         let mut r=Registry::default();let mut w=World::new();let owner=w.spawn_empty().id();
-        r.tracks.insert(owner,Track{role:Role::Panel,shown:false,over:false,active:false,rect:Box2{at:Vec2::new(100.,20.),size:Vec2::new(400.,80.)},base:Color::BLACK,output:Color::BLACK,opening:1.,service:false});
+        r.tracks.insert(owner,Track{role:Role::Panel,shown:false,over:false,pressed:false,active:false,rect:Box2{at:Vec2::new(100.,20.),size:Vec2::new(400.,80.)},base:Color::BLACK,output:Color::BLACK,opening:1.,service:false});
         let old=ProductionSample{actor:2,head:Some(0),count:1,progress:95,exit:None};r.production.insert(2,old);
         r.queue(owner,ProductionSample{head:None,count:0,progress:0,exit:Some((8,20)),..old},Some(Vec2::new(600.,300.)));
         assert_eq!(r.completed,1);assert_eq!(r.effects.len(),1);assert_eq!(r.effects[0].to,Vec2::new(600.,300.));

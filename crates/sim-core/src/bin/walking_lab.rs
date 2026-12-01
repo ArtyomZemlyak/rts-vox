@@ -118,6 +118,7 @@ struct CliArgs {
     fault_tick: u32,
     json_out: Option<PathBuf>,
     trace_out: Option<PathBuf>,
+    trace_terrain: bool,
     snapshot_dir: Option<PathBuf>,
     quiet: bool,
 }
@@ -374,6 +375,8 @@ struct RunSummary {
     subtick_foot_accel_max_mps2: f64,
     gate_violations: Vec<String>,
     state_hash: String,
+    replay_status: &'static str,
+    replay_compared_steps: u32,
     replay_passed: bool,
     matter_balanced: bool,
     snapshots: Vec<String>,
@@ -436,6 +439,42 @@ struct TraceFrame {
     cpu_us: [u64; 5], // [total, route, motor, feet, world]
     events: Vec<(usize, String)>,
     legs: Vec<TraceLegState>,
+    terrain: Option<TraceTerrain>,
+}
+
+#[derive(Clone)]
+struct TraceTerrain {
+    origin_mm: [i32; 2],
+    step_mm: i32,
+    size: usize,
+    floor_mm: Vec<i32>,
+}
+
+fn trace_terrain(world: &voxel::World, root_x: i32, root_z: i32) -> TraceTerrain {
+    const SIZE: usize = 15;
+    let world_mm = voxel::unit::WORLD_MM as i32;
+    let stride = (400 / world_mm).max(1);
+    let origin =
+        [root_x, root_z].map(|axis| (axis.div_euclid(stride) - SIZE as i32 / 2) * stride);
+    let mut floor_mm = Vec::with_capacity(SIZE * SIZE);
+    for z in 0..SIZE {
+        for x in 0..SIZE {
+            floor_mm.push(
+                world_mm
+                    * non_yielding_floor(
+                        world,
+                        origin[0] + x as i32 * stride + stride / 2,
+                        origin[1] + z as i32 * stride + stride / 2,
+                    ),
+            );
+        }
+    }
+    TraceTerrain {
+        origin_mm: origin.map(|v| v * world_mm),
+        step_mm: stride * world_mm,
+        size: SIZE,
+        floor_mm,
+    }
 }
 
 #[derive(Clone)]
@@ -1963,14 +2002,13 @@ fn all_tracked_arrived(r: &BlastRange, goals: &[[i32; 2]], latched: &[Option<u32
             return true;
         }
         let u = &r.units[i];
-        let dx = fx_f64(u.motion.pos[0]) - g[0] as f64;
-        let dz = fx_f64(u.motion.pos[2]) - g[1] as f64;
-        dx.hypot(dz) <= 24.0
+        sim_core::blast::walking_arenas::evaluate_unit_arrival(&u.motion, *g).arrived()
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_replay_from_45(
+fn run_replay_from_tick(
+    start_tick: u32,
     config: modding::explosion::ExplosionConfig,
     snap: &[u8],
     surface: EngineSurface,
@@ -1991,7 +2029,7 @@ fn run_replay_from_45(
     assert!(rep.set_physics_workers(2));
     apply_overrides_to_range(&mut rep, &overrides);
     let mut scratch = Blob::new();
-    let mut hashes = Vec::with_capacity((tick_budget.saturating_sub(44)) as usize);
+    let mut hashes = Vec::with_capacity((tick_budget.saturating_sub(start_tick.saturating_sub(1))) as usize);
     hashes.push(rep.state_hash_with_scratch(&mut scratch));
     let mut prev_pos0 = rep
         .units
@@ -2000,8 +2038,8 @@ fn run_replay_from_45(
         .unwrap_or([0.0, 0.0]);
     let mut prev_head0 = rep.units.first().map(|u| u.motion.drive.head).unwrap_or(0);
 
-    for tick_idx in 45..tick_budget {
-        if tick_idx == 45
+    for tick_idx in start_tick..tick_budget {
+        if tick_idx == start_tick
             && ctrl.allows_arrival()
             && all_tracked_arrived(&rep, &goals, &latched_arrivals)
         {
@@ -2037,17 +2075,11 @@ fn run_replay_from_45(
         }
         if ctrl.allows_arrival() {
             for (ui, &g) in goals.iter().enumerate() {
-                if latched_arrivals[ui].is_none() {
-                    let u = &rep.units[ui];
-                    let dx = fx_f64(u.motion.pos[0]) - g[0] as f64;
-                    let dz = fx_f64(u.motion.pos[2]) - g[1] as f64;
-                    let completed_ring = u.motion.completed_order_ring() as f64;
-                    let engine_completed = u.motion.destination.is_none()
-                        && !u.motion.searching()
-                        && dx.abs().max(dz.abs()) <= completed_ring;
-                    if dx.hypot(dz) <= 24.0 || engine_completed {
-                        latched_arrivals[ui] = Some(tick_idx + 1);
-                    }
+                if latched_arrivals[ui].is_none()
+                    && sim_core::blast::walking_arenas::evaluate_unit_arrival(&rep.units[ui].motion, g)
+                        .arrived()
+                {
+                    latched_arrivals[ui] = Some(tick_idx + 1);
                 }
             }
             if latched_arrivals.iter().all(Option::is_some) {
@@ -2782,8 +2814,18 @@ fn run_arena_task(
         Option<u32>,
         ScenarioController,
     )> = None;
+    let mut early_replay_snap: Option<(
+        Vec<u8>,
+        bool,
+        Vec<Option<u32>>,
+        Option<u32>,
+        ScenarioController,
+    )> = None;
     let mut main_hashes: Vec<u64> = Vec::new();
-    let mut replay_passed = true;
+    let mut early_hashes: Vec<u64> = Vec::new();
+    let mut replay_status: &'static str = if args.replay_check { "failed" } else { "not_run" };
+    let mut replay_compared_steps: u32 = 0;
+    let mut replay_passed = false;
     let mut main_hash_scratch = Blob::new();
 
     // Bounded 4-slot snapshot capture (zero per-tick heap churn!)
@@ -2895,9 +2937,29 @@ fn run_arena_task(
         ticks_simulated = tick_idx + 1;
         step_us_samples.push(total_us);
 
-        if args.replay_check && ticks_simulated >= 45 {
-            let h_main = r.state_hash_with_scratch(&mut main_hash_scratch);
-            main_hashes.push(h_main);
+        if args.replay_check && ticks_simulated >= 5 {
+            let need_early = ticks_simulated <= 45;
+            let need_main = ticks_simulated >= 45;
+            let h_main = if need_early || need_main {
+                Some(r.state_hash_with_scratch(&mut main_hash_scratch))
+            } else {
+                None
+            };
+            if let Some(h) = h_main {
+                if need_early {
+                    early_hashes.push(h);
+                }
+                if need_main {
+                    main_hashes.push(h);
+                }
+            }
+            if ticks_simulated == 5 {
+                let snap = r.snapshot();
+                let latched_now: Vec<Option<u32>> =
+                    trackers.iter().map(|t| t.arrival_tick).collect();
+                let rep_sd0 = trackers.first().and_then(|t| t.start_delay);
+                early_replay_snap = Some((snap, mid_event_fired, latched_now, rep_sd0, ctrl.clone()));
+            }
             if ticks_simulated == 45 {
                 let snap = r.snapshot();
                 let latched_now: Vec<Option<u32>> =
@@ -2916,7 +2978,8 @@ fn run_arena_task(
                     let rep_ft = args.fault_tick;
                     let rep_ov = overrides.clone();
                     replay_handle = Some(std::thread::spawn(move || {
-                        run_replay_from_45(
+                        run_replay_from_tick(
+                            45,
                             rep_cfg,
                             &snap,
                             surface,
@@ -3604,19 +3667,17 @@ fn run_arena_task(
                     ],
                     events,
                     legs: trace_legs,
+                    terrain: args.trace_terrain.then(|| {
+                        trace_terrain(&r.world, root_b[0].floor() as i32, root_b[2].floor() as i32)
+                    }),
                 });
             }
 
-            if tr.arrival_tick.is_none() && ctrl.allows_arrival() {
-                let gdx = cur_pos[0] - tr.goal[0] as f64;
-                let gdz = cur_pos[1] - tr.goal[1] as f64;
-                let completed_ring = m.completed_order_ring() as f64;
-                let engine_completed = m.destination.is_none()
-                    && !m.searching()
-                    && gdx.abs().max(gdz.abs()) <= completed_ring;
-                if gdx.hypot(gdz) <= 24.0 || engine_completed {
-                    tr.arrival_tick = Some(ticks_simulated);
-                }
+            if tr.arrival_tick.is_none()
+                && ctrl.allows_arrival()
+                && sim_core::blast::walking_arenas::evaluate_unit_arrival(m, tr.goal).arrived()
+            {
+                tr.arrival_tick = Some(ticks_simulated);
             }
         }
 
@@ -3643,47 +3704,102 @@ fn run_arena_task(
     }
 
     if args.replay_check {
-        if let Some(handle) = replay_handle {
-            let rep_hashes = handle.join().ok().flatten();
-            if rep_hashes.as_ref() != Some(&main_hashes) {
-                replay_passed = false;
-            }
-        } else if let Some((snap, rep_mid, latched_45, rep_sd0, rep_ctrl)) = deferred_replay_snap {
-            let rep_hashes = run_replay_from_45(
-                r.config.clone(),
-                &snap,
-                surface,
-                goals.clone(),
-                latched_45,
-                rep_sd0,
-                rep_ctrl,
-                tick_budget,
-                rep_mid,
-                has_faults,
-                args.fault_tick,
-                &args.sever_legs,
-                args.shove_xz,
-                overrides.clone(),
-            );
-            if rep_hashes.as_ref() != Some(&main_hashes) {
+        if ticks_simulated > 45 && main_hashes.len() >= 2 {
+            let rep_hashes = if let Some(handle) = replay_handle {
+                handle.join().ok().flatten()
+            } else if let Some((snap, rep_mid, latched_45, rep_sd0, rep_ctrl)) = deferred_replay_snap
+            {
+                run_replay_from_tick(
+                    45,
+                    r.config.clone(),
+                    &snap,
+                    surface,
+                    goals.clone(),
+                    latched_45,
+                    rep_sd0,
+                    rep_ctrl,
+                    tick_budget,
+                    rep_mid,
+                    has_faults,
+                    args.fault_tick,
+                    &args.sever_legs,
+                    args.shove_xz,
+                    overrides.clone(),
+                )
+            } else {
+                None
+            };
+            if rep_hashes.as_ref() == Some(&main_hashes) {
+                replay_status = "passed";
+                replay_compared_steps = (main_hashes.len() - 1) as u32;
+                replay_passed = true;
+            } else {
+                replay_status = "failed";
+                replay_compared_steps = 0;
                 replay_passed = false;
             }
         } else {
-            let snap = r.snapshot();
-            let mut rep_hash_scratch = Blob::new();
-            match BlastRange::restore(r.config.clone(), &snap) {
-                Some(mut rep) => {
-                    assert!(rep.set_navigation_workers(2));
-                    assert!(rep.set_physics_workers(2));
-                    apply_overrides_to_range(&mut rep, overrides);
-                    let h_main = r.state_hash_with_scratch(&mut main_hash_scratch);
-                    let h_rep = rep.state_hash_with_scratch(&mut rep_hash_scratch);
-                    if h_main != h_rep {
+            if let Some(handle) = replay_handle {
+                let _ = handle.join();
+            }
+            let usable_early = if ticks_simulated > 5 && early_hashes.len() >= 2 {
+                early_replay_snap
+            } else {
+                None
+            };
+            if let Some((snap, rep_mid, latched_5, rep_sd0, rep_ctrl)) = usable_early
+            {
+                let rep_hashes = run_replay_from_tick(
+                    5,
+                    r.config.clone(),
+                    &snap,
+                    surface,
+                    goals.clone(),
+                    latched_5,
+                    rep_sd0,
+                    rep_ctrl,
+                    tick_budget,
+                    rep_mid,
+                    has_faults,
+                    args.fault_tick,
+                    &args.sever_legs,
+                    args.shove_xz,
+                    overrides.clone(),
+                );
+                if rep_hashes.as_ref() == Some(&early_hashes) {
+                    replay_status = "passed";
+                    replay_compared_steps = (early_hashes.len() - 1) as u32;
+                    replay_passed = true;
+                } else {
+                    replay_status = "failed";
+                    replay_compared_steps = 0;
+                    replay_passed = false;
+                }
+            } else {
+                let snap = r.snapshot();
+                let mut rep_hash_scratch = Blob::new();
+                match BlastRange::restore(r.config.clone(), &snap) {
+                    Some(mut rep) => {
+                        assert!(rep.set_navigation_workers(2));
+                        assert!(rep.set_physics_workers(2));
+                        apply_overrides_to_range(&mut rep, overrides);
+                        let h_main = r.state_hash_with_scratch(&mut main_hash_scratch);
+                        let h_rep = rep.state_hash_with_scratch(&mut rep_hash_scratch);
+                        if h_main == h_rep {
+                            replay_status = "round_trip_only";
+                            replay_compared_steps = 0;
+                            replay_passed = false;
+                        } else {
+                            replay_status = "failed";
+                            replay_compared_steps = 0;
+                            replay_passed = false;
+                        }
+                    }
+                    None => {
+                        replay_status = "failed";
+                        replay_compared_steps = 0;
                         replay_passed = false;
                     }
-                }
-                None => {
-                    replay_passed = false;
                 }
             }
         }
@@ -4286,6 +4402,8 @@ fn run_arena_task(
             subtick_foot_accel_max_mps2,
             gate_violations: Vec::new(),
             state_hash: state_hash_str.clone(),
+            replay_status,
+            replay_compared_steps,
             replay_passed,
             matter_balanced,
             snapshots: snapshots_written.clone(),
@@ -4743,7 +4861,9 @@ fn render_summary_json(
     let total_gate_violations: usize = runs.iter().map(|r| r.gate_violations.len()).sum();
     let cases_failing_gate: usize = runs.iter().filter(|r| !r.gate_violations.is_empty()).count();
     let all_matter_balanced = runs.iter().all(|r| r.matter_balanced);
-    let all_replays_passed = runs.iter().all(|r| r.replay_passed);
+    let all_replays_passed =
+        args.replay_check && !runs.is_empty() && runs.iter().all(|r| r.replay_passed);
+    let total_replay_compared_steps: u32 = runs.iter().map(|r| r.replay_compared_steps).sum();
 
     let mut out = String::with_capacity(runs.len() * 2400 + 1024);
     let _ = writeln!(out, "{{");
@@ -4822,7 +4942,7 @@ fn render_summary_json(
     push_json_f64(&mut out, max_subtick_knee_rate_dps, 2);
     let _ = writeln!(
         out,
-        ", \"total_teleport_events\": {total_teleport_events}, \"total_swing_reversals\": {total_swing_reversals}, \"total_short_stances\": {total_short_stances}, \"total_gate_violations\": {total_gate_violations}, \"cases_failing_gate\": {cases_failing_gate}, \"all_matter_balanced\": {all_matter_balanced}, \"all_replays_passed\": {all_replays_passed}}},"
+        ", \"total_teleport_events\": {total_teleport_events}, \"total_swing_reversals\": {total_swing_reversals}, \"total_short_stances\": {total_short_stances}, \"total_gate_violations\": {total_gate_violations}, \"cases_failing_gate\": {cases_failing_gate}, \"all_matter_balanced\": {all_matter_balanced}, \"all_replays_passed\": {all_replays_passed}, \"total_replay_compared_steps\": {total_replay_compared_steps}}},"
     );
 
     out.push_str("  \"runs\": [\n");
@@ -4977,10 +5097,12 @@ fn render_summary_json(
         }
         out.push_str("], \"state_hash\": ");
         push_json_str(&mut out, &r.state_hash);
+        out.push_str(", \"replay_status\": ");
+        push_json_str(&mut out, r.replay_status);
         let _ = write!(
             out,
-            ", \"replay_passed\": {}, \"matter_balanced\": {}, \"snapshots\": [",
-            r.replay_passed, r.matter_balanced
+            ", \"replay_compared_steps\": {}, \"replay_passed\": {}, \"matter_balanced\": {}, \"snapshots\": [",
+            r.replay_compared_steps, r.replay_passed, r.matter_balanced
         );
         for (si, s) in r.snapshots.iter().enumerate() {
             if si > 0 {
@@ -5076,6 +5198,21 @@ fn render_trace_json(cases: &[CaseTrace]) -> String {
             push_json_f64(&mut out, fr.hull_y_mm, 1);
             out.push_str(",\"ground_y_mm\":");
             push_json_f64(&mut out, fr.ground_y_mm, 1);
+            if let Some(terrain) = &fr.terrain {
+                let [x, z] = terrain.origin_mm;
+                let _ = write!(
+                    out,
+                    ",\"terrain\":{{\"origin_mm\":[{x},{z}],\"step_mm\":{},\"size\":{},\"floor_mm\":[",
+                    terrain.step_mm, terrain.size
+                );
+                for (index, floor) in terrain.floor_mm.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    let _ = write!(out, "{floor}");
+                }
+                out.push_str("]}");
+            }
             out.push_str(",\"head_rad\":");
             push_json_f64(&mut out, fr.head_rad, 5);
             out.push_str(",\"up\":");
@@ -5205,8 +5342,10 @@ fn print_stdout_table(
         jobs,
         wall_ms,
         if replay_check {
-            if runs.iter().all(|r| r.replay_passed) {
+            if !runs.is_empty() && runs.iter().all(|r| r.replay_passed) {
                 " replay=PASS"
+            } else if !runs.is_empty() && runs.iter().all(|r| r.replay_status == "round_trip_only") {
+                " replay=ROUND_TRIP_ONLY"
             } else {
                 " replay=FAIL"
             }
@@ -5289,6 +5428,7 @@ fn print_usage() {
   --fault-tick <u32>            Tick for fault injection (default: 90)
   --json-out <path>             Write structured summary JSON
   --trace-out <path>            Write biomechanical per-tick trace JSON
+  --trace-terrain               Include sampled ground around each pose in the trace
   --snapshot-dir <dir>          Write bounded 4-slot start/mid/peak_tilt/end .bin range snapshots
   --quiet                       Suppress console summary table"
     );
@@ -5315,6 +5455,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut fault_tick: u32 = 90;
     let mut json_out: Option<PathBuf> = None;
     let mut trace_out: Option<PathBuf> = None;
+    let mut trace_terrain = std::env::var_os("RTS_WALK_TRACE_TERRAIN").is_some();
     let mut snapshot_dir: Option<PathBuf> = None;
     let mut quiet = false;
 
@@ -5416,6 +5557,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--json-out" => json_out = Some(PathBuf::from(next_val("--json-out")?)),
             "--trace-out" => trace_out = Some(PathBuf::from(next_val("--trace-out")?)),
+            "--trace-terrain" => trace_terrain = true,
             "--snapshot-dir" => snapshot_dir = Some(PathBuf::from(next_val("--snapshot-dir")?)),
             "--quiet" => quiet = true,
             other => return Err(format!("unknown option: {other}")),
@@ -5442,6 +5584,7 @@ fn parse_args() -> Result<CliArgs, String> {
             fault_tick: 90,
             json_out: None,
             trace_out: None,
+            trace_terrain: false,
             snapshot_dir: None,
             quiet: false,
         });
@@ -5572,6 +5715,7 @@ fn parse_args() -> Result<CliArgs, String> {
         fault_tick,
         json_out,
         trace_out,
+        trace_terrain,
         snapshot_dir,
         quiet,
     })

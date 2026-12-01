@@ -150,6 +150,69 @@ impl Slots {
         }
         self.entries = std::mem::replace(&mut self.scratch, old);
     }
+    pub fn align_indices(&mut self, pieces: &[Fragment], indices: &[usize]) {
+        if self.entries.len() == indices.len()
+            && self
+                .entries
+                .iter()
+                .zip(indices)
+                .all(|(s, &i)| s.id == pieces[i].id)
+        {
+            return;
+        }
+        self.scratch.clear();
+        let ordered = indices.windows(2).all(|w| pieces[w[0]].id < pieces[w[1]].id)
+            && self.entries.windows(2).all(|w| w[0].id < w[1].id);
+        let mut old = std::mem::take(&mut self.entries);
+        if ordered {
+            let mut iter = old.drain(..).peekable();
+            for &idx in indices {
+                let f = &pieces[idx];
+                while iter.peek().is_some_and(|s| s.id < f.id) {
+                    self.retire(iter.next().unwrap());
+                }
+                let entry = if iter.peek().is_some_and(|s| s.id == f.id) {
+                    iter.next().unwrap()
+                } else {
+                    Entry::new(f.id)
+                };
+                self.scratch.push(entry);
+            }
+            for entry in iter {
+                self.retire(entry);
+            }
+        } else {
+            let mut lookup: HashMap<_, _> = old.drain(..).map(|s| (s.id, s)).collect();
+            for &idx in indices {
+                let f = &pieces[idx];
+                self.scratch
+                    .push(lookup.remove(&f.id).unwrap_or_else(|| Entry::new(f.id)));
+            }
+            for (_, entry) in lookup {
+                self.retire(entry);
+            }
+        }
+        self.entries = std::mem::replace(&mut self.scratch, old);
+    }
+    pub fn prepare_indices(
+        &mut self,
+        pieces: &[Fragment],
+        indices: &[usize],
+        units: &[RangeUnit],
+        previous: &super::history::History,
+        alpha: f32,
+        exists: impl Fn(Entity) -> bool,
+    ) {
+        let Some(&first_idx) = indices.first() else {
+            return;
+        };
+        let ordered = indices.windows(2).all(|w| pieces[w[0]].id < pieces[w[1]].id);
+        let mut origins = previous.cursor(pieces[first_idx].id, ordered);
+        for (entry, &idx) in self.entries.iter_mut().zip(indices) {
+            let f = &pieces[idx];
+            entry.prepare(f, units, origins.next(f.id), alpha, &exists);
+        }
+    }
 }
 
 #[cfg(test)]

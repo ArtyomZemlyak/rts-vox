@@ -9,7 +9,7 @@ const DETAIL_DESKTOP_BAR: usize = usize::MAX - 2;
 const DETAIL_DESKTOP_BODY: usize = usize::MAX - 1;
 const DETAIL_PAGINATION: usize = usize::MAX;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Line {
     pub actor: usize,
     pub label: String,
@@ -17,7 +17,7 @@ pub(super) struct Line {
     pub progress: u64,
     work: Option<Work>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Work {
     Production {
         ticks: u32,
@@ -55,11 +55,7 @@ impl Work {
     }
     fn eta(&self) -> String {
         match *self {
-            Self::Production { ticks, build, .. } if !self.ready() => economy_display::seconds_mmss(
-                u64::from(build.saturating_sub(ticks)),
-                sim_core::TICKS_PER_SECOND as u64,
-            ),
-            Self::Production { .. } => "ГОТОВО".into(),
+            Self::Production { ticks, build, paid, cost } => production_time(ticks, build, paid, cost),
             Self::Construction {
                 delivered,
                 required,
@@ -83,17 +79,27 @@ impl Work {
     }
 }
 
-pub(super) fn factories_noun(n: usize) -> &'static str {
+pub(super) fn production_time(ticks: u32, build: u32, paid: u64, cost: u64) -> String {
+    if ticks < build {
+        economy_display::seconds_mmss(u64::from(build - ticks), sim_core::TICKS_PER_SECOND as u64)
+    } else if paid < cost {
+        "ждёт оплаты".into()
+    } else {
+        "готово".into()
+    }
+}
+
+pub(super) fn lines_noun(n: usize) -> &'static str {
     let rem100 = n % 100;
     let rem10 = n % 10;
     if (11..=14).contains(&rem100) {
-        "ЗАВОДОВ"
+        "ЛИНИЙ"
     } else if rem10 == 1 {
-        "ЗАВОД"
+        "ЛИНИЯ"
     } else if (2..=4).contains(&rem10) {
-        "ЗАВОДА"
+        "ЛИНИИ"
     } else {
-        "ЗАВОДОВ"
+        "ЛИНИЙ"
     }
 }
 
@@ -227,6 +233,7 @@ pub(super) fn collect(sim: &BlastRange) -> Vec<Line> {
 pub struct State {
     pub expanded: bool,
     user_toggled: bool,
+    drawer_expanded: bool,
     compact_collapsed_gen: Option<u64>,
     revision: u64,
     page: usize,
@@ -237,6 +244,11 @@ pub struct State {
 }
 #[derive(Component)]
 pub struct Root;
+
+pub(crate) fn panel_width(viewport: Vec2) -> f32 {
+    (viewport.x * 0.28).clamp(256., 360.)
+}
+
 impl State {
     pub fn motion_revision(&self) -> u64 {
         self.revision
@@ -259,6 +271,7 @@ impl State {
     pub fn initial(expanded: bool) -> Self {
         Self {
             expanded,
+            user_toggled: expanded,
             ..default()
         }
     }
@@ -790,10 +803,11 @@ pub fn refresh(
     mut state: ResMut<State>,
     mut scene: ResMut<Scene>,
     mut edit: ResMut<Workshop>,
-    (menu, lab, _pilot): (
+    (menu, lab, pilot, hud): (
         Res<frontend::Menu>,
         Res<laboratory::Laboratory>,
         Res<pilot::Pilot>,
+        Option<Res<panel::Panel>>,
     ),
     windows: Query<&Window>,
     (time, catalog, scale, mut mouse): (
@@ -863,7 +877,7 @@ pub fn refresh(
         >,
         Query<&mut UiTransform, With<DisclosureChevron>>,
     ),
-    mut elapsed: Local<f32>,
+    (mut elapsed, mut caption_key): (Local<f32>, Local<Option<(u64, usize, usize, bool)>>),
     mut last: Local<Option<(u64, u32)>>,
 ) {
     if menu.shown() || lab.active() {
@@ -884,9 +898,17 @@ pub fn refresh(
         .map_or(Vec2::new(1600., 900.), |w| Vec2::new(w.width(), w.height()));
     let ui_scale = scale.as_ref().map_or(1.0, |s| s.0.max(0.01));
     let viewport = raw_size / ui_scale;
-    let compact_strip = viewport.x < 1480.0 || viewport.y < 780.0;
+    let narrow = viewport.x < 1480.0 || viewport.y < 780.0;
+    let drawer_open = hud.as_ref().is_some_and(|p| p.drawer != 0);
+    // One line is already explained next to the selected factory's recipes.
+    // Keep its global monitor quiet; disclosure still opens the full live list.
+    let single_line = state.lines.iter().filter(|line| !line.queue.is_empty()).count() <= 1;
+    let compact_strip = narrow || pilot.active() || drawer_open || single_line;
+    if !drawer_open && state.drawer_expanded {
+        state.drawer_expanded = false;
+    }
 
-    if compact_strip
+    if narrow && !pilot.active()
         && !state.user_toggled
         && state.compact_collapsed_gen != Some(scene.generation)
     {
@@ -901,8 +923,12 @@ pub fn refresh(
         }
         match *control {
             Control::Toggle => {
-                state.expanded = !state.expanded;
-                state.user_toggled = true;
+                if drawer_open {
+                    state.drawer_expanded = !state.drawer_expanded;
+                } else {
+                    state.expanded = !state.expanded;
+                    state.user_toggled = true;
+                }
             }
             Control::Page(delta) => state.page = state.page.saturating_add_signed(delta as isize),
             Control::Select(slot) => {
@@ -923,6 +949,8 @@ pub fn refresh(
         }
     }
 
+    let expanded = !pilot.active() && if drawer_open { state.drawer_expanded } else { state.expanded };
+
     // Handle RMB on interactive queue cards/chips to cancel the producer's last order.
     if mouse
         .as_ref()
@@ -937,11 +965,11 @@ pub fn refresh(
                 continue;
             }
             let candidate = match *control {
-                Control::Select(slot) if state.expanded => state.shown_actors.get(slot).copied(),
-                Control::HeadActor | Control::ChipActor(_) if !state.expanded && !compact_strip => {
+                Control::Select(slot) if expanded => state.shown_actors.get(slot).copied(),
+                Control::HeadActor | Control::ChipActor(_) if !expanded && !compact_strip => {
                     state.shown_head_actor
                 }
-                Control::Toggle if !state.expanded && compact_strip => state.shown_head_actor,
+                Control::Toggle if !expanded && compact_strip => state.shown_head_actor,
                 _ => None,
             };
             if candidate.is_some() {
@@ -962,8 +990,11 @@ pub fn refresh(
     let key = (scene.generation, scene.sim.tick);
     *elapsed += time.as_ref().map_or(0.05, |t| t.delta_secs());
     if *last != Some(key) || *elapsed >= 0.05 {
-        state.lines = collect(&scene.sim);
-        state.revision = state.revision.wrapping_add(1);
+        let lines = collect(&scene.sim);
+        if state.lines != lines {
+            state.lines = lines;
+            state.revision = state.revision.wrapping_add(1);
+        }
         *last = Some(key);
         *elapsed = 0.;
     }
@@ -975,13 +1006,12 @@ pub fn refresh(
         .map_or_else(|| (Vec::new(), 0), |l| upcoming(&l.queue));
     let pages = active.len().div_ceil(page_size).max(1);
     let page = state.page.min(pages - 1);
-    let expanded = state.expanded;
     let compact_one_line = compact_strip && !expanded;
     let visible = !state.lines.is_empty() && !menu.shown() && !lab.active();
 
     for mut node in &mut roots {
         let display = if visible { Display::Flex } else { Display::None };
-        let width = px((raw_size.x * 0.28).clamp(256., 360.));
+        let width = px(panel_width(viewport));
         let padding = if compact_one_line {
             UiRect {
                 left: px(8),
@@ -1107,95 +1137,101 @@ pub fn refresh(
     let total_queued: usize = active.iter().map(|l| l.queue.len()).sum();
     let extra_orders = total_queued.saturating_sub(1);
 
-    for (caption, mut text) in &mut captions {
-        let value = match *caption {
-            Caption::Header => format!(
-                "ОЧЕРЕДЬ · {producer_count} {}",
-                factories_noun(producer_count)
-            ),
-            Caption::CompactLine => {
-                if let Some(l) = active.first() {
-                    let item = name(l.queue[0]);
-                    let eta = l.work.as_ref().map_or_else(String::new, Work::eta);
-                    if extra_orders > 0 {
-                        format!("{item} {}% · {eta} · +{extra_orders}", l.progress)
-                    } else {
-                        format!("{item} {}% · {eta}", l.progress)
-                    }
-                } else {
-                    format!(
-                        "Очередь · {producer_count} {}",
-                        factories_noun(producer_count).to_lowercase()
-                    )
+    let local_queue_visible = !pilot.active() && !drawer_open && active.len() == 1
+        && catalog.as_ref().is_some_and(|c| c.context == Context::Factory(active[0].actor));
+    let new_key = (state.revision, page, page_size, local_queue_visible);
+    if *caption_key != Some(new_key) {
+        *caption_key = Some(new_key);
+        for (caption, mut text) in &mut captions {
+            let value = match *caption {
+                Caption::Header => format!("ОБЩАЯ ОЧЕРЕДЬ · {producer_count} {}", lines_noun(producer_count)),
+                Caption::CompactLine if local_queue_visible => {
+                    format!("Все линии · 1 в работе · в очереди {total_queued}")
                 }
-            }
-            Caption::Producer => active.first().map_or_else(
-                || format!("Готовы к заказу: {}", state.lines.len()),
-                |l| {
-                    if active.len() == 1 {
-                        l.label.clone()
+                Caption::CompactLine => {
+                    if let Some(l) = active.first() {
+                        let item = unit_names::names(l.queue[0]).short;
+                        let eta = l.work.as_ref().map_or_else(String::new, Work::eta);
+                        if extra_orders > 0 {
+                            format!("Очередь · {item} {}% · {eta} · +{extra_orders}", l.progress)
+                        } else {
+                            format!("Очередь · {item} {}% · {eta}", l.progress)
+                        }
                     } else {
-                        format!("{} · ещё: {}", l.label, active.len() - 1)
-                    }
-                },
-            ),
-            Caption::Summary => {
-                if active.is_empty() {
-                    "Нет активных заказов".into()
-                } else {
-                    let l = active[0];
-                    if l.work.as_ref().is_some_and(Work::ready) {
-                        format!("{} · готово", name(l.queue[0]))
-                    } else {
-                        format!("{} · {}%", name(l.queue[0]), l.progress)
-                    }
-                }
-            }
-            Caption::Eta => active
-                .first()
-                .and_then(|l| l.work.as_ref())
-                .map_or_else(String::new, Work::eta),
-            Caption::Next => {
-                if future.is_empty() {
-                    "далее —".into()
-                } else {
-                    String::new()
-                }
-            }
-            Caption::Upcoming(slot) => future.get(slot).map_or(String::new(), |g| {
-                format!(
-                    "{}{}{}",
-                    name(g.kind),
-                    if g.count > 1 {
-                        format!(" ×{}", g.count)
-                    } else {
-                        String::new()
-                    },
-                    if slot == 1 && remaining > 0 {
-                        format!(" · +{remaining}")
-                    } else {
-                        String::new()
-                    }
-                )
-            }),
-            Caption::Detail(slot) => {
-                active
-                    .get(page * page_size + slot)
-                    .map_or(String::new(), |l| {
                         format!(
-                            "{} · {} · {}%\n{}\n{}",
-                            l.label,
-                            name(l.queue[0]),
-                            l.progress,
-                            l.work.as_ref().map_or(String::new(), Work::detail),
-                            next(&l.queue)
+                            "Очередь · {producer_count} {}",
+                            lines_noun(producer_count).to_lowercase()
                         )
-                    })
+                    }
+                }
+                Caption::Producer => active.first().map_or_else(
+                    || format!("Готовы к заказу: {}", state.lines.len()),
+                    |l| {
+                        if active.len() == 1 {
+                            l.label.clone()
+                        } else {
+                            format!("{} · ещё: {}", l.label, active.len() - 1)
+                        }
+                    },
+                ),
+                Caption::Summary => {
+                    if active.is_empty() {
+                        "Нет активных заказов".into()
+                    } else {
+                        let l = active[0];
+                        if l.work.as_ref().is_some_and(Work::ready) {
+                            format!("{} · готово", name(l.queue[0]))
+                        } else {
+                            format!("{} · {}%", name(l.queue[0]), l.progress)
+                        }
+                    }
+                }
+                Caption::Eta => active
+                    .first()
+                    .and_then(|l| l.work.as_ref())
+                    .map_or_else(String::new, Work::eta),
+                Caption::Next => {
+                    if future.is_empty() {
+                        "далее —".into()
+                    } else {
+                        String::new()
+                    }
+                }
+                Caption::Upcoming(slot) => future.get(slot).map_or(String::new(), |g| {
+                    format!(
+                        "{}{}{}",
+                        name(g.kind),
+                        if g.count > 1 {
+                            format!(" ×{}", g.count)
+                        } else {
+                            String::new()
+                        },
+                        if slot == 1 && remaining > 0 {
+                            format!(" · +{remaining}")
+                        } else {
+                            String::new()
+                        }
+                    )
+                }),
+                Caption::Detail(slot) => {
+                    active
+                        .get(page * page_size + slot)
+                        .map_or(String::new(), |l| {
+                            format!(
+                                "{} · {} · {}%\n{}\n{}",
+                                l.label,
+                                name(l.queue[0]),
+                                l.progress,
+                                l.work.as_ref().map_or(String::new(), Work::detail),
+                                next(&l.queue)
+                            )
+                        })
+                }
+                Caption::Page => format!("{} / {}", page + 1, pages),
+            };
+            if text.0 != value {
+                text.0 = value;
             }
-            Caption::Page => format!("{} / {}", page + 1, pages),
-        };
-        if text.0 != value {
-            text.0 = value;
         }
     }
 
@@ -1223,6 +1259,13 @@ pub fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn production_clock_distinguishes_build_time_payment_and_completion() {
+        let hz = sim_core::TICKS_PER_SECOND as u32;
+        assert_eq!(production_time(hz, hz * 3, 0, 10), "00:02");
+        assert_eq!(production_time(hz, hz, 9, 10), "ждёт оплаты");
+        assert_eq!(production_time(hz, hz, 10, 10), "готово");
+    }
     fn advance(app: &mut App) {
         app.world_mut()
             .resource_mut::<Time>()
@@ -1231,15 +1274,15 @@ mod tests {
     }
 
     #[test]
-    fn russian_factory_declension_and_padded_ids_follow_canonical_grammar() {
-        assert_eq!(factories_noun(1), "ЗАВОД");
-        assert_eq!(factories_noun(2), "ЗАВОДА");
-        assert_eq!(factories_noun(4), "ЗАВОДА");
-        assert_eq!(factories_noun(5), "ЗАВОДОВ");
-        assert_eq!(factories_noun(11), "ЗАВОДОВ");
-        assert_eq!(factories_noun(14), "ЗАВОДОВ");
-        assert_eq!(factories_noun(21), "ЗАВОД");
-        assert_eq!(factories_noun(23), "ЗАВОДА");
+    fn russian_line_declension_and_padded_ids_follow_canonical_grammar() {
+        assert_eq!(lines_noun(1), "ЛИНИЯ");
+        assert_eq!(lines_noun(2), "ЛИНИИ");
+        assert_eq!(lines_noun(4), "ЛИНИИ");
+        assert_eq!(lines_noun(5), "ЛИНИЙ");
+        assert_eq!(lines_noun(11), "ЛИНИЙ");
+        assert_eq!(lines_noun(14), "ЛИНИЙ");
+        assert_eq!(lines_noun(21), "ЛИНИЯ");
+        assert_eq!(lines_noun(23), "ЛИНИИ");
 
         let (mut sim, _) = super::super::tests::fixture();
         assert!(sim
@@ -1307,7 +1350,7 @@ mod tests {
             .iter(app.world())
             .find_map(|(c, t)| matches!(c, Caption::Header).then_some(t.0.clone()))
             .unwrap();
-        assert_eq!(header, "ОЧЕРЕДЬ · 1 ЗАВОД");
+        assert_eq!(header, "ОБЩАЯ ОЧЕРЕДЬ · 1 ЛИНИЯ");
         let state = app.world().resource::<State>();
         let line = state.lines.iter().find(|l| l.actor == 1).unwrap();
         assert_eq!(line.queue, [Tank, Tank, EidolonTank, Artillery, Tank]);
@@ -1452,7 +1495,7 @@ mod tests {
             .iter(app.world())
             .find_map(|(c, t)| matches!(c, Caption::Header).then_some(t.0.clone()))
             .unwrap();
-        assert_eq!(header, "ОЧЕРЕДЬ · 2 ЗАВОДА");
+        assert_eq!(header, "ОБЩАЯ ОЧЕРЕДЬ · 2 ЛИНИИ");
         let lines: Vec<_> = app
             .world_mut()
             .query::<(&Detail, &Node)>()
@@ -1633,6 +1676,7 @@ mod tests {
             assert_eq!(node.display, Display::Flex);
             assert_eq!(node.width, px((width as f32 * 0.28).clamp(256., 360.)));
             assert_eq!((node.top, node.right), (anchor.top, anchor.right));
+            let revision = app.world().resource::<State>().motion_revision();
             let changed = app.world().entity(root).get_ref::<Node>().unwrap().last_changed();
             let child_ticks: Vec<_> = app
                 .world_mut()
@@ -1651,6 +1695,8 @@ mod tests {
                 changed,
                 "a steady queue island must not invalidate layout at {width}x{height}"
             );
+            assert_eq!(app.world().resource::<State>().motion_revision(), revision,
+                "an unchanged queue must not trigger a new motion snapshot");
             for (child, tick) in child_ticks {
                 assert_eq!(
                     app.world()

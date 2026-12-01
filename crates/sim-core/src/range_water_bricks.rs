@@ -95,21 +95,6 @@ impl WaterBrick {
         tighten(&mut self.y_counts, ly, &mut self.min[1], &mut self.max[1]);
         tighten(&mut self.z_counts, lz, &mut self.min[2], &mut self.max[2]);
     }
-    #[inline]
-    pub(super) fn total_units(&self) -> u64 {
-        let (lo, hi) = self.bounds();
-        let mut sum = 0u64;
-        for lx in lo[0]..=hi[0] {
-            let x_off = usize::from(lx) << 6;
-            for lz in lo[2]..=hi[2] {
-                let col = x_off | (usize::from(lz) << 3);
-                for ly in lo[1]..=hi[1] {
-                    sum += u64::from(self.cells[col | usize::from(ly)]);
-                }
-            }
-        }
-        sum
-    }
 }
 
 /// Sparse `8x8x8` water volume grid with `O(1)` cell lookup, deterministic

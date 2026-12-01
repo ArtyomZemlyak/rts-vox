@@ -114,9 +114,15 @@ impl Gpu {
 
     /// Блокирует, пока видеокарта не доработает всё отправленное.
     pub fn wait(&self) {
+        self.try_wait().expect("poll");
+    }
+
+    /// Безопасный опрос завершения очереди команд с возвратом ошибки вместо паники.
+    pub fn try_wait(&self) -> Result<(), String> {
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
+            .map(|_| ())
+            .map_err(|e| format!("{e:?}"))
     }
 
     pub fn storage(&self, bytes: u64, label: &str) -> wgpu::Buffer {

@@ -104,14 +104,119 @@ fn greben_bays(dock: &RangeUnit) -> [[i32; 2]; 2] {
     })
 }
 
-fn crawler_bay(dock: &RangeUnit, face: [i32; 3]) -> [i32; 2] {
+fn ordered_crawler_bays(dock: &RangeUnit, face: [i32; 3]) -> [[i32; 2]; 2] {
     let bays = greben_bays(dock);
     let distance = |p: [i32; 2]| {
         let dx = i64::from(p[0]) - i64::from(face[0]);
         let dz = i64::from(p[1]) - i64::from(face[2]);
         dx * dx + dz * dz
     };
-    if distance(bays[1]) < distance(bays[0]) { bays[1] } else { bays[0] }
+    if distance(bays[1]) < distance(bays[0]) {
+        [bays[1], bays[0]]
+    } else {
+        [bays[0], bays[1]]
+    }
+}
+
+#[cfg(test)]
+fn crawler_bay(dock: &RangeUnit, face: [i32; 3]) -> [i32; 2] {
+    ordered_crawler_bays(dock, face)[0]
+}
+
+fn select_crawler_bay(
+    world: &voxel::World,
+    rubble: &nav::vehicle::Rubble,
+    units: &[RangeUnit],
+    debris_obstacles: &[crate::blast::motion::Obstacle],
+    id: usize,
+    dock: usize,
+    face: [i32; 3],
+) -> [i32; 2] {
+    let ordered = ordered_crawler_bays(&units[dock], face);
+    let dock_head = units[dock].motion.drive.head;
+    let others: Vec<_> = units
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != id)
+        .map(|(_, other_u)| crate::blast::motion::Obstacle::of_unit(other_u))
+        .chain(debris_obstacles.iter().copied())
+        .collect();
+    let u = &units[id];
+    if u.motion
+        .standable_pose_clear(world, rubble, &u.body, &others, ordered[0], dock_head)
+    {
+        return ordered[0];
+    }
+    if u.motion
+        .standable_pose_clear(world, rubble, &u.body, &others, ordered[1], dock_head)
+    {
+        return ordered[1];
+    }
+    ordered[0]
+}
+
+fn crawler_store_standoff(
+    world: &voxel::World,
+    rubble: &nav::vehicle::Rubble,
+    units: &[RangeUnit],
+    debris_obstacles: &[crate::blast::motion::Obstacle],
+    id: usize,
+    dock: usize,
+    reach: i64,
+) -> [i32; 2] {
+    let dock_pos = dock_position(&units[dock]);
+    let reach_i = reach.clamp(1, i64::from(i32::MAX)) as i32;
+    if reach_i <= 32 {
+        return dock_pos;
+    }
+    let u = &units[id];
+    let pos = u.motion.pos.map(fx::Fx::to_int_trunc);
+    let dx = i64::from(dock_pos[0] - pos[0]);
+    let dz = i64::from(dock_pos[1] - pos[2]);
+    let base_ang = if dx == 0 && dz == 0 {
+        fx::angle::norm(u.motion.drive.head + fx::angle::HALF)
+    } else {
+        fx::angle::atan2((-dz) << 16, (-dx) << 16)
+    };
+    let others: Vec<_> = units
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != id)
+        .map(|(_, other_u)| crate::blast::motion::Obstacle::of_unit(other_u))
+        .chain(debris_obstacles.iter().copied())
+        .collect();
+    let r_outer = (reach_i - 8).max(1);
+    let r_mid = (reach_i - 18).max(1);
+    let r_inner = (reach_i * 3 / 4).max(1);
+    let reach2 = reach * reach;
+    for r in [r_outer, r_mid, r_inner] {
+        for step in [0i32, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8] {
+            let ang = fx::angle::norm(base_ang + step * (fx::angle::FULL / 16));
+            let rf = fx::Fx::from_int(r);
+            let cand = [
+                dock_pos[0] + fx::angle::cos(ang).mul(rf).to_int_trunc(),
+                dock_pos[1] + fx::angle::sin(ang).mul(rf).to_int_trunc(),
+            ];
+            let cdx = i64::from(dock_pos[0] - cand[0]);
+            let cdz = i64::from(dock_pos[1] - cand[1]);
+            if cdx * cdx + cdz * cdz > reach2 {
+                continue;
+            }
+            let head_in = fx::angle::atan2(cdz << 16, cdx << 16);
+            for head in [
+                head_in,
+                fx::angle::norm(head_in + fx::angle::QUARTER),
+                fx::angle::norm(head_in - fx::angle::QUARTER),
+            ] {
+                if u.motion
+                    .standable_pose_clear(world, rubble, &u.body, &others, cand, head)
+                {
+                    return cand;
+                }
+            }
+        }
+    }
+    dock_pos
 }
 
 /// Squared horizontal distance between two units.
@@ -295,7 +400,11 @@ impl BlastRange {
         let dock = usize::from(dock);
         self.greben_crawler_bays(dock)?;
         let bay = match self.battle.actors.get(id)?.order {
-            battle::Order::Dig(face) | battle::Order::Reclaim(face) => crawler_bay(&self.units[dock], face),
+            battle::Order::Dig(face) | battle::Order::Reclaim(face) => {
+                let mut debris_obstacles = Vec::new();
+                self.append_large_debris_obstacles(&mut debris_obstacles);
+                select_crawler_bay(&self.world, &self.rubble, &self.units, &debris_obstacles, id, dock, face)
+            }
             battle::Order::Hold => greben_bays(&self.units[dock])[id % 2],
             _ => return None,
         };
@@ -344,197 +453,248 @@ impl BlastRange {
     /// ceiling and unload — right after the dig credit, so a tank filled
     /// by this tick's drain turns the same tick.
     pub(crate) fn haul_phase(&mut self) {
-        let Self {
-            mining,
-            units,
-            battle,
-            world,
-            matter,
-            tick,
-            ..
-        } = self;
-        let Some(m) = mining.as_mut() else {
-            return;
-        };
-        let Mining {
-            data,
-            tanks,
-            inflight,
-            haul,
-            ..
-        } = m;
-        let Some(h) = haul.as_mut() else {
-            return;
-        };
-        let full = std::mem::replace(&mut h.full, vec![false; units.len()]);
-        if !matches!(battle.phase, battle::Phase::Setup | battle::Phase::Fighting) {
-            return;
-        }
-        let ledger = &mut matter.economy.ledger;
-        // A dock that died lowers its side's cap; the excess is lost to
-        // OverCap (07-economy, order on a store's destruction).
-        let caps = caps(data, h.bank.base_store, units, &h.sides);
-        for (store, cap) in h.stores.into_iter().zip(caps) {
-            if ledger.get(store).cap != cap {
-                ledger.lower_cap(store, cap);
-            }
-        }
-        let mut need = Vec::new();
-        let mut trips = Vec::new();
-        for id in 0..units.len() {
-            // The commander's tank is its construction stock, not a
-            // crawler delivery load. Reclaim must never send it to a dock.
-            if units[id].kind == modding::range::RangeUnitKind::Commander {
-                h.legs[id] = Leg::Digging;
-                continue;
-            }
-            let Some(tank) = tanks[id] else {
-                continue;
+        let mut returned = Vec::new();
+        {
+            let Self {
+                mining,
+                units,
+                battle,
+                world,
+                rubble,
+                matter,
+                bodies,
+                tick,
+                ..
+            } = self;
+            let Some(m) = mining.as_mut() else {
+                return;
             };
-            let face = match battle.actors.get(id).map(|a| a.order) {
-                Some(battle::Order::Dig(face) | battle::Order::Reclaim(face))
-                    if units[id].status.alive =>
-                {
-                    face
+            let Mining {
+                data,
+                tanks,
+                inflight,
+                haul,
+                ..
+            } = m;
+            let Some(h) = haul.as_mut() else {
+                return;
+            };
+            let full = std::mem::replace(&mut h.full, vec![false; units.len()]);
+            if !matches!(battle.phase, battle::Phase::Setup | battle::Phase::Fighting) {
+                return;
+            }
+            let ledger = &mut matter.economy.ledger;
+            // A dock that died lowers its side's cap; the excess is lost to
+            // OverCap (07-economy, order on a store's destruction).
+            let caps = caps(data, h.bank.base_store, units, &h.sides);
+            for (store, cap) in h.stores.into_iter().zip(caps) {
+                if ledger.get(store).cap != cap {
+                    ledger.lower_cap(store, cap);
                 }
-                Some(battle::Order::Hold) if units[id].status.alive
-                    && units[id].kind == modding::range::RangeUnitKind::Crawler
-                    && matches!(h.legs[id], Leg::Hauling(_)) => units[id].motion.pos.map(|v| v.to_int_trunc()),
-                _ => {
+            }
+            let mut need = Vec::new();
+            let mut trips = Vec::new();
+            for id in 0..units.len() {
+                // The commander's tank is its construction stock, not a
+                // crawler delivery load. Reclaim must never send it to a dock.
+                if units[id].kind == modding::range::RangeUnitKind::Commander {
                     h.legs[id] = Leg::Digging;
                     continue;
                 }
-            };
-            if h.legs[id] == Leg::Digging {
-                // Full means the next cell did not fit, and what was in
-                // flight has landed.
-                if !(full[id] && inflight[id] == 0 && ledger.held(tank) > 0) {
+                let Some(tank) = tanks[id] else {
                     continue;
-                }
-                h.legs[id] = Leg::Hauling(None);
-            }
-            let dig_reach = data.kind(units[id].kind).map_or(0, |k| k.dig_reach);
-            match h.legs[id] {
-                Leg::Hauling(Some(dock)) if h.dock_ok(data, units, id, usize::from(dock)) => trips
-                    .push(Trip {
-                        id,
-                        dock: usize::from(dock),
-                        tank,
-                        face,
-                        dig_reach,
-                        fresh: false,
-                    }),
-                Leg::Hauling(Some(_)) => {
-                    // A dead or otherwise invalid dock must not leave its old
-                    // route active while the hauler waits for a new search.
-                    units[id].motion.stop();
+                };
+                let face = match battle.actors.get(id).map(|a| a.order) {
+                    Some(battle::Order::Dig(face) | battle::Order::Reclaim(face))
+                        if units[id].status.alive =>
+                    {
+                        face
+                    }
+                    Some(battle::Order::Hold)
+                        if units[id].status.alive
+                            && units[id].kind == modding::range::RangeUnitKind::Crawler
+                            && matches!(h.legs[id], Leg::Hauling(_)) =>
+                    {
+                        units[id].motion.pos.map(|v| v.to_int_trunc())
+                    }
+                    _ => {
+                        h.legs[id] = Leg::Digging;
+                        continue;
+                    }
+                };
+                if h.legs[id] == Leg::Digging {
+                    // Full means the next cell did not fit, and what was in
+                    // flight has landed.
+                    if !(full[id] && inflight[id] == 0 && ledger.held(tank) > 0) {
+                        continue;
+                    }
                     h.legs[id] = Leg::Hauling(None);
-                    need.push((id, tank, face, dig_reach));
                 }
-                _ => need.push((id, tank, face, dig_reach)),
-            }
-        }
-        // Searches under the ceiling, the first served rotated by tick: a
-        // hauler whose search finds nothing every tick does not lock out
-        // the ones behind it. The rest wait a tick with their cargo.
-        let n = need.len();
-        if n > 0 {
-            let take = (h.bank.dock_searches_per_tick as usize).min(n);
-            if take < n {
-                h.search_deferred += 1;
-            }
-            // In u64: the same start on every pointer width.
-            let start = (u64::from(*tick) * take as u64 % n as u64) as usize;
-            for step in 0..take {
-                let (id, tank, face, dig_reach) = need[(start + step) % n];
-                h.searches += 1;
-                match h.nearest_dock(data, units, id) {
-                    Some(dock) => {
-                        h.legs[id] = Leg::Hauling(Some(dock as u16));
+                let dig_reach = data.kind(units[id].kind).map_or(0, |k| k.dig_reach);
+                match h.legs[id] {
+                    Leg::Hauling(Some(dock)) if h.dock_ok(data, units, id, usize::from(dock)) => {
                         trips.push(Trip {
                             id,
-                            dock,
+                            dock: usize::from(dock),
                             tank,
                             face,
                             dig_reach,
-                            fresh: true,
-                        });
+                            fresh: false,
+                        })
                     }
-                    None => {
+                    Leg::Hauling(Some(_)) => {
+                        // A dead or otherwise invalid dock must not leave its old
+                        // route active while the hauler waits for a new search.
+                        units[id].motion.stop();
                         h.legs[id] = Leg::Hauling(None);
-                        h.search_misses += 1;
+                        need.push((id, tank, face, dig_reach));
                     }
+                    _ => need.push((id, tank, face, dig_reach)),
+                }
+            }
+            // Searches under the ceiling, the first served rotated by tick: a
+            // hauler whose search finds nothing every tick does not lock out
+            // the ones behind it. The rest wait a tick with their cargo.
+            let n = need.len();
+            if n > 0 {
+                let take = (h.bank.dock_searches_per_tick as usize).min(n);
+                if take < n {
+                    h.search_deferred += 1;
+                }
+                // In u64: the same start on every pointer width.
+                let start = (u64::from(*tick) * take as u64 % n as u64) as usize;
+                for step in 0..take {
+                    let (id, tank, face, dig_reach) = need[(start + step) % n];
+                    h.searches += 1;
+                    match h.nearest_dock(data, units, id) {
+                        Some(dock) => {
+                            h.legs[id] = Leg::Hauling(Some(dock as u16));
+                            trips.push(Trip {
+                                id,
+                                dock,
+                                tank,
+                                face,
+                                dig_reach,
+                                fresh: true,
+                            });
+                        }
+                        None => {
+                            h.legs[id] = Leg::Hauling(None);
+                            h.search_misses += 1;
+                        }
+                    }
+                }
+            }
+            // Unload in slot order: two haulers at one store share its room by
+            // linear index, not by who searched first.
+            trips.sort_unstable_by_key(|t| t.id);
+            let mut debris_obstacles = Vec::new();
+            if !trips.is_empty() {
+                Self::push_large_debris_obstacles(&matter.debris.fragments, &bodies.list, &mut debris_obstacles);
+            }
+            let (num, den) = (h.bank.refine_num, h.bank.refine_den);
+            for t in trips {
+                let is_crawler = units[t.id].kind == modding::range::RangeUnitKind::Crawler;
+                let is_greben_crawler =
+                    is_crawler && units[t.dock].kind == modding::range::RangeUnitKind::GrebenStorage;
+                let manual = battle.actors[t.id].order == battle::Order::Hold;
+                let reach = if is_greben_crawler {
+                    CRAWLER_DOCK_REACH
+                } else {
+                    i64::from(h.bank.unload_reach)
+                };
+                let unload_origin = if is_greben_crawler && manual {
+                    greben_bays(&units[t.dock])[t.id % 2]
+                } else if is_greben_crawler {
+                    select_crawler_bay(world, rubble, units, &debris_obstacles, t.id, t.dock, t.face)
+                } else {
+                    dock_position(&units[t.dock])
+                };
+                let drive_target = if is_crawler && !is_greben_crawler {
+                    crawler_store_standoff(world, rubble, units, &debris_obstacles, t.id, t.dock, reach)
+                } else {
+                    unload_origin
+                };
+                let dock_heading = units[t.dock].motion.drive.head;
+                let u = &mut units[t.id];
+                let dx = i64::from(u.motion.pos[0].to_int_trunc() - unload_origin[0]);
+                let dz = i64::from(u.motion.pos[2].to_int_trunc() - unload_origin[1]);
+                if dx * dx + dz * dz > reach * reach {
+                    // Drive by the regular scheduler. A hauler that stopped
+                    // short or whose clear bay changed asks again without
+                    // aborting an active recovery sequence.
+                    if !u.kind.emplacement()
+                        && (t.fresh
+                            || (!u.motion.recovering()
+                                && u.motion.destination != Some(drive_target)))
+                    {
+                        u.motion.queue_move(world, drive_target);
+                    }
+                    continue;
+                }
+                if u.motion.destination.is_some() {
+                    u.motion.stop();
+                }
+                if is_greben_crawler
+                    && (fx::angle::diff(dock_heading, u.motion.drive.head).abs()
+                        > CRAWLER_DOCK_ANGLE
+                        || u.motion.drive.vel.abs() > fx::Fx::from_int(2))
+                {
+                    // Wait for collision-checked pivot and braking at the socket;
+                    // proximity alone must not unload a sideways moving crawler.
+                    continue;
+                }
+                // No more is taken than the store has room for: refining
+                // books everything taken and not delivered as RefiningLoss,
+                // so a full tank into a full store would vanish into the sink.
+                let store = h.store_of(t.id);
+                let room = u128::from(ledger.room(store));
+                let fits = (room * u128::from(den) / u128::from(num)).min(u128::from(u64::MAX));
+                let cargo = ledger.held(t.tank);
+                // Greben receives a load over time, keeping the physical docking
+                // connection visible while preserving exact ledger accounting.
+                let limit = if is_greben_crawler
+                    || (u.kind == modding::range::RangeUnitKind::Crawler && data.balance.is_some())
+                {
+                    let ticks = data
+                        .balance
+                        .as_ref()
+                        .unwrap_or_else(|| modding::range_economy::Balance::legacy())
+                        .crawler_unload_ticks;
+                    (ledger.get(t.tank).cap / u64::from(ticks)).max(1)
+                } else {
+                    u64::MAX
+                };
+                let want = cargo.min(fits as u64).min(limit);
+                // Room that refines into nothing takes nothing: the cargo would
+                // trickle into the sink a unit a tick. The last of a load
+                // refines whole, losses and all, and empties the tank.
+                if want > 0
+                    && (want == cargo || u128::from(want) * u128::from(num) >= u128::from(den))
+                {
+                    h.delivered += ledger.refine(t.tank, store, want, num, den);
+                    h.unloaded += want;
+                }
+                if ledger.held(t.tank) > 0 {
+                    // The store is full: the cargo waits at the dock.
+                    continue;
+                }
+                h.legs[t.id] = Leg::Digging;
+                if !manual && !u.kind.emplacement() && !super::within(u, t.face, t.dig_reach) {
+                    returned.push(t.id);
                 }
             }
         }
-        // Unload in slot order: two haulers at one store share its room by
-        // linear index, not by who searched first.
-        trips.sort_unstable_by_key(|t| t.id);
-        let (num, den) = (h.bank.refine_num, h.bank.refine_den);
-        for t in trips {
-            let is_greben_crawler = units[t.id].kind == modding::range::RangeUnitKind::Crawler
-                && units[t.dock].kind == modding::range::RangeUnitKind::GrebenStorage;
-            let manual = battle.actors[t.id].order == battle::Order::Hold;
-            let target = if is_greben_crawler && manual {
-                greben_bays(&units[t.dock])[t.id % 2]
-            } else if is_greben_crawler {
-                crawler_bay(&units[t.dock], t.face)
-            } else {
-                dock_position(&units[t.dock])
-            };
-            let reach = if is_greben_crawler { CRAWLER_DOCK_REACH } else { i64::from(h.bank.unload_reach) };
-            let dock_heading = units[t.dock].motion.drive.head;
-            let u = &mut units[t.id];
-            let dx = i64::from(u.motion.pos[0].to_int_trunc() - target[0]);
-            let dz = i64::from(u.motion.pos[2].to_int_trunc() - target[1]);
-            if dx * dx + dz * dz > reach * reach {
-                // Drive by the regular scheduler. A hauler that stopped
-                // short (no route, a dock that moved) asks again.
-                if !u.kind.emplacement() && (t.fresh || u.motion.destination.is_none()) {
-                    u.motion.queue_move(world, target);
+        for id in returned {
+            let to = match self.battle.actors[id].order {
+                battle::Order::Dig(face) => self.dig_approach(id, face),
+                battle::Order::Reclaim(face) => {
+                    self.reclaim_approach(id, face).or(Some([face[0], face[2]]))
                 }
-                continue;
-            }
-            if u.motion.destination.is_some() {
-                u.motion.stop();
-            }
-            if is_greben_crawler
-                && (fx::angle::diff(dock_heading, u.motion.drive.head).abs() > CRAWLER_DOCK_ANGLE
-                    || u.motion.drive.vel.abs() > fx::Fx::from_int(2)) {
-                // Wait for collision-checked pivot and braking at the socket;
-                // proximity alone must not unload a sideways moving crawler.
-                continue;
-            }
-            // No more is taken than the store has room for: refining
-            // books everything taken and not delivered as RefiningLoss,
-            // so a full tank into a full store would vanish into the sink.
-            let store = h.store_of(t.id);
-            let room = u128::from(ledger.room(store));
-            let fits = (room * u128::from(den) / u128::from(num)).min(u128::from(u64::MAX));
-            let cargo = ledger.held(t.tank);
-            // Greben receives a load over time, keeping the physical docking
-            // connection visible while preserving exact ledger accounting.
-            let limit = if is_greben_crawler || (u.kind == modding::range::RangeUnitKind::Crawler && data.balance.is_some()) {
-                let ticks=data.balance.as_ref().unwrap_or_else(|| modding::range_economy::Balance::legacy()).crawler_unload_ticks;
-                (ledger.get(t.tank).cap / u64::from(ticks)).max(1)
-            } else { u64::MAX };
-            let want = cargo.min(fits as u64).min(limit);
-            // Room that refines into nothing takes nothing: the cargo would
-            // trickle into the sink a unit a tick. The last of a load
-            // refines whole, losses and all, and empties the tank.
-            if want > 0 && (want == cargo || u128::from(want) * u128::from(num) >= u128::from(den))
-            {
-                h.delivered += ledger.refine(t.tank, store, want, num, den);
-                h.unloaded += want;
-            }
-            if ledger.held(t.tank) > 0 {
-                // The store is full: the cargo waits at the dock.
-                continue;
-            }
-            h.legs[t.id] = Leg::Digging;
-            let back = [t.face[0], t.face[2]];
-            if !manual && !u.kind.emplacement() && !super::within(u, t.face, t.dig_reach) {
-                u.motion.queue_move(world, back);
+                _ => None,
+            };
+            if let Some(back) = to {
+                self.units[id].motion.queue_move(&self.world, back);
             }
         }
     }

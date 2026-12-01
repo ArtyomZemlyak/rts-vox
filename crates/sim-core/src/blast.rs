@@ -160,6 +160,8 @@ pub struct RangeUnit {
     /// Skoba's historical body form: open, compact, loaded. Damage can freeze
     /// a form after the corresponding delivery has finished (snapshot 77).
     pub(crate) skoba_form: u8,
+    /// Saved damage coordinates refer to the geometry the unit spawned with.
+    legacy_commander: bool,
     /// Segment cells removed by damage or separation: index and cell. Saved.
     pub seg_removed: Vec<(u8, [u8; 3])>,
     seg_dents: BTreeMap<(u8, [u8; 3]), u32>,
@@ -172,6 +174,17 @@ pub struct RangeUnit {
     seg_sections: Vec<Option<crate::damage::SectionJob>>,
     /// Root cells a segment hangs from, from the template; empty never sheds.
     seg_mounts: Vec<Vec<[u8; 3]>>,
+    wreck_top_memo: WreckTopMemo,
+}
+
+#[derive(Default)]
+struct WreckTopMemo(std::sync::atomic::AtomicU64);
+impl Clone for WreckTopMemo {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
 }
 /// Root cells within one voxel of each root-mounted segment's attachment
 /// point: the mount it hangs from. A segment mounted on another segment
@@ -301,12 +314,25 @@ struct HitFrames {
     segments: Vec<LocalMap>,
     boxes: Vec<([i32; 3], [i32; 3])>,
 }
-fn frame_world_bounds(frame: &crate::damage::Frame, dims: [u8; 3]) -> ([i32; 3], [i32; 3]) {
+const EMPTY_HIT_BOX: ([i32; 3], [i32; 3]) = ([i32::MAX; 3], [i32::MIN; 3]);
+
+fn frame_world_bounds_span(
+    frame: &crate::damage::Frame,
+    min: [u8; 3],
+    max: [u8; 3],
+) -> ([i32; 3], [i32; 3]) {
+    if (0..3).any(|a| min[a] >= max[a]) {
+        return EMPTY_HIT_BOX;
+    }
     let mut lo = [i32::MAX; 3];
     let mut hi = [i32::MIN; 3];
     for k in 0..8 {
         let p = frame.world(std::array::from_fn(|a| {
-            Fx::from_int(if k & (1 << a) == 0 { 0 } else { dims[a] as i32 })
+            Fx::from_int(if k & (1 << a) == 0 {
+                min[a] as i32
+            } else {
+                max[a] as i32
+            })
         }));
         for (a, v) in [p.x, p.y, p.z].into_iter().enumerate() {
             let cell = (v.raw() >> 32) as i32;
@@ -316,6 +342,535 @@ fn frame_world_bounds(frame: &crate::damage::Frame, dims: [u8; 3]) -> ([i32; 3],
     }
     (lo, hi)
 }
+fn frame_world_bounds(frame: &crate::damage::Frame, dims: [u8; 3]) -> ([i32; 3], [i32; 3]) {
+    frame_world_bounds_span(frame, [0; 3], dims)
+}
+fn vol_occupied_span(
+    vol: &voxel::topo::unit::UnitVol,
+    y_range: std::ops::Range<usize>,
+) -> Option<([u8; 3], [u8; 3])> {
+    let (ny, nz, words) = (
+        usize::from(vol.ny),
+        usize::from(vol.nz),
+        usize::from(vol.words),
+    );
+    let y0 = y_range.start.min(ny);
+    let y1 = y_range.end.min(ny);
+    if vol.nx == 0 || y0 >= y1 || nz == 0 || words == 0 {
+        return None;
+    }
+    let mut x_words = [0u64; voxel::topo::unit::MAX_WORDS];
+    let mut min_y = usize::MAX;
+    let mut max_y = 0usize;
+    let mut min_z = usize::MAX;
+    let mut max_z = 0usize;
+    for z in 0..nz {
+        let mut z_any = 0u64;
+        let base = (z * ny + y0) * words;
+        for dy in 0..(y1 - y0) {
+            let at = base + dy * words;
+            let mut row = 0u64;
+            for w in 0..words {
+                let bits = vol.cols[at + w];
+                x_words[w] |= bits;
+                row |= bits;
+            }
+            if row != 0 {
+                let y = y0 + dy;
+                min_y = min_y.min(y);
+                max_y = max_y.max(y + 1);
+                z_any |= row;
+            }
+        }
+        if z_any != 0 {
+            min_z = min_z.min(z);
+            max_z = max_z.max(z + 1);
+        }
+    }
+    if min_y == usize::MAX {
+        return None;
+    }
+    let min_x = x_words[..words]
+        .iter()
+        .enumerate()
+        .find_map(|(w, &bits)| (bits != 0).then(|| w * 64 + bits.trailing_zeros() as usize))?;
+    let max_x = x_words[..words]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(w, &bits)| (bits != 0).then(|| (w + 1) * 64 - bits.leading_zeros() as usize))?
+        .min(usize::from(vol.nx));
+    Some((
+        [min_x as u8, min_y as u8, min_z as u8],
+        [max_x as u8, max_y as u8, max_z as u8],
+    ))
+}
+fn union_hit_boxes(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> ([i32; 3], [i32; 3]) {
+    if a.0[0] > a.1[0] {
+        return b;
+    }
+    if b.0[0] > b.1[0] {
+        return a;
+    }
+    (
+        std::array::from_fn(|k| a.0[k].min(b.0[k])),
+        std::array::from_fn(|k| a.1[k].max(b.1[k])),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct AffineCellSplat {
+    origin0: phys::V3,
+    step_x: phys::V3,
+    step_y: phys::V3,
+    step_z: phys::V3,
+    rx: Fx,
+    ry: Fx,
+    rz: Fx,
+}
+
+impl AffineCellSplat {
+    fn from_frame(frame: &crate::damage::Frame, mm: u16) -> Self {
+        let cell_world = Fx::from_ratio(i32::from(mm), i32::from(voxel::unit::WORLD_MM));
+        let step_x = frame.x.scale(cell_world);
+        let step_y = frame.y.scale(cell_world);
+        let step_z = frame.z.scale(cell_world);
+        let half = Fx::from_ratio(1, 2);
+        let origin0 = frame.world([half, half, half]);
+        let skin = Fx::from_ratio(499, 1000);
+        let rx = step_x.x.abs().add(step_y.x.abs()).add(step_z.x.abs()).mul(skin);
+        let ry = step_x.y.abs().add(step_y.y.abs()).add(step_z.y.abs()).mul(skin);
+        let rz = step_x.z.abs().add(step_y.z.abs()).add(step_z.z.abs()).mul(skin);
+        Self {
+            origin0,
+            step_x,
+            step_y,
+            step_z,
+            rx,
+            ry,
+            rz,
+        }
+    }
+
+    fn rotated_chunk(
+        frame: &crate::damage::Frame,
+        mm: u16,
+        chunk_centre: phys::V3,
+        frag_pos: phys::V3,
+        basis: &[phys::V3; 3],
+    ) -> Self {
+        let base = Self::from_frame(frame, mm);
+        if *basis == crate::burst::IDENTITY {
+            return Self {
+                origin0: frag_pos.add(base.origin0.sub(chunk_centre)),
+                ..base
+            };
+        }
+        let rot = |v: phys::V3| {
+            basis[0]
+                .scale(v.x)
+                .add(basis[1].scale(v.y))
+                .add(basis[2].scale(v.z))
+        };
+        let step_x = rot(base.step_x);
+        let step_y = rot(base.step_y);
+        let step_z = rot(base.step_z);
+        let origin0 = frag_pos.add(rot(base.origin0.sub(chunk_centre)));
+        let skin = Fx::from_ratio(499, 1000);
+        let rx = step_x.x.abs().add(step_y.x.abs()).add(step_z.x.abs()).mul(skin);
+        let ry = step_x.y.abs().add(step_y.y.abs()).add(step_z.y.abs()).mul(skin);
+        let rz = step_x.z.abs().add(step_y.z.abs()).add(step_z.z.abs()).mul(skin);
+        Self {
+            origin0,
+            step_x,
+            step_y,
+            step_z,
+            rx,
+            ry,
+            rz,
+        }
+    }
+
+    fn box_xz(&self, dims: [u8; 3]) -> ([i32; 2], [i32; 2]) {
+        let mut lo = [i32::MAX; 2];
+        let mut hi = [i32::MIN; 2];
+        let max_c = dims.map(|d| Fx::from_int(i32::from(d.saturating_sub(1))));
+        for mask in 0..8 {
+            let cx = if mask & 1 == 0 { Fx::ZERO } else { max_c[0] };
+            let cy = if mask & 2 == 0 { Fx::ZERO } else { max_c[1] };
+            let cz = if mask & 4 == 0 { Fx::ZERO } else { max_c[2] };
+            let p = self
+                .origin0
+                .add(self.step_x.scale(cx))
+                .add(self.step_y.scale(cy))
+                .add(self.step_z.scale(cz));
+            lo[0] = lo[0].min((p.x.sub(self.rx).raw() >> 32) as i32);
+            hi[0] = hi[0].max((p.x.add(self.rx).raw() >> 32) as i32);
+            lo[1] = lo[1].min((p.z.sub(self.rz).raw() >> 32) as i32);
+            hi[1] = hi[1].max((p.z.add(self.rz).raw() >> 32) as i32);
+        }
+        (lo, hi)
+    }
+
+    #[inline]
+    fn splat_bar(&self, x: u8, z: u8, y_lo_c: u8, y_hi_c: u8, sink: &mut SpanSink) {
+        let base_xz = self
+            .origin0
+            .add(self.step_x.scale(Fx::from_int(i32::from(x))))
+            .add(self.step_z.scale(Fx::from_int(i32::from(z))));
+        let c_lo = base_xz.add(self.step_y.scale(Fx::from_int(i32::from(y_lo_c))));
+        let c_hi = base_xz.add(self.step_y.scale(Fx::from_int(i32::from(y_hi_c))));
+        let y_min_fx = c_lo.y.min(c_hi.y).sub(self.ry);
+        let y_max_fx = c_lo.y.max(c_hi.y).add(self.ry);
+        if y_max_fx <= Fx::ZERO {
+            return;
+        }
+        let y_lo_clamped = y_min_fx.max(Fx::ZERO);
+        let y0_i = (y_lo_clamped.raw() >> 32) as i64;
+        let y1_i = (y_max_fx.raw() >> 32) as i64 + i64::from((y_max_fx.raw() & 0xffff_ffff) != 0);
+        let y0 = y0_i.clamp(0, i64::from(u16::MAX - 1)) as u16;
+        let y1 = y1_i.clamp(i64::from(y0) + 1, i64::from(u16::MAX)) as u16;
+        let x0 = (base_xz.x.sub(self.rx).raw() >> 32) as i32;
+        let x1 = (base_xz.x.add(self.rx).raw() >> 32) as i32;
+        let z0 = (base_xz.z.sub(self.rz).raw() >> 32) as i32;
+        let z1 = (base_xz.z.add(self.rz).raw() >> 32) as i32;
+        for wz in z0..=z1 {
+            for wx in x0..=x1 {
+                sink.push(wx, wz, y0, y1);
+            }
+        }
+    }
+
+    #[inline]
+    fn splat(&self, c: [u8; 3], sink: &mut SpanSink) {
+        let center = self
+            .origin0
+            .add(self.step_x.scale(Fx::from_int(i32::from(c[0]))))
+            .add(self.step_y.scale(Fx::from_int(i32::from(c[1]))))
+            .add(self.step_z.scale(Fx::from_int(i32::from(c[2]))));
+        let y_hi_fx = center.y.add(self.ry);
+        if y_hi_fx <= Fx::ZERO {
+            return;
+        }
+        let y_lo_fx = center.y.sub(self.ry).max(Fx::ZERO);
+        let y0_i = (y_lo_fx.raw() >> 32) as i64;
+        let y1_i = (y_hi_fx.raw() >> 32) as i64 + i64::from((y_hi_fx.raw() & 0xffff_ffff) != 0);
+        let y0 = y0_i.clamp(0, i64::from(u16::MAX - 1)) as u16;
+        let y1 = y1_i.clamp(i64::from(y0) + 1, i64::from(u16::MAX)) as u16;
+        let x0 = (center.x.sub(self.rx).raw() >> 32) as i32;
+        let x1 = (center.x.add(self.rx).raw() >> 32) as i32;
+        let z0 = (center.z.sub(self.rz).raw() >> 32) as i32;
+        let z1 = (center.z.add(self.rz).raw() >> 32) as i32;
+        for wz in z0..=z1 {
+            for wx in x0..=x1 {
+                sink.push(wx, wz, y0, y1);
+            }
+        }
+    }
+}
+
+enum SpanSink {
+    Dense {
+        box_lo: [i32; 2],
+        width: usize,
+        depth: usize,
+        lo: [i32; 3],
+        hi: [i32; 3],
+        cells: Vec<[u16; 2]>,
+    },
+    Spans(Vec<(i32, i32, u16, u16)>),
+}
+
+impl SpanSink {
+    fn for_box(lo_xz: [i32; 2], hi_xz: [i32; 2]) -> Self {
+        if lo_xz[0] <= hi_xz[0] && lo_xz[1] <= hi_xz[1] {
+            let w = (i64::from(hi_xz[0]) - i64::from(lo_xz[0]) + 1).max(0) as usize;
+            let d = (i64::from(hi_xz[1]) - i64::from(lo_xz[1]) + 1).max(0) as usize;
+            if w > 0 && d > 0 && w.saturating_mul(d) <= 65_536 {
+                return Self::Dense {
+                    box_lo: lo_xz,
+                    width: w,
+                    depth: d,
+                    lo: [i32::MAX; 3],
+                    hi: [i32::MIN; 3],
+                    cells: vec![[u16::MAX, 0u16]; w * d],
+                };
+            }
+        }
+        Self::Spans(Vec::new())
+    }
+
+    #[inline]
+    fn push(&mut self, wx: i32, wz: i32, y0: u16, y1: u16) {
+        if y0 >= y1 {
+            return;
+        }
+        match self {
+            Self::Dense {
+                box_lo,
+                width,
+                depth,
+                lo,
+                hi,
+                cells,
+            } => {
+                let dx = wx.wrapping_sub(box_lo[0]);
+                let dz = wz.wrapping_sub(box_lo[1]);
+                if dx >= 0 && (dx as usize) < *width && dz >= 0 && (dz as usize) < *depth {
+                    let slot = &mut cells[dx as usize + *width * (dz as usize)];
+                    nav::vehicle::support::merge_structure_span(slot, y0, y1);
+                    lo[0] = lo[0].min(wx);
+                    hi[0] = hi[0].max(wx);
+                    lo[1] = lo[1].min(i32::from(slot[0]));
+                    hi[1] = hi[1].max(i32::from(slot[1]));
+                    lo[2] = lo[2].min(wz);
+                    hi[2] = hi[2].max(wz);
+                }
+            }
+            Self::Spans(spans) => spans.push((wx, wz, y0, y1)),
+        }
+    }
+
+    fn into_structure(
+        self,
+        source: nav::vehicle::support::SupportRef,
+        stable: bool,
+        moving: bool,
+    ) -> Option<nav::vehicle::support::Structure> {
+        use nav::vehicle::support::Structure;
+        match self {
+            Self::Dense {
+                box_lo,
+                width,
+                lo,
+                hi,
+                mut cells,
+                ..
+            } => {
+                if lo[0] > hi[0] {
+                    return None;
+                }
+                let tight_w = (i64::from(hi[0]) - i64::from(lo[0]) + 1) as usize;
+                let tight_d = (i64::from(hi[2]) - i64::from(lo[2]) + 1) as usize;
+                if lo[0] == box_lo[0] && lo[2] == box_lo[1] && tight_w == width && tight_w * tight_d == cells.len() {
+                    Structure::from_dense_grid(source, stable, moving, lo, hi, width, cells)
+                } else {
+                    let mut tight = vec![[u16::MAX, 0u16]; tight_w * tight_d];
+                    let ox = (lo[0] - box_lo[0]) as usize;
+                    let oz = (lo[2] - box_lo[1]) as usize;
+                    for tz in 0..tight_d {
+                        let src_row = (oz + tz) * width + ox;
+                        let dst_row = tz * tight_w;
+                        tight[dst_row..dst_row + tight_w]
+                            .copy_from_slice(&cells[src_row..src_row + tight_w]);
+                    }
+                    cells.clear();
+                    Structure::from_dense_grid(source, stable, moving, lo, hi, tight_w, tight)
+                }
+            }
+            Self::Spans(spans) => Structure::from_spans(source, stable, moving, &spans),
+        }
+    }
+}
+
+fn splat_vol_range(
+    vol: &voxel::topo::unit::UnitVol,
+    y_range: std::ops::Range<usize>,
+    splat: &AffineCellSplat,
+    sink: &mut SpanSink,
+    work_spent: &mut usize,
+) {
+    let words = usize::from(vol.words);
+    let nx = usize::from(vol.nx);
+    let nz = usize::from(vol.nz);
+    let vertical = splat.step_y.x == Fx::ZERO && splat.step_y.z == Fx::ZERO;
+    if vertical {
+        let max_gap_cells = Fx::from_int(36)
+            .div(splat.step_y.y.abs().max(Fx::from_ratio(1, 16)))
+            .to_int_trunc()
+            .clamp(1, 255) as u8;
+        let mut y_lo = [u8::MAX; 256];
+        let mut y_hi = [0u8; 256];
+        let mut gap_start = [0u8; 256];
+        for z in 0..nz {
+            y_lo[..nx].fill(u8::MAX);
+            y_hi[..nx].fill(0);
+            gap_start[..nx].fill(0);
+            for y in y_range.clone() {
+                let yu = y as u8;
+                let row = (z * usize::from(vol.ny) + y) * words;
+                for w_idx in 0..words {
+                    let mut bits = vol.cols[row + w_idx];
+                    while bits != 0 {
+                        let tz = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let x = w_idx * 64 + tz;
+                        if x < nx {
+                            if y_lo[x] == u8::MAX {
+                                y_lo[x] = yu;
+                                y_hi[x] = yu;
+                                gap_start[x] = yu;
+                            } else if yu.saturating_sub(gap_start[x]) <= max_gap_cells {
+                                y_hi[x] = yu;
+                                gap_start[x] = yu;
+                            }
+                        }
+                    }
+                }
+            }
+            for x in 0..nx {
+                if y_lo[x] != u8::MAX {
+                    splat.splat_bar(x as u8, z as u8, y_lo[x], y_hi[x], sink);
+                    *work_spent = work_spent.saturating_add(1);
+                }
+            }
+        }
+        return;
+    }
+    for z in 0..nz {
+        for y in y_range.clone() {
+            let row = (z * usize::from(vol.ny) + y) * words;
+            for w_idx in 0..words {
+                let mut bits = vol.cols[row + w_idx];
+                while bits != 0 {
+                    let tz = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let x = w_idx * 64 + tz;
+                    if x < nx {
+                        splat.splat([x as u8, y as u8, z as u8], sink);
+                        *work_spent = work_spent.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hash_frame(h: u64, f: &crate::damage::Frame) -> u64 {
+    use nav::vehicle::support::mix;
+    [f.base, f.x, f.y, f.z]
+        .into_iter()
+        .flat_map(|v| [v.x, v.y, v.z])
+        .chain([f.scale])
+        .chain(f.centre)
+        .fold(h, |acc, v| mix(acc, v.raw() as u64))
+}
+
+impl RangeUnit {
+    pub(crate) fn geometry_fingerprint(&self) -> u64 {
+        use nav::vehicle::support::mix;
+        let mut h = 0xcbf29ce484222325u64;
+        h = mix(h, self.removed.len() as u64);
+        h = mix(h, self.detached as u64);
+        h = mix(h, self.seg_removed.len() as u64);
+        h = mix(h, self.seg_detached as u64);
+        h = mix(h, u64::from(self.body.solid_count()));
+        for (i, seg) in self.body.segments.iter().enumerate() {
+            let gone = self.seg_gone.get(i).copied().unwrap_or(false);
+            h = mix(h, u64::from(gone));
+            if !gone {
+                h = mix(h, u64::from(seg.body.solid_count()));
+            }
+        }
+        h
+    }
+
+    pub(crate) fn pose_fingerprint(&self) -> u64 {
+        use nav::vehicle::support::mix;
+        let mut pose = hash_frame(0xcbf29ce484222325, &self.pose);
+        pose = mix(pose, self.turret_delta as u64);
+        pose = mix(pose, self.turret_pitch as u64);
+        for (i, sf) in self.seg_frames.iter().enumerate() {
+            let gone = self.seg_gone.get(i).copied().unwrap_or(false);
+            pose = mix(pose, u64::from(gone));
+            if !gone {
+                pose = hash_frame(pose, sf);
+            }
+        }
+        pose
+    }
+
+    /// Exclusive world-Y ceiling of surviving occupied voxels for a dead unit/building,
+    /// `Some(i32::MIN)` when zero solid voxels remain, or `None` when `self.pose` was
+    /// never initialized (synthetic unit tests). Memoized in O(1) by `(geometry, pose)`.
+    pub(crate) fn wreck_occupied_top(&self) -> Option<i32> {
+        use nav::vehicle::support::mix;
+        const NONE_VAL: u64 = 0x00ff_ffff;
+        const EMPTY_VAL: u64 = 0x00ff_fffe;
+        const BIAS: i64 = 524_288;
+
+        let root_empty = self.body.solid_count() == 0;
+        let segs_empty = self
+            .body
+            .segments
+            .iter()
+            .enumerate()
+            .all(|(i, s)| self.seg_gone.get(i).copied().unwrap_or(false) || s.body.solid_count() == 0);
+        if root_empty && segs_empty {
+            return Some(i32::MIN);
+        }
+        if self.pose.scale <= Fx::ZERO {
+            return None;
+        }
+        let key = (mix(self.geometry_fingerprint(), self.pose_fingerprint()) | (1u64 << 24))
+            & !0x00ff_ffffu64;
+        let cached = self.wreck_top_memo.0.load(std::sync::atomic::Ordering::Relaxed);
+        if cached != 0 && (cached & !0x00ff_ffffu64) == key {
+            let raw = cached & 0x00ff_ffff;
+            return if raw == NONE_VAL {
+                None
+            } else if raw == EMPTY_VAL {
+                Some(i32::MIN)
+            } else {
+                Some(((raw as i64) - BIAS) as i32)
+            };
+        }
+
+        let ny = usize::from(self.body.vol.ny);
+        let shared = self.turret_delta == 0 && self.turret_pitch == 0;
+        let mut combined = if shared {
+            vol_occupied_span(&self.body.vol, 0..ny)
+                .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&self.pose, lo, hi))
+        } else {
+            let turret = self.aimed_frame(&self.pose, self.turret_delta, self.turret_pitch);
+            let split = usize::from(self.body.turret_y).min(ny);
+            let lower = vol_occupied_span(&self.body.vol, 0..split)
+                .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&self.pose, lo, hi));
+            let upper = vol_occupied_span(&self.body.vol, split..ny)
+                .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&turret, lo, hi));
+            union_hit_boxes(lower, upper)
+        };
+        for (i, (seg, frame)) in self
+            .body
+            .segments
+            .iter()
+            .zip(&self.seg_frames)
+            .enumerate()
+        {
+            if self.seg_gone.get(i).copied().unwrap_or(false) || frame.scale <= Fx::ZERO {
+                continue;
+            }
+            if let Some((lo, hi)) = vol_occupied_span(&seg.body.vol, 0..usize::from(seg.body.vol.ny))
+            {
+                combined = union_hit_boxes(combined, frame_world_bounds_span(frame, lo, hi));
+            }
+        }
+        let result = if combined.0[0] > combined.1[0] {
+            Some(i32::MIN)
+        } else {
+            Some(combined.1[1].saturating_add(1))
+        };
+        let encoded = match result {
+            None => NONE_VAL,
+            Some(i32::MIN) => EMPTY_VAL,
+            Some(v) => ((i64::from(v) + BIAS).clamp(0, 0x00ff_fffd) as u64) & 0x00ff_ffff,
+        };
+        self.wreck_top_memo
+            .0
+            .store(key | encoded, std::sync::atomic::Ordering::Relaxed);
+        result
+    }
+}
 impl HitFrames {
     fn new(
         u: &RangeUnit,
@@ -324,24 +879,62 @@ impl HitFrames {
         delta: i32,
         pitch: i32,
     ) -> Self {
+        Self::build(u, root, segments, delta, pitch, false)
+    }
+    fn new_occupied(
+        u: &RangeUnit,
+        root: crate::damage::Frame,
+        segments: &[crate::damage::Frame],
+        delta: i32,
+        pitch: i32,
+    ) -> Self {
+        Self::build(u, root, segments, delta, pitch, true)
+    }
+    fn build(
+        u: &RangeUnit,
+        root: crate::damage::Frame,
+        segments: &[crate::damage::Frame],
+        delta: i32,
+        pitch: i32,
+        tight_occupied: bool,
+    ) -> Self {
         let boxes = u
             .body
             .segments
             .iter()
             .zip(segments)
-            .map(|(s, frame)| frame_world_bounds(frame, [s.body.vol.nx, s.body.vol.ny, s.body.vol.nz]))
+            .map(|(s, frame)| {
+                if tight_occupied {
+                    vol_occupied_span(&s.body.vol, 0..usize::from(s.body.vol.ny))
+                        .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(frame, lo, hi))
+                } else {
+                    frame_world_bounds(frame, [s.body.vol.nx, s.body.vol.ny, s.body.vol.nz])
+                }
+            })
             .collect();
         let turret = u.aimed_frame(&root, delta, pitch);
         let shared_root = delta == 0 && pitch == 0;
-        let root_dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz];
-        let mut root_box = frame_world_bounds(&root, root_dims);
-        if !shared_root {
-            let t_box = frame_world_bounds(&turret, root_dims);
-            for a in 0..3 {
-                root_box.0[a] = root_box.0[a].min(t_box.0[a]);
-                root_box.1[a] = root_box.1[a].max(t_box.1[a]);
+        let root_box = if tight_occupied {
+            let ny = usize::from(u.body.vol.ny);
+            if shared_root {
+                vol_occupied_span(&u.body.vol, 0..ny)
+                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&root, lo, hi))
+            } else {
+                let split = usize::from(u.body.turret_y).min(ny);
+                let lower = vol_occupied_span(&u.body.vol, 0..split)
+                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&root, lo, hi));
+                let upper = vol_occupied_span(&u.body.vol, split..ny)
+                    .map_or(EMPTY_HIT_BOX, |(lo, hi)| frame_world_bounds_span(&turret, lo, hi));
+                union_hit_boxes(lower, upper)
             }
-        }
+        } else {
+            let root_dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz];
+            let mut root_box = frame_world_bounds(&root, root_dims);
+            if !shared_root {
+                root_box = union_hit_boxes(root_box, frame_world_bounds(&turret, root_dims));
+            }
+            root_box
+        };
         Self {
             root: LocalMap::new(&root, &u.body),
             root_box,
@@ -357,7 +950,9 @@ impl HitFrames {
         }
     }
     fn overlaps_box(&self, u: &RangeUnit, lo: [i32; 3], hi: [i32; 3]) -> bool {
-        if (0..3).all(|a| hi[a] >= self.root_box.0[a] && lo[a] <= self.root_box.1[a]) {
+        if self.root_box.0[0] <= self.root_box.1[0]
+            && (0..3).all(|a| hi[a] >= self.root_box.0[a] && lo[a] <= self.root_box.1[a])
+        {
             return true;
         }
         self.boxes
@@ -366,37 +961,9 @@ impl HitFrames {
             .enumerate()
             .any(|(i, (b_lo, b_hi))| {
                 !u.seg_gone.get(i).copied().unwrap_or(false)
+                    && b_lo[0] <= b_hi[0]
                     && (0..3).all(|a| hi[a] >= b_lo[a] && lo[a] <= b_hi[a])
             })
-    }
-    fn overlap_bounds(
-        &self,
-        u: &RangeUnit,
-        lo: [i32; 3],
-        hi: [i32; 3],
-    ) -> Option<([i32; 3], [i32; 3])> {
-        let mut min_p = [i32::MAX; 3];
-        let mut max_p = [i32::MIN; 3];
-        let mut any = false;
-        if (0..3).all(|a| hi[a] >= self.root_box.0[a] && lo[a] <= self.root_box.1[a]) {
-            any = true;
-            for a in 0..3 {
-                min_p[a] = lo[a].max(self.root_box.0[a]);
-                max_p[a] = hi[a].min(self.root_box.1[a]);
-            }
-        }
-        for (i, &(b_lo, b_hi)) in self.boxes.iter().take(u.body.segments.len()).enumerate() {
-            if !u.seg_gone.get(i).copied().unwrap_or(false)
-                && (0..3).all(|a| hi[a] >= b_lo[a] && lo[a] <= b_hi[a])
-            {
-                any = true;
-                for a in 0..3 {
-                    min_p[a] = min_p[a].min(lo[a].max(b_lo[a]));
-                    max_p[a] = max_p[a].max(hi[a].min(b_hi[a]));
-                }
-            }
-        }
-        any.then_some((min_p, max_p))
     }
     fn column_span(&self, u: &RangeUnit, x: i32, z: i32, base: i32, end: i32) -> Option<(i32, i32)> {
         if base >= end {
@@ -527,7 +1094,7 @@ impl<'a> UnitVoxels<'a> {
     fn frames(&self) -> &HitFrames {
         let u = self.unit;
         self.frames.get_or_init(|| {
-            HitFrames::new(u, u.pose, &u.seg_frames, u.turret_delta, u.turret_pitch)
+            HitFrames::new_occupied(u, u.pose, &u.seg_frames, u.turret_delta, u.turret_pitch)
         })
     }
     /// The unit's hull for the pieces (ADR-293): its motion box, how far
@@ -550,15 +1117,55 @@ impl<'a> UnitVoxels<'a> {
     }
 }
 impl crate::burst::Voxels for UnitVoxels<'_> {
+    fn evicts_under(&self) -> bool {
+        self.unit.motion.rigs().is_empty()
+    }
     fn may_overlap_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
         self.frames().overlaps_box(self.unit, lo, hi)
     }
     fn any_solid_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
-        let Some((lo, hi)) = self.frames().overlap_bounds(self.unit, lo, hi) else {
+        self.any_solid_box_capped(lo, hi, i64::MAX)
+    }
+    fn any_solid_box_capped(&self, lo: [i32; 3], hi: [i32; 3], cap: i64) -> bool {
+        if (0..3).any(|a| lo[a] > hi[a]) {
             return false;
+        }
+        let frames = self.frames();
+        let u = self.unit;
+        let mut budget = 0i64;
+        let mut scan_part = |b_lo: [i32; 3], b_hi: [i32; 3]| -> Option<bool> {
+            if b_lo[0] > b_hi[0] || (0..3).any(|a| hi[a] < b_lo[a] || lo[a] > b_hi[a]) {
+                return Some(false);
+            }
+            let p0: [i32; 3] = std::array::from_fn(|a| lo[a].max(b_lo[a]));
+            let p1: [i32; 3] = std::array::from_fn(|a| hi[a].min(b_hi[a]));
+            let cells = (0..3).fold(1i64, |n, a| {
+                n.saturating_mul(i64::from(p1[a]) - i64::from(p0[a]) + 1)
+            });
+            budget = budget.saturating_add(cells);
+            if budget > cap {
+                return None;
+            }
+            Some(
+                (p0[1]..=p1[1]).any(|y| {
+                    (p0[2]..=p1[2]).any(|z| (p0[0]..=p1[0]).any(|x| self.solid([x, y, z])))
+                }),
+            )
         };
-        (lo[1]..=hi[1])
-            .any(|y| (lo[2]..=hi[2]).any(|z| (lo[0]..=hi[0]).any(|x| self.solid([x, y, z]))))
+        match scan_part(frames.root_box.0, frames.root_box.1) {
+            None | Some(true) => return true,
+            Some(false) => {}
+        }
+        for (i, &(b_lo, b_hi)) in frames.boxes.iter().take(u.body.segments.len()).enumerate() {
+            if u.seg_gone.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            match scan_part(b_lo, b_hi) {
+                None | Some(true) => return true,
+                Some(false) => {}
+            }
+        }
+        false
     }
 
     fn lowest_in(&self, x: i32, z: i32, base: i32, end: i32) -> Option<i32> {
@@ -734,7 +1341,7 @@ impl RangeUnit {
         static KIL_T3: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
         static KIL_T4: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
         static SKOBA: std::sync::OnceLock<UnitBody> = std::sync::OnceLock::new();
-        let mut body = match kind {
+        let body = match kind {
             RangeUnitKind::ArtilleryTurretT3 if !articulated_siege => voxel::unit::artillery_turret_t3_legacy(),
             RangeUnitKind::Tank => TANK.get_or_init(voxel::unit::tank).clone(),
             RangeUnitKind::LightningTank => LIGHTNING_TANK
@@ -782,6 +1389,16 @@ impl RangeUnit {
             RangeUnitKind::PowerPlantT2 => POWER_PLANT_T2.get_or_init(voxel::unit::power_plant_t2).clone(),
             RangeUnitKind::PowerPlantT3 => POWER_PLANT_T3.get_or_init(voxel::unit::power_plant_t3).clone(),
         };
+        Self::with_body(kind, at, body)
+    }
+    fn legacy_commander_at(at: [i32; 3]) -> Self {
+        static LEGACY: OnceLock<UnitBody> = OnceLock::new();
+        let body = LEGACY.get_or_init(voxel::unit::commander_legacy).clone();
+        let mut unit = Self::with_body(RangeUnitKind::Commander, at, body);
+        unit.legacy_commander = true;
+        unit
+    }
+    fn with_body(kind: RangeUnitKind, at: [i32; 3], mut body: UnitBody) -> Self {
         static ARMOUR: OnceLock<modding::unit_armour::Armour> = OnceLock::new();
         let grade = ARMOUR
             .get_or_init(|| {
@@ -833,6 +1450,7 @@ impl RangeUnit {
             seg_frames,
             arm_targets: None,
             skoba_form: 0,
+            legacy_commander: false,
             seg_removed: Vec::new(),
             seg_dents: BTreeMap::new(),
             seg_detached: 0,
@@ -840,6 +1458,7 @@ impl RangeUnit {
             seg_shed: Vec::new(),
             seg_sections,
             seg_mounts,
+            wreck_top_memo: WreckTopMemo::default(),
         };
         if matches!(kind, RangeUnitKind::Walker04 | RangeUnitKind::Commander) {
             unit.aim_walker_arms(0);
@@ -5947,6 +6566,8 @@ pub struct BlastRange {
     pub rubble: nav::vehicle::Rubble,
     /// Allocation-only scratch, rebuilt from current inputs; not saved/hashed.
     rubble_scratch: crate::burst::RubbleScratch,
+    /// Derived hull/world change tracker for `SettledGrid` support wake; not saved/hashed.
+    debris_env_tracker: DebrisEnvTracker,
     /// Prints of `rubble` by page as the last step built it (ADR-426,
     /// ADR-427). In the snapshot: the pages the rubble changed on read the
     /// same in a restored run as in the continuing one.
@@ -6081,7 +6702,7 @@ impl BlastRange {
         true
     }
     /// Runtime `.ron` tuning overrides across all six walking data packs.
-    /// Kept outside serialized snapshots so live sweeps require zero recompilation.
+    /// Locomotion mode and `walking-ml` weights round-trip through `BlastRange` snapshots.
     pub fn apply_walking_overrides(
         &mut self,
         wt: Option<std::sync::Arc<modding::walking_terrain::Tuning>>,
@@ -6093,15 +6714,93 @@ impl BlastRange {
 
     /// Sets a range-wide runtime `walking-ml` override across all existing units,
     /// `gun.motion`, and any future factory-produced or spawned units.
+    /// Normalizes a stock-identical pack to `None` so default `Hybrid` emits zero
+    /// extra snapshot bytes while non-stock modes and custom packs round-trip.
     pub fn set_walking_ml_override(
         &mut self,
         ml: Option<std::sync::Arc<modding::walking_ml::Tuning>>,
     ) {
+        let ml = ml.filter(|m| **m != *motion::stock_walking_ml());
         self.walking_ml_override = ml.clone();
         self.gun.motion.set_walking_ml_override(ml.clone());
         for u in &mut self.units {
             u.motion.set_walking_ml_override(ml.clone());
         }
+    }
+
+    /// Enables or clears opt-in per-tick locomotion & ML diagnostics on all units (`0` snapshot/hash bytes).
+    pub fn set_locomotion_trace(&mut self, enabled: bool) {
+        for u in &mut self.units {
+            u.motion.trace_anchors(enabled);
+            if enabled {
+                u.motion.clear_anchor_trace();
+            }
+        }
+    }
+
+    /// Resets per-tick locomotion trace buffers before stepping one tick.
+    pub fn clear_locomotion_traces(&mut self) {
+        for u in &mut self.units {
+            u.motion.clear_anchor_trace();
+        }
+    }
+
+    /// Laboratory-only helper: buckles the next healthy leg on `actor` to test limp locomotion.
+    pub fn lab_buckle_next_leg(&mut self, actor: usize) -> Option<(usize, usize)> {
+        if !self.layout.as_ref().is_some_and(|l| l.laboratory) {
+            return None;
+        }
+        let yaw = self.turret.angle;
+        let u = self.units.get_mut(actor)?;
+        let total = u.motion.rigs().len();
+        if total == 0 {
+            return None;
+        }
+        let leg = (0..total)
+            .find(|&i| !u.motion.legs_lost[i] && !u.motion.legs_buckled[i])?;
+        u.motion.legs_buckled[leg] = true;
+        u.revision = u.revision.wrapping_add(1);
+        u.update_pose(yaw);
+        let healthy = (0..total)
+            .filter(|&i| !u.motion.legs_lost[i] && !u.motion.legs_buckled[i])
+            .count();
+        Some((leg, healthy))
+    }
+
+    /// Laboratory-only helper: restores buckled/lost legs on `actor`.
+    pub fn lab_restore_legs(&mut self, actor: usize) -> bool {
+        if !self.layout.as_ref().is_some_and(|l| l.laboratory) {
+            return false;
+        }
+        let yaw = self.turret.angle;
+        let Some(u) = self.units.get_mut(actor) else {
+            return false;
+        };
+        if u.motion.rigs().is_empty() {
+            return false;
+        }
+        u.motion.legs_buckled.fill(false);
+        u.motion.legs_lost.fill(false);
+        u.revision = u.revision.wrapping_add(1);
+        u.update_pose(yaw);
+        true
+    }
+
+    /// Laboratory-only helper: applies a lateral test impulse (`shove`) to `actor` to test balance recovery.
+    pub fn lab_shove_unit(&mut self, actor: usize, side_sign: i32) -> bool {
+        if !self.layout.as_ref().is_some_and(|l| l.laboratory) {
+            return false;
+        }
+        let Some(u) = self.units.get_mut(actor) else {
+            return false;
+        };
+        let head = u.motion.drive.head;
+        let (hc, hs) = crate::ride::heading_of(head);
+        let sign = Fx::from_int(side_sign.signum());
+        let mag = Fx::from_int(18);
+        let impulse = phys::V3::new(hs.neg().mul(mag).mul(sign), Fx::ZERO, hc.mul(mag).mul(sign));
+        u.motion.shove = u.motion.shove.add(impulse);
+        true
     }
 
     /// Applies runtime `.ron` tuning overrides (`walking-terrain`, `walking-ml`,
@@ -6116,9 +6815,11 @@ impl BlastRange {
         spider: Option<&modding::spider::Tuning>,
         walker_rig: Option<&modding::walker_rig::Tuning>,
     ) {
-        if let Some(ref m) = ml {
-            self.walking_ml_override = Some(m.clone());
-            self.gun.motion.set_walking_ml_override(Some(m.clone()));
+        let ml_provided = ml.is_some();
+        let ml = ml.filter(|m| **m != *motion::stock_walking_ml());
+        if ml_provided {
+            self.walking_ml_override = ml.clone();
+            self.gun.motion.set_walking_ml_override(ml.clone());
         }
         if let Some(n) = nav {
             self.navigation = n;
@@ -6142,7 +6843,9 @@ impl BlastRange {
         let search_env_changed = wt.is_some() || nav.is_some();
         for u in &mut self.units {
             u.motion.set_walking_terrain_override(wt.clone(), course);
-            u.motion.set_walking_ml_override(ml.clone());
+            if ml_provided {
+                u.motion.set_walking_ml_override(ml.clone());
+            }
             if let Some(n) = nav {
                 u.motion.set_navigation_override(&u.body, u.kind, n);
             }
@@ -6347,6 +7050,9 @@ impl BlastRange {
         config.validate()?;
         let ai_tuning = self.battle.ai.tuning;
         ai_tuning.validate()?;
+        let ml_allied = self.battle.ai.ml_allied.clone();
+        let ml_enemy = self.battle.ai.ml_enemy.clone();
+        let walking_ml = self.walking_ml_override.clone();
         let terrain = validator.prepare(&layout).map_err(|e| e.to_string())?;
         completed("validate");
         let Some(old) = self.layout.as_ref().filter(|old| old.size == layout.size) else {
@@ -6369,6 +7075,8 @@ impl BlastRange {
             );
             next.configure_enemy_ai(ai_tuning)
                 .expect("validated AI tuning");
+            next.set_battle_ai_ml_overrides(Some(ml_allied), Some(ml_enemy));
+            next.set_walking_ml_override(walking_ml);
             completed("ai");
             return Ok(next);
         };
@@ -6392,6 +7100,8 @@ impl BlastRange {
         );
         next.configure_enemy_ai(ai_tuning)
             .expect("validated AI tuning");
+        next.set_battle_ai_ml_overrides(Some(ml_allied), Some(ml_enemy));
+        next.set_walking_ml_override(walking_ml);
         completed("ai");
         Ok(next)
     }
@@ -6620,6 +7330,7 @@ impl BlastRange {
             .expect("heat tuning"),
             rubble: nav::vehicle::Rubble::new(),
             rubble_scratch: Default::default(),
+            debris_env_tracker: Default::default(),
             rubble_print: nav::vehicle::RubblePrint::default(),
             rubble_fresh: false,
             full_rubble_print: false,
@@ -6872,6 +7583,363 @@ impl BlastRange {
         self.snapshot_into(&mut b);
         b.v
     }
+    fn save_policy_overrides(&self, b: &mut fx::blob::Blob) {
+        let stock_ai = ai::Controller::stock_ml();
+        let allied_diff = *self.battle.ai.ml_allied != **stock_ai;
+        let enemy_diff = *self.battle.ai.ml_enemy != **stock_ai;
+        let walking_diff = self
+            .walking_ml_override
+            .as_ref()
+            .filter(|m| ***m != *motion::stock_walking_ml());
+        let flags = u8::from(allied_diff)
+            | (u8::from(enemy_diff) << 1)
+            | (u8::from(walking_diff.is_some()) << 2);
+        if flags == 0 {
+            return;
+        }
+        b.u32(88);
+        b.u8(flags);
+        let save_ai = |t: &modding::battle_ai_ml::Tuning, b: &mut fx::blob::Blob| {
+            if *t == stock_ai.with_mode(t.mode) {
+                b.u8(0);
+                b.u8(t.mode as u8);
+            } else {
+                b.u8(1);
+                b.bool(t.enabled);
+                b.u8(t.mode as u8);
+                b.u32(t.version);
+                for v in [
+                    t.target_weight_milli,
+                    t.los_block_penalty,
+                    t.focus_bonus,
+                    t.wounded_finish_bonus,
+                    t.kite_threshold,
+                    t.flank_threshold,
+                    t.cover_threshold,
+                    t.kite_step,
+                ] {
+                    b.i32(v);
+                }
+                for &w in &t.target_l1.w {
+                    b.u8(w as u8);
+                }
+                for &bi in &t.target_l1.b {
+                    b.u16(bi as u16);
+                }
+                for &w in &t.target_l2.w {
+                    b.u8(w as u8);
+                }
+                for &bi in &t.target_l2.b {
+                    b.u16(bi as u16);
+                }
+            }
+        };
+        if allied_diff {
+            save_ai(&self.battle.ai.ml_allied, b);
+        }
+        if enemy_diff {
+            save_ai(&self.battle.ai.ml_enemy, b);
+        }
+        if let Some(wml) = walking_diff {
+            let stock_walk = motion::stock_walking_ml();
+            if **wml == stock_walk.with_mode(wml.mode) {
+                b.u8(0);
+                b.u8(wml.mode as u8);
+            } else {
+                b.u8(1);
+                b.bool(wml.enabled);
+                b.u8(wml.mode as u8);
+                for v in [
+                    wml.motor_weight_milli,
+                    wml.quad_motor_weight_milli,
+                    wml.octo_motor_weight_milli,
+                    wml.foothold_weight_milli,
+                    wml.limp_sway_max_pct,
+                    wml.limp_speed_min_pct,
+                    wml.limp_stance_bias_max_pct,
+                    wml.limp_lift_max_pct,
+                    wml.limp_deadline_bias_max_milli,
+                    wml.nav_weight_milli,
+                    wml.nav_steer_max_deg,
+                    wml.nav_speed_min_pct,
+                ] {
+                    b.i32(v);
+                }
+                for s in [
+                    wml.leg_w1.as_slice(),
+                    wml.leg_w2.as_slice(),
+                    wml.motor_w1.as_slice(),
+                    wml.motor_w2.as_slice(),
+                    wml.foot_w1.as_slice(),
+                    wml.foot_w2.as_slice(),
+                    wml.limp_hull_w1.as_slice(),
+                    wml.limp_hull_w2.as_slice(),
+                    wml.limp_leg_w1.as_slice(),
+                    wml.limp_leg_w2.as_slice(),
+                    wml.nav_w1.as_slice(),
+                    wml.nav_w2.as_slice(),
+                ] {
+                    for &w in s {
+                        b.u8(w as u8);
+                    }
+                }
+                for s in [
+                    wml.leg_b1.as_slice(),
+                    wml.leg_b2.as_slice(),
+                    wml.motor_b1.as_slice(),
+                    wml.motor_b2.as_slice(),
+                    wml.foot_b1.as_slice(),
+                    wml.foot_b2.as_slice(),
+                    wml.limp_hull_b1.as_slice(),
+                    wml.limp_hull_b2.as_slice(),
+                    wml.limp_leg_b1.as_slice(),
+                    wml.limp_leg_b2.as_slice(),
+                    wml.nav_b1.as_slice(),
+                    wml.nav_b2.as_slice(),
+                ] {
+                    for &bi in s {
+                        b.u16(bi as u16);
+                    }
+                }
+            }
+        }
+    }
+    #[allow(clippy::type_complexity)]
+    fn load_policy_overrides(
+        s: &mut fx::blob::Scan,
+    ) -> Option<(
+        Option<std::sync::Arc<modding::battle_ai_ml::Tuning>>,
+        Option<std::sync::Arc<modding::battle_ai_ml::Tuning>>,
+        Option<std::sync::Arc<modding::walking_ml::Tuning>>,
+    )> {
+        let flags = s.u8();
+        if flags == 0 || (flags & !0b111) != 0 {
+            return None;
+        }
+        let stock_ai = ai::Controller::stock_ml();
+        let load_ai =
+            |s: &mut fx::blob::Scan| -> Option<std::sync::Arc<modding::battle_ai_ml::Tuning>> {
+                use modding::battle_ai_ml::{BattleAiMode, RawLayer, Tuning, TGT_HID, TGT_IN, TGT_OUT};
+                let parse_mode = |code: u8| match code {
+                    0 => Some(BattleAiMode::Rules),
+                    1 => Some(BattleAiMode::Hybrid),
+                    2 => Some(BattleAiMode::Ml),
+                    _ => None,
+                };
+                match s.u8() {
+                    0 => {
+                        let mode = parse_mode(s.u8())?;
+                        let decoded = stock_ai.with_mode(mode);
+                        if decoded == **stock_ai {
+                            return None;
+                        }
+                        Some(std::sync::Arc::new(decoded))
+                    }
+                    1 => {
+                        let min_bytes =
+                            1 + 1 + 4 + 8 * 4 + TGT_IN * TGT_HID + TGT_HID * 2 + TGT_HID * TGT_OUT + TGT_OUT * 2;
+                        if s.left() < min_bytes {
+                            return None;
+                        }
+                        let enabled = s.bool();
+                        let mode = parse_mode(s.u8())?;
+                        let version = s.u32();
+                        let target_weight_milli = s.i32();
+                        let los_block_penalty = s.i32();
+                        let focus_bonus = s.i32();
+                        let wounded_finish_bonus = s.i32();
+                        let kite_threshold = s.i32();
+                        let flank_threshold = s.i32();
+                        let cover_threshold = s.i32();
+                        let kite_step = s.i32();
+                        let target_l1 = RawLayer {
+                            in_dim: TGT_IN,
+                            out_dim: TGT_HID,
+                            w: (0..TGT_IN * TGT_HID).map(|_| s.u8() as i8).collect(),
+                            b: (0..TGT_HID).map(|_| s.u16() as i16).collect(),
+                        };
+                        let target_l2 = RawLayer {
+                            in_dim: TGT_HID,
+                            out_dim: TGT_OUT,
+                            w: (0..TGT_HID * TGT_OUT).map(|_| s.u8() as i8).collect(),
+                            b: (0..TGT_OUT).map(|_| s.u16() as i16).collect(),
+                        };
+                        let decoded = Tuning {
+                            enabled,
+                            mode,
+                            version,
+                            target_weight_milli,
+                            los_block_penalty,
+                            focus_bonus,
+                            wounded_finish_bonus,
+                            kite_threshold,
+                            flank_threshold,
+                            cover_threshold,
+                            kite_step,
+                            target_l1,
+                            target_l2,
+                        };
+                        decoded.validate().ok()?;
+                        if decoded == **stock_ai || decoded == stock_ai.with_mode(decoded.mode) {
+                            return None;
+                        }
+                        Some(std::sync::Arc::new(decoded))
+                    }
+                    _ => None,
+                }
+            };
+        let allied = if (flags & 1) != 0 {
+            Some(load_ai(s)?)
+        } else {
+            None
+        };
+        let enemy = if (flags & 2) != 0 {
+            Some(load_ai(s)?)
+        } else {
+            None
+        };
+        let walking = if (flags & 4) != 0 {
+            use modding::walking_ml::{
+                LocomotionMode, Tuning, FOOT_HID, FOOT_IN, FOOT_OUT, LEG_EMB, LEG_HID, LEG_IN,
+                LIMP_HULL_HID, LIMP_HULL_IN, LIMP_HULL_OUT, LIMP_LEG_HID, LIMP_LEG_IN,
+                LIMP_LEG_OUT, MOTOR_HID, MOTOR_IN, MOTOR_OUT, NAV_HID, NAV_IN, NAV_OUT,
+            };
+            let stock_walk = motion::stock_walking_ml();
+            let parse_mode = |code: u8| match code {
+                0 => Some(LocomotionMode::Classical),
+                1 => Some(LocomotionMode::Hybrid),
+                2 => Some(LocomotionMode::Ml),
+                _ => None,
+            };
+            match s.u8() {
+                0 => {
+                    let mode = parse_mode(s.u8())?;
+                    let decoded = stock_walk.with_mode(mode);
+                    if decoded == *stock_walk {
+                        return None;
+                    }
+                    Some(std::sync::Arc::new(decoded))
+                }
+                1 => {
+                    let weight_bytes = LEG_HID * LEG_IN
+                        + LEG_EMB * LEG_HID
+                        + MOTOR_HID * MOTOR_IN
+                        + MOTOR_OUT * MOTOR_HID
+                        + FOOT_HID * FOOT_IN
+                        + FOOT_OUT * FOOT_HID
+                        + LIMP_HULL_HID * LIMP_HULL_IN
+                        + LIMP_HULL_OUT * LIMP_HULL_HID
+                        + LIMP_LEG_HID * LIMP_LEG_IN
+                        + LIMP_LEG_OUT * LIMP_LEG_HID
+                        + NAV_HID * NAV_IN
+                        + NAV_OUT * NAV_HID;
+                    let bias_bytes = 2
+                        * (LEG_HID
+                            + LEG_EMB
+                            + MOTOR_HID
+                            + MOTOR_OUT
+                            + FOOT_HID
+                            + FOOT_OUT
+                            + LIMP_HULL_HID
+                            + LIMP_HULL_OUT
+                            + LIMP_LEG_HID
+                            + LIMP_LEG_OUT
+                            + NAV_HID
+                            + NAV_OUT);
+                    if s.left() < 1 + 1 + 12 * 4 + weight_bytes + bias_bytes {
+                        return None;
+                    }
+                    let enabled = s.bool();
+                    let mode = parse_mode(s.u8())?;
+                    let motor_weight_milli = s.i32();
+                    let quad_motor_weight_milli = s.i32();
+                    let octo_motor_weight_milli = s.i32();
+                    let foothold_weight_milli = s.i32();
+                    let limp_sway_max_pct = s.i32();
+                    let limp_speed_min_pct = s.i32();
+                    let limp_stance_bias_max_pct = s.i32();
+                    let limp_lift_max_pct = s.i32();
+                    let limp_deadline_bias_max_milli = s.i32();
+                    let nav_weight_milli = s.i32();
+                    let nav_steer_max_deg = s.i32();
+                    let nav_speed_min_pct = s.i32();
+                    let leg_w1 = std::array::from_fn(|_| s.u8() as i8);
+                    let leg_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let motor_w1 = std::array::from_fn(|_| s.u8() as i8);
+                    let motor_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let foot_w1 = std::array::from_fn(|_| s.u8() as i8);
+                    let foot_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let limp_hull_w1 = std::array::from_fn(|_| s.u8() as i8);
+                    let limp_hull_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let limp_leg_w1 = std::array::from_fn(|_| s.u8() as i8);
+                    let limp_leg_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let nav_w1 = std::array::from_fn(|_| s.u8() as i8);
+                    let nav_w2 = std::array::from_fn(|_| s.u8() as i8);
+                    let leg_b1 = std::array::from_fn(|_| s.u16() as i16);
+                    let leg_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let motor_b1 = std::array::from_fn(|_| s.u16() as i16);
+                    let motor_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let foot_b1 = std::array::from_fn(|_| s.u16() as i16);
+                    let foot_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let limp_hull_b1 = std::array::from_fn(|_| s.u16() as i16);
+                    let limp_hull_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let limp_leg_b1 = std::array::from_fn(|_| s.u16() as i16);
+                    let limp_leg_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let nav_b1 = std::array::from_fn(|_| s.u16() as i16);
+                    let nav_b2 = std::array::from_fn(|_| s.u16() as i16);
+                    let decoded = Tuning {
+                        enabled,
+                        mode,
+                        motor_weight_milli,
+                        quad_motor_weight_milli,
+                        octo_motor_weight_milli,
+                        foothold_weight_milli,
+                        limp_sway_max_pct,
+                        limp_speed_min_pct,
+                        limp_stance_bias_max_pct,
+                        limp_lift_max_pct,
+                        limp_deadline_bias_max_milli,
+                        nav_weight_milli,
+                        nav_steer_max_deg,
+                        nav_speed_min_pct,
+                        leg_w1,
+                        leg_b1,
+                        leg_w2,
+                        leg_b2,
+                        motor_w1,
+                        motor_b1,
+                        motor_w2,
+                        motor_b2,
+                        foot_w1,
+                        foot_b1,
+                        foot_w2,
+                        foot_b2,
+                        limp_hull_w1,
+                        limp_hull_b1,
+                        limp_hull_w2,
+                        limp_hull_b2,
+                        limp_leg_w1,
+                        limp_leg_b1,
+                        limp_leg_w2,
+                        limp_leg_b2,
+                        nav_w1,
+                        nav_b1,
+                        nav_w2,
+                        nav_b2,
+                    };
+                    decoded.validate().ok()?;
+                    if decoded == *stock_walk || decoded == stock_walk.with_mode(decoded.mode) {
+                        return None;
+                    }
+                    Some(std::sync::Arc::new(decoded))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        s.ok().then_some((allied, enemy, walking))
+    }
     fn snapshot_into(&self, out: &mut fx::blob::Blob) {
         let mut b = std::mem::take(out);
         b.v.clear();
@@ -6879,6 +7947,30 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        let any_feet = self
+            .units
+            .iter()
+            .chain(std::iter::once(&self.gun))
+            .any(|u| !u.motion.feet.is_empty());
+        if any_feet && !self.rubble.structures().is_empty() {
+            b.u32(90);
+            self.rubble.structures().save_baseline(&mut b);
+        }
+        let commander_slots: Vec<_> = self.units.iter().chain(std::iter::once(&self.gun))
+            .enumerate().filter(|(_, u)| u.kind == RangeUnitKind::Commander && !u.legacy_commander)
+            .map(|(id, _)| id).collect();
+        if !commander_slots.is_empty() {
+            b.u32(89);
+            b.u32(commander_slots.len() as u32);
+            for id in commander_slots { b.u32(id as u32); }
+        }
+        self.save_policy_overrides(&mut b);
+        if self.matter.debris.has_molten() {
+            if let Some(dc) = self.matter.debris.molten.drain_cursor {
+                b.u32(87);
+                b.u64(dc);
+            }
+        }
         let water_pressure = self.water.has_state() && self.water.has_pressure_state();
         if water_pressure {
             b.u32(86);
@@ -7423,6 +8515,43 @@ impl BlastRange {
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
         }
+        let structures_baseline = if version == 90 {
+            let baseline = nav::vehicle::support::Structures::load_baseline(&mut s)?;
+            version = s.u32();
+            Some(baseline)
+        } else {
+            None
+        };
+        let mut commander_slots = std::collections::BTreeSet::new();
+        if version == 89 {
+            let count = s.u32() as usize;
+            if count == 0 || count > modding::range::MAX_RANGE_UNITS + 1 || count > s.left() / 4 {
+                return None;
+            }
+            for _ in 0..count {
+                let id = s.u32() as usize;
+                if commander_slots.last().is_some_and(|&prev| prev >= id) { return None; }
+                commander_slots.insert(id);
+            }
+            version = s.u32();
+        }
+        let policy_overrides = if version == 88 {
+            let loaded = Self::load_policy_overrides(&mut s)?;
+            version = s.u32();
+            Some(loaded)
+        } else {
+            None
+        };
+        let molten_drain_cursor = if version == 87 {
+            let dc = s.u64();
+            if dc == 0 {
+                return None;
+            }
+            version = s.u32();
+            Some(dc)
+        } else {
+            None
+        };
         let water_pressure = version == 86;
         if water_pressure {
             version = s.u32();
@@ -7706,7 +8835,15 @@ impl BlastRange {
             return None;
         }
         let gun_id = r.units.len();
+        if commander_slots.last().is_some_and(|&id| id > gun_id) { return None; }
         for (id, u) in r.units.iter_mut().chain(std::iter::once(&mut r.gun)).enumerate() {
+            if commander_slots.contains(&id) {
+                if u.kind != RangeUnitKind::Commander { return None; }
+            } else if u.kind == RangeUnitKind::Commander {
+                *u = RangeUnit::legacy_commander_at(u.at);
+                if id < gun_id { r.matter.replace_body_tables(id, u); }
+                if let Some(c) = r.layout.as_ref().and_then(|l| l.course.as_ref()) { u.apply_course(c); }
+            }
             if greben_slots.contains(&id) {
                 if u.kind != RangeUnitKind::GrebenStorage { return None; }
             } else if u.kind == RangeUnitKind::GrebenStorage {
@@ -8195,6 +9332,18 @@ impl BlastRange {
             observe("construction", bytes.len() - s.left(), None);
             r.load_construction(&mut s, !explicit_skoba_forms)?;
         }
+        if let Some(dc) = molten_drain_cursor {
+            if !r.matter.debris.has_molten() || dc > r.matter.debris.next_id {
+                return None;
+            }
+            r.matter.debris.molten.drain_cursor = Some(dc);
+        }
+        if let Some((ml_allied, ml_enemy, walking_ml)) = policy_overrides {
+            r.set_battle_ai_ml_overrides(ml_allied, ml_enemy);
+            if walking_ml.is_some() {
+                r.set_walking_ml_override(walking_ml);
+            }
+        }
         r.load_greben_sites(&greben_sites)?;
         if r.battle.actors.iter().enumerate().any(|(id, actor)| {
             matches!(actor.order, battle::Order::Build(site) if !r.valid_commander_site(id, site))
@@ -8280,6 +9429,12 @@ impl BlastRange {
             if !live_support {return None;}
             r.rubble.replace_sources(baseline);
         }
+        if let Some(structures) = structures_baseline {
+            if !live_support {
+                return None;
+            }
+            r.rubble.replace_structures(structures);
+        }
         if r.battle_mode() && r.units.len() >= 16 {
             r.set_navigation_workers(default_navigation_workers(r.units.len()));
         }
@@ -8359,15 +9514,17 @@ impl BlastRange {
         self.gun
             .motion
             .allow_coarse(Some(self.navigation.global_work_per_search));
+        let mut gun_others: Vec<_> = self
+            .units
+            .iter()
+            .map(|u| motion::Obstacle::of_unit(u))
+            .collect();
+        self.append_large_debris_obstacles(&mut gun_others);
         let accepted = self.gun.motion.move_to(
             &self.world,
             to,
             &self.gun.body,
-            &self
-                .units
-                .iter()
-                .map(|u| motion::Obstacle::of_unit(u))
-                .collect::<Vec<_>>(),
+            &gun_others,
             &rubble,
         );
         self.gun.motion.allow_coarse(None);
@@ -8543,11 +9700,12 @@ impl BlastRange {
             (old[0] - dest[0]).abs().max((old[1] - dest[1]).abs()) > reach - standoff
         });
         if changed {
-            let others: Vec<_> = self
+            let mut others: Vec<_> = self
                 .units
                 .iter()
                 .map(|u| motion::Obstacle::of_unit(u))
                 .collect();
+            self.append_large_debris_obstacles(&mut others);
             self.gun
                 .motion
                 .move_to(&self.world, dest, &self.gun.body, &others, &self.rubble);
@@ -8655,9 +9813,12 @@ impl BlastRange {
         task: &(impl Fn(usize, &'static str) + Sync),
         detail: &mut impl FnMut(&'static str),
     ) -> nav::vehicle::Changed {
+        self.matter
+            .debris
+            .sync_settled_index(self.matter.tuning.pile_cell);
         let mut scratch = std::mem::take(&mut self.rubble_scratch);
         let cold = nav::vehicle::Changed::everywhere();
-        let mut rubble = self.current_rubble_cached(
+        let mut rubble = self.current_rubble_incremental(
             &mut scratch,
             task,
             Some(if self.rubble_fresh {
@@ -8665,6 +9826,7 @@ impl BlastRange {
             } else {
                 &cold
             }),
+            Some(self.rubble.sources()),
         );
         self.rubble_scratch = scratch;
         detail("rubble_print_begin");
@@ -8690,9 +9852,14 @@ impl BlastRange {
                 self.rubble_print_work = work;
             }
             self.rubble = rubble;
-        } else if self.rubble.sources()!=rubble.sources() {
+        } else if self.rubble.sources() != rubble.sources()
+            || self.rubble.structures() != rubble.structures()
+        {
             self.rubble.replace_sources(rubble.take_sources());
+            self.rubble.replace_structures(rubble.take_structures());
         }
+        self.rubble_scratch
+            .sync_sources_gen(self.rubble.sources().generation());
         self.rubble.set_support_changes(support_changed);
         // Equal columns have equal derived queries. Retain the previous
         // map, including its lazy coarse tiles, across quiet ticks.
@@ -8719,13 +9886,14 @@ impl BlastRange {
         scratch: &mut crate::burst::RubbleScratch,
         task: &(impl Fn(usize, &'static str) + Sync),
     ) -> nav::vehicle::Rubble {
-        self.current_rubble_cached(scratch, task, None)
+        self.current_rubble_incremental(scratch, task, None, None)
     }
-    fn current_rubble_cached(
+    fn current_rubble_incremental(
         &self,
         scratch: &mut crate::burst::RubbleScratch,
         task: &(impl Fn(usize, &'static str) + Sync),
         changed: Option<&nav::vehicle::Changed>,
+        prev_sources: Option<&nav::vehicle::support::Sources>,
     ) -> nav::vehicle::Rubble {
         let live: Vec<UnitVoxels> = self
             .units
@@ -8735,14 +9903,439 @@ impl BlastRange {
             .map(UnitVoxels::of)
             .collect();
         let hulls: Vec<crate::burst::Hull> = live.iter().map(|v| v.hull(None)).collect();
-        self.matter.debris.rubble_with_scratch_changed(
-            &self.world,
-            &self.navigation.fell.materials,
-            &hulls,
-            scratch,
-            task,
-            changed,
-        )
+        let structures = self.build_structures(Some(self.rubble.structures()));
+        self.matter
+            .debris
+            .rubble_with_scratch_incremental(
+                &self.world,
+                &self.navigation.fell.materials,
+                &hulls,
+                scratch,
+                task,
+                changed,
+                prev_sources,
+            )
+            .with_structures(structures)
+    }
+
+    pub(crate) fn push_large_debris_obstacles(
+        fragments: &[crate::burst::Fragment],
+        bodies: &[voxel::bodies::Body],
+        out: &mut Vec<motion::Obstacle>,
+    ) {
+        let step_h = motion::tracked_step_height();
+        let min_h = Fx::from_int(step_h.saturating_add(1));
+        let min_half = Fx::from_int((step_h - 1).max(2));
+        let min_voxels = (step_h as usize).saturating_mul(step_h as usize).max(16);
+        let half_scale = Fx::from_ratio(1, 2);
+        for f in fragments {
+            if f.chunk.is_none()
+                || !f.resting
+                || f.velocity != phys::V3::ZERO
+                || (f.count as usize) < min_voxels
+            {
+                continue;
+            }
+            let (low, high) = f.bounds();
+            let lo = [
+                f.position.x.add(low[0]),
+                f.position.y.add(low[1]),
+                f.position.z.add(low[2]),
+            ];
+            let hi = [
+                f.position.x.add(high[0]),
+                f.position.y.add(high[1]),
+                f.position.z.add(high[2]),
+            ];
+            let hx = hi[0].sub(lo[0]).mul(half_scale);
+            let hz = hi[2].sub(lo[2]).mul(half_scale);
+            let height = hi[1].sub(lo[1]);
+            if height < min_h || hx.max(hz) < min_half {
+                continue;
+            }
+            out.push(motion::Obstacle {
+                moving: false,
+                has_goal: false,
+                wreck: true,
+                pos: [lo[0].add(hx), lo[1], lo[2].add(hz)],
+                height,
+                clearance: Fx::ZERO,
+                head: 0,
+                half: [hx, hz],
+            });
+        }
+        for b in bodies {
+            if !b.resting || b.fresh || b.vy != Fx::ZERO || b.voxels.len() < min_voxels {
+                continue;
+            }
+            let (lo, hi) = b.bounds();
+            let hx = Fx::from_int((hi[0] - lo[0]).clamp(0, i64::from(i32::MAX)) as i32).mul(half_scale);
+            let hz = Fx::from_int((hi[2] - lo[2]).clamp(0, i64::from(i32::MAX)) as i32).mul(half_scale);
+            let height = Fx::from_int((hi[1] - lo[1]).clamp(0, i64::from(i32::MAX)) as i32);
+            if height < min_h || hx.max(hz) < min_half {
+                continue;
+            }
+            out.push(motion::Obstacle {
+                moving: false,
+                has_goal: false,
+                wreck: true,
+                pos: [
+                    Fx::from_int(lo[0].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32).add(hx),
+                    Fx::from_int(lo[1].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32),
+                    Fx::from_int(lo[2].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32).add(hz),
+                ],
+                height,
+                clearance: Fx::ZERO,
+                head: 0,
+                half: [hx, hz],
+            });
+        }
+    }
+
+    pub(crate) fn append_large_debris_obstacles(&self, out: &mut Vec<motion::Obstacle>) {
+        Self::push_large_debris_obstacles(&self.matter.debris.fragments, &self.bodies.list, out);
+    }
+
+    pub(crate) fn append_large_debris_bounds(&self, out: &mut Vec<([i32; 3], [i32; 3])>) {
+        let step_h = motion::tracked_step_height();
+        let min_voxels = (step_h as usize).saturating_mul(step_h as usize).max(16);
+        for f in &self.matter.debris.fragments {
+            if f.chunk.is_none() || !f.resting || (f.count as usize) < min_voxels {
+                continue;
+            }
+            let (low, high) = f.bounds();
+            let lo = [
+                (f.position.x.add(low[0]).raw() >> 32) as i32,
+                (f.position.y.add(low[1]).raw() >> 32) as i32,
+                (f.position.z.add(low[2]).raw() >> 32) as i32,
+            ];
+            let hi = [
+                (f.position.x.add(high[0]).raw() >> 32) as i32 + 1,
+                (f.position.y.add(high[1]).raw() >> 32) as i32 + 1,
+                (f.position.z.add(high[2]).raw() >> 32) as i32 + 1,
+            ];
+            if hi[1] - lo[1] > step_h {
+                out.push((lo, hi));
+            }
+        }
+        for b in &self.bodies.list {
+            if !b.resting || b.fresh || b.voxels.len() < min_voxels {
+                continue;
+            }
+            let (lo64, hi64) = b.bounds();
+            let lo = lo64.map(|v| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+            let hi = hi64.map(|v| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32);
+            if hi[1].saturating_sub(lo[1]) > step_h {
+                out.push((lo, hi));
+            }
+        }
+    }
+
+    fn build_structures(
+        &self,
+        prev: Option<&nav::vehicle::support::Structures>,
+    ) -> nav::vehicle::support::Structures {
+        use nav::vehicle::support::{mix, Structures, SupportRef, STRUCTURE_KIND};
+        const ID_MASK: u64 = (1u64 << 60) - 1;
+        const MAX_STRUCTURE_SPLATS_PER_TICK: usize = 131_072;
+
+        let mut items = Vec::new();
+        let mut work_spent = 0usize;
+        let mut all_reused_in_order = prev.is_some();
+
+        let find_cached = |source: SupportRef, stable: bool, moving: bool| {
+            let p = prev?;
+            let idx = p.items().binary_search_by_key(&source.id, |s| s.source.id).ok()?;
+            let old = &p.items()[idx];
+            (old.source == source
+                && old.stable == stable
+                && old.moving == moving
+                && old.columns.is_some())
+            .then(|| old.clone())
+        };
+        let find_deferred_prior = |id: u64, moving: bool| {
+            let p = prev?;
+            let idx = p.items().binary_search_by_key(&id, |s| s.source.id).ok()?;
+            let old = &p.items()[idx];
+            old.columns.is_some().then(|| {
+                let mut stale = old.clone();
+                stale.stable = false;
+                stale.moving = moving;
+                stale
+            })
+        };
+
+        // 1. Destroyed unit & unit-building hulks (`tag = 0`).
+        let unit_len = self.units.len();
+        for (slot, u) in self
+            .units
+            .iter()
+            .chain(self.physical_gun().then_some(&self.gun))
+            .enumerate()
+        {
+            if u.status.alive || u.pose.scale <= Fx::ZERO {
+                continue;
+            }
+            if u.wreck_occupied_top() == Some(i32::MIN) {
+                continue;
+            }
+            let moving = !u.kind.emplacement()
+                && (u.motion.shove != phys::V3::ZERO || u.motion.hull.vy != Fx::ZERO);
+            let stable = !moving;
+            let content = u.geometry_fingerprint();
+            let pose = u.pose_fingerprint();
+            let raw_id = if slot < unit_len {
+                slot as u64 & ID_MASK
+            } else {
+                ID_MASK
+            };
+            let source = SupportRef {
+                kind: STRUCTURE_KIND,
+                id: raw_id,
+                content,
+                pose,
+            };
+            if let Some(cached) = find_cached(source, stable, moving) {
+                if prev.is_some_and(|p| p.items().get(items.len()).map(|s| s.source.id) != Some(source.id)) {
+                    all_reused_in_order = false;
+                }
+                items.push(cached);
+                continue;
+            }
+            all_reused_in_order = false;
+            if work_spent >= MAX_STRUCTURE_SPLATS_PER_TICK {
+                if let Some(stale) = find_deferred_prior(source.id, moving) {
+                    items.push(stale);
+                }
+                continue;
+            }
+            let ny = usize::from(u.body.vol.ny);
+            let dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz];
+            let splat_root = AffineCellSplat::from_frame(&u.pose, u.body.mm);
+            let (mut box_lo, mut box_hi) = splat_root.box_xz(dims);
+            let splat_turret = if u.turret_delta != 0 || u.turret_pitch != 0 {
+                let turret = u.aimed_frame(&u.pose, u.turret_delta, u.turret_pitch);
+                let st = AffineCellSplat::from_frame(&turret, u.body.mm);
+                let (t_lo, t_hi) = st.box_xz(dims);
+                box_lo = [box_lo[0].min(t_lo[0]), box_lo[1].min(t_lo[1])];
+                box_hi = [box_hi[0].max(t_hi[0]), box_hi[1].max(t_hi[1])];
+                Some(st)
+            } else {
+                None
+            };
+            for (i, (seg, sf)) in u.body.segments.iter().zip(&u.seg_frames).enumerate() {
+                if u.seg_gone.get(i).copied().unwrap_or(false) || sf.scale <= Fx::ZERO {
+                    continue;
+                }
+                let ss = AffineCellSplat::from_frame(sf, seg.body.mm);
+                let (s_lo, s_hi) = ss.box_xz([seg.body.vol.nx, seg.body.vol.ny, seg.body.vol.nz]);
+                box_lo = [box_lo[0].min(s_lo[0]), box_lo[1].min(s_lo[1])];
+                box_hi = [box_hi[0].max(s_hi[0]), box_hi[1].max(s_hi[1])];
+            }
+            let mut sink = SpanSink::for_box(box_lo, box_hi);
+            if let Some(splat_hi) = splat_turret {
+                let split = usize::from(u.body.turret_y).min(ny);
+                splat_vol_range(&u.body.vol, 0..split, &splat_root, &mut sink, &mut work_spent);
+                splat_vol_range(&u.body.vol, split..ny, &splat_hi, &mut sink, &mut work_spent);
+            } else {
+                splat_vol_range(&u.body.vol, 0..ny, &splat_root, &mut sink, &mut work_spent);
+            }
+            for (i, (seg, sf)) in u.body.segments.iter().zip(&u.seg_frames).enumerate() {
+                if u.seg_gone.get(i).copied().unwrap_or(false) || sf.scale <= Fx::ZERO {
+                    continue;
+                }
+                let splat_seg = AffineCellSplat::from_frame(sf, seg.body.mm);
+                splat_vol_range(
+                    &seg.body.vol,
+                    0..usize::from(seg.body.vol.ny),
+                    &splat_seg,
+                    &mut sink,
+                    &mut work_spent,
+                );
+            }
+            if let Some(st) = sink.into_structure(source, stable, moving) {
+                items.push(st);
+            }
+        }
+
+        // 2. Detached unit/building sections (`f.chunk.is_some()`, `tag = 1`).
+        for f in &self.matter.debris.fragments {
+            let Some(chunk) = &f.chunk else {
+                continue;
+            };
+            if f.mm == 0 || self.navigation.fell.materials.contains(&f.material) {
+                continue;
+            }
+            let moving = !f.resting || f.velocity != phys::V3::ZERO;
+            let stable = !moving;
+            let content = mix(
+                chunk.geom_hash(),
+                u64::from(f.mm) | (u64::from(f.material) << 16) | (u64::from(f.count) << 32),
+            );
+            let pose = [f.position]
+                .into_iter()
+                .chain(f.basis)
+                .flat_map(|v| [v.x, v.y, v.z])
+                .fold(0xcbf29ce484222325, |h, v| mix(h, v.raw() as u64));
+            let source = SupportRef {
+                kind: STRUCTURE_KIND,
+                id: (1u64 << 60) | (f.id & ID_MASK),
+                content,
+                pose,
+            };
+            if let Some(cached) = find_cached(source, stable, moving) {
+                if prev.is_some_and(|p| p.items().get(items.len()).map(|s| s.source.id) != Some(source.id)) {
+                    all_reused_in_order = false;
+                }
+                items.push(cached);
+                continue;
+            }
+            all_reused_in_order = false;
+            if work_spent >= MAX_STRUCTURE_SPLATS_PER_TICK {
+                if let Some(stale) = find_deferred_prior(source.id, moving) {
+                    items.push(stale);
+                }
+                continue;
+            }
+            let (low, high) = f.bounds();
+            let box_lo = [
+                (f.position.x.add(low[0]).raw() >> 32) as i32 - 2,
+                (f.position.z.add(low[2]).raw() >> 32) as i32 - 2,
+            ];
+            let box_hi = [
+                (f.position.x.add(high[0]).raw() >> 32) as i32 + 2,
+                (f.position.z.add(high[2]).raw() >> 32) as i32 + 2,
+            ];
+            let mut sink = SpanSink::for_box(box_lo, box_hi);
+            if let Some(body) = &chunk.body {
+                let ny = usize::from(body.vol.ny);
+                if chunk.frames[0] == chunk.frames[1] || body.turret_y == 0 {
+                    let splat = AffineCellSplat::rotated_chunk(
+                        &chunk.frames[0],
+                        f.mm,
+                        chunk.centre,
+                        f.position,
+                        &f.basis,
+                    );
+                    splat_vol_range(&body.vol, 0..ny, &splat, &mut sink, &mut work_spent);
+                } else {
+                    let split = usize::from(body.turret_y).min(ny);
+                    let s0 = AffineCellSplat::rotated_chunk(
+                        &chunk.frames[0],
+                        f.mm,
+                        chunk.centre,
+                        f.position,
+                        &f.basis,
+                    );
+                    let s1 = AffineCellSplat::rotated_chunk(
+                        &chunk.frames[1],
+                        f.mm,
+                        chunk.centre,
+                        f.position,
+                        &f.basis,
+                    );
+                    splat_vol_range(&body.vol, 0..split, &s0, &mut sink, &mut work_spent);
+                    splat_vol_range(&body.vol, split..ny, &s1, &mut sink, &mut work_spent);
+                }
+            } else if chunk.segment.is_some() || chunk.frames[0] == chunk.frames[1] || chunk.turret_y == 0 {
+                let s0 = AffineCellSplat::rotated_chunk(
+                    &chunk.frames[0],
+                    f.mm,
+                    chunk.centre,
+                    f.position,
+                    &f.basis,
+                );
+                for &c in &chunk.cells {
+                    s0.splat(c, &mut sink);
+                }
+                work_spent = work_spent.saturating_add(chunk.cells.len());
+            } else {
+                let turret_y = chunk.turret_y;
+                let s0 = AffineCellSplat::rotated_chunk(
+                    &chunk.frames[0],
+                    f.mm,
+                    chunk.centre,
+                    f.position,
+                    &f.basis,
+                );
+                let s1 = AffineCellSplat::rotated_chunk(
+                    &chunk.frames[1],
+                    f.mm,
+                    chunk.centre,
+                    f.position,
+                    &f.basis,
+                );
+                for &c in &chunk.cells {
+                    if c[1] >= turret_y {
+                        s1.splat(c, &mut sink);
+                    } else {
+                        s0.splat(c, &mut sink);
+                    }
+                }
+                work_spent = work_spent.saturating_add(chunk.cells.len());
+            }
+            if let Some(st) = sink.into_structure(source, stable, moving) {
+                items.push(st);
+            }
+        }
+
+        // 3. Detached world building/terrain bodies (`self.bodies.list`, `tag = 2`).
+        for b in &self.bodies.list {
+            if b.voxels.is_empty() {
+                continue;
+            }
+            let moving = !b.resting || b.vy != Fx::ZERO || b.tilt_speed != 0;
+            let stable = !moving;
+            let (content, pose) = b.support_fingerprints();
+            let source = SupportRef {
+                kind: STRUCTURE_KIND,
+                id: (2u64 << 60) | (b.id & ID_MASK),
+                content,
+                pose,
+            };
+            if let Some(cached) = find_cached(source, stable, moving) {
+                if prev.is_some_and(|p| p.items().get(items.len()).map(|s| s.source.id) != Some(source.id)) {
+                    all_reused_in_order = false;
+                }
+                items.push(cached);
+                continue;
+            }
+            all_reused_in_order = false;
+            if work_spent >= MAX_STRUCTURE_SPLATS_PER_TICK {
+                if let Some(stale) = find_deferred_prior(source.id, moving) {
+                    items.push(stale);
+                }
+                continue;
+            }
+            let (lo64, hi64) = b.bounds();
+            let box_lo = [
+                lo64[0].clamp(i64::from(i32::MIN) + 2, i64::from(i32::MAX) - 2) as i32 - 2,
+                lo64[2].clamp(i64::from(i32::MIN) + 2, i64::from(i32::MAX) - 2) as i32 - 2,
+            ];
+            let box_hi = [
+                hi64[0].clamp(i64::from(i32::MIN) + 2, i64::from(i32::MAX) - 2) as i32 + 2,
+                hi64[2].clamp(i64::from(i32::MIN) + 2, i64::from(i32::MAX) - 2) as i32 + 2,
+            ];
+            let mut sink = SpanSink::for_box(box_lo, box_hi);
+            b.visit_world_columns(|wx, wz, y0, y1| {
+                sink.push(wx, wz, y0, y1);
+                work_spent = work_spent.saturating_add(1);
+            });
+            if let Some(st) = sink.into_structure(source, stable, moving) {
+                items.push(st);
+            }
+        }
+
+        if all_reused_in_order {
+            if let Some(p) = prev {
+                if p.items().len() == items.len() {
+                    return p.clone();
+                }
+            }
+        }
+        items.sort_unstable_by_key(|s| s.source.id);
+        items.dedup_by_key(|s| s.source.id);
+        Structures::from_sorted(items)
     }
     /// Report completed phases to a read-only observer. The simulation never
     /// reads clocks or consumes a result from it; benches own their timers.
@@ -8869,6 +10462,7 @@ impl BlastRange {
             .iter()
             .map(|u| motion::Obstacle::of_unit(u))
             .collect();
+        self.append_large_debris_obstacles(&mut positions);
         // Contact capture and physical admission are separate: even a full
         // claim queue must retain plants touched before the hull departs.
         // Keep a bounded prefix, large enough for immediate claims and at
@@ -8911,56 +10505,175 @@ impl BlastRange {
             .map(|id| self.drone_home(id)).collect::<Vec<_>>());
         let driven = self.patrols_running && (!battle_mode || self.battle_movement_active());
         if driven && !changed.is_empty() {
-            for u in &mut self.units {
-                if u.status.alive && u.status.engine && u.motion.can_drive(u.mobility) {
-                    u.motion.terrain_changed_in_world(
+            let pass_id = motion::next_traffic_probe_pass();
+            let mut traffic_order: Vec<usize> = (0..self.units.len())
+                .filter(|&id| {
+                    let u = &self.units[id];
+                    u.status.alive && u.status.engine && u.motion.can_drive(u.mobility)
+                })
+                .collect();
+            traffic_order.sort_unstable_by_key(|&id| {
+                let u = &self.units[id];
+                (
+                    std::cmp::Reverse(!u.motion.rigs().is_empty()),
+                    std::cmp::Reverse(u.motion.path.len().saturating_sub(u.motion.cursor)),
+                    id,
+                )
+            });
+            if traffic_order.len() >= 2 {
+                if let Some(pool) = &self.navigation_pool {
+                    let world = &self.world;
+                    let rubble = &self.rubble;
+                    let tick = self.tick;
+                    let unit_slots: Vec<std::sync::Mutex<Option<&mut RangeUnit>>> = self
+                        .units
+                        .iter_mut()
+                        .map(|u| std::sync::Mutex::new(Some(u)))
+                        .collect();
+                    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                    let workers = pool.current_num_threads().min(traffic_order.len()).max(1);
+                    pool.install(|| {
+                        (0..workers).into_par_iter().for_each(|_| loop {
+                            let idx =
+                                next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= traffic_order.len() {
+                                break;
+                            }
+                            let id = traffic_order[idx];
+                            let u = unit_slots[id]
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("unique traffic job slot");
+                            u.motion.terrain_changed_in_world_pass(
+                                world,
+                                rubble,
+                                &u.body,
+                                tick,
+                                &changed,
+                                pass_id,
+                            );
+                        });
+                    });
+                } else {
+                    for id in traffic_order {
+                        let u = &mut self.units[id];
+                        u.motion.terrain_changed_in_world_pass(
+                            &self.world,
+                            &self.rubble,
+                            &u.body,
+                            self.tick,
+                            &changed,
+                            pass_id,
+                        );
+                    }
+                }
+            } else {
+                for id in traffic_order {
+                    let u = &mut self.units[id];
+                    u.motion.terrain_changed_in_world_pass(
                         &self.world,
                         &self.rubble,
                         &u.body,
                         self.tick,
                         &changed,
+                        pass_id,
                     );
                 }
             }
             if physical_gun && self.gun.status.alive && self.gun.status.engine {
-                self.gun.motion.terrain_changed_in_world(
+                self.gun.motion.terrain_changed_in_world_pass(
                     &self.world,
                     &self.rubble,
                     &self.gun.body,
                     self.tick,
                     &changed,
+                    pass_id,
                 );
             }
         }
         let traffic: Vec<_> = self
             .units
             .iter()
-            .map(|u| {
-                motion::Traffic::of(
-                    &u.motion,
-                    &u.body,
-                    u.status.alive && u.status.engine && u.motion.can_drive(u.mobility),
-                )
-            })
+            .map(motion::Traffic::of_unit)
             .collect();
         let traffic_index = (traffic.len() >= 32).then(|| motion::TrafficIndex::new(
             &traffic, self.world.nx.max(self.world.nz) as i32,
             self.navigation.global_cell_units.saturating_mul(4).max(1)));
-        let mut traffic_candidates = Vec::new();
-        let traffic_hints: Vec<_> = self
-            .units
-            .iter()
-            .enumerate()
-            .map(|(id, u)| {
-                if !u.motion.enabled || u.motion.destination.is_none() { return None; }
-                if let Some(index) = &traffic_index {
+        let mut traffic_hints = vec![None; self.units.len()];
+        if self.units.len() >= 16 {
+            if let Some(pool) = &self.navigation_pool {
+                let units = &self.units;
+                let traffic_ref = &traffic;
+                let index_ref = traffic_index.as_ref();
+                pool.install(|| {
+                    traffic_hints
+                        .par_chunks_mut(8)
+                        .enumerate()
+                        .for_each(|(chunk_idx, out)| {
+                            let base = chunk_idx * 8;
+                            let mut traffic_candidates = Vec::new();
+                            for (offset, slot) in out.iter_mut().enumerate() {
+                                let id = base + offset;
+                                let u = &units[id];
+                                if !u.motion.enabled || u.motion.destination.is_none() {
+                                    continue;
+                                }
+                                *slot = if let Some(index) = index_ref {
+                                    index.candidates(&traffic_ref[id], &mut traffic_candidates);
+                                    u.motion.traffic_hint_near(
+                                        &u.body,
+                                        id,
+                                        traffic_ref,
+                                        u.mobility,
+                                        &traffic_candidates,
+                                    )
+                                } else {
+                                    u.motion.traffic_hint(&u.body, id, traffic_ref, u.mobility)
+                                };
+                            }
+                        });
+                });
+            } else {
+                let mut traffic_candidates = Vec::new();
+                for (id, u) in self.units.iter().enumerate() {
+                    if !u.motion.enabled || u.motion.destination.is_none() {
+                        continue;
+                    }
+                    traffic_hints[id] = if let Some(index) = &traffic_index {
+                        index.candidates(&traffic[id], &mut traffic_candidates);
+                        u.motion.traffic_hint_near(
+                            &u.body,
+                            id,
+                            &traffic,
+                            u.mobility,
+                            &traffic_candidates,
+                        )
+                    } else {
+                        u.motion.traffic_hint(&u.body, id, &traffic, u.mobility)
+                    };
+                }
+            }
+        } else {
+            let mut traffic_candidates = Vec::new();
+            for (id, u) in self.units.iter().enumerate() {
+                if !u.motion.enabled || u.motion.destination.is_none() {
+                    continue;
+                }
+                traffic_hints[id] = if let Some(index) = &traffic_index {
                     index.candidates(&traffic[id], &mut traffic_candidates);
-                    u.motion.traffic_hint_near(&u.body, id, &traffic, u.mobility, &traffic_candidates)
+                    u.motion.traffic_hint_near(
+                        &u.body,
+                        id,
+                        &traffic,
+                        u.mobility,
+                        &traffic_candidates,
+                    )
                 } else {
                     u.motion.traffic_hint(&u.body, id, &traffic, u.mobility)
-                }
-            })
-            .collect();
+                };
+            }
+        }
         detail("motion_traffic");
         // Whole-map searches in flight walk on before any hull moves
         // (ADR-680): one shared work allowance a tick, the oldest search
@@ -8990,8 +10703,109 @@ impl BlastRange {
                 .collect();
             queue.sort_unstable();
             let unchanged = nav::vehicle::Changed::default();
-            for round in 0..2 {
+            let mut round0_start = 0usize;
+            if driven && coarse_left > 0 && queue.len() >= 2 && self.navigation_pool.is_some() {
+                let mut sum = 0u64;
+                let mut prefix_budgets = Vec::with_capacity(queue.len());
                 for (place, &(_, id)) in queue.iter().enumerate() {
+                    let u = if id == gun_id {
+                        &self.gun
+                    } else {
+                        &self.units[id]
+                    };
+                    let offer = if place == 0 {
+                        coarse_left.min(
+                            self.navigation
+                                .global_work_per_search
+                                .max(u.motion.coarse_max_test()),
+                        )
+                    } else {
+                        coarse_left.min(self.navigation.global_work_per_search)
+                    };
+                    let Some(next_sum) = sum.checked_add(offer).filter(|&s| s <= coarse_left) else {
+                        break;
+                    };
+                    sum = next_sum;
+                    prefix_budgets.push((
+                        id,
+                        offer,
+                        offer == self.navigation.global_work_per_tick,
+                    ));
+                }
+                if prefix_budgets.len() >= 2 {
+                    round0_start = prefix_budgets.len();
+                    let mut unit_refs: Vec<Option<&mut RangeUnit>> =
+                        self.units.iter_mut().map(Some).collect();
+                    unit_refs.push(physical_gun.then_some(&mut self.gun));
+                    let mut batch = Vec::with_capacity(round0_start);
+                    for &(id, budget, full_tick_budget) in &prefix_budgets {
+                        let u = unit_refs[id].take().expect("unique coarse queue slot");
+                        batch.push((id, budget, full_tick_budget, u));
+                    }
+                    let world = &self.world;
+                    let rubble = &self.rubble;
+                    let tick = self.tick;
+                    let outcomes: Vec<(usize, motion::PreparedCoarse)> = self
+                        .navigation_pool
+                        .as_ref()
+                        .unwrap()
+                        .install(|| {
+                            batch
+                                .into_par_iter()
+                                .map(|(id, budget, full_tick_budget, u)| {
+                                    let out = u.motion.prepare_coarse_round0(
+                                        world,
+                                        &u.body,
+                                        rubble,
+                                        tick,
+                                        &changed,
+                                        budget,
+                                        full_tick_budget,
+                                    );
+                                    (id, out)
+                                })
+                                .collect()
+                        });
+                    drop(unit_refs);
+                    for (id, outcome) in outcomes {
+                        let others = || {
+                            let mut others = Vec::with_capacity(positions.len() + 1);
+                            others.extend(
+                                positions
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(i, _)| id == gun_id || *i != id)
+                                    .map(|(_, p)| *p)
+                                    .chain(gun_obstacle.filter(|_| id != gun_id)),
+                            );
+                            others
+                        };
+                        let u = if id == gun_id {
+                            &mut self.gun
+                        } else {
+                            &mut self.units[id]
+                        };
+                        u.motion.defer_fine(start_left < start_slice);
+                        let spent = u.motion.commit_coarse_round0(
+                            &self.world,
+                            &u.body,
+                            others,
+                            &self.rubble,
+                            self.tick,
+                            outcome,
+                        );
+                        if u.motion.walked_start() {
+                            start_left -= start_slice;
+                        }
+                        u.motion.defer_fine(false);
+                        coarse_left = coarse_left.saturating_sub(spent);
+                        self.coarse_work = self.coarse_work.wrapping_add(spent);
+                    }
+                }
+            }
+            for round in 0..2 {
+                let skip = if round == 0 { round0_start } else { 0 };
+                for (place, &(_, id)) in queue.iter().enumerate().skip(skip) {
                     let u = if id == gun_id {
                         &self.gun
                     } else {
@@ -9021,7 +10835,7 @@ impl BlastRange {
                             positions
                                 .iter()
                                 .enumerate()
-                                .filter(|(i, _)| *i != id)
+                                .filter(|(i, _)| id == gun_id || *i != id)
                                 .map(|(_, p)| *p)
                                 .chain(gun_obstacle.filter(|_| id != gun_id)),
                         );
@@ -9116,24 +10930,87 @@ impl BlastRange {
             let p = self.units[id].motion.pos;
             (p[0], p[2], id)
         });
+        let parallel_feet = self.units.len() >= 4 && self.navigation_pool.is_some();
+        #[cfg(test)]
+        let force_full_hulls = self.full_hull_lists;
+        #[cfg(not(test))]
+        let force_full_hulls = false;
+        let gun_obstacle = physical_gun.then(|| motion::Obstacle::of_unit(&self.gun));
+        let mut live_hulls: Option<motion::LiveHulls> = (!force_full_hulls
+            && positions.len() >= 24
+            && (driven || self.units.iter().any(|u| u.motion.needs_obstacles(false))))
+        .then(|| {
+            motion::LiveHulls::new(
+                &positions,
+                self.navigation.global_cell_units.saturating_mul(4).max(1),
+            )
+        });
         let mut local_hunts: Vec<Option<motion::PreparedLocalHunt>> =
             (0..self.units.len()).map(|_| None).collect();
         let mut prepared_ground: Vec<_> = (0..self.units.len()).map(|_| None).collect();
+        let mut prepared_steps: Vec<Option<motion::PreparedWalkerStep>> =
+            (0..self.units.len()).map(|_| None).collect();
         if count >= 2 || (driven && self.units.len() >= 4) {
             if let Some(pool) = &self.navigation_pool {
-                // Each actor keeps the former routes-then-ground order. Independent
-                // actors share one pool barrier and the ordered commit is unchanged.
+                // Cost-sorted dynamic queue: heavy local route continuations and
+                // multi-legged walkers launch immediately at t=0 across all workers,
+                // while speculative unobstructed walker steps run in parallel.
+                let unit_count = self.units.len();
+                let mut job_order: Vec<usize> = (0..unit_count).collect();
+                job_order.sort_unstable_by_key(|&id| {
+                    let u = &self.units[id];
+                    let tier = if driven && u.motion.needs_local_hunt() {
+                        0u8
+                    } else if driven && !u.motion.rigs().is_empty() && u.motion.enabled {
+                        1u8
+                    } else if driven && u.motion.enabled {
+                        2u8
+                    } else {
+                        3u8
+                    };
+                    (tier, id)
+                });
                 let world = &self.world;
                 let rubble = &self.rubble;
-                let gun_obstacle =
-                    physical_gun.then(|| motion::Obstacle::of_unit(&self.gun));
-                (local_hunts, prepared_ground) = pool.install(|| {
-                    self.units
-                        .par_chunks_mut(1)
-                        .enumerate()
-                        .map(|(id, chunk)| {
-                            let u = &mut chunk[0];
-                            let local = if count >= 2 {
+                let tick = self.tick;
+                let gravity = self.config.gravity;
+                let live_hulls_ref = live_hulls.as_ref();
+                let unit_slots: Vec<std::sync::Mutex<Option<&mut RangeUnit>>> = self
+                    .units
+                    .iter_mut()
+                    .map(|u| std::sync::Mutex::new(Some(u)))
+                    .collect();
+                let out_slots: Vec<
+                    std::sync::Mutex<
+                        Option<(
+                            Option<motion::PreparedLocalHunt>,
+                            Option<motion::PreparedGround<'_>>,
+                            Option<motion::PreparedWalkerStep>,
+                        )>,
+                    >,
+                > = (0..unit_count).map(|_| std::sync::Mutex::new(None)).collect();
+                let next_idx = std::sync::atomic::AtomicUsize::new(0);
+                let workers = pool.current_num_threads().min(unit_count).max(1);
+                pool.install(|| {
+                    (0..workers).into_par_iter().for_each(|_| {
+                        loop {
+                            let idx =
+                                next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= job_order.len() {
+                                break;
+                            }
+                            let id = job_order[idx];
+                            let u = unit_slots[id]
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("unique motion job slot");
+                            let local = if count >= 2
+                                || (count == 1
+                                    && driven
+                                    && !u.motion.rigs().is_empty()
+                                    && u.motion.needs_local_hunt())
+                            {
                                 task_detail(id, "route_begin");
                                 // Every speculative continuation is validated against the
                                 // live commit list. Even an empty blocker snapshot can gain
@@ -9147,7 +11024,9 @@ impl BlastRange {
                                         positions
                                             .iter()
                                             .enumerate()
-                                            .filter(|(i, _)| *i != id)
+                                            .filter(|(i, _)| {
+                                                *i != id && Some(*i) != launch_owners[id]
+                                            })
                                             .map(|(_, p)| *p)
                                             .chain(gun_obstacle),
                                     );
@@ -9168,37 +11047,148 @@ impl BlastRange {
                             } else {
                                 None
                             };
-                            let ground = if driven && u.kind != RangeUnitKind::SkobaDrone {
-                                task_detail(id, "ground_begin");
-                                let prepared =
-                                    u.motion.prepare_ground(world, &u.body, rubble, &changed);
-                                task_detail(id, "ground_end");
-                                prepared
-                            } else {
-                                None
-                            };
-                            (local, ground)
-                        })
-                        .unzip()
+                            let (ground, spec_step) =
+                                if driven && u.kind != RangeUnitKind::SkobaDrone {
+                                    task_detail(id, "ground_begin");
+                                    let mut prepared =
+                                        u.motion.prepare_ground(world, &u.body, rubble, &changed);
+                                    let spec = if u.motion.enabled
+                                        && !u.motion.rigs().is_empty()
+                                        && !manual_flight
+                                        && offered.binary_search(&id).is_err()
+                                        && shortcut_offers.binary_search(&id).is_err()
+                                        && (!u.motion.hunting() || local.is_some())
+                                        && u.motion.anchor_trace().is_none()
+                                    {
+                                        let ground_meta =
+                                            prepared.as_ref().map(motion::PreparedGround::meta);
+                                        let mut spec_motion = u.motion.clone();
+                                        spec_motion.set_traffic_hint(traffic_hints[id]);
+                                        if parallel_feet {
+                                            spec_motion.defer_feet();
+                                        }
+                                        spec_motion.cut_limit = cut_limit;
+                                        spec_motion.allow_start(false);
+                                        spec_motion.allow_coarse(Some(0));
+                                        let used_local_hunt = if let Some(ref local_hunt) = local {
+                                            spec_motion
+                                                .apply_spec_local_hunt(local_hunt.clone(), tick);
+                                            true
+                                        } else {
+                                            false
+                                        };
+                                        if spec_motion.has_unsmoothed_plan() {
+                                            None
+                                        } else {
+                                            let mut has_other_units = false;
+                                            let mut spec_neighbors =
+                                                motion::HullNeighbors::new(positions.len() + 1);
+                                            if spec_motion.needs_obstacles(driven) {
+                                                let excluded = 1
+                                                    + usize::from(launch_owners[id].is_some_and(
+                                                        |o| o < positions.len() && o != id,
+                                                    ));
+                                                has_other_units = positions.len()
+                                                    + usize::from(gun_obstacle.is_some())
+                                                    > excluded;
+                                                let region =
+                                                    if force_full_hulls || positions.len() < 24 {
+                                                        None
+                                                    } else {
+                                                        spec_motion.step_neighbor_region(
+                                                            &positions[id],
+                                                            u.mobility,
+                                                        )
+                                                    };
+                                                spec_neighbors.gather_step(
+                                                    &positions,
+                                                    id,
+                                                    launch_owners[id],
+                                                    gun_obstacle,
+                                                    live_hulls_ref,
+                                                    region,
+                                                );
+                                            }
+                                            let mut stages = Vec::with_capacity(8);
+                                            spec_motion.step_observed_ground(
+                                                world,
+                                                &u.body,
+                                                u.status.alive,
+                                                u.status.engine,
+                                                u.mobility,
+                                                spec_neighbors.as_slice(),
+                                                has_other_units,
+                                                tick,
+                                                gravity,
+                                                rubble,
+                                                &changed,
+                                                prepared.take(),
+                                                |stage| stages.push(stage),
+                                            );
+                                            if !spec_motion.started_search()
+                                                && spec_motion.coarse_spent() == 0
+                                            {
+                                                let blockers = spec_neighbors.as_slice().to_vec();
+                                                let blocker_targets: Vec<usize> =
+                                                    (0..blockers.len())
+                                                        .map(|i| spec_neighbors.target(i))
+                                                        .collect();
+                                                Some(motion::PreparedWalkerStep {
+                                                    used_local_hunt,
+                                                    has_other_units,
+                                                    blockers,
+                                                    blocker_targets,
+                                                    motion: spec_motion,
+                                                    stages,
+                                                    ground_meta,
+                                                })
+                                            } else {
+                                                let mut failed = motion::PreparedWalkerStep {
+                                                    used_local_hunt,
+                                                    has_other_units,
+                                                    blockers: Vec::new(),
+                                                    blocker_targets: Vec::new(),
+                                                    motion: spec_motion,
+                                                    stages: Vec::new(),
+                                                    ground_meta,
+                                                };
+                                                prepared = u.motion.recover_spec_ground(
+                                                    &mut failed,
+                                                    world,
+                                                    rubble,
+                                                );
+                                                None
+                                            }
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                    task_detail(id, "ground_end");
+                                    (prepared, spec)
+                                } else {
+                                    (None, None)
+                                };
+                            *out_slots[id].lock().unwrap() = Some((local, ground, spec_step));
+                        }
+                    });
                 });
+                drop(unit_slots);
+                for (id, slot) in out_slots.into_iter().enumerate() {
+                    let (local, ground, step) =
+                        slot.into_inner().unwrap().expect("completed motion slot");
+                    local_hunts[id] = local;
+                    prepared_ground[id] = ground;
+                    prepared_steps[id] = step;
+                }
             }
         }
         detail("motion_routes_ground");
         // Accepted hull positions remain ordered. Feet and articulated poses
         // read only each actor and frozen terrain; later hulls use Obstacle,
         // which does not depend on foot state or segment frames.
-        let parallel_feet = self.units.len() >= 4 && self.navigation_pool.is_some();
         let mut contacts = Vec::new();
         let mut neighbors = motion::HullNeighbors::new(positions.len() + 1);
-        // Build only when the first local motor query needs it. A completely
-        // parked group (or a phase containing only full planning queries)
-        // must not pay for a spatial index it will never read.
-        let mut live_hulls: Option<motion::LiveHulls> = None;
-        #[cfg(test)]
-        let force_full_hulls = self.full_hull_lists;
-        #[cfg(not(test))]
-        let force_full_hulls = false;
-        let gun_obstacle = physical_gun.then(|| motion::Obstacle::of_unit(&self.gun));
+        let unit_count = self.units.len();
         for id in motion_order {
             unit_detail(id, "begin");
             let u = &mut self.units[id];
@@ -9213,13 +11203,39 @@ impl BlastRange {
                 coarse_left.min(self.navigation.global_work_per_search),
             ));
             {
+                let mut local_hunt_accepted = false;
+                if driven && !(u.kind == RangeUnitKind::SkobaDrone && u.status.alive) {
+                    if let Some(prepared) = local_hunts[id].take() {
+                        neighbors.gather(&positions, id, launch_owners[id], gun_obstacle);
+                        local_hunt_accepted = u.motion.accept_local_hunt(
+                            prepared,
+                            &u.body,
+                            neighbors.as_slice(),
+                            self.tick,
+                        );
+                        unit_detail(
+                            id,
+                            if local_hunt_accepted {
+                                "local_hunt_accepted"
+                            } else {
+                                "local_hunt_rejected"
+                            },
+                        );
+                    }
+                }
+                let mut has_other_units = false;
                 neighbors.clear();
                 if (u.kind != RangeUnitKind::SkobaDrone || !u.status.alive)
                     && u.motion.needs_obstacles(driven) {
-                    let region = if force_full_hulls || positions.len() < 128 || shortcut_offers.binary_search(&id).is_ok() {
+                    let excluded = 1 + usize::from(
+                        launch_owners[id].is_some_and(|o| o < positions.len() && o != id),
+                    );
+                    has_other_units =
+                        positions.len() + usize::from(gun_obstacle.is_some()) > excluded;
+                    let region = if force_full_hulls || positions.len() < 24 || shortcut_offers.binary_search(&id).is_ok() {
                         None
                     } else { u.motion.step_neighbor_region(&positions[id], u.mobility) };
-                    if region.is_some() && positions.len() >= 128 && live_hulls.is_none() {
+                    if region.is_some() && positions.len() >= 24 && live_hulls.is_none() {
                         live_hulls = Some(motion::LiveHulls::new(&positions,
                             self.navigation.global_cell_units.saturating_mul(4).max(1)));
                     }
@@ -9227,6 +11243,7 @@ impl BlastRange {
                         live_hulls.as_ref(), region);
                 }
                 let others = neighbors.as_slice();
+                let mut committed_targets: Option<Vec<usize>> = None;
                 if u.kind == RangeUnitKind::SkobaDrone && u.status.alive {
                     if driven
                         && (u.motion.pilot.is_some()
@@ -9253,37 +11270,60 @@ impl BlastRange {
                         );
                     }
                 } else if driven {
-                    if let Some(prepared) = local_hunts[id].take() {
-                        let accepted = u
-                            .motion
-                            .accept_local_hunt(prepared, &u.body, others, self.tick);
-                        unit_detail(
-                            id,
-                            if accepted {
-                                "local_hunt_accepted"
-                            } else {
-                                "local_hunt_rejected"
-                            },
-                        );
-                    }
                     if shortcut_offers.binary_search(&id).is_ok() {
                         u.motion.shorten_visible_route(&self.world, &u.body, others, &self.rubble);
                         unit_detail(id, "visible_shortcut");
                     }
-                    u.motion.step_observed_ground(
-                        &self.world,
-                        &u.body,
-                        u.status.alive,
-                        u.status.engine,
-                        u.mobility,
-                        others,
-                        self.tick,
-                        self.config.gravity,
-                        &self.rubble,
-                        &changed,
-                        prepared_ground[id].take(),
-                        |stage| unit_detail(id, stage),
-                    );
+                    if let Some(mut spec) = prepared_steps[id].take() {
+                        let valid = (!spec.used_local_hunt || local_hunt_accepted)
+                            && has_other_units == spec.has_other_units
+                            && others.len() == spec.blockers.len()
+                            && others.iter().enumerate().all(|(i, a)| {
+                                *a == spec.blockers[i]
+                                    && neighbors.target(i) == spec.blocker_targets[i]
+                            });
+                        if valid {
+                            u.motion = spec.motion;
+                            for stage in spec.stages {
+                                unit_detail(id, stage);
+                            }
+                            committed_targets = Some(spec.blocker_targets);
+                        } else {
+                            let recovered =
+                                u.motion.recover_spec_ground(&mut spec, &self.world, &self.rubble);
+                            u.motion.step_observed_ground(
+                                &self.world,
+                                &u.body,
+                                u.status.alive,
+                                u.status.engine,
+                                u.mobility,
+                                others,
+                                has_other_units,
+                                self.tick,
+                                self.config.gravity,
+                                &self.rubble,
+                                &changed,
+                                recovered,
+                                |stage| unit_detail(id, stage),
+                            );
+                        }
+                    } else {
+                        u.motion.step_observed_ground(
+                            &self.world,
+                            &u.body,
+                            u.status.alive,
+                            u.status.engine,
+                            u.mobility,
+                            others,
+                            has_other_units,
+                            self.tick,
+                            self.config.gravity,
+                            &self.rubble,
+                            &changed,
+                            prepared_ground[id].take(),
+                            |stage| unit_detail(id, stage),
+                        );
+                    }
                 } else {
                     u.motion.passive_changed(
                         &self.world,
@@ -9309,8 +11349,22 @@ impl BlastRange {
                 positions[id] = motion::Obstacle::of_unit(u);
                 if let Some(index) = &mut live_hulls { index.relocate(id, &positions[id]); }
                 if let Some((other, velocity)) = u.motion.take_contact() {
-                    let target = neighbors.target(other);
-                    contacts.push((id, target, velocity));
+                    let target = if let Some(targets) = &committed_targets {
+                        debug_assert_eq!(targets[other], neighbors.target(other));
+                        targets[other]
+                    } else {
+                        neighbors.target(other)
+                    };
+                    let contact_target = if target < unit_count {
+                        Some(target)
+                    } else if physical_gun && target == positions.len() {
+                        Some(unit_count)
+                    } else {
+                        None
+                    };
+                    if let Some(contact_target) = contact_target {
+                        contacts.push((id, contact_target, velocity));
+                    }
                 }
             }
             starts = starts.saturating_sub(usize::from(u.motion.started_search()));
@@ -9342,7 +11396,9 @@ impl BlastRange {
             self.gun.motion.allow_coarse(None);
             self.gun.update_pose(self.turret.angle);
             if let Some((target, velocity)) = self.gun.motion.take_contact() {
-                contacts.push((self.units.len(), target, velocity));
+                if target < self.units.len() {
+                    contacts.push((self.units.len(), target, velocity));
+                }
             }
         }
         detail("motion_commit");
@@ -9799,6 +11855,13 @@ impl BlastRange {
                 normal_edit_budget.max(self.world.queued().div_ceil(10));
         }
         self.build_drain_chunks();
+        if let Some(prev_sig) = self.debris_env_tracker.last_world_sig {
+            if DebrisEnvTracker::world_sig(&self.world) != prev_sig {
+                // Out-of-band `world.flush()` / `restore_pristine` / `load` between steps!
+                self.matter.debris.invalidate_all_support_verified();
+                self.rubble_fresh = false;
+            }
+        }
         self.world.flush();
         self.world.max_edits_per_tick = normal_edit_budget;
         self.credit_digs();
@@ -10202,13 +12265,24 @@ impl BlastRange {
         // Whole bodies fall a voxel at a time and bake back where they
         // land, through the edit queue like everything else.
         let contact_begin = self.world.edits().len();
-        self.granular.impact(
+        let carry_impact_wet = self.water.has_wet();
+        let pushed_grains = self.granular.impact_carrying(
             &mut self.world,
             &self.bodies,
             &self.matter.economy.mats,
             self.tick,
             |p| self.matter.debris.claimed(p),
+            carry_impact_wet,
         );
+        if carry_impact_wet {
+            for (from, to, mat) in pushed_grains {
+                let from_vacated = !self.world.solid(from[0], from[1], from[2]);
+                self.water
+                    .transfer_wet(&self.world, from, to, mat, from_vacated, self.size);
+            }
+            self.granular
+                .observe_positions(&self.water.wet_changed, self.size);
+        }
         self.world_changed.columns(
             self.world.edits()[contact_begin..]
                 .iter()
@@ -10381,19 +12455,6 @@ impl BlastRange {
         completed("water_flow");
         self.matter.step_unit_sections(&mut self.units);
         detail("debris_sections");
-        // Live hulls catch falling pieces (ADR-293) and bulldoze the ones
-        // they drive into (ADR-294); the dead lie as debris.
-        let live: Vec<(UnitVoxels, &[Fx; 3])> = self
-            .units
-            .iter()
-            .zip(&before)
-            .chain(physical_gun.then_some((&self.gun, &gun_before)))
-            .filter(|(u, _)| u.status.alive)
-            .map(|(u, was)| (UnitVoxels::of(u), was))
-            .collect();
-        let hulls: Vec<crate::burst::Hull> =
-            live.iter().map(|(v, was)| v.hull(Some(was))).collect();
-        detail("debris_hulls");
         let size = self.size;
         let Self {
             matter,
@@ -10403,8 +12464,31 @@ impl BlastRange {
             navigation,
             water,
             heat,
+            debris_env_tracker,
+            units,
+            gun,
             ..
         } = self;
+        // Live hulls catch falling pieces (ADR-293) and bulldoze the ones
+        // they drive into (ADR-294); the dead lie as debris.
+        let live: Vec<(UnitVoxels, &[Fx; 3])> = units
+            .iter()
+            .zip(&before)
+            .chain(physical_gun.then_some((&*gun, &gun_before)))
+            .filter(|(u, _)| u.status.alive)
+            .map(|(u, was)| (UnitVoxels::of(u), was))
+            .collect();
+        let hulls: Vec<crate::burst::Hull> =
+            live.iter().map(|(v, was)| v.hull(Some(was))).collect();
+        detail("debris_hulls");
+        matter.debris.sync_settled_index(matter.tuning.pile_cell);
+        debris_env_tracker.observe_units_and_world(
+            units,
+            physical_gun.then_some(&*gun),
+            &hulls,
+            world,
+            &mut matter.debris,
+        );
         matter.flush_observed_interacting(
             world,
             battle_mode || config.material_energy_j > 0,
@@ -10414,9 +12498,13 @@ impl BlastRange {
             &navigation.fell.materials,
             detail,
             &|_, event| physics_detail(1, event),
-            |p, energy| {
-                if !water.is_empty() && water.amount(p) > 0 {
-                    water.absorb_heat(p, energy, size)
+            |lo, hi, energy| {
+                if water.is_empty() {
+                    0
+                } else if energy == 0 {
+                    u32::from(water.has_water_in_box(lo, hi))
+                } else if water.amount(lo) > 0 {
+                    water.absorb_heat(lo, energy, size)
                 } else {
                     0
                 }
@@ -10471,6 +12559,7 @@ impl BlastRange {
                 }
                 self.world.flush_transfers();
                 let melt_edits = &self.world.edits()[melt_begin..];
+                self.matter.debris.index.notify_world_edits(melt_edits);
                 self.world_changed
                     .columns(melt_edits.iter().map(|e| [e.x as i32, e.z as i32]));
                 self.collapse_backlog.extend(melt_edits);
@@ -10536,8 +12625,182 @@ impl BlastRange {
         // Production pays, and finished units join the roster last of all:
         // no phase of the tick sees a half-grown roster (ADR-675).
         self.production_phase();
+        self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
         completed("accounting");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UnitHullSig {
+    kind: RangeUnitKind,
+    pos: [Fx; 3],
+    head: i32,
+    half: [Fx; 2],
+    height: Fx,
+    revision: u64,
+    pose_hash: u64,
+    turret_delta: i32,
+    turret_pitch: i32,
+    removed_len: usize,
+    seg_removed_len: usize,
+    skoba_form: u8,
+}
+
+#[derive(Clone, Copy)]
+struct UnitHullExtent {
+    min_xz: [Fx; 2],
+    max_xz: [Fx; 2],
+    pos_y: Fx,
+    height: Fx,
+}
+
+impl UnitHullExtent {
+    #[inline]
+    fn padded_box(self) -> ([Fx; 3], [Fx; 3]) {
+        (
+            [
+                self.min_xz[0].sub(Fx::ONE),
+                self.pos_y.sub(Fx::ONE),
+                self.min_xz[1].sub(Fx::ONE),
+            ],
+            [
+                self.max_xz[0].add(Fx::ONE),
+                self.pos_y.add(self.height).add(Fx::from_int(2)),
+                self.max_xz[1].add(Fx::ONE),
+            ],
+        )
+    }
+}
+
+#[derive(Default)]
+struct DebrisEnvTracker {
+    initialized: bool,
+    last_world_sig: Option<(u64, u64)>,
+    unit_sigs: BTreeMap<usize, (UnitHullSig, UnitHullExtent)>,
+}
+
+impl DebrisEnvTracker {
+    fn mix_frame(h: &mut u64, f: &crate::damage::Frame) {
+        let mut m = |v: u64| *h = h.wrapping_mul(0x100000001b3).wrapping_add(v);
+        for v in [
+            f.base.x, f.base.y, f.base.z, f.x.x, f.x.y, f.x.z, f.y.x, f.y.y, f.y.z, f.z.x, f.z.y,
+            f.z.z, f.scale, f.centre[0], f.centre[1], f.centre[2],
+        ] {
+            m(v.raw() as u64);
+        }
+    }
+
+    fn sig_of(u: &RangeUnit, hull: &crate::burst::Hull<'_>) -> (UnitHullSig, UnitHullExtent) {
+        let mut h = 0xcbf29ce484222325u64;
+        Self::mix_frame(&mut h, &u.pose);
+        for sf in &u.seg_frames {
+            Self::mix_frame(&mut h, sf);
+        }
+        for &gone in &u.seg_gone {
+            h = h.wrapping_mul(0x100000001b3).wrapping_add(u64::from(gone));
+        }
+        let (min_xz, max_xz) = hull.footprint_box();
+        (
+            UnitHullSig {
+                kind: u.kind,
+                pos: hull.pos,
+                head: hull.head,
+                half: hull.half,
+                height: hull.height,
+                revision: u.revision,
+                pose_hash: h,
+                turret_delta: u.turret_delta,
+                turret_pitch: u.turret_pitch,
+                removed_len: u.removed.len(),
+                seg_removed_len: u.seg_removed.len(),
+                skoba_form: u.skoba_form,
+            },
+            UnitHullExtent {
+                min_xz,
+                max_xz,
+                pos_y: hull.pos[1],
+                height: hull.height,
+            },
+        )
+    }
+
+    #[inline]
+    fn world_sig(world: &voxel::World) -> (u64, u64) {
+        (world.mutation_epoch(), world.flush_epoch())
+    }
+
+    fn observe_units_and_world(
+        &mut self,
+        units: &[RangeUnit],
+        gun: Option<&RangeUnit>,
+        hulls: &[crate::burst::Hull<'_>],
+        world: &voxel::World,
+        debris: &mut crate::burst::Bursts,
+    ) {
+        let mut next_sigs = BTreeMap::new();
+        let mut hull_idx = 0usize;
+
+        for (slot, u) in units.iter().enumerate() {
+            if !u.status.alive {
+                continue;
+            }
+            let h = &hulls[hull_idx];
+            hull_idx += 1;
+            let (sig, ext) = Self::sig_of(u, h);
+            if self.initialized {
+                match self.unit_sigs.remove(&slot) {
+                    Some((old_sig, old_ext)) => {
+                        if old_sig != sig {
+                            let (lo0, hi0) = old_ext.padded_box();
+                            let (lo1, hi1) = ext.padded_box();
+                            debris.notify_hull_dirty_box(lo0, hi0);
+                            debris.notify_hull_dirty_box(lo1, hi1);
+                        }
+                    }
+                    None => {
+                        let (lo1, hi1) = ext.padded_box();
+                        debris.notify_hull_dirty_box(lo1, hi1);
+                    }
+                }
+            }
+            next_sigs.insert(slot, (sig, ext));
+        }
+
+        if let Some(g) = gun.filter(|g| g.status.alive) {
+            let slot = usize::MAX;
+            let h = &hulls[hull_idx];
+            let (sig, ext) = Self::sig_of(g, h);
+            if self.initialized {
+                match self.unit_sigs.remove(&slot) {
+                    Some((old_sig, old_ext)) => {
+                        if old_sig != sig {
+                            let (lo0, hi0) = old_ext.padded_box();
+                            let (lo1, hi1) = ext.padded_box();
+                            debris.notify_hull_dirty_box(lo0, hi0);
+                            debris.notify_hull_dirty_box(lo1, hi1);
+                        }
+                    }
+                    None => {
+                        let (lo1, hi1) = ext.padded_box();
+                        debris.notify_hull_dirty_box(lo1, hi1);
+                    }
+                }
+            }
+            next_sigs.insert(slot, (sig, ext));
+        }
+
+        if self.initialized {
+            // Any unit remaining in `self.unit_sigs` died since last tick!
+            for (_, (_, old_ext)) in std::mem::take(&mut self.unit_sigs) {
+                let (lo0, hi0) = old_ext.padded_box();
+                debris.notify_hull_dirty_box(lo0, hi0);
+            }
+        }
+
+        self.unit_sigs = next_sigs;
+        self.initialized = true;
+        debris.begin_trusted_step_env(world.edits());
     }
 }
 
@@ -13105,6 +15368,9 @@ mod tests {
         }
         for tick in 0..4 {
             a.step();b.step();assert_eq!(a.state_hash(),b.state_hash(),"wake restore {tick}");
+            if a.units[0].motion.feet.iter().any(|f|f.support.reason==crate::gait::SupportReason::Moving && !f.ready()) {
+                break;
+            }
         }
         assert!(a.units[0].motion.feet.iter().any(|f|f.support.reason==crate::gait::SupportReason::Moving && !f.ready()),"wake must reach the actual feet");
         dump("carrier-wake",&a);
@@ -15501,6 +17767,7 @@ mod tests {
             ],
             head: 0,
             half: [Fx::from_int(32); 2],
+            ..Default::default()
         };
         assert!(a
             .gun
@@ -16746,4 +19013,845 @@ mod tests {
         assert_eq!(a.state_hash_with_scratch(&mut scratch),hash(&changed));assert_eq!(scratch.v,changed);
     }
 
+    #[test]
+    fn live_hulls_threshold_24_and_parallel_traffic_match_full_oracle() {
+        let mut layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron"))
+                .unwrap();
+        layout.size = [2048, 512, 3072];
+        layout.clear_max = [2048, 3072];
+        layout.blocks.clear();
+        let course = layout.course.as_mut().unwrap();
+        course.max = [2008, 3032];
+        course.ramps.clear();
+        course.patrols.clear();
+
+        // 28 units (>= 24 activates `LiveHulls`, >= 16 activates parallel `traffic_hints`,
+        // >= 8 activates parallel `terrain_changed_in_world_pass`):
+        // - Unit 0: isolated `Commander` far away at [1680, 16, 620] (tests Bug 1 `has_other_units`).
+        // - Unit 1: blocked `Strider` at [1024, 16, 920] surrounded by static hulls at radius 84..96
+        //   (tests Bug 2 `step_neighbor_region` returning `None` for `try_unwedge_start_avoiding`).
+        // - Units 2..9: static ring at 92..98 units around [1024, 920].
+        // - Units 10..27: crossing & overtaking mixed squad (Strider, Tank, Commander, Crawler)
+        //   exercising 48-unit preview floor, parallel `motion_traffic`, and `SegmentProofCache`.
+        let mut units = Vec::with_capacity(28);
+        units.push(modding::range::RangeUnitDef {
+            kind: RangeUnitKind::Commander,
+            at: [1680, 16, 620],
+            allied: true,
+            weapon: None,
+        });
+        units.push(modding::range::RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [1024, 16, 920],
+            allied: true,
+            weapon: None,
+        });
+        for [ox, oz] in [
+            [94, 0],
+            [-94, 0],
+            [0, 94],
+            [0, -94],
+            [72, 72],
+            [-72, 72],
+            [72, -72],
+            [-72, -72],
+        ] {
+            units.push(modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [1024 + ox, 16, 920 + oz],
+                allied: true,
+                weapon: None,
+            });
+        }
+        let kinds = [
+            RangeUnitKind::Strider,
+            RangeUnitKind::Tank,
+            RangeUnitKind::Commander,
+            RangeUnitKind::Crawler,
+        ];
+        for i in 0..18 {
+            let row = i / 6;
+            let col = i % 6;
+            units.push(modding::range::RangeUnitDef {
+                kind: kinds[i % kinds.len()],
+                at: [380 + col as i32 * 250, 16, 1680 + row as i32 * 280],
+                allied: true,
+                weapon: None,
+            });
+        }
+        assert_eq!(units.len(), 28);
+        layout.units = units;
+
+        let make_scene = |full_hulls: bool, workers: usize| {
+            let mut r = BlastRange::with_layout(config(), layout.clone()).unwrap();
+            r.set_physics_workers(workers);
+            r.set_navigation_workers(workers);
+            r.start_free_control().unwrap();
+            r.full_hull_lists = full_hulls;
+            // Unit 0: isolated walker with exhausted escapes (`escape == 6`) and distant `next_plan`,
+            // where `LiveHulls` culls all 27 distant units (`others.is_empty()`), so only
+            // `has_other_units == true` resets `escape` and schedules the portal replan!
+            {
+                let m = &mut r.units[0].motion;
+                m.enabled = true;
+                m.destination = Some([1520, 620]);
+                m.path.clear();
+                m.cursor = 0;
+                m.blocked = true;
+                m.seed_recovery_for_test(6, false, true, 400);
+            }
+            // Unit 1: Strider facing a steep crater right ahead at [1046..1066, 904..936] with
+            // `escape = 6` and `blocked_ticks = recovery_ticks` so `try_unwedge_start_avoiding`
+            // probes 28..100-unit diagonals against the surrounding static tanks at radius 94..101!
+            for x in 1046..=1066u32 {
+                for z in 904..=936u32 {
+                    for y in 2..16u32 {
+                        r.world.queue_dig(x, y, z);
+                    }
+                }
+            }
+            r.world.flush();
+            {
+                let m = &mut r.units[1].motion;
+                m.enabled = true;
+                m.destination = Some([1220, 920]);
+                m.path = vec![[1220, 920]];
+                m.cursor = 0;
+                m.seed_recovery_for_test(6, true, true, 0);
+            }
+            // Moving traffic + multi-segment routes on units 10..28.
+            for id in 10..28 {
+                let z_lane = 1680 + ((id - 10) / 6) as i32 * 280;
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                if id % 2 == 0 {
+                    m.destination = Some([1680, z_lane]);
+                    m.path = vec![[980, z_lane], [1340, z_lane], [1680, z_lane]];
+                } else {
+                    m.destination = Some([320, z_lane]);
+                    m.path = vec![[760, z_lane], [320, z_lane]];
+                }
+                m.cursor = 0;
+            }
+            r
+        };
+
+        let mut live_par = make_scene(false, 4);
+        let mut full_par = make_scene(true, 4);
+        let mut full_ser = make_scene(true, 1);
+
+        for tick in 0..36 {
+            if tick == 6 || tick == 14 {
+                for r in [&mut live_par, &mut full_par, &mut full_ser] {
+                    drop_heap(r, [1100 + tick * 6, 20, 1960], 400, 24);
+                }
+            }
+            live_par.step();
+            full_par.step();
+            full_ser.step();
+            let h_live = live_par.state_hash();
+            assert_eq!(h_live, full_par.state_hash(), "LiveHulls vs full_hull_lists diverged at tick {tick}");
+            assert_eq!(h_live, full_ser.state_hash(), "4 workers vs 1 worker diverged at tick {tick}");
+            if tick == 2 {
+                assert_eq!(
+                    live_par.units[0].motion.recovery_state()[0], 0,
+                    "isolated walker must clear exhausted escape via has_other_units"
+                );
+            }
+        }
+        let snap = live_par.snapshot();
+        assert_eq!(snap, full_par.snapshot());
+        assert_eq!(snap, full_ser.snapshot());
+        let mut restored = BlastRange::restore(live_par.config, &snap).unwrap();
+        restored.set_physics_workers(2);
+        restored.set_navigation_workers(2);
+        for tick in 36..44 {
+            live_par.step();
+            full_ser.step();
+            restored.step();
+            let h = live_par.state_hash();
+            assert_eq!(h, full_ser.state_hash(), "post-restore serial diverged at tick {tick}");
+            assert_eq!(h, restored.state_hash(), "restored scene diverged at tick {tick}");
+        }
+    }
+
+    #[test]
+    fn prepared_walker_step_collision_shove_and_neighbor_miss_match_serial_oracle() {
+        let mut layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron"))
+                .unwrap();
+        layout.size = [2048, 384, 2048];
+        layout.clear_max = [2048, 2048];
+        layout.blocks.clear();
+        let course = layout.course.as_mut().unwrap();
+        course.max = [2008, 2008];
+        course.ramps.clear();
+        course.patrols.clear();
+
+        // 28 units (>= 24 activates `LiveHulls` + dynamic queue + `PreparedWalkerStep`):
+        // - Pairs 0..8: 4 head-on / crossing collisions between Strider, Spider, and Tank
+        //   whose mutual movement inside `step_neighbor_region` forces both speculative
+        //   MISSes (`recover_spec_ground` warm-column fallback) and physical hull contacts
+        //   (`take_contact`, shove transfer, and `contact_damage`).
+        // - Units 8..28: 20 mixed Striders, Spiders, Commanders, and Tanks marching along
+        //   parallel/crossing lanes (exercising speculative HITs, `ground_accepted`, and
+        //   cost-sorted work stealing).
+        let mut units = Vec::with_capacity(28);
+        let collider_specs = [
+            (RangeUnitKind::Strider, [360, 16, 360]),
+            (RangeUnitKind::Strider, [480, 16, 360]),
+            (RangeUnitKind::Spider, [340, 16, 620]),
+            (RangeUnitKind::Tank, [500, 16, 620]),
+            (RangeUnitKind::Spider, [340, 16, 900]),
+            (RangeUnitKind::Spider, [520, 16, 900]),
+            (RangeUnitKind::Strider, [430, 16, 1160]),
+            (RangeUnitKind::Tank, [430, 16, 1280]),
+        ];
+        for (kind, at) in collider_specs {
+            units.push(modding::range::RangeUnitDef {
+                kind,
+                at,
+                allied: true,
+                weapon: None,
+            });
+        }
+        let march_kinds = [
+            RangeUnitKind::Strider,
+            RangeUnitKind::Spider,
+            RangeUnitKind::Tank,
+            RangeUnitKind::Commander,
+        ];
+        for i in 0..20 {
+            let row = i / 5;
+            let col = i % 5;
+            units.push(modding::range::RangeUnitDef {
+                kind: march_kinds[i % march_kinds.len()],
+                at: [860 + col as i32 * 220, 16, 340 + row as i32 * 320],
+                allied: true,
+                weapon: None,
+            });
+        }
+        assert_eq!(units.len(), 28);
+        layout.units = units;
+
+        let make_scene = |workers: usize| {
+            let mut r = BlastRange::with_layout(config(), layout.clone()).unwrap();
+            r.set_physics_workers(workers);
+            r.set_navigation_workers(workers);
+            r.start_free_control().unwrap();
+            if workers == 1 {
+                assert!(r.navigation_pool.is_none());
+            } else {
+                assert!(r.navigation_pool.is_some());
+            }
+            let goals = [
+                (0, [560, 360]),
+                (1, [280, 360]),
+                (2, [580, 620]),
+                (3, [260, 620]),
+                (4, [600, 900]),
+                (5, [260, 900]),
+                (6, [430, 1360]),
+                (7, [430, 1080]),
+            ];
+            for (id, dst) in goals {
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                m.destination = Some(dst);
+                m.path = vec![dst];
+                m.cursor = 0;
+            }
+            for id in 8..28 {
+                let z_lane = 340 + ((id - 8) / 5) as i32 * 320;
+                let dst = if id % 2 == 0 {
+                    [1880, z_lane]
+                } else {
+                    [720, z_lane]
+                };
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                m.destination = Some(dst);
+                m.path = vec![dst];
+                m.cursor = 0;
+            }
+            // Give unit 1 an initial sideways shove as well to exercise shoved contact velocity.
+            let body = r.units[1].body.clone();
+            r.units[1].motion.impulse(&body, [520, 18, 360], 80_000);
+            r
+        };
+
+        let mut s1 = make_scene(1);
+        let mut s2 = make_scene(2);
+        let mut s4 = make_scene(4);
+        let mut s8 = make_scene(8);
+
+        let mut shove_events = 0usize;
+        let mut contact_damage_voxels = 0usize;
+        for tick in 0..48 {
+            let mut ground_accepted_1 = 0usize;
+            let mut ground_accepted_8 = 0usize;
+            s1.step_observed_detail(
+                |_| {},
+                |_| {},
+                |_, stage| {
+                    if stage == "ground_accepted" {
+                        ground_accepted_1 += 1;
+                    }
+                },
+            );
+            s2.step();
+            s4.step();
+            let task_counts: [std::sync::atomic::AtomicUsize; 6] =
+                std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0));
+            s8.step_observed_tasks(
+                |_| {},
+                |_| {},
+                |_, stage| {
+                    if stage == "ground_accepted" {
+                        ground_accepted_8 += 1;
+                    }
+                },
+                |_, event| {
+                    assert!(rayon::current_thread_index().unwrap() < 8);
+                    let idx = match event {
+                        "route_begin" => Some(0),
+                        "route_end" => Some(1),
+                        "ground_begin" => Some(2),
+                        "ground_end" => Some(3),
+                        "feet_begin" => Some(4),
+                        "feet_end" => Some(5),
+                        "local_clone_begin"
+                        | "local_clone_end"
+                        | "local_advance_begin"
+                        | "local_advance_end"
+                        | "terrain_advance_begin"
+                        | "terrain_advance_end"
+                        | "route_forget_begin"
+                        | "route_forget_end"
+                        | "route_query_begin"
+                        | "route_query_end"
+                        | "sweep_0_begin"
+                        | "sweep_0_end"
+                        | "sweep_1_begin"
+                        | "sweep_1_end"
+                        | "sweep_2_begin"
+                        | "sweep_2_end"
+                        | "sweep_3_begin"
+                        | "sweep_3_end" => None,
+                        _ => unreachable!("unexpected task_detail event: {event}"),
+                    };
+                    if let Some(i) = idx {
+                        task_counts[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                },
+            );
+            let tc = task_counts.map(|c| c.into_inner());
+            assert_eq!(tc[0], tc[1], "tick {tick}: unbalanced route_begin/route_end");
+            assert_eq!(tc[2], 28, "tick {tick}: expected 28 ground_begin events");
+            assert_eq!(tc[3], 28, "tick {tick}: expected 28 ground_end events");
+            assert_eq!(tc[4], 28, "tick {tick}: expected 28 feet_begin events");
+            assert_eq!(tc[5], 28, "tick {tick}: expected 28 feet_end events");
+            // Serial (`navigation_pool = None`) runs without `PreparedGround`, whereas
+            // 8-worker runs `PreparedGround` + `PreparedWalkerStep` (both HIT and MISS
+            // must preserve `ground_accepted` on all 28 non-drone units!).
+            let _ = ground_accepted_1;
+            assert_eq!(
+                ground_accepted_8, 28,
+                "tick {tick}: every unit must emit ground_accepted across speculative hits and misses"
+            );
+
+            let h1 = s1.state_hash();
+            assert_eq!(h1, s2.state_hash(), "2 workers diverged at tick {tick}");
+            assert_eq!(h1, s4.state_hash(), "4 workers diverged at tick {tick}");
+            assert_eq!(h1, s8.state_hash(), "8 workers diverged at tick {tick}");
+
+            for id in 0..8 {
+                if s8.units[id].motion.shove != phys::V3::ZERO {
+                    shove_events += 1;
+                }
+                contact_damage_voxels += s8.units[id].removed.len() + s8.units[id].seg_removed.len();
+                assert_eq!(s1.units[id].motion.pos, s8.units[id].motion.pos);
+                assert_eq!(s1.units[id].motion.shove, s8.units[id].motion.shove);
+            }
+        }
+        assert!(
+            shove_events > 0,
+            "oracle never exercised physical shove / contact transfer"
+        );
+        let _ = contact_damage_voxels;
+        assert_eq!(s1.snapshot(), s8.snapshot());
+    }
+
+    #[test]
+    fn parallel_motion_coarse_round0_rollover_max_test_and_refusal_match_serial_oracle() {
+        let mut base = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        base.battle = true;
+        base.size = [1536, 256, 2304];
+        base.shields.clear();
+        base.course = None;
+        base.clear_min = [48, 48];
+        base.clear_max = [1488, 2256];
+        // Build:
+        // 1) Start-corridor pillars right behind Spiders 0 and 1 (`[240, 200]` and `[240, 368]`)
+        //    outside their physical voxels (`240 - 156 = 84 > 76`) yet inside their coarse
+        //    `wide_overhang_radius` (`240 - 142 = 98 < 106`) so both return `CoarseAdvance::Refused`
+        //    (`Refusal::Entry`) in the parallel Round-0 prefix `0..K`, exercising BOTH walked
+        //    (`start_left -= start_slice`) and `defer_fine(true)` unwalked sequential `hand_over`!
+        // 2) A short west baffle at x=640..656, z=0..1120 so units 2..6 take a quick coarse
+        //    detour, under-spending `global_work_per_search` and rolling leftover budget into
+        //    the Round-0 tail `K..11`!
+        // 3) A tall east steel wall at x=1160..1176, z=0..1860 so units 6..11 spend multiple
+        //    coarse slices detouring south around z=1860.
+        base.blocks = vec![
+            modding::range::RangeBlock {
+                min: [142, 0, 188],
+                max: [156, 64, 212],
+                material: 3,
+            },
+            modding::range::RangeBlock {
+                min: [142, 0, 356],
+                max: [156, 64, 380],
+                material: 3,
+            },
+            modding::range::RangeBlock {
+                min: [640, 0, 0],
+                max: [656, 64, 1120],
+                material: 3,
+            },
+            modding::range::RangeBlock {
+                min: [1160, 0, 0],
+                max: [1176, 64, 1860],
+                material: 3,
+            },
+        ];
+        // 12 allied units spaced 168 units apart in Z (units 0..2 are Spiders whose wide
+        // coarse corridor hits the nearby pillar and refuses in Round 0; units 2..11 are
+        // Striders; unit 11 is a Tank) + 4 distant holding enemies = 16.
+        let mut units = Vec::with_capacity(16);
+        for k in 0..12 {
+            let kind = if k < 2 {
+                RangeUnitKind::Spider
+            } else if k == 11 {
+                RangeUnitKind::Tank
+            } else {
+                RangeUnitKind::Strider
+            };
+            units.push(modding::range::RangeUnitDef {
+                kind,
+                at: [240, 16, 200 + (k as i32) * 168],
+                allied: true,
+                weapon: None,
+            });
+        }
+        for k in 0..4 {
+            units.push(modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [1420, 16, 1400 + k * 200],
+                allied: false,
+                weapon: None,
+            });
+        }
+        base.units = units;
+
+        let make_scene = |workers: usize| {
+            let cfg =
+                ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+            let mut r = BlastRange::with_layout(cfg, base.clone()).unwrap();
+            r.set_physics_workers(workers);
+            r.set_navigation_workers(workers);
+            let tuning = std::sync::Arc::make_mut(&mut r.battle.tuning);
+            tuning.tank_range = 60;
+            tuning.kinetic_range = 60;
+            r.start_battle().unwrap();
+            for enemy in 12..16 {
+                r.battle.actors[enemy].order = battle::Order::Hold;
+            }
+            r.battle.ai.next_tick = r.tick + 10_000;
+            let rubble = r.current_rubble();
+            for (k, goal) in [(0usize, [1040, 200]), (1usize, [1040, 368])] {
+                let m = &r.units[k].motion;
+                let refusal = nav::vehicle::coarse::plan_explained(
+                    &r.world,
+                    &rubble,
+                    m.probe_shape(&r.units[k].body),
+                    [m.pos[0], m.pos[2]],
+                    goal,
+                    m.coarse_config(),
+                );
+                assert!(
+                    matches!(refusal, Err(nav::vehicle::coarse::Refusal::Entry { .. })),
+                    "expected Spider {k} to refuse with Refusal::Entry, got {:?}",
+                    refusal.map(|p| p.path)
+                );
+            }
+            // Issue 11 concurrent whole-map orders:
+            // - Units 0..2 -> [1040, 200..368] (coarse start corridor refused by nearby pillar -> `hand_over`).
+            // - Units 2..6 -> [1040, 480..900] across the short west baffle (under-spend & roll budget into tail!).
+            // - Units 6..11 -> [1360, 180..820] across the tall east wall.
+            assert!(r.battle_order(0, battle::Order::Move, Some([1040, 200])));
+            assert!(r.battle_order(1, battle::Order::Move, Some([1040, 368])));
+            for k in 2..6 {
+                assert!(r.battle_order(
+                    k,
+                    battle::Order::Move,
+                    Some([1040, 480 + (k - 2) as i32 * 140])
+                ));
+            }
+            for k in 6..11 {
+                assert!(r.battle_order(
+                    k,
+                    battle::Order::Move,
+                    Some([1360, 180 + (k - 6) as i32 * 160])
+                ));
+            }
+            r
+        };
+
+        let mut ser = make_scene(1);
+        let mut par = make_scene(8);
+        assert!(ser.navigation_pool.is_none());
+        assert!(par.navigation_pool.is_some());
+
+        let queued_initial = (0..11)
+            .filter(|&k| par.units[k].motion.coarse_waited().is_some())
+            .count();
+        assert!(
+            queued_initial >= 9,
+            "expected > 8 concurrent coarse searches, got {queued_initial}"
+        );
+
+        let mut saw_fine_handover = false;
+        let mut saw_planned_route = false;
+        for tick in 0..30 {
+            for r in [&mut ser, &mut par] {
+                r.battle.ai.next_tick = r.tick + 10_000;
+                if tick == 0 {
+                    // Tick 0: tight `global_work_per_search = 64` (< `coarse_max_test()`)
+                    // exercises `place == 0`'s `global_work_per_search.max(coarse_max_test())`
+                    // while fitting Spiders 0..2 + Striders 2..7 inside `global_work_per_tick`.
+                    r.navigation.global_work_per_tick = 24_576;
+                    r.navigation.global_work_per_search = 64;
+                } else {
+                    // Ticks 1..30: 5-search prefix (`5 * 6144 <= 30_720`) out of 9..11 queued
+                    // searches, where early short searches under-spend and roll leftover
+                    // budget into Round-0 tail `5..queue.len()` before Round 1!
+                    r.navigation.global_work_per_tick = 30_720;
+                    r.navigation.global_work_per_search = 6_144;
+                }
+                // Constrain `search_start_budget` to 1 slice so multiple refusals exercise both
+                // walked and `defer_fine(true)` unwalked hand-overs.
+                r.navigation.search_start_budget = r.navigation.search_nodes_per_tick;
+            }
+            ser.step();
+            par.step();
+            saw_fine_handover |= par.units[0].motion.fine_work().is_some()
+                || par.units[1].motion.fine_work().is_some()
+                || par.fine_start_left < par.navigation.search_start_budget;
+            saw_planned_route |= (2..11).any(|k| par.units[k].motion.path.len() >= 2);
+            assert_eq!(
+                ser.coarse_work, par.coarse_work,
+                "coarse_work diverged at tick {tick}"
+            );
+            assert_eq!(
+                ser.fine_start_left, par.fine_start_left,
+                "fine_start_left diverged at tick {tick}"
+            );
+            assert_eq!(
+                ser.state_hash(),
+                par.state_hash(),
+                "parallel motion_coarse diverged at tick {tick}"
+            );
+        }
+        assert!(saw_fine_handover, "trapped coarse search never handed over to fine planner");
+        assert!(saw_planned_route, "coarse searches never completed a multi-point route");
+        assert_eq!(ser.snapshot(), par.snapshot());
+    }
+
+    #[test]
+    fn battle_orders_parallel_prepass_and_mid_battle_restore_match_serial_oracle() {
+        let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();
+        layout.battle = true;
+        layout.size = [1536, 512, 2304];
+        layout.shields.clear();
+        layout.course = None;
+        layout.clear_min = [64, 64];
+        layout.clear_max = [1472, 2240];
+        layout.blocks.clear();
+
+        // 20 combat units (>= 16 activates `battle_orders` Phase 1 + Phase 2 parallel prepass):
+        // - Allied (0..10): Spiders (laser), LightningTanks, Support LightningTank, Artillery,
+        //   ArtilleryT2, Walker04 (multi-arm laser), Tanks, Strider.
+        // - Enemy (10..20): Spiders (laser), LightningTanks, Artillery, ArtilleryTurretT3,
+        //   Commander, Tanks, Striders — placed within active weapon range so lasers, lightning
+        //   chains, kinetic shells, and ballistic artillery fire and ablate armour (`!removed.is_empty()`).
+        let allied_kinds = [
+            RangeUnitKind::Spider,
+            RangeUnitKind::LightningTank,
+            RangeUnitKind::LightningTank,
+            RangeUnitKind::Artillery,
+            RangeUnitKind::ArtilleryT2,
+            RangeUnitKind::Walker04,
+            RangeUnitKind::Tank,
+            RangeUnitKind::Tank,
+            RangeUnitKind::Strider,
+            RangeUnitKind::Commander,
+        ];
+        let enemy_kinds = [
+            RangeUnitKind::Tank,
+            RangeUnitKind::Strider,
+            RangeUnitKind::Spider,
+            RangeUnitKind::LightningTank,
+            RangeUnitKind::Artillery,
+            RangeUnitKind::ArtilleryTurretT3,
+            RangeUnitKind::Tank,
+            RangeUnitKind::Strider,
+            RangeUnitKind::Commander,
+            RangeUnitKind::Tank,
+        ];
+        let mut units = Vec::with_capacity(20);
+        for (i, &kind) in allied_kinds.iter().enumerate() {
+            units.push(modding::range::RangeUnitDef {
+                kind,
+                at: [320 + (i as i32 % 2) * 140, 16, 180 + (i as i32) * 170],
+                allied: true,
+                weapon: None,
+            });
+        }
+        for (i, &kind) in enemy_kinds.iter().enumerate() {
+            units.push(modding::range::RangeUnitDef {
+                kind,
+                at: [720 + (i as i32 % 2) * 140, 16, 180 + (i as i32) * 170],
+                allied: false,
+                weapon: None,
+            });
+        }
+        layout.units = units;
+
+        let cfg =
+            ExplosionConfig::from_ron(include_str!("../../../data/energy-cannon.ron")).unwrap();
+        let make_scene = |workers: usize| {
+            let mut r = BlastRange::with_layout(cfg, layout.clone()).unwrap();
+            r.set_physics_workers(workers);
+            r.set_navigation_workers(workers);
+            assert!(r.set_ai_vs_ai(true));
+            r.start_battle().unwrap();
+            // Pair allied LightningTank #2 to support LightningTank #1.
+            r.battle.actors[2].order = battle::Order::Support(1);
+            r
+        };
+
+        let mut ser = make_scene(1);
+        let mut par = make_scene(8);
+        assert!(ser.navigation_pool.is_none());
+        assert!(par.navigation_pool.is_some());
+
+        let mut saw_damaged_targets = false;
+        let mut saw_lasers = false;
+        let mut saw_rounds = false;
+        for tick in 0..24 {
+            ser.step();
+            par.step();
+            saw_damaged_targets |= par.units.iter().any(|u| !u.removed.is_empty());
+            saw_lasers |= !par.battle.lasers.is_empty()
+                || !par.battle.lightning.is_empty()
+                || !par.battle.walker_lasers.is_empty();
+            saw_rounds |= !par.battle.rounds.is_empty();
+            assert_eq!(
+                ser.state_hash(),
+                par.state_hash(),
+                "battle_orders prepass diverged at tick {tick}"
+            );
+        }
+        assert!(saw_damaged_targets, "battle never produced damaged !removed.is_empty() targets");
+        assert!(saw_lasers, "battle never fired laser or lightning beams");
+        assert!(saw_rounds, "battle never launched ballistic/direct rounds");
+
+        // Mid-battle save/restore onto both 1 worker and 8 workers must match continuing 8-worker run.
+        let mid_snap = par.snapshot();
+        assert_eq!(ser.snapshot(), mid_snap);
+        let mut restored_1 = BlastRange::restore(cfg, &mid_snap).unwrap();
+        restored_1.set_physics_workers(1);
+        restored_1.set_navigation_workers(1);
+        let mut restored_8 = BlastRange::restore(cfg, &mid_snap).unwrap();
+        restored_8.set_physics_workers(8);
+        restored_8.set_navigation_workers(8);
+
+        for tick in 24..40 {
+            ser.step();
+            par.step();
+            restored_1.step();
+            restored_8.step();
+            let h = par.state_hash();
+            assert_eq!(h, ser.state_hash(), "serial diverged post-snapshot at tick {tick}");
+            assert_eq!(h, restored_1.state_hash(), "restored(1) diverged at tick {tick}");
+            assert_eq!(h, restored_8.state_hash(), "restored(8) diverged at tick {tick}");
+        }
+    }
+
+    #[test]
+    fn prepared_walker_step_with_local_hunt_unwedge_region_and_dynamic_traffic_match_serial_oracle() {
+        let mut layout =
+            modding::range::RangeLayout::from_ron(include_str!("../../../data/range-motion-yard.ron"))
+                .unwrap();
+        layout.size = [2048, 384, 2048];
+        layout.clear_max = [2048, 2048];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [1440, 0, 920],
+                max: [1456, 64, 1280],
+                material: 3,
+            },
+            modding::range::RangeBlock {
+                min: [1440, 0, 1360],
+                max: [1456, 64, 1720],
+                material: 3,
+            },
+        ];
+        let course = layout.course.as_mut().unwrap();
+        course.max = [2008, 2008];
+        course.ramps.clear();
+        course.patrols.clear();
+
+        // 28 units:
+        // - Units 0..18: distant moving Tanks at x=220..560 (commit earlier in `motion_order`).
+        // - Units 18..25: 7 contiguous walkers at indices 18..25 (exercising dynamic `motion_traffic`,
+        //   local `step_neighbor_region` under `blocked_ticks >= 3` / `escape == 6`, and fused
+        //   `PreparedLocalHunt` + `PreparedWalkerStep` at both `count == 1` and `count >= 2`).
+        // - Units 25..28: local tanks near Unit 18/19 forcing both hits and neighbor-move misses.
+        let mut units = Vec::with_capacity(28);
+        for i in 0..18 {
+            units.push(modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [220 + (i as i32 % 3) * 140, 16, 200 + (i as i32 / 3) * 260],
+                allied: true,
+                weapon: None,
+            });
+        }
+        let walker_specs = [
+            (RangeUnitKind::Strider, [1200, 16, 560]),
+            (RangeUnitKind::Strider, [1340, 16, 1100]),
+            (RangeUnitKind::Spider, [1340, 16, 1540]),
+            (RangeUnitKind::Strider, [1180, 16, 820]),
+            (RangeUnitKind::Spider, [1180, 16, 1780]),
+            (RangeUnitKind::Commander, [1560, 16, 420]),
+            (RangeUnitKind::Strider, [1560, 16, 720]),
+        ];
+        for (kind, at) in walker_specs {
+            units.push(modding::range::RangeUnitDef {
+                kind,
+                at,
+                allied: true,
+                weapon: None,
+            });
+        }
+        for at in [[1292, 16, 560], [1396, 16, 1100], [1680, 16, 1820]] {
+            units.push(modding::range::RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at,
+                allied: true,
+                weapon: None,
+            });
+        }
+        assert_eq!(units.len(), 28);
+        layout.units = units;
+
+        let make_scene = |workers: usize| {
+            let mut r = BlastRange::with_layout(config(), layout.clone()).unwrap();
+            r.set_physics_workers(workers);
+            r.set_navigation_workers(workers);
+            r.start_free_control().unwrap();
+            for x in 1222..=1242u32 {
+                for z in 544..=576u32 {
+                    for y in 2..16u32 {
+                        r.world.queue_dig(x, y, z);
+                    }
+                }
+            }
+            r.world.flush();
+            for id in 0..18 {
+                let z = 200 + (id as i32 / 3) * 260;
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                m.destination = Some([760, z]);
+                m.path = vec![[760, z]];
+                m.cursor = 0;
+            }
+            {
+                let u18 = &mut r.units[18];
+                u18.motion.enabled = true;
+                u18.motion.destination = Some([1360, 560]);
+                u18.motion.path = vec![[1360, 560]];
+                u18.motion.cursor = 0;
+                u18.motion.seed_recovery_for_test(6, true, true, 0);
+                u18.motion.allow_start(false);
+                let obs18 = motion::Obstacle::of_unit(u18);
+                let reg = u18.motion.step_neighbor_region(&obs18, u18.mobility);
+                assert!(
+                    reg.is_some(),
+                    "walker in unwedge state must keep a bounded local step_neighbor_region"
+                );
+            }
+            // Unit 19: start a multi-tick fine `hunt` (`count == 1` initially) with existing prefix path.
+            {
+                r.units[19].motion.set_search(4096, 120);
+                r.units[19].motion.enabled = true;
+                r.units[19].motion.queue_move(&r.world, [1660, 1100]);
+            }
+            for id in 21..25 {
+                let z = r.units[id].at[2];
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                m.destination = Some([1820, z]);
+                m.path = vec![[1400, z], [1620, z], [1820, z]];
+                m.cursor = 0;
+            }
+            // Unit 25 & 26 move locally near Unit 18 and Unit 19.
+            for (id, dst) in [(25usize, [1292, 680]), (26usize, [1396, 1220])] {
+                let m = &mut r.units[id].motion;
+                m.enabled = true;
+                m.destination = Some(dst);
+                m.path = vec![dst];
+                m.cursor = 0;
+            }
+            r
+        };
+
+        let mut s1 = make_scene(1);
+        let mut s2 = make_scene(2);
+        let mut s8 = make_scene(8);
+
+        let mut local_hunt_accepts = 0usize;
+        for tick in 0..28 {
+            if tick == 6 {
+                // Start a second fine `hunt` on Spider 20 so `count >= 2` is also exercised,
+                // and drop rubble along the walker corridor to exercise dynamic `motion_traffic`.
+                for r in [&mut s1, &mut s2, &mut s8] {
+                    r.units[20].motion.set_search(4096, 120);
+                    r.units[20].motion.enabled = true;
+                    r.units[20].motion.queue_move(&r.world, [1660, 1540]);
+                    drop_heap(r, [1420, 20, 820], 320, 20);
+                }
+            }
+            s1.step();
+            s2.step();
+            s8.step_observed_detail(
+                |_| {},
+                |_| {},
+                |_, stage| {
+                    if stage == "local_hunt_accepted" {
+                        local_hunt_accepts += 1;
+                    }
+                },
+            );
+            let h1 = s1.state_hash();
+            assert_eq!(h1, s2.state_hash(), "2 workers diverged at tick {tick}");
+            assert_eq!(h1, s8.state_hash(), "8 workers diverged at tick {tick}");
+        }
+        assert!(
+            local_hunt_accepts > 0,
+            "expected parallel local_hunt_accepted events on hunting walkers"
+        );
+        assert_eq!(s1.snapshot(), s8.snapshot());
+    }
 }

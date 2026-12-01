@@ -1,10 +1,10 @@
 //! Opt-in native input witness. Work mode advances the real SIM; navigation uses real mode handlers.
 use super::*;
 #[derive(Resource,Default)]pub(crate) struct Sequence {
-    pub enabled:bool,pub ready:bool,nav:bool,dir:Option<String>,clock:f32,event:usize,shot:usize,wait:usize,
+    pub enabled:bool,pub ready:bool,nav:bool,clip:bool,dir:Option<String>,clock:f32,event:usize,shot:usize,wait:usize,
     records:Vec<String>,inputs:Vec<String>,completed:u64,quiet:bool,
 }
-impl Sequence {pub fn new(mode:Option<&str>)->Self {Self{enabled:mode.is_some(),nav:mode==Some("nav"),..default()}}
+impl Sequence {pub fn new(mode:Option<&str>)->Self {Self{enabled:mode.is_some(),nav:matches!(mode,Some("nav"|"nav-clip")),clip:mode==Some("nav-clip"),..default()}}
     pub fn ready(&mut self,dir:&str){self.ready=true;if self.dir.is_none(){self.dir=Some(dir.into());}}
 }
 fn visible(node:&Node,parent:Option<&ChildOf>,ancestors:&Query<(&Node,Option<&ChildOf>)>)->bool {
@@ -55,7 +55,9 @@ pub(crate) fn capture(mut s:ResMut<Sequence>,registry:Res<Registry>,settings:Res
     if !s.enabled||!s.ready{return;}let Some(dir)=s.dir.clone()else{return;};
     let nav=[0.12,0.52,0.80,1.12,1.72,2.0,2.32,2.95,3.3,3.72,4.32,4.92,5.52,6.12,6.55];
     let work=[0.12,0.47,0.92,1.27,1.85,1.98,2.07,2.47,2.72,3.1,5.95,6.3];
-    let samples:&[f32]=if s.nav{&nav}else{&work};let mut name=None;
+    // Sample the same real inspector tab change closely enough to see one press and its decay.
+    let clip=[3.50,3.60,3.65,3.68,3.72,3.76,3.80,3.86,3.94,4.04];
+    let samples:&[f32]=if s.clip{&clip}else if s.nav{&nav}else{&work};let mut name=None;
     if samples.get(s.shot).is_some_and(|at|s.clock>=*at){name=Some(format!("{:02}-phase",s.shot));s.shot+=1;}
     if registry.completed>s.completed {s.completed=registry.completed;name=Some(format!("complete-{}",s.completed));}
     if name.is_none() && s.clock>6.7 && scene.paused && registry.effects.is_empty() && !s.quiet {s.quiet=true;name=Some("quiet".into());}

@@ -28,6 +28,19 @@ pub fn allowed(lab: &Laboratory, a: LabAction) -> bool {
                 | LabAction::ReplayLeave
                 | LabAction::Tab(31)
                 | LabAction::Tab(30)
+                | LabAction::Tab(32)
+                | LabAction::TimeScale(_)
+                | LabAction::TimeScaleStep(_)
+                | LabAction::LocoMode(_)
+                | LabAction::LocoHead(_)
+                | LabAction::LocoXray(_)
+                | LabAction::LocoFocusCycle
+                | LabAction::LocoFollowCamera
+                | LabAction::LocoDamageLeg
+                | LabAction::LocoRepairLegs
+                | LabAction::LocoShove(_)
+                | LabAction::LocoResetTuning
+                | LabAction::LocoKeepBaseline
                 | LabAction::LiveTool(_)
                 | LabAction::LivePoint
                 | LabAction::LivePower(_)

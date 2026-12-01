@@ -1,0 +1,647 @@
+use super::*;
+use std::cmp::Reverse;
+
+const PAIRS_PER_STATE: usize = 4;
+const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
+const SCORE_THRESHOLD: i64 = CONTACT_FEATURE_SCALE * 1000;
+
+#[derive(Clone, Copy)]
+struct Replacement {
+    actor: usize,
+    previous: usize,
+    order: AiOrder,
+}
+
+impl Replacement {
+    fn accepted(self, world: &BlastRange) -> bool {
+        let current = world.battle.actors[self.actor].order;
+        match self.order {
+            AiOrder::Attack(target) => current == Order::Attack(target),
+            AiOrder::Move(point) => {
+                current == Order::Move && world.units[self.actor].motion.destination == Some(point)
+            }
+            _ => unreachable!("joint trials only replace attacks with attacks or moves"),
+        }
+    }
+}
+
+impl From<&ContactWaypoint> for Replacement {
+    fn from(option: &ContactWaypoint) -> Self {
+        Self {
+            actor: option.actor,
+            previous: option.target,
+            order: AiOrder::Move(option.point),
+        }
+    }
+}
+
+struct Retarget {
+    action: Replacement,
+    destination: usize,
+    cost_delta: i64,
+    input_delta: [i16; TGT_IN],
+    assigned: i32,
+}
+
+struct RecordedDecision {
+    before: Vec<u8>,
+    frame: AiFrame,
+    moves: Vec<ContactWaypoint>,
+    targets: Vec<Retarget>,
+    own_armed: usize,
+    other_armed: usize,
+    end: u32,
+    allied: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Plan {
+    Retarget(usize),
+    Move(usize),
+    Together(usize, usize),
+}
+
+impl Plan {
+    fn indices(self) -> (Option<usize>, Option<usize>) {
+        match self {
+            Self::Retarget(index) => (Some(index), None),
+            Self::Move(index) => (None, Some(index)),
+            Self::Together(target, route) => (Some(target), Some(route)),
+        }
+    }
+
+    fn count_index(self) -> usize {
+        match self {
+            Self::Retarget(_) => 0,
+            Self::Move(_) => 1,
+            Self::Together(_, _) => 2,
+        }
+    }
+}
+
+impl RecordedDecision {
+    fn record(
+        mut range: BlastRange,
+        model: &Tuning,
+        tick: u32,
+        end: u32,
+        allied: bool,
+    ) -> (Option<Self>, BlastRange) {
+        assert!(tick >= range.tick && tick < end);
+        while range.tick < tick && both_sides_armed(&range) {
+            range.step();
+        }
+        if !both_sides_armed(&range) {
+            return (None, range);
+        }
+        let observation = range
+            .enemy_ai_observation()
+            .expect("joint decision observation");
+        assert_eq!(
+            observation.decision_tick, tick,
+            "joint actions require an AI deadline"
+        );
+        let orders = decide_tactical_ml(
+            &range,
+            range.enemy_ai_tuning(),
+            range.enemy_ai_radii(),
+            &observation,
+            allied,
+            model,
+        );
+        let mut moves = contact_waypoints(&range, &observation, &orders);
+        if moves.is_empty() {
+            return (None, range);
+        }
+        let count = |side| {
+            observation
+                .units
+                .iter()
+                .filter(|unit| unit.alive && unit.armed && unit.allied == side)
+                .count()
+        };
+        let (own_armed, other_armed) = (count(allied), count(!allied));
+        let before = range.snapshot();
+        range.enable_battle_ai_trace();
+        let mut runtime = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("record joint step");
+        let frame = runtime
+            .step_record_ai()
+            .expect("record joint AI")
+            .expect("joint deadline");
+        let world = runtime.world();
+        let trace = world.battle_ai_trace().expect("joint decision trace");
+        let trace = if allied { &trace.allied } else { &trace.enemy };
+        let mut targets = Vec::new();
+        for actor in &trace.actors {
+            for (chosen, alternative) in target_alternatives(actor, world) {
+                let action = Replacement {
+                    actor: actor.actor,
+                    previous: chosen.target,
+                    order: AiOrder::Attack(alternative.target),
+                };
+                let before_inputs = chosen.model.expect("chosen target trace").inputs;
+                let after_inputs = alternative.model.expect("alternate target trace").inputs;
+                let assigned = |target| {
+                    trace
+                        .actors
+                        .iter()
+                        .filter(|other| {
+                            other.actor != actor.actor
+                                && other.accepted_order() == Some(AiOrder::Attack(target))
+                        })
+                        .count() as i32
+                };
+                targets.push(Retarget {
+                    action,
+                    destination: alternative.target,
+                    cost_delta: alternative.cost - chosen.cost,
+                    input_delta: std::array::from_fn(|i| {
+                        i16::from(after_inputs[i]) - i16::from(before_inputs[i])
+                    }),
+                    assigned: assigned(alternative.target) - assigned(chosen.target),
+                });
+            }
+        }
+        moves.retain(|option| {
+            trace.actors.iter().any(|actor| {
+                actor.actor == option.actor
+                    && actor.accepted_order() == Some(AiOrder::Attack(option.target))
+            })
+        });
+        moves.sort_by_key(|option| {
+            (
+                option.incoming_after,
+                Reverse(option.incoming),
+                option.auto_switch,
+                option.actor,
+                Reverse(option.step),
+            )
+        });
+        targets.sort_by_key(|option| (option.cost_delta, option.action.actor, option.destination));
+        let mut distinct = BTreeSet::new();
+        targets.retain(|option| distinct.insert((option.action.actor, option.destination)));
+        let state = Self {
+            before,
+            frame,
+            moves,
+            targets,
+            own_armed,
+            other_armed,
+            end,
+            allied,
+        };
+        let mut original = into_trial_world(runtime);
+        original.disable_battle_ai_trace();
+        (Some(state), original)
+    }
+
+    fn replay(&self, replacements: &[Replacement]) -> Option<MatchOutcome> {
+        let world = self.apply(replacements)?;
+        Some(finish_trial(world, self.end, self.allied))
+    }
+
+    fn apply(&self, replacements: &[Replacement]) -> Option<BlastRange> {
+        let mut frame = self.frame.clone();
+        if !replacements
+            .iter()
+            .all(|edit| frame.substitute_attack(self.allied, edit.actor, edit.previous, edit.order))
+        {
+            return None;
+        }
+        let runtime = replay_recorded_step(&self.before, frame);
+        replacements
+            .iter()
+            .all(|edit| edit.accepted(runtime.world()))
+            .then(|| into_trial_world(runtime))
+    }
+
+    fn options(&self, plan: Plan) -> (Option<&Retarget>, Option<&ContactWaypoint>) {
+        let (target, route) = plan.indices();
+        (
+            target.map(|index| &self.targets[index]),
+            route.map(|index| &self.moves[index]),
+        )
+    }
+
+    fn apply_plan(&self, plan: Plan) -> Option<BlastRange> {
+        let (target, route) = self.options(plan);
+        match (target, route) {
+            (Some(target), Some(route)) => self.apply(&[target.action, Replacement::from(route)]),
+            (Some(target), None) => self.apply(&[target.action]),
+            (None, Some(route)) => self.apply(&[Replacement::from(route)]),
+            (None, None) => unreachable!("joint plans always change an order"),
+        }
+    }
+
+    fn plan_key(&self, plan: Plan) -> (usize, usize, usize, usize, i32) {
+        let (target, route) = self.options(plan);
+        (
+            plan.count_index(),
+            target.map_or(0, |target| target.action.actor),
+            target.map_or(0, |target| target.destination),
+            route.map_or(0, |route| route.actor),
+            route.map_or(0, |route| route.step),
+        )
+    }
+
+    fn features(&self, plan: Plan, tick: u32) -> [i64; FEATURE_COUNT] {
+        let (target, route) = self.options(plan);
+        let scale = CONTACT_FEATURE_SCALE;
+        let context = [
+            scale,
+            self.own_armed.min(4) as i64 * (scale / 4),
+            self.other_armed.min(4) as i64 * (scale / 4),
+            i64::from(tick.min(200)) * (scale / 200),
+        ];
+        let motion = route.map_or([0; CONTACT_LINEAR_FEATURES], |route| route.features(tick));
+        let aim = target.map_or([0; TGT_IN], |target| {
+            target.input_delta.map(|v| i64::from(v) * scale / 254)
+        });
+        let (focus, coverage) = target.zip(route).map_or((0, 0), |(target, route)| {
+            let focus = i64::from(target.destination == route.target)
+                - i64::from(target.action.previous == route.target);
+            (focus * scale, motion[4] - motion[5])
+        });
+        let tail = [
+            target.map_or(0, |target| {
+                target.cost_delta.clamp(-4000, 4000) * (scale / 4000)
+            }),
+            target.map_or(0, |target| {
+                i64::from(target.assigned.clamp(-4, 4)) * (scale / 4)
+            }),
+            i64::from(target.is_some()) * scale,
+            i64::from(target.is_some() && route.is_some()) * scale,
+            focus,
+            coverage,
+        ];
+        let mut features = [0; FEATURE_COUNT];
+        for (output, input) in features
+            .iter_mut()
+            .zip(context.into_iter().chain(motion).chain(aim).chain(tail))
+        {
+            *output = input;
+        }
+        features
+    }
+
+    fn pairs(&self) -> Vec<(usize, usize)> {
+        let mut pairs = Vec::new();
+        for (target_index, target) in self.targets.iter().enumerate() {
+            for (move_index, route) in self.moves.iter().enumerate() {
+                if target.action.actor != route.actor {
+                    pairs.push((target_index, move_index));
+                }
+            }
+        }
+        pairs.sort_by_key(|&(target, route)| (target + route, target, route));
+        pairs
+    }
+}
+
+fn benchmark_match(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    weights: &[i32],
+    ticks: &[u32],
+    allied: bool,
+    singles_only: bool,
+) -> (MatchOutcome, Option<(u32, Plan)>) {
+    if weights.iter().all(|&weight| weight == 0) {
+        return (
+            eval_match(arena, Arc::clone(model), Arc::clone(rules), allied),
+            None,
+        );
+    }
+    let mut world = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let end = world.tick.saturating_add(arena.ticks);
+    for &tick in ticks {
+        let (state, original) = RecordedDecision::record(world, model, tick, end, allied);
+        if let Some((world, plan)) =
+            state.and_then(|state| select_plan(&state, weights, tick, singles_only))
+        {
+            return (finish_trial(world, end, allied), Some((tick, plan)));
+        }
+        world = original;
+        if !both_sides_armed(&world) {
+            break;
+        }
+    }
+    (finish_trial(world, end, allied), None)
+}
+
+fn select_plan(
+    state: &RecordedDecision,
+    weights: &[i32],
+    tick: u32,
+    singles_only: bool,
+) -> Option<(BlastRange, Plan)> {
+    let plans: BTreeSet<_> = state
+        .pairs()
+        .into_iter()
+        .take(PAIRS_PER_STATE)
+        .flat_map(|(target, route)| {
+            [
+                Plan::Retarget(target),
+                Plan::Move(route),
+                Plan::Together(target, route),
+            ]
+        })
+        .collect();
+    let mut ranked: Vec<_> = plans
+        .into_iter()
+        .filter_map(|plan| {
+            if singles_only && matches!(plan, Plan::Together(..)) {
+                return None;
+            }
+            let score = state
+                .features(plan, tick)
+                .into_iter()
+                .zip(weights)
+                .map(|(input, &weight)| input * i64::from(weight))
+                .sum::<i64>();
+            (score >= SCORE_THRESHOLD).then_some((Reverse(score), state.plan_key(plan), plan))
+        })
+        .collect();
+    ranked.sort_unstable();
+    ranked
+        .into_iter()
+        .find_map(|(_, _, plan)| state.apply_plan(plan).map(|world| (world, plan)))
+}
+
+fn into_trial_world(runtime: CommandRuntime) -> BlastRange {
+    runtime
+        .try_into_world()
+        .unwrap_or_else(|_| panic!("joint trial retained commands"))
+}
+
+fn finish_trial(world: BlastRange, end: u32, allied: bool) -> MatchOutcome {
+    let remaining = if both_sides_armed(&world) {
+        end - world.tick
+    } else {
+        0
+    };
+    simulate_restored_match(world, remaining, allied, None)
+}
+
+const HEADER: &str = concat!(
+    "arena\tside\ttick\ttarget_actor\told_target\tnew_target\tmove_actor\tmove_target\tmove_step",
+    "\tx\tz\town_armed\tother_armed\ttarget_cost_delta\ttarget_assignments\ttarget_deltas\tmove_features",
+    "\tbaseline_win\ttarget_win\tmove_win\tjoint_win\tbaseline_score\ttarget_score\tmove_score\tjoint_score\n",
+);
+
+fn trials(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    ticks: &[u32],
+    allied: bool,
+) -> String {
+    let mut output = String::new();
+    let mut world = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let end = world.tick.saturating_add(arena.ticks);
+    let mut baseline = None;
+    for &tick in ticks {
+        let (state, original) = RecordedDecision::record(world, model, tick, end, allied);
+        if let Some(state) = state {
+            write_trials(&mut output, &arena.name, &state, tick, || {
+                *baseline.get_or_insert_with(|| {
+                    eval_match(arena, Arc::clone(model), Arc::clone(rules), allied)
+                })
+            });
+        }
+        world = original;
+        if !both_sides_armed(&world) {
+            break;
+        }
+    }
+    output
+}
+
+fn write_trials(
+    output: &mut String,
+    arena: &str,
+    state: &RecordedDecision,
+    tick: u32,
+    baseline: impl FnOnce() -> MatchOutcome,
+) {
+    let mut target_cache = BTreeMap::new();
+    let mut move_cache = BTreeMap::new();
+    let mut outcome = None;
+    let mut baseline = Some(baseline);
+    let side = if state.allied { "Allied" } else { "Enemy" };
+    let mut count = 0;
+    for (target_index, move_index) in state.pairs() {
+        let target = &state.targets[target_index];
+        let route = &state.moves[move_index];
+        let target_order = target.action;
+        let move_order = Replacement::from(route);
+        let Some(target_result) = *target_cache
+            .entry(target_index)
+            .or_insert_with(|| state.replay(&[target_order]))
+        else {
+            continue;
+        };
+        let Some(move_result) = *move_cache
+            .entry(move_index)
+            .or_insert_with(|| state.replay(&[move_order]))
+        else {
+            continue;
+        };
+        let Some(joint) = state.replay(&[target_order, move_order]) else {
+            continue;
+        };
+        let baseline = outcome.get_or_insert_with(|| baseline.take().expect("baseline outcome")());
+        writeln!(
+            output,
+            "{}\t{side}\t{tick}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{:?}\t{}\t{}\t{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
+            arena, target_order.actor, target_order.previous, target.destination, route.actor,
+            route.target, route.step, route.point[0], route.point[1], state.own_armed, state.other_armed,
+            target.cost_delta, target.assigned, target.input_delta, route.features(tick),
+            baseline.win, target_result.win, move_result.win, joint.win,
+            baseline.score, target_result.score, move_result.score, joint.score,
+        ).unwrap();
+        count += 1;
+        if count == PAIRS_PER_STATE {
+            break;
+        }
+    }
+}
+
+fn decision_ticks(argument: Option<&String>) -> Vec<u32> {
+    let ticks: Vec<_> = argument
+        .expect("decision ticks")
+        .split(',')
+        .map(|tick| tick.parse().expect("integer decision tick"))
+        .collect();
+    assert!(
+        ticks.windows(2).all(|pair| pair[0] < pair[1]),
+        "decision ticks must increase"
+    );
+    ticks
+}
+
+pub(super) fn probe(args: &[String]) {
+    let model_path = args.get(2).expect("joint model RON");
+    let output_path = args.get(3).expect("joint trials TSV");
+    let (seed, variants) = procedural_budget(args, 4);
+    let ticks = decision_ticks(args.get(6));
+    let deployment = contact_deployment(args.get(7));
+    let (mixed, family) = arena_options(args.iter().skip(8));
+    let model = Arc::new(
+        Tuning::from_ron(&fs::read_to_string(model_path).expect("read joint model"))
+            .expect("parse joint model"),
+    );
+    assert!(model.is_active(), "active ML required for joint trials");
+    let rules = Arc::new(Tuning::disabled_zero());
+    let arenas =
+        procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, family, mixed);
+    assert!(!arenas.is_empty(), "unknown joint family");
+    let jobs: Vec<_> = arenas
+        .iter()
+        .flat_map(|arena| [(arena, true), (arena, false)])
+        .collect();
+    let rows: Vec<_> = jobs
+        .par_iter()
+        .map(|(arena, allied)| trials(arena, &model, &rules, &ticks, *allied))
+        .collect();
+    let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
+    let mut output = String::from(HEADER);
+    for row in rows {
+        output.push_str(&row);
+    }
+    fs::write(output_path, output).expect("write joint trials");
+    println!(
+        "Compared {count} accepted joint actions on {} maps at ticks {ticks:?}",
+        arenas.len()
+    );
+}
+
+fn arena_options<'a>(mut flags: impl Iterator<Item = &'a String>) -> (bool, Option<&'a str>) {
+    let mut mixed = false;
+    let mut family = None;
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--mixed-armies" => mixed = true,
+            "--family" => family = Some(flags.next().expect("joint family name").as_str()),
+            _ => panic!("unknown joint option {flag}"),
+        }
+    }
+    (mixed, family)
+}
+
+pub(super) fn benchmark(args: &[String]) {
+    let model_path = args.get(2).expect("joint model RON");
+    let weights_path = args.get(3).expect("joint model coefficients");
+    let report_path = args.get(4).expect("joint benchmark CSV");
+    let (seed, variants) = procedural_budget(args, 5);
+    let ticks = decision_ticks(args.get(7));
+    let deployment = contact_deployment(args.get(8));
+    let flags = args.iter().skip(9);
+    let singles_only = flags.clone().any(|arg| arg == "--singles-only");
+    let (mixed, family) = arena_options(flags.filter(|arg| arg.as_str() != "--singles-only"));
+    let model = Arc::new(
+        Tuning::from_ron(&fs::read_to_string(model_path).expect("read joint model"))
+            .expect("parse joint model"),
+    );
+    let weights = parse_vec(
+        fs::read_to_string(weights_path)
+            .expect("read joint weights")
+            .trim(),
+    );
+    assert!(
+        weights.len() == FEATURE_COUNT
+            && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))
+    );
+    let rules = Arc::new(Tuning::disabled_zero());
+    let arenas =
+        procedural_arenas_with_rosters(seed, variants, Split::Holdout, deployment, family, mixed);
+    assert!(!arenas.is_empty(), "unknown joint family");
+    let jobs: Vec<_> = arenas
+        .iter()
+        .flat_map(|arena| [(arena, true), (arena, false)])
+        .collect();
+    let results: Vec<_> = jobs
+        .par_iter()
+        .map(|(arena, allied)| {
+            benchmark_match(
+                arena,
+                &model,
+                &rules,
+                &weights,
+                &ticks,
+                *allied,
+                singles_only,
+            )
+        })
+        .collect();
+    let mut report = String::from(BATTLE_RESULT_HEADER);
+    let mut applied = [0; 3];
+    let mut times = BTreeMap::new();
+    for ((arena, allied), (result, plan)) in jobs.iter().zip(results) {
+        let side = if *allied { "Allied" } else { "Enemy" };
+        if let Some((tick, plan)) = plan {
+            applied[plan.count_index()] += 1;
+            *times.entry(tick).or_insert(0) += 1;
+        }
+        append_match_result(&mut report, &arena.name, "HOLDOUT", side, &result);
+    }
+    fs::write(report_path, report).expect("write joint benchmark");
+    println!(
+        "JOINT_ACTIONS {} {} {} {}",
+        applied[0],
+        applied[1],
+        applied[2],
+        jobs.len()
+    );
+    if ticks.len() > 1 {
+        print!("JOINT_TICKS");
+        for (tick, count) in times {
+            print!(" {tick}:{count}");
+        }
+        println!();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_target_and_route_are_applied_on_both_sides() {
+        let units = [true, false]
+            .into_iter()
+            .flat_map(|allied| {
+                [392, 552].map(|z| RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [if allied { 420 } else { 680 }, FLOOR, z],
+                    allied,
+                    weapon: None,
+                })
+            })
+            .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("joint-test".to_string(), Split::Holdout, layout, 80);
+        let rules = Arc::new(Tuning::disabled_zero());
+        let model = Arc::new(Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid));
+        let mut weights = [0; FEATURE_COUNT];
+        weights[FEATURE_COUNT - 3] = 2000;
+        for allied in [true, false] {
+            let (_, selected) =
+                benchmark_match(&arena, &model, &rules, &weights, &[0], allied, false);
+            assert!(matches!(selected, Some((0, Plan::Together(..)))));
+            let (baseline, selected) =
+                benchmark_match(&arena, &model, &rules, &weights, &[0, 20, 40], allied, true);
+            assert!(selected.is_none());
+            let ordinary = eval_match(&arena, Arc::clone(&model), Arc::clone(&rules), allied);
+            assert_eq!(baseline.score_parts, ordinary.score_parts);
+            assert_eq!(baseline.win, ordinary.win);
+            let mut late = weights;
+            late[0] = -2000;
+            late[3] = 10000;
+            let (_, selected) =
+                benchmark_match(&arena, &model, &rules, &late, &[0, 20, 40], allied, false);
+            assert!(matches!(selected, Some((20, Plan::Together(..)))));
+        }
+    }
+}

@@ -62,21 +62,11 @@ pub(super) fn render_unit_icons(
     if mesh.pos.is_empty() || mesh.idx.len() < 3 {
         return None;
     }
-    let emplacement = kind.emplacement();
-    let walker_stance = matches!(
-        kind,
-        RangeUnitKind::Strider
-            | RangeUnitKind::Spider
-            | RangeUnitKind::Walker04
-            | RangeUnitKind::RazlomT3
-            | RangeUnitKind::Commander
-            | RangeUnitKind::SkobaDrone
-    );
     // Isotropic 2x canvases matching target HUD containers:
     // dock/inspector/queue (`72x38`, `60x32`, `48x26`, `34x18`) -> 144x76;
     // roster strip (`44x30`) -> 88x60.
-    let dock = rasterize_icon(mesh, emplacement, walker_stance, false, 144, 76);
-    let profile = rasterize_icon(mesh, emplacement, walker_stance, true, 88, 60);
+    let dock = rasterize_icon(mesh, kind, false, 144, 76);
+    let profile = rasterize_icon(mesh, kind, true, 88, 60);
     Some((dock, profile))
 }
 
@@ -133,14 +123,28 @@ fn measure_occupancy_coverage(
 
 pub(super) fn rasterize_icon(
     mesh: &render::geom::MeshBuf,
-    emplacement: bool,
-    walker_stance: bool,
+    kind: RangeUnitKind,
     pure_silhouette: bool,
     out_w: usize,
     out_h: usize,
 ) -> Image {
     let (sw, sh) = (out_w * 2, out_h * 2);
-    let (right, front) = if emplacement {
+    let emplacement = kind.emplacement();
+    let walker_stance = matches!(kind, RangeUnitKind::Strider | RangeUnitKind::Spider
+        | RangeUnitKind::Walker04 | RangeUnitKind::RazlomT3 | RangeUnitKind::Commander
+        | RangeUnitKind::SkobaDrone);
+    let tracked_view = match kind {
+        // Expose the turret on the tank, the broad upper hull on Skat, and the full gun in profile.
+        RangeUnitKind::Tank => Some((31.0_f32, 17.0_f32)),
+        RangeUnitKind::EidolonTank => Some((49.0, 33.0)),
+        RangeUnitKind::Artillery => Some((5.0, 6.0)),
+        _ => None,
+    };
+    let (right, front) = if let Some((yaw, pitch)) = tracked_view {
+        let (sy, cy) = yaw.to_radians().sin_cos();
+        let (sp, cp) = pitch.to_radians().sin_cos();
+        (Vec3::new(cy, 0.0, -sy), Vec3::new(sy * cp, sp, cy * cp))
+    } else if emplacement {
         if pure_silhouette {
             (
                 Vec3::new(0.875, 0.0, -0.485),
@@ -221,6 +225,11 @@ pub(super) fn rasterize_icon(
     let scale_out = (base_scale_out * optical_factor)
         .clamp(base_scale_out * 0.68, max_scale_out);
     let scale = scale_out * 2.0;
+    let centre_y = if tracked_view.is_some() {
+        sh as f32 - 6.0 - span.y * scale * 0.5
+    } else {
+        sh as f32 * 0.5
+    };
 
     let screen: Vec<Vec3> = projected
         .iter()
@@ -228,7 +237,7 @@ pub(super) fn rasterize_icon(
             let v = q - centre;
             Vec3::new(
                 v.x * scale + sw as f32 * 0.5,
-                v.y * scale + sh as f32 * 0.5,
+                v.y * scale + centre_y,
                 v.z,
             )
         })
@@ -358,9 +367,9 @@ pub(super) fn rasterize_icon(
                     // Deep graphite seam separating legs, turret ring and gun barrel.
                     [to_u8(0.04), to_u8(0.07), to_u8(0.11), 252]
                 } else {
-                    // Controlled 0.62..0.90 body luminance (+0.06 lift) so internal creases stay legible over bright sand.
-                    let lum = (0.62 + 0.28 * shade).clamp(0.62, 0.90);
-                    let v = if ridge { (lum + 0.08).min(0.94) } else { lum };
+                    // Broad tonal separation preserves turret/leg structure at dock size.
+                    let lum = (0.28 + 0.58 * shade).clamp(0.28, 0.86);
+                    let v = if ridge { (lum + 0.10).min(0.94) } else { lum };
                     [
                         to_u8(v * 0.93),
                         to_u8(v * 0.97),
@@ -371,10 +380,10 @@ pub(super) fn rasterize_icon(
             } else if silhouette {
                 [to_u8(0.90), to_u8(0.95), to_u8(0.99), 255]
             } else if groove {
-                [to_u8(0.04), to_u8(0.07), to_u8(0.11), 255]
+                [to_u8(0.12), to_u8(0.15), to_u8(0.18), 255]
             } else {
-                let base = 0.36 + 0.48 * shade;
-                let rim = if n.y > 0.55 { 0.16 } else { 0.0 };
+                let base = 0.30 + 0.62 * shade;
+                let rim = if n.y > 0.55 { 0.08 } else { 0.0 };
                 let body = [
                     (base * 0.92 + rim).min(1.0),
                     (base * 0.97 + rim).min(1.0),
@@ -391,14 +400,14 @@ pub(super) fn rasterize_icon(
                     && (heights[(y - 1) * sw + x] - wy) < 0.08;
                 let rgb = if soft_silhouette {
                     [
-                        0.55 * 0.88 + 0.45 * body[0],
-                        0.55 * 0.93 + 0.45 * body[1],
-                        0.55 * 0.98 + 0.45 * body[2],
+                        0.20 * 0.88 + 0.80 * body[0],
+                        0.20 * 0.93 + 0.80 * body[1],
+                        0.20 * 0.98 + 0.80 * body[2],
                     ]
                 } else if pinstripe {
                     body.map(|c| (c + 0.20).min(1.0))
                 } else if ridge {
-                    body.map(|c| (c + 0.14).min(1.0))
+                    body.map(|c| (c + 0.22).min(1.0))
                 } else {
                     body
                 };
@@ -537,7 +546,7 @@ fn action_button(
             Visual::CommandIcon(control),
             ImageNode {
                 image: icon.clone(),
-                color: panel::theme::CYAN.with_alpha(0.86),
+                color: panel::theme::INSTRUMENT,
                 ..default()
             },
             Node {
@@ -591,7 +600,7 @@ fn icon_button(
             Visual::CommandIcon(key),
             ImageNode {
                 image: icon.clone(),
-                color: panel::theme::CYAN.with_alpha(0.86),
+                color: panel::theme::INSTRUMENT,
                 ..default()
             },
             Node {
@@ -673,12 +682,12 @@ pub(super) fn build(
                 display: Display::None,
                 ..default()
             },
-            BackgroundColor(panel::theme::PANEL_GLASS),
+            BackgroundColor(panel::theme::PANEL_GLASS.with_alpha(0.65)),
             BorderColor::all(Color::NONE),
             FocusPolicy::Block,
         ))
         .with_children(|p| {
-            panel::theme::corners(p);
+            panel::theme::corners_sized(p, 4., panel::theme::INSTRUMENT.with_alpha(0.20));
             // Row 1: Technical unit schematic + single-line callsign & tier badge + local status.
             p.spawn((
                 Node {

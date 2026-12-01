@@ -654,6 +654,29 @@ fn canister_shield_intercepts_individual_pellets_and_replays_after_overload() {
     assert!(r.matter.economy.ledger.balanced());
 }
 
+#[test]
+fn commander_damage_roundtrips_in_original_and_mixed_geometry_rosters() {
+    for both_legacy in [true, false] {
+        let mut r = arena_of([RangeUnitKind::Commander; 2]);
+        for u in &mut r.units[..if both_legacy { 2 } else { 1 }] {
+            *u = RangeUnit::legacy_commander_at(u.at);
+        }
+        r.matter = crate::blast::matter::Matter::new(&r.units);
+        r.combustion = crate::blast::fire::Combustion::new(&r.units, &mut r.matter);
+        // This corner of the original emitter is air around the new bore.
+        let corner = [22, 0, 0];
+        assert!(r.units[0].body.segments[13].body.vol.get(22, 0, 0));
+        if !both_legacy { assert!(!r.units[1].body.segments[13].body.vol.get(22, 0, 0)); }
+        r.units[0].seg_dents.insert((13, corner), 17);
+        let saved = r.snapshot();
+        let restored = BlastRange::restore(r.config, &saved).expect("damaged commander snapshot");
+        assert_eq!(restored.units[0].seg_dents.get(&(13, corner)), Some(&17));
+        assert!(restored.units[0].legacy_commander);
+        assert_eq!(restored.units[1].legacy_commander, both_legacy);
+        assert_eq!(restored.snapshot(), saved);
+    }
+}
+
 /// An allied unit of the first kind facing an enemy of the second.
 fn arena_of(kinds: [RangeUnitKind; 2]) -> BlastRange {
     let mut l = RangeLayout::from_ron(include_str!("../../../data/range-cover.ron")).unwrap();

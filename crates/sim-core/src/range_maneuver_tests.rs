@@ -41,6 +41,7 @@ fn adjacent_parked_hulls_get_a_bounded_local_cluster_bypass() {
                 height: Fx::ZERO,
                 head: 0,
                 half: [24, 20].map(Fx::from_int),
+                ..Obstacle::default()
             })
             .collect();
         let goal = [1150, 800];
@@ -105,6 +106,7 @@ fn dense_cluster_falls_back_without_losing_the_order() {
             head: 0,
             pos: [500, 16, 365 + i * 30].map(Fx::from_int),
             half: [30, 20].map(Fx::from_int),
+            ..Obstacle::default()
         })
         .collect();
     let goal = [850, 500];
@@ -128,6 +130,7 @@ fn large_biped_yard_proof_includes_rotated_terrain_probes_at_map_edge() {
             head: 0,
             pos: [500, 16, 500 + i * 240].map(Fx::from_int),
             half: [24, 20].map(Fx::from_int),
+            ..Obstacle::default()
         })
         .collect();
     m.queue_move(&w, [850, 500]);
@@ -266,7 +269,7 @@ fn visible_route_repair_keeps_live_obstacles_rubble_and_fresh_craters() {
     for moving in [false, true] {
         m = before.clone();
         let wall = Obstacle { moving, height: Fx::ZERO, head: angle::QUARTER / 2,
-            pos: [850, 16, 800].map(Fx::from_int), half: [30, 20].map(Fx::from_int) };
+            pos: [850, 16, 800].map(Fx::from_int), half: [30, 20].map(Fx::from_int), ..Obstacle::default() };
         assert!(!m.shorten_visible_route(&w, &body, &[wall], &rubble));
         assert_eq!(m.path, before.path, "lost usable route on failed proof");
     }
@@ -392,7 +395,7 @@ fn biped_keeps_clear_translation_along_a_moving_hull() {
     let wall = Obstacle { moving:true, height:Fx::ZERO, head:0,
         pos:[m.pos[0].add(own.half[0]).add(Fx::from_int(20)).sub(HULL_CONTACT_SLOP)
             .add(Fx::from_ratio(1,10)),Fx::from_int(16),Fx::from_int(800)],
-        half:[20,100].map(Fx::from_int) };
+        half:[20,100].map(Fx::from_int), ..Obstacle::default() };
     m.allow_start(false);
     m.step(&w,&body,true,true,crate::mobility::Mobility::intact(true),&[wall],0,98,
         &nav::vehicle::Rubble::new(),&Default::default());
@@ -427,4 +430,721 @@ fn a_tank_drives_across_a_supported_one_cell_ditch() {
         if m.destination.is_none(){break;}
     }
     assert!(m.destination.is_none(),"supported ditch stranded tank at {:?}, {:?}",m.pos,m.path);
+}
+
+#[test]
+fn spider_escapes_breached_redoubt_pocket_between_wrecks_and_debris() {
+    struct RedoubtSector;
+    impl voxel::Generator for RedoubtSector {
+        fn material(&self, x: u32, y: u32, z: u32) -> u16 {
+            if y < 16 {
+                return 1;
+            }
+            // Exact Training Battle redoubt wall & steel T-mast geometry shifted by (-3300, -1900).
+            if (400..416).contains(&x) && (230..310).contains(&z) && y < 58 {
+                return 2;
+            }
+            if (400..416).contains(&x) && (360..440).contains(&z) && y < 58 {
+                return 2;
+            }
+            if (400..416).contains(&x) && (310..360).contains(&z) && y < 29 {
+                return 2;
+            }
+            if (690..700).contains(&x) && (700..710).contains(&z) && y < 118 {
+                return 3;
+            }
+            if (660..730).contains(&x) && (694..716).contains(&z) && (102..110).contains(&y) {
+                return 3;
+            }
+            0
+        }
+    }
+    let w = World::new(1280, 192, 1024, 65536, Box::new(RedoubtSector));
+    w.prepare_navigation([4, 5]);
+    let mut rubble = nav::vehicle::Rubble::new();
+    for x in 468..=482 {
+        for z in 436..=452 {
+            rubble.insert([x, z], 20);
+        }
+    }
+
+    // Case 1: Dead Artillery + dead Strider wrecks & debris right against Spider's front/side legs.
+    let spider = super::super::RangeUnit::of_kind(RangeUnitKind::Spider, [536, 16, 476]);
+    let mut dead_arty = super::super::RangeUnit::of_kind(RangeUnitKind::Artillery, [488, 16, 526]);
+    let mut dead_strider = super::super::RangeUnit::of_kind(RangeUnitKind::Strider, [474, 16, 444]);
+    dead_arty.status.alive = false;
+    dead_strider.status.alive = false;
+    let wrecks = [Obstacle::of_unit(&dead_arty), Obstacle::of_unit(&dead_strider)];
+    let body = spider.body;
+    let mut m = spider.motion.clone();
+    m.drive.head = -(3 * angle::FULL / 8);
+    assert!(m.move_to(&w, [220, 420], &body, &wrecks, &rubble));
+    for tick in 0..900 {
+        m.allow_start(true);
+        m.step(
+            &w,
+            &body,
+            true,
+            true,
+            crate::mobility::Mobility::intact(true),
+            &wrecks,
+            tick,
+            98,
+            &rubble,
+            &Default::default(),
+        );
+        for wr in &wrecks {
+            assert!(
+                Obstacle::of(&m, &body).penetration(wr) <= HULL_CONTACT_SLOP,
+                "spider penetrated wreck obstacle at tick {tick}"
+            );
+        }
+        if m.destination.is_none() {
+            break;
+        }
+    }
+    assert!(
+        m.destination.is_none(),
+        "spider wedged on dead wrecks near redoubt: pos={:?} path={:?} blocked={}",
+        m.pos,
+        m.path,
+        m.blocked
+    );
+
+    // Case 2: Live parked hulls flanking Spider beside the redoubt wall — Spider must still
+    // un-wedge omnidirectionally without corner-camming and reach its goal across the sector.
+    let live_arty = super::super::RangeUnit::of_kind(RangeUnitKind::Artillery, [468, 16, 548]);
+    let live_strider = super::super::RangeUnit::of_kind(RangeUnitKind::Strider, [462, 16, 412]);
+    let live_hulls = [Obstacle::of_unit(&live_arty), Obstacle::of_unit(&live_strider)];
+    let mut m_live = spider.motion;
+    m_live.drive.head = angle::FULL / 8;
+    assert!(m_live.move_to(&w, [860, 460], &body, &live_hulls, &rubble));
+    for tick in 0..900 {
+        m_live.allow_start(true);
+        m_live.step(
+            &w,
+            &body,
+            true,
+            true,
+            crate::mobility::Mobility::intact(true),
+            &live_hulls,
+            tick,
+            98,
+            &rubble,
+            &Default::default(),
+        );
+        for h in &live_hulls {
+            assert!(
+                Obstacle::of(&m_live, &body).penetration(h) <= HULL_CONTACT_SLOP,
+                "spider penetrated live hull at tick {tick}"
+            );
+        }
+        if m_live.destination.is_none() {
+            break;
+        }
+    }
+    assert!(
+        m_live.destination.is_none(),
+        "spider wedged between live hulls & redoubt: pos={:?} path={:?} esc={}",
+        m_live.pos,
+        m_live.path,
+        m_live.escape
+    );
+}
+
+#[test]
+fn four_walker_morphologies_cross_pillared_plaza_cleanly() {
+    use crate::blast::{
+        battle::{
+            commands::{BattleLifecycle, Command},
+            Order,
+        },
+        BlastRange,
+    };
+    let layout = modding::range::RangeLayout::from_ron(
+        r#"(
+            size: (1024, 464, 1024),
+            ground_level: 16,
+            battle: true,
+            laboratory: true,
+            gun_point: true,
+            idle_enemies: true,
+            gun: (96, 24, 512),
+            target: (512, 24, 512),
+            airburst_on_target: true,
+            clear_min: (1, 1),
+            clear_max: (1023, 1023),
+            units: [
+                (kind: Walker04, allied: true, at: (224, 16, 512)),
+                (kind: Spider, allied: true, at: (832, 16, 512)),
+                (kind: Commander, allied: true, at: (512, 16, 176)),
+                (kind: Strider, allied: true, at: (512, 16, 848)),
+            ],
+            unit_yaws: [0, 2, 1, 3],
+            shields: [],
+            power_milli: [500, 1000, 2000, 4000],
+            unit_resistance: 180,
+            blocks: [
+                (min: (440, 16, 440), max: (460, 36, 460), material: 2),
+                (min: (564, 16, 440), max: (584, 36, 460), material: 2),
+                (min: (440, 16, 564), max: (460, 36, 584), material: 2),
+                (min: (564, 16, 564), max: (584, 36, 584), material: 2),
+            ],
+        )"#,
+    )
+    .expect("crossing layout");
+    let cfg = modding::explosion::ExplosionConfig::from_ron(include_str!(
+        "../../../data/explosion.ron"
+    ))
+    .expect("explosion");
+    let mut sim = BlastRange::with_layout(cfg, layout).expect("sim");
+    let _ = sim.set_physics_workers(1);
+    let _ = sim.set_navigation_workers(1);
+    let _ = sim.execute_command(Command::BattleLifecycle(BattleLifecycle::FreeControl));
+    let goals = [[784, 512], [208, 512], [512, 848], [512, 176]];
+    for (actor, to) in goals.into_iter().enumerate() {
+        let _ = sim.execute_command(Command::Order {
+            actor,
+            order: Order::Move,
+            destination: Some(to),
+        });
+    }
+    let mut trace_u0 = Vec::new();
+    for tick in 0..900 {
+        sim.step();
+        if tick % 20 == 0 || sim.units[0].motion.escape_left > 0 {
+            let m = &sim.units[0].motion;
+            trace_u0.push(format!(
+                "t={tick} pos=({},{},{}) path={:?} cur={} hunt={} coarse={} blk={} bt={} esc={}/{} nr={} dry={}",
+                m.pos[0].to_int_trunc(),
+                m.pos[1].to_int_trunc(),
+                m.pos[2].to_int_trunc(),
+                m.path,
+                m.cursor,
+                m.hunt.is_some(),
+                m.coarse.is_some(),
+                m.blocked,
+                m.blocked_ticks,
+                m.escape,
+                m.escape_left,
+                m.needs_recovery,
+                m.dry,
+            ));
+        }
+        if sim
+            .units
+            .iter()
+            .take(4)
+            .all(|u| u.motion.destination.is_none())
+        {
+            break;
+        }
+    }
+    for (idx, goal) in goals.into_iter().enumerate() {
+        let m = &sim.units[idx].motion;
+        let dx = m.pos[0].sub(Fx::from_int(goal[0]));
+        let dz = m.pos[2].sub(Fx::from_int(goal[1]));
+        let arrived = m.destination.is_none()
+            || dx.mul(dx).add(dz.mul(dz)) <= Fx::from_int(25 * 25);
+        assert!(
+            arrived,
+            "u{idx} ({:?}) did not finish walk-crossing: pos=({},{},{}) goal={goal:?}\nu0 trace:\n{}",
+            sim.units[idx].kind,
+            m.pos[0].to_int_trunc(),
+            m.pos[1].to_int_trunc(),
+            m.pos[2].to_int_trunc(),
+            trace_u0.join("\n")
+        );
+    }
+}
+
+#[test]
+fn tracked_hulls_bypass_power_plant_from_nose_contact_without_recollision_loop() {
+    struct Flat;
+    impl voxel::Generator for Flat {
+        fn material(&self, _: u32, y: u32, _: u32) -> u16 {
+            u16::from(y < 16)
+        }
+    }
+    let mut w = World::new(1536, 192, 1536, 65536, Box::new(Flat));
+    w.prepare_navigation([4, 5]);
+    // Concrete foundation pad under PowerPlantT1 invalidates prepared_floor_tile
+    // just like player-constructed buildings in live skirmish, forcing multi-tick
+    // oriented Hunt instead of the synchronous flat_hull_detour shortcut.
+    for z in 776..=824 {
+        for x in 716..=884 {
+            w.queue_edit(voxel::Edit::put(x, 15, z, 2));
+        }
+    }
+    while w.queued() > 0 {
+        w.flush();
+    }
+    let plant = super::super::RangeUnit::of_kind(RangeUnitKind::PowerPlantT1, [800, 16, 800]);
+    let mut plant_obs = Obstacle::of_unit(&plant);
+    plant_obs.moving = false;
+    let obstacles = [plant_obs];
+    let rubble = nav::vehicle::Rubble::new();
+    let changed = nav::vehicle::Changed::everywhere();
+    let unchanged = nav::vehicle::Changed::default();
+
+    for kind in [
+        RangeUnitKind::Tank,
+        RangeUnitKind::Artillery,
+        RangeUnitKind::Crawler,
+    ] {
+        // Case A: parked 20 units clear of PowerPlantT1's short end — must hold
+        // during pending Hunt, pivot on tracks, and bypass with zero collisions/escapes.
+        let sample = super::super::RangeUnit::of_kind(kind, [700, 16, 800]);
+        let own_half = Obstacle::of_unit(&sample).half;
+        let own_half_x = own_half[0].to_int_trunc();
+        let own_half_z = own_half[1].to_int_trunc();
+        let plant_half_x = plant_obs.half[0].to_int_trunc();
+        let plant_half_z = plant_obs.half[1].to_int_trunc();
+        let goal = [
+            800 + plant_half_x + own_half_x + 32,
+            800 - plant_half_z - own_half_z - 24,
+        ];
+        let near_x = 800 - plant_half_x - own_half_x - 20;
+        let u_near = super::super::RangeUnit::of_kind(kind, [near_x, 16, 800]);
+        let body = u_near.body;
+        let mut m_near = u_near.motion;
+        m_near.drive.head = 0;
+        assert!(m_near.queue_move(&w, goal));
+        let mut max_esc_near = 0;
+        for tick in 0..720 {
+            m_near.allow_start(true);
+            m_near.step(
+                &w,
+                &body,
+                true,
+                true,
+                crate::mobility::Mobility::intact(true),
+                &obstacles,
+                tick,
+                98,
+                &rubble,
+                if tick == 0 { &changed } else { &unchanged },
+            );
+            max_esc_near = max_esc_near.max(m_near.escape);
+            assert!(
+                Obstacle::of(&m_near, &body).penetration(&plant_obs) <= HULL_CONTACT_SLOP,
+                "{kind:?} penetrated PowerPlantT1 at tick {tick}"
+            );
+            if m_near.destination.is_none() {
+                break;
+            }
+        }
+        assert!(
+            m_near.destination.is_none(),
+            "{kind:?} near PowerPlantT1 never arrived: pos={:?} path={:?} esc={max_esc_near}",
+            m_near.pos,
+            m_near.path
+        );
+        assert_eq!(
+            max_esc_near, 0,
+            "{kind:?} parked 20u from PowerPlantT1 crashed into it instead of pivoting onto detour"
+        );
+
+        // Case B: already nose-wedged flush against PowerPlantT1's short end
+        // (exact user screenshot state) — must reverse once, hold clear while
+        // Hunt plans, pivot on tracks, and bypass without re-colliding.
+        let flush_x = 800 - plant_half_x - own_half_x;
+        let u_flush = super::super::RangeUnit::of_kind(kind, [flush_x, 16, 800]);
+        let mut m_flush = u_flush.motion;
+        m_flush.drive.head = 0;
+        assert!(m_flush.queue_move(&w, goal));
+        let max_allowed_escapes = 1;
+        let mut flush_escapes_started = 0;
+        let mut finished_first_escape = false;
+        let mut max_flush_post_blocked = 0;
+        for tick in 0..960 {
+            let prev_left = m_flush.escape_left;
+            m_flush.allow_start(true);
+            m_flush.step(
+                &w,
+                &body,
+                true,
+                true,
+                crate::mobility::Mobility::intact(true),
+                &obstacles,
+                tick,
+                98,
+                &rubble,
+                if tick == 0 { &changed } else { &unchanged },
+            );
+            if prev_left == 0 && m_flush.escape_left > 0 {
+                flush_escapes_started += 1;
+            }
+            if flush_escapes_started >= max_allowed_escapes && m_flush.escape_left == 0 {
+                finished_first_escape = true;
+            }
+            if finished_first_escape {
+                max_flush_post_blocked = max_flush_post_blocked.max(m_flush.blocked_ticks);
+            }
+            assert!(
+                Obstacle::of(&m_flush, &body).penetration(&plant_obs) <= HULL_CONTACT_SLOP,
+                "{kind:?} penetrated PowerPlantT1 from flush start at tick {tick}"
+            );
+            if m_flush.destination.is_none() {
+                break;
+            }
+        }
+        assert!(
+            m_flush.destination.is_none(),
+            "{kind:?} nose-flush against PowerPlantT1 looped instead of bypassing: pos={:?} path={:?} esc={flush_escapes_started}",
+            m_flush.pos,
+            m_flush.path
+        );
+        assert!(
+            flush_escapes_started <= max_allowed_escapes,
+            "{kind:?} repeated escape cycle ({flush_escapes_started}) instead of bypassing cleanly"
+        );
+        assert!(
+            max_flush_post_blocked < m_flush.navigation.recovery_ticks / 2,
+            "{kind:?} stalled against PowerPlantT1 after reversing (blocked_ticks={max_flush_post_blocked})"
+        );
+
+        // Case C: nose-pinned at the HULL_CONTACT_SLOP limit (flush_x + 1) after
+        // ramming PowerPlantT1 head-on, where every in-place turn is refused so
+        // the hull MUST execute an astern escape, hold clear while Hunt plans,
+        // pivot on tracks, and bypass without driving back into PowerPlantT1.
+        let pinned_x = flush_x + 1;
+        let u_pinned = super::super::RangeUnit::of_kind(kind, [pinned_x, 16, 800]);
+        let mut m_pinned = u_pinned.motion;
+        m_pinned.drive.head = 0;
+        assert!(m_pinned.queue_move(&w, goal));
+        let mut pinned_escapes_started = 0;
+        let mut finished_pinned_escape = false;
+        let mut max_post_escape_blocked = 0;
+        for tick in 0..960 {
+            let prev_left = m_pinned.escape_left;
+            m_pinned.allow_start(true);
+            m_pinned.step(
+                &w,
+                &body,
+                true,
+                true,
+                crate::mobility::Mobility::intact(true),
+                &obstacles,
+                tick,
+                98,
+                &rubble,
+                if tick == 0 { &changed } else { &unchanged },
+            );
+            if prev_left == 0 && m_pinned.escape_left > 0 {
+                pinned_escapes_started += 1;
+            }
+            if pinned_escapes_started >= max_allowed_escapes && m_pinned.escape_left == 0 {
+                finished_pinned_escape = true;
+            }
+            if finished_pinned_escape {
+                max_post_escape_blocked = max_post_escape_blocked.max(m_pinned.blocked_ticks);
+            }
+            assert!(
+                Obstacle::of(&m_pinned, &body).penetration(&plant_obs) <= HULL_CONTACT_SLOP,
+                "{kind:?} penetrated PowerPlantT1 from pinned start at tick {tick}"
+            );
+            if m_pinned.destination.is_none() {
+                break;
+            }
+        }
+        assert!(
+            m_pinned.destination.is_none(),
+            "{kind:?} pinned against PowerPlantT1 looped instead of bypassing: pos={:?} path={:?} esc={pinned_escapes_started}",
+            m_pinned.pos,
+            m_pinned.path
+        );
+        assert!(
+            (1..=max_allowed_escapes).contains(&pinned_escapes_started),
+            "{kind:?} pinned against PowerPlantT1 had unexpected escapes ({pinned_escapes_started})"
+        );
+        assert!(
+            max_post_escape_blocked < m_pinned.navigation.recovery_ticks / 2,
+            "{kind:?} stalled against PowerPlantT1 after reversing (blocked_ticks={max_post_escape_blocked})"
+        );
+    }
+}
+
+#[test]
+fn crawler_parallel_to_greben_with_borehole_ahead_backs_clear_without_oscillating() {
+    struct Flat;
+    impl voxel::Generator for Flat {
+        fn material(&self, _: u32, y: u32, _: u32) -> u16 {
+            u16::from(y < 16)
+        }
+    }
+    let mut w = World::new(1536, 192, 1536, 65536, Box::new(Flat));
+    w.prepare_navigation([4, 5]);
+    // Concrete pad under GrebenStorage plus an excavated 24-radius borehole
+    // directly ahead of a Crawler parked parallel along GrebenStorage's long wall.
+    for z in 716..=884 {
+        for x in 620..=980 {
+            w.queue_edit(voxel::Edit::put(x, 15, z, 2));
+        }
+    }
+    let bore_r = i32::from(voxel::unit::CRAWLER_BORE_RADIUS);
+    let (bore_x, bore_z) = (960i32, 684i32);
+    for dz in -bore_r..=bore_r {
+        for dx in -bore_r..=bore_r {
+            if dx * dx + dz * dz <= bore_r * bore_r {
+                for y in 2..16u32 {
+                    w.queue_edit(voxel::Edit::dig((bore_x + dx) as u32, y, (bore_z + dz) as u32));
+                }
+            }
+        }
+    }
+    while w.queued() > 0 {
+        w.flush();
+    }
+
+    let greben = super::super::RangeUnit::of_kind(RangeUnitKind::GrebenStorage, [800, 16, 800]);
+    let mut greben_obs = Obstacle::of_unit(&greben);
+    greben_obs.moving = false;
+    let obstacles = [greben_obs];
+    let rubble = nav::vehicle::Rubble::new();
+    let changed = nav::vehicle::Changed::everywhere();
+    let unchanged = nav::vehicle::Changed::default();
+
+    // Crawler sits 4 units off GrebenStorage's -Z side wall (Z = 800 - 80 - 40 - 4 = 676),
+    // deep along the 352-unit wall at X = 830 facing +X right into the borehole at X = 960.
+    let crawler = super::super::RangeUnit::of_kind(RangeUnitKind::Crawler, [830, 16, 676]);
+    let body = crawler.body;
+    let mut m = crawler.motion;
+    m.drive.head = 0;
+    let goal = [1120, 800];
+    assert!(m.queue_move(&w, goal));
+
+    let mut forward_escape_ticks = 0u32;
+    for tick in 0..1400 {
+        m.allow_start(true);
+        m.step(
+            &w,
+            &body,
+            true,
+            true,
+            crate::mobility::Mobility::intact(true),
+            &obstacles,
+            tick,
+            98,
+            &rubble,
+            if tick == 0 { &changed } else { &unchanged },
+        );
+        if m.escape_left > 0 && m.drive.vel > Fx::ZERO {
+            forward_escape_ticks += 1;
+        }
+        assert!(
+            Obstacle::of(&m, &body).penetration(&greben_obs) <= HULL_CONTACT_SLOP,
+            "Crawler penetrated GrebenStorage at tick {tick}"
+        );
+        if m.destination.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        forward_escape_ticks, 0,
+        "Crawler drove forward back toward the borehole during escape ({forward_escape_ticks} ticks)"
+    );
+    assert!(
+        m.destination.is_none(),
+        "Crawler failed to back clear of GrebenStorage + borehole and reach goal: pos={:?} path={:?} esc={:?}",
+        m.pos,
+        m.path,
+        m.recovery_state()
+    );
+}
+
+#[test]
+fn spider_and_strider_bypass_friendly_turret_emplacements_on_battle_world_road() {
+    use crate::blast::{battle::Order, BlastRange};
+    use modding::explosion::ExplosionConfig;
+    use modding::range::{RangeLayout, RangeUnitDef};
+
+    let mut layout = RangeLayout::from_ron(include_str!("../../../data/range-km.ron")).unwrap();
+    let editor =
+        modding::range::RangeEditor::from_ron(include_str!("../../../data/range-editor.ron"))
+            .unwrap();
+    let level = layout
+        .ground_level
+        .max(crate::blast::FLOOR + editor.subsoil_units);
+    layout = layout.with_ground_level(level).unwrap();
+    let mut preset = modding::range_skirmish::WorldBattle::from_ron(include_str!(
+        "../../../data/battle-world.ron"
+    ))
+    .unwrap();
+    let dy = layout.ground_level - crate::blast::FLOOR;
+    for b in &mut preset.blocks {
+        b.min[1] += dy;
+        b.max[1] += dy;
+    }
+    layout.blocks.retain(|b| !preset.blocks.contains(b));
+    layout.blocks.extend(preset.blocks);
+    layout.battle = true;
+    layout.idle_enemies = false;
+    layout.unit_yaws.clear();
+    if let Some(c) = &mut layout.course {
+        c.patrols.clear();
+    }
+    layout.units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Base,
+            allied: false,
+            at: [5120, 80, 5850],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Spider,
+            allied: true,
+            at: [8640, 80, 8200],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            allied: true,
+            at: [8860, 80, 8390],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            allied: true,
+            at: [8200, 80, 7400],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::ArtilleryTurretT2,
+            allied: true,
+            at: [8120, 80, 7830],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::TurretT2,
+            allied: true,
+            at: [8270, 80, 7670],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::TurretT1,
+            allied: true,
+            at: [8500, 80, 8350],
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::TurretT1,
+            allied: true,
+            at: [7920, 80, 7330],
+            weapon: None,
+        },
+    ];
+    let mut r = BlastRange::with_layout(
+        ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap(),
+        layout,
+    )
+    .unwrap();
+    r.set_physics_workers(4);
+    r.set_navigation_workers(4);
+    r.start_battle().unwrap();
+    assert!(r.battle_order(1, Order::Attack(0), None));
+    assert!(r.battle_order(2, Order::Move, Some([8140, 8310])));
+    assert!(r.battle_order(3, Order::Move, Some([6240, 6597])));
+    let turret_ids = [4usize, 5, 6, 7];
+    for step in 1..=1300u32 {
+        r.step();
+        let turrets: Vec<_> = turret_ids
+            .into_iter()
+            .map(|tid| Obstacle::of(&r.units[tid].motion, &r.units[tid].body))
+            .collect();
+        for id in [1usize, 2, 3] {
+            let own = Obstacle::of(&r.units[id].motion, &r.units[id].body);
+            for (t_idx, t_obs) in turrets.iter().enumerate() {
+                let pen = own.penetration(t_obs);
+                assert!(
+                    pen <= HULL_CONTACT_SLOP,
+                    "step={step} walker id={id} ({:?}) penetrated turret idx={t_idx} by {pen:?}",
+                    r.units[id].kind
+                );
+            }
+        }
+    }
+    let spider_pos = r.units[1].motion.pos.map(Fx::to_int_trunc);
+    let strider_se_pos = r.units[2].motion.pos.map(Fx::to_int_trunc);
+    let strider_nw_pos = r.units[3].motion.pos.map(Fx::to_int_trunc);
+    assert!(
+        spider_pos[0] < 8010,
+        "Spider failed to bypass friendly ArtilleryTurretT2 at [8120, 7830]: pos={spider_pos:?} rec={:?}",
+        r.units[1].motion.recovery_state()
+    );
+    assert!(
+        strider_se_pos[0] < 7000,
+        "SE Strider failed to bypass friendly TurretT1 at [8500, 8350]: pos={strider_se_pos:?} rec={:?}",
+        r.units[2].motion.recovery_state()
+    );
+    assert!(
+        strider_nw_pos[0] < 5600,
+        "NW Strider failed to bypass friendly TurretT1 at [7920, 7330]: pos={strider_nw_pos:?} rec={:?}",
+        r.units[3].motion.recovery_state()
+    );
+}
+
+#[test]
+fn non_omnidirectional_walkers_recover_when_nose_in_against_stationary_turret() {
+    let w = World::new(1600, 64, 1600, 65536, Box::new(Flat));
+    w.prepare_navigation([4, 5]);
+    let rubble = nav::vehicle::Rubble::new();
+    let changed = nav::vehicle::Changed::default();
+    for kind in [
+        RangeUnitKind::Spider,
+        RangeUnitKind::Strider,
+        RangeUnitKind::Walker04,
+        RangeUnitKind::Commander,
+        RangeUnitKind::Tank,
+    ] {
+        let turret_u = super::super::RangeUnit::of_kind(RangeUnitKind::ArtilleryTurretT2, [800, 16, 800]);
+        let turret = Obstacle::of(&turret_u.motion, &turret_u.body);
+        let others = [turret];
+        let mut u = super::super::RangeUnit::of_kind(kind, [960, 16, 800]);
+        let own0 = Obstacle::of(&u.motion, &u.body);
+        // Place nose-in along -X just outside contact slop, well inside turning diagonal.
+        let nose_gap = turret.half[0].add(own0.half[0]).add(Fx::from_int(3));
+        u.motion.pos[0] = Fx::from_int(800).add(nose_gap);
+        u.motion.pos[2] = Fx::from_int(806);
+        u.motion.drive.head = angle::HALF;
+        let goal = [520, 800];
+        assert!(u.motion.queue_move(&w, goal));
+        let mut reached = false;
+        for tick in 0..1600u32 {
+            u.motion.allow_start(true);
+            u.motion.step(
+                &w,
+                &u.body,
+                true,
+                true,
+                crate::mobility::Mobility::intact(true),
+                &others,
+                tick,
+                98,
+                &rubble,
+                &changed,
+            );
+            let cur_obs = Obstacle::of(&u.motion, &u.body);
+            assert!(
+                cur_obs.penetration(&turret) <= HULL_CONTACT_SLOP,
+                "{kind:?} penetrated turret at tick {tick}: {:?}",
+                cur_obs.penetration(&turret)
+            );
+            let dx = u.motion.pos[0].sub(Fx::from_int(goal[0]));
+            let dz = u.motion.pos[2].sub(Fx::from_int(goal[1]));
+            if dx.mul(dx).add(dz.mul(dz)) <= Fx::from_int(48 * 48) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(
+            reached,
+            "{kind:?} got stuck nose-in against turret: pos={:?} path={:?} rec={:?} blk={} bt={}",
+            u.motion.pos.map(Fx::to_int_trunc),
+            u.motion.path,
+            u.motion.recovery_state(),
+            u.motion.blocked,
+            u.motion.blocked_ticks
+        );
+    }
 }

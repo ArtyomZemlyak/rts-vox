@@ -460,9 +460,7 @@ fn run_single(terrain: BenchmarkTerrain, kind: RangeUnitKind) -> RunMetrics {
             prev_step = Some(dir);
         }
 
-        let gdx = cur_pos[0] - goal[0] as f64;
-        let gdz = cur_pos[1] - goal[1] as f64;
-        if (gdx * gdx + gdz * gdz).sqrt() <= 24.0 {
+        if crate::blast::walking_arenas::evaluate_unit_arrival(&u.motion, goal).arrived() {
             arrival_tick = Some(tick_idx + 1);
             break;
         }

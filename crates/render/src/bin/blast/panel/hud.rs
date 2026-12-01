@@ -1,6 +1,8 @@
 //! RTS command deck. The simulation owns orders and loadouts; this is presentation.
 use super::*;
 use bevy::ui::FocusPolicy;
+#[path = "hud/resource_graphs.rs"]
+pub mod resource_graphs;
 #[derive(Component)]
 pub struct Drawer;
 #[derive(Component)]
@@ -79,10 +81,12 @@ pub(crate) enum HudPart {
     MassDivider,
     EnergyCell,
     EnergyValueRow,
+    EnergyHint,
     ForceLeadDivider,
     StatusLeadDivider,
     NavButton,
     NavLabel,
+    CommandKey(KeyCode),
     RosterPager,
     RosterGroupToggle,
 }
@@ -100,11 +104,12 @@ pub fn roster_page_size(window_width: f32) -> usize {
 pub fn scale(size: Vec2) -> f32 {
     (size.x / 1920.).min(size.y / 1080.).clamp(1., 2.)
 }
-fn notice_layout(viewport: Vec2, header_width: f32, _compact: bool) -> (Vec2, f32, f32) {
+fn notice_layout(viewport: Vec2, header_width: f32, queue_width: f32) -> (Vec2, f32, f32) {
     let left = 32. + header_width.max(132.);
+    let right = viewport.x - 16. - queue_width - 12.;
     (
         Vec2::new(left, 12.),
-        (viewport.x - 472. - left).clamp(120., 380.),
+        (right - left).clamp(120., 380.),
         88.,
     )
 }
@@ -183,7 +188,7 @@ fn hud_icon(bytes: &[u8], images: &mut Assets<Image>) -> Handle<Image> {
     img.sampler = bevy::image::ImageSampler::linear();
     images.add(img)
 }
-fn button(p: &mut ChildSpawnerCommands, font: &TextFont, text: &str, action: Action) -> Entity {
+pub(super) fn button(p: &mut ChildSpawnerCommands, font: &TextFont, text: &str, action: Action) -> Entity {
     button_icon(p, font, text, action, None, None)
 }
 fn button_icon(
@@ -223,7 +228,7 @@ fn button_icon(
             p.spawn((
                 ImageNode {
                     image: handle,
-                    color: theme::CYAN.with_alpha(0.92),
+                    color: theme::INSTRUMENT,
                     ..default()
                 },
                 Node {
@@ -459,6 +464,8 @@ pub fn build_with_icons(
     let badge_face = data_face.unwrap_or(&oswald_data);
     let data = &oswald_data;
 
+    let icon_mass = images.as_deref_mut().map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/box.rgba"), im));
+    let icon_energy = images.as_deref_mut().map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/zap.rgba"), im));
     let icon_grid = images
         .as_deref_mut()
         .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/grid-3x3.rgba"), im));
@@ -499,7 +506,7 @@ pub fn build_with_icons(
         .as_deref_mut()
         .map(|im| hud_icon(include_bytes!("../../../../../../data/ui/icons/users.rgba"), im));
 
-    // Frameless optical telemetry strip with 3-row resource cells (P0-1, P2-5, P2-7).
+    // Quiet telemetry glass: values, hairline meters and short register marks.
     commands
         .spawn(chrome(
             Node {
@@ -520,10 +527,10 @@ pub fn build_with_icons(
         .insert((
             HeaderIsland,
             optical_ui::Rail,
-            BackgroundColor(theme::PANEL_GLASS),
+            BackgroundColor(theme::PANEL_GLASS.with_alpha(0.28)),
         ))
         .with_children(|p| {
-            theme::corners(p);
+            theme::corners_sized(p, 4., theme::INSTRUMENT.with_alpha(0.18));
             // Collapsed marker retained for compatibility; duplicate ПЕРИМЕТР brand is omitted in combat HUD.
             p.spawn((
                 HeaderBrand,
@@ -542,7 +549,7 @@ pub fn build_with_icons(
                 },
             ))
             .with_children(|p| {
-                // MASS 3-row cell: kicker -> held/cap + rate -> 20-segment 120x3 bar.
+                // Values above a subdued live trace and a functional capacity/load hairline.
                 p.spawn((
                     HudPart::MassCell,
                     Node {
@@ -553,17 +560,7 @@ pub fn build_with_icons(
                     },
                 ))
                 .with_children(|p| {
-                    p.spawn((
-                        Text::new("МАССА"),
-                        TextFont {
-                            font_size: FontSize::Px(12.0),
-                            ..font.clone()
-                        },
-                        bevy::text::LetterSpacing::Px(1.5),
-                        TextColor(theme::MUTED),
-                        TextLayout::no_wrap(),
-                        Pickable::IGNORE,
-                    ));
+
                     p.spawn((
                         HudPart::MassValueRow,
                         Node {
@@ -576,6 +573,9 @@ pub fn build_with_icons(
                         Pickable::IGNORE,
                     ))
                     .with_children(|p| {
+                        if let Some(handle) = icon_mass.clone() {
+                            p.spawn((ImageNode {image:handle,color:theme::INSTRUMENT,..default()},Node {width:px(17),height:px(17),flex_shrink:0.,align_self:AlignSelf::Center,..default()},Pickable::IGNORE));
+                        }
                         p.spawn((
                             HudText(9),
                             Text::new(""),
@@ -602,20 +602,21 @@ pub fn build_with_icons(
                     p.spawn((
                         Node {
                             width: px(120),
-                            height: px(3),
+                            height: px(12),
                             column_gap: px(1),
-                            align_items: AlignItems::Center,
+                            align_items: AlignItems::FlexEnd,
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
                     .with_children(|p| {
+                        resource_graphs::build(p, 0);
                         for seg in 0..20 {
                             p.spawn((
                                 HeaderMeter(0, seg),
                                 Node {
                                     width: px(5),
-                                    height: px(3),
+                                    height: px(2),
                                     ..default()
                                 },
                                 BackgroundColor(theme::FRAME),
@@ -628,15 +629,16 @@ pub fn build_with_icons(
                     HudPart::MassDivider,
                     Node {
                         width: px(1),
-                        height: px(30),
+                        height: px(8),
                         ..default()
                     },
-                    BackgroundColor(theme::FRAME),
+                    BackgroundColor(theme::INSTRUMENT.with_alpha(0.24)),
                     Pickable::IGNORE,
                 ));
-                // ENERGY 3-row cell: kicker -> prominent net balance + gen/dem -> 20-segment 120x3 load bar.
+                // Keep the net balance next to its symbol and the full breakdown on hover.
                 p.spawn((
                     HudPart::EnergyCell,
+                    bevy::ui::RelativeCursorPosition::default(),
                     Node {
                         flex_direction: FlexDirection::Column,
                         row_gap: px(2),
@@ -645,29 +647,21 @@ pub fn build_with_icons(
                     },
                 ))
                 .with_children(|p| {
-                    p.spawn((
-                        Text::new("ЭНЕРГИЯ"),
-                        TextFont {
-                            font_size: FontSize::Px(12.0),
-                            ..font.clone()
-                        },
-                        bevy::text::LetterSpacing::Px(1.5),
-                        TextColor(theme::MUTED),
-                        TextLayout::no_wrap(),
-                        Pickable::IGNORE,
-                    ));
+
                     p.spawn((
                         HudPart::EnergyValueRow,
                         Node {
                             min_width: px(132),
                             align_items: AlignItems::Baseline,
-                            justify_content: JustifyContent::SpaceBetween,
                             column_gap: px(6),
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
                     .with_children(|p| {
+                        if let Some(handle) = icon_energy.clone() {
+                            p.spawn((ImageNode {image:handle,color:theme::INSTRUMENT,..default()},Node {width:px(17),height:px(17),flex_shrink:0.,align_self:AlignSelf::Center,..default()},Pickable::IGNORE));
+                        }
                         p.spawn((
                             HudText(11),
                             Text::new(""),
@@ -679,35 +673,25 @@ pub fn build_with_icons(
                             TextLayout::no_wrap(),
                             Pickable::IGNORE,
                         ));
-                        p.spawn((
-                            HudText(14),
-                            Text::new(""),
-                            TextFont {
-                                font_size: FontSize::Px(12.0),
-                                ..data.clone()
-                            },
-                            TextColor(theme::MUTED),
-                            TextLayout::no_wrap(),
-                            Pickable::IGNORE,
-                        ));
                     });
                     p.spawn((
                         Node {
                             width: px(120),
-                            height: px(3),
+                            height: px(12),
                             column_gap: px(1),
-                            align_items: AlignItems::Center,
+                            align_items: AlignItems::FlexEnd,
                             ..default()
                         },
                         Pickable::IGNORE,
                     ))
                     .with_children(|p| {
+                        resource_graphs::build(p, 1);
                         for seg in 0..20 {
                             p.spawn((
                                 HeaderMeter(1, seg),
                                 Node {
                                     width: px(5),
-                                    height: px(3),
+                                    height: px(2),
                                     ..default()
                                 },
                                 BackgroundColor(theme::FRAME),
@@ -715,6 +699,14 @@ pub fn build_with_icons(
                             ));
                         }
                     });
+                    p.spawn((
+                        HudPart::EnergyHint, HudText(90), Text::new(""),
+                        TextFont { font_size: FontSize::Px(14.), ..data.clone() },
+                        TextColor(theme::TEXT), TextLayout::no_wrap(), BackgroundColor(theme::PANEL_MODAL),
+                        Node { position_type: PositionType::Absolute, top: percent(100), left: px(0),
+                            margin: UiRect::top(px(8)), padding: UiRect::axes(px(8), px(4)),
+                            display: Display::None, ..default() }, GlobalZIndex(40), Pickable::IGNORE,
+                    ));
                 });
             });
             // Force census cell: grid-3x3 icon + own (CYAN) / foe (DANGER), hidden on compact.
@@ -731,11 +723,11 @@ pub fn build_with_icons(
                     HudPart::ForceLeadDivider,
                     Node {
                         width: px(1),
-                        height: px(28),
+                        height: px(8),
                         margin: UiRect::right(px(4)),
                         ..default()
                     },
-                    BackgroundColor(theme::FRAME),
+                    BackgroundColor(theme::INSTRUMENT.with_alpha(0.24)),
                     Pickable::IGNORE,
                 ));
                 if let Some(h) = icon_grid.clone() {
@@ -826,13 +818,13 @@ pub fn build_with_icons(
                     p.spawn((
                         Node {
                             padding: UiRect::axes(px(5), px(1)),
-                            border: UiRect::all(px(1)),
+                            border: UiRect::ZERO,
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.08, 0.08, 0.16, 0.34)),
-                        BorderColor::all(theme::LAVENDER.with_alpha(0.45)),
+                        BackgroundColor(Color::NONE),
+                        BorderColor::all(theme::INSTRUMENT.with_alpha(0.20)),
                         Pickable::IGNORE,
                     ))
                     .with_children(|p| {
@@ -905,7 +897,7 @@ pub fn build_with_icons(
                     p.spawn((
                         ImageNode {
                             image: h,
-                            color: theme::CYAN.with_alpha(0.92),
+                            color: theme::INSTRUMENT,
                             ..default()
                         },
                         Node {
@@ -966,7 +958,7 @@ pub fn build_with_icons(
                     p.spawn((
                         ImageNode {
                             image: h,
-                            color: theme::CYAN.with_alpha(0.92),
+                            color: theme::INSTRUMENT,
                             ..default()
                         },
                         Node {
@@ -1031,7 +1023,7 @@ pub fn build_with_icons(
                     },
                     ImageNode {
                         image: pause_handle,
-                        color: theme::CYAN.with_alpha(0.92),
+                        color: theme::INSTRUMENT,
                         ..default()
                     },
                     Node {
@@ -1077,44 +1069,44 @@ pub fn build_with_icons(
         .insert((
             LowerIsland::Commands,
             optical_ui::Rail,
-            BackgroundColor(theme::PANEL_GLASS),
+            BackgroundColor(theme::PANEL_GLASS.with_alpha(0.58)),
         ))
         .with_children(|p| {
-            theme::corners(p);
-            // Internal 1px FRAME dividers aligned strictly to the 3x2 66x42 matrix.
+            theme::corners_sized(p, 4., theme::INSTRUMENT.with_alpha(0.18));
+            // Short registration marks preserve the 3x2 rhythm without enclosing each button.
             for left_px in [67.0, 134.0] {
                 p.spawn((
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(left_px),
                         top: px(6),
-                        bottom: px(6),
+                        height: px(8),
                         width: px(1),
                         ..default()
                     },
-                    BackgroundColor(theme::FRAME),
+                    BackgroundColor(theme::INSTRUMENT.with_alpha(0.10)),
                     Pickable::IGNORE,
                 ));
             }
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(6),
-                    right: px(6),
+                    left: px(91),
+                    width: px(20),
                     top: px(43),
                     height: px(1),
                     ..default()
                 },
-                BackgroundColor(theme::FRAME),
+                BackgroundColor(theme::INSTRUMENT.with_alpha(0.10)),
                 Pickable::IGNORE,
             ));
-            for (name, action, ic, hk) in [
-                ("Ход", Action::MoveOrder, icon_move, "M"),
-                ("Атака", Action::Fire, icon_bomb, "T"),
-                ("Стоп", Action::Stop, icon_square, "S"),
-                ("Патруль", Action::Patrol, icon_patrol, "P"),
-                ("Огонь", Action::AutoAttack, icon_cross, "D"),
-                ("Ещё", Action::Drawer(5), icon_more, "I"),
+            for (name, action, ic, key, hk) in [
+                ("Ход", Action::MoveOrder, icon_move, KeyCode::KeyM, "M"),
+                ("Атака", Action::Fire, icon_bomb, KeyCode::KeyF, "F"),
+                ("Стоп", Action::Stop, icon_square, KeyCode::KeyS, "S"),
+                ("Патруль", Action::Patrol, icon_patrol, KeyCode::KeyP, "P"),
+                ("Автоогонь", Action::AutoAttack, icon_cross, KeyCode::KeyD, "D"),
+                ("Сводка", Action::Drawer(5), icon_more, KeyCode::KeyI, "I"),
             ] {
                 p.spawn((
                     Button,
@@ -1128,10 +1120,10 @@ pub fn build_with_icons(
                         padding: UiRect {
                             left: px(3),
                             right: px(3),
-                            top: px(5),
-                            bottom: px(3),
+                            top: px(2),
+                            bottom: px(1),
                         },
-                        row_gap: px(2),
+                        row_gap: px(0),
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
                         justify_content: JustifyContent::SpaceBetween,
@@ -1143,20 +1135,30 @@ pub fn build_with_icons(
                     BorderColor::all(Color::NONE),
                 ))
                 .with_children(|p| {
-                    // 15x15px 1px FRAME top-right hotkey badge.
+                    // 17x17px 1px FRAME top-right hotkey badge.
+                    if action == Action::AutoAttack {
+                        p.spawn((
+                            HudText(91), Text::new(""),
+                            TextFont { font_size: FontSize::Px(11.0), ..badge_face.clone() },
+                            TextColor(theme::TEXT), TextLayout::no_wrap(),
+                            Node { position_type: PositionType::Absolute, top: px(4), left: px(17), ..default() },
+                            Pickable::IGNORE,
+                        ));
+                    }
                     p.spawn((
+                        HudPart::CommandKey(key),
                         Node {
                             position_type: PositionType::Absolute,
                             right: px(2),
                             top: px(2),
-                            width: px(15),
-                            height: px(15),
-                            border: UiRect::all(px(1)),
+                            width: px(17),
+                            height: px(17),
+                            border: UiRect::ZERO,
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::Center,
                             ..default()
                         },
-                        BackgroundColor(Color::srgba(0.014, 0.028, 0.046, 0.72)),
+                        BackgroundColor(Color::NONE),
                         BorderColor::all(theme::FRAME),
                         Pickable::IGNORE,
                     ))
@@ -1164,34 +1166,36 @@ pub fn build_with_icons(
                         p.spawn((
                             Text::new(hk),
                             TextFont {
-                                font_size: FontSize::Px(12.0),
+                                font_size: FontSize::Px(14.0),
                                 ..badge_face.clone()
                             },
-                            TextColor(theme::MUTED),
+                            TextColor(theme::TEXT),
                             TextLayout::no_wrap(),
                             Pickable::IGNORE,
                         ));
                     });
                     if let Some(handle) = ic {
+                        // Keep the icon, state and shortcut in distinct columns.
+                        let instrument = if action == Action::AutoAttack {
+                            p.spawn((Node { width: px(20), height: px(20), flex_shrink: 0., ..default() }, Pickable::IGNORE));
+                            Node { position_type: PositionType::Absolute, left: px(2), top: px(4), width: px(12), height: px(12), ..default() }
+                        } else {
+                            Node { width: px(20), height: px(20), flex_shrink: 0., ..default() }
+                        };
                         p.spawn((
                             ImageNode {
                                 image: handle,
-                                color: theme::CYAN.with_alpha(0.92),
+                                color: theme::INSTRUMENT,
                                 ..default()
                             },
-                            Node {
-                                width: px(16),
-                                height: px(16),
-                                flex_shrink: 0.,
-                                ..default()
-                            },
+                            instrument,
                             Pickable::IGNORE,
                         ));
                     } else {
                         p.spawn((
                             Node {
-                                width: px(16),
-                                height: px(16),
+                                width: px(20),
+                                height: px(20),
                                 flex_shrink: 0.,
                                 ..default()
                             },
@@ -1201,7 +1205,7 @@ pub fn build_with_icons(
                     let mut lbl = p.spawn((
                         Text::new(name),
                         TextFont {
-                            font_size: FontSize::Px(12.0),
+                            font_size: FontSize::Px(14.0),
                             ..font.clone()
                         },
                         TextColor(if action == Action::AutoAttack {
@@ -1414,7 +1418,7 @@ pub fn build_with_icons(
                     p.spawn((
                         ImageNode {
                             image: h,
-                            color: theme::CYAN.with_alpha(0.92),
+                            color: theme::INSTRUMENT,
                             ..default()
                         },
                         Node {
@@ -1626,6 +1630,11 @@ pub fn build_with_icons(
                 TextColor(theme::TEXT),
                 HudText(3),
             ));
+            p.spawn((Button, Action::ToggleBriefing, Node {
+                align_self: AlignSelf::Start, padding: UiRect::axes(px(6), px(2)), ..default()
+            }, BackgroundColor(theme::PANEL_SHEET))).with_children(|p| {
+                p.spawn((HudText(230), Text::new(""), font.clone(), TextColor(theme::MUTED), Pickable::IGNORE));
+            });
         });
 }
 fn weapon_name(w: BattleWeapon) -> &'static str {
@@ -1649,14 +1658,17 @@ pub fn refresh(
     edit: Res<Workshop>,
     panel: Res<Panel>,
     _spatial: Option<Res<spatial_ui::State>>,
-    (catalog, control_groups): (
+    (catalog, control_groups, pilot, settings): (
         Option<Res<construction::Catalog>>,
         Option<Res<workbench::ControlGroups>>,
+        Option<Res<pilot::Pilot>>,
+        Option<Res<knobs::Overrides>>,
     ),
     windows: Query<&Window>,
-    (_battle_bar, header_nodes): (
-        Query<&ComputedNode, With<BattleControls>>,
+    (energy_cells, header_nodes, production_nodes): (
+        Query<(&HudPart, &bevy::ui::RelativeCursorPosition)>,
         Query<&ComputedNode, With<HeaderIsland>>,
+        Query<&ComputedNode, With<construction::production_hud::Root>>,
     ),
     mut text: Query<
         (
@@ -1741,7 +1753,11 @@ pub fn refresh(
         .iter()
         .map(|n| n.size().x * n.inverse_scale_factor())
         .fold(0., f32::max);
-    let (notice_at, notice_width, notice_height) = notice_layout(viewport, header_width, compact);
+    let queue_width = production_nodes.iter()
+        .map(|node| node.size().x * node.inverse_scale_factor())
+        .fold(0., f32::max);
+    let (notice_at, notice_width, notice_height) = notice_layout(viewport, header_width, queue_width);
+    let energy_hovered = energy_cells.iter().any(|(part, cursor)| *part == HudPart::EnergyCell && cursor.cursor_over());
     let selected = if battle {
         edit.controlled
             .and_then(|i| view.units.get(i).map(|u| (i, u)))
@@ -1812,10 +1828,11 @@ pub fn refresh(
     let display_page = panel.roster_page % display_pages;
     let catalog_hidden = catalog.as_ref().is_none_or(|c| c.is_hidden());
 
+    let command_keys = command_keys_enabled(battle, &edit, pilot.as_deref(), settings.as_deref(), catalog.as_deref());
     let has_mass = battle && scene.matter_total.is_some();
     let has_energy = battle && (scene.matter_total.is_some() || scene.energy_total != (0, 0));
     let has_economy = has_mass || has_energy;
-    let show_force = battle && !compact;
+    let show_force = battle && viewport.x >= 1180.;
 
     for (
         mut node,
@@ -1841,7 +1858,12 @@ pub fn refresh(
             }
         }
         if drawer.is_some() {
-            let bottom = px(if compact { 16 } else { 196 });
+            let width = px(if compact { 316 } else { 336 });
+            if node.width != width { node.width = width; }
+            let queue_height = production_nodes.iter().map(|n| n.size().y * n.inverse_scale_factor()).fold(0., f32::max);
+            let top = px((12. + queue_height + 8.).max(74.));
+            if node.top != top { node.top = top; }
+            let bottom = px(if compact { 116 } else { 196 });
             if node.bottom != bottom {
                 node.bottom = bottom;
             }
@@ -1851,7 +1873,9 @@ pub fn refresh(
             let max_w = percent(42);
             let l = px(notice_at.x);
             let t = px(notice_at.y);
-            let max_h = if notice_height.is_finite() {
+            let max_h = if panel.mission.is_some() {
+                px(if panel.briefing_expanded { viewport.y * 0.55 } else { viewport.y * 0.32 })
+            } else if notice_height.is_finite() {
                 px(notice_height)
             } else {
                 Val::Auto
@@ -1908,20 +1932,14 @@ pub fn refresh(
             }
         }
         if strip.is_some() {
-            let max_w = px(if compact_nav {
-                (viewport.x - 416.0).clamp(300.0, 820.0)
-            } else {
-                (viewport.x - 690.0).clamp(420.0, 860.0)
-            });
-            if node.bottom != px(64) {
-                node.bottom = px(64);
-            }
-            if node.right != Val::Auto {
-                node.right = Val::Auto;
-            }
-            if node.max_width != max_w {
-                node.max_width = max_w;
-            }
+            let compact = construction::is_compact_dock(viewport);
+            let left = px(construction::catalogue_left(viewport));
+            let bottom = px(if compact { 64. } else { 16. });
+            let max_w = px((viewport.x - construction::catalogue_left(viewport) - 226.).clamp(96., 1000.));
+            if node.left != left { node.left = left; }
+            if node.bottom != bottom { node.bottom = bottom; }
+            if node.right != Val::Auto { node.right = Val::Auto; }
+            if node.max_width != max_w { node.max_width = max_w; }
         }
         match part {
             Some(HudPart::MassValueRow) => {
@@ -1962,9 +1980,11 @@ pub fn refresh(
                 HudPart::MassCell => Some(has_mass),
                 HudPart::MassDivider => Some(has_mass && has_energy),
                 HudPart::EnergyCell => Some(has_energy),
+                HudPart::EnergyHint => Some(has_energy && energy_hovered),
                 HudPart::ForceLeadDivider => Some(has_economy && show_force),
                 HudPart::StatusLeadDivider => Some(has_economy || show_force),
                 HudPart::NavLabel => Some(!compact_nav),
+                HudPart::CommandKey(key) => Some(command_keys && command_key_available(*key, !catalog_hidden)),
                 HudPart::RosterPager => Some(battle && display_pages > 1),
                 HudPart::RosterGroupToggle => Some(battle && roster.len() > 1),
                 HudPart::MassValueRow | HudPart::EnergyValueRow => None,
@@ -2100,6 +2120,8 @@ pub fn refresh(
                         .as_ref()
                         .is_some_and(|m| m.active_goal(view).is_some()),
             )
+        } else if action == Some(&Action::ToggleBriefing) {
+            Some(panel.mission.is_some())
         } else if briefing.is_some() {
             Some(
                 !(compact && panel.drawer != 0)
@@ -2161,20 +2183,20 @@ pub fn refresh(
         let next = if *kind == 0 {
             let lit = (*seg as f32 + 0.5) / 20.0 <= mass_ratio;
             if !lit {
-                theme::FRAME
+                theme::FRAME.with_alpha(0.18)
             } else if mass_full {
                 theme::AMBER
             } else {
-                theme::CYAN
+                theme::CYAN.with_alpha(0.42)
             }
         } else if energy_deficit {
             theme::DANGER
         } else {
             let lit = (*seg as f32 + 0.5) / 20.0 <= energy_load_ratio;
             if lit {
-                theme::CYAN
+                theme::CYAN.with_alpha(0.42)
             } else {
-                theme::FRAME
+                theme::FRAME.with_alpha(0.18)
             }
         };
         if bg.0 != next {
@@ -2302,21 +2324,27 @@ pub fn refresh(
         }
     }
 
-    let auto_fire_active = if battle {
-        !selected_ids.is_empty()
-            && selected_ids.iter().all(|&i| {
-                view.units
-                    .get(i)
-                    .is_some_and(|a| a.order == Some(sim_core::blast::battle::Order::Auto))
-            })
-    } else {
-        view.auto_attack
-    };
+    let auto_count = selected_ids.iter().filter(|&&i| {
+        view.units.get(i).is_some_and(|unit| unit.order == Some(sim_core::blast::battle::Order::Auto))
+    }).count();
+    let auto_fire_active = if battle { auto_count > 0 && auto_count == selected_ids.len() } else { view.auto_attack };
     let separate_energy = text
         .iter()
         .any(|(hud_id, _, _, _, _)| hud_id.is_some_and(|id| id.0 == 11));
 
     for (hud_id, group_badge, auto_fire, mut t, color) in &mut text {
+        if hud_id.is_some_and(|id| id.0 == 91) {
+            let (state, ink) = if auto_fire_active {
+                ("ВКЛ", theme::CYAN)
+            } else if battle && auto_count > 0 {
+                ("ЧАСТ.", theme::ACCENT)
+            } else {
+                ("ВЫКЛ", theme::TEXT)
+            };
+            if t.as_str() != state { **t = state.to_owned(); }
+            if let Some(mut color) = color { color.set_if_neq(TextColor(ink)); }
+            continue;
+        }
         if let Some(RosterGroupText(slot)) = group_badge {
             let value = if battle {
                 match *slot {
@@ -2405,6 +2433,8 @@ pub fn refresh(
             }
         }
         let value = match id.0 {
+            90 if energy_hovered => format!("Выработка {}/с · расход {}/с",
+                economy_display::energy(gen_e), economy_display::energy(dem_e)),
             9 => {
                 if !separate_energy {
                     let matter = scene
@@ -2448,7 +2478,7 @@ pub fn refresh(
             }
             12 => {
                 if battle {
-                    view.counts[0].to_string()
+                    format!("Свои {}", view.counts[0])
                 } else {
                     String::new()
                 }
@@ -2465,21 +2495,9 @@ pub fn refresh(
                     String::new()
                 }
             }
-            14 => {
-                if has_energy {
-                    let (generation, demand) = scene.energy_total;
-                    format!(
-                        "{} / {}",
-                        economy_display::energy(generation),
-                        economy_display::energy(demand)
-                    )
-                } else {
-                    String::new()
-                }
-            }
             15 => {
                 if battle {
-                    view.counts[1].to_string()
+                    format!("Враг {}", view.counts[1])
                 } else {
                     String::new()
                 }
@@ -2812,6 +2830,7 @@ pub fn refresh(
                     )
                 }
             }
+            230 => if panel.briefing_expanded { "Свернуть задание" } else { "Подробнее о задании" }.into(),
             3 => {
                 let phase = if battle {
                     match view.phase {
@@ -2835,8 +2854,8 @@ pub fn refresh(
                     ""
                 };
                 let briefing = if let Some(mission) = &panel.mission {
-                    if compact {
-                        mission.readout()
+                    if !panel.briefing_expanded {
+                        mission.summary()
                     } else {
                         format!("{}\n{}", mission.readout(), panel.briefing)
                     }
@@ -2852,8 +2871,7 @@ pub fn refresh(
                     panel.briefing.clone()
                 };
                 let heading = if phase.is_empty()
-                    || (compact
-                        && panel.mission.is_some()
+                    || (panel.mission.is_some()
                         && view.phase == sim_core::blast::battle::Phase::Fighting)
                 {
                     String::new()
@@ -3005,11 +3023,6 @@ pub(crate) mod tests {
         } else {
             "0/с".into()
         };
-        let expected_energy_pair = format!(
-            "{} / {}",
-            economy_display::energy(generation),
-            economy_display::energy(demand)
-        );
         let mut texts = app.world_mut().query::<(&HudText, &Text)>();
         let mut find_text = |world: &World, code: u8| -> String {
             texts
@@ -3023,7 +3036,13 @@ pub(crate) mod tests {
         assert_eq!(find_text(app.world(), 9), expected_mass);
         assert_eq!(find_text(app.world(), 13), "0/с");
         assert_eq!(find_text(app.world(), 11), expected_energy_net);
-        assert_eq!(find_text(app.world(), 14), expected_energy_pair);
+        assert_eq!(find_text(app.world(), 90), "");
+        app.world_mut().query::<(&HudPart, &mut bevy::ui::RelativeCursorPosition)>()
+            .iter_mut(app.world_mut()).find(|(part, _)| **part == HudPart::EnergyCell)
+            .unwrap().1.cursor_over = true;
+        app.update();
+        assert_eq!(find_text(app.world(), 90), format!("Выработка {}/с · расход {}/с",
+            economy_display::energy(generation), economy_display::energy(demand)));
         let meters = app
             .world_mut()
             .query::<&HeaderMeter>()
@@ -3066,8 +3085,12 @@ pub(crate) mod tests {
     }
     #[test]fn compact_notice_stays_between_header_and_queue_above_the_projection(){
         for width in [960.,1280.] {
-            let (at,w,h)=notice_layout(Vec2::new(width,540.),132.,true);
-            assert!(at.x>=16.+132.+16.);assert!(at.x+w<=width-456.-16.);
+            let viewport = Vec2::new(width, 540.);
+            let queue = construction::production_hud::panel_width(viewport);
+            let (at, w, h) = notice_layout(viewport, 358., queue);
+            assert!(at.x >= 16. + 358. + 16.);
+            assert!(w >= 260.);
+            assert!(at.x + w <= width - queue - 16. - 12.);
             assert!(at.y+h<=104.,"the projection's first safe row stays free");
         }
     }
@@ -4183,6 +4206,12 @@ pub(crate) mod tests {
             !briefing.contains("ПКМ"),
             "compact HUD already explains controls in the command deck"
         );
+        let full = app.world().resource::<Panel>().briefing.clone();
+        assert!(!full.is_empty() && !briefing.ends_with(&full));
+        click(&mut app, Action::ToggleBriefing);
+        assert!(texts.iter(app.world()).find(|(id, _)| id.0 == 3).unwrap().1.ends_with(&full));
+        click(&mut app, Action::ToggleBriefing);
+        assert!(!texts.iter(app.world()).find(|(id, _)| id.0 == 3).unwrap().1.ends_with(&full));
         let mut cards = app.world_mut().query_filtered::<
             &mut bevy::ui::RelativeCursorPosition,
             (With<BriefingCard>, With<PanelRoot>),
@@ -4633,6 +4662,8 @@ pub(crate) mod tests {
             .unwrap()
             .0;
         assert_eq!(fire_label_color, theme::TEXT);
+        let mut hud_text = app.world_mut().query::<(&HudText, &Text)>();
+        assert!(hud_text.iter(app.world()).any(|(id, t)| id.0 == 91 && t.as_str() == "ВКЛ"));
 
         click(&mut app, Action::AutoAttack);
         let off_label_color = app
@@ -4642,6 +4673,7 @@ pub(crate) mod tests {
             .unwrap()
             .0;
         assert_eq!(off_label_color, theme::MUTED);
+        assert!(hud_text.iter(app.world()).any(|(id, t)| id.0 == 91 && t.as_str() == "ВЫКЛ"));
         click(&mut app, Action::AutoAttack);
 
         // Compact <1480x780 hides navigation text labels and shrinks buttons to 30x30.
@@ -4669,6 +4701,22 @@ pub(crate) mod tests {
                 assert_eq!(node.display, Display::Flex);
             }
         }
+
+        // F is the displayed attack key in both dock states; T remains an alias outside the catalogue.
+        assert!(command_key_available(KeyCode::KeyF, true));
+        assert!(!command_key_available(KeyCode::KeyT, true));
+        assert!(!command_key_available(KeyCode::KeyI, true));
+        let attack_badge = app.world_mut()
+            .query::<(&HudPart, &Node, &Children)>()
+            .iter(app.world())
+            .find(|(part, _, _)| **part == HudPart::CommandKey(KeyCode::KeyF))
+            .expect("visible attack shortcut");
+        assert_eq!(attack_badge.1.display, Display::Flex);
+        assert_eq!(app.world().get::<Text>(attack_badge.2[0]).unwrap().0, "F");
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyF);
+        app.update();
+        *app.world_mut().resource_mut::<ButtonInput<KeyCode>>() = default();
+        assert!(app.world().resource::<Panel>().ground_fire);
 
         // Combat command matrix hotkeys M, T, S, D.
         app.world_mut()
@@ -4885,12 +4933,25 @@ pub(crate) mod tests {
             resolution: (1920, 1080).into(),
             ..default()
         });
+        let body = app.world_mut().spawn((DrawerBody, ScrollPanel, ScrollPosition::default())).id();
+        let other = app.world_mut().spawn((ScrollPanel, ScrollPosition(Vec2::new(0., 75.)))).id();
         click(&mut app, Action::Drawer(6));
         assert_eq!(app.world().resource::<Panel>().drawer, 6);
         assert!(
             !app.world().resource::<knobs::Overrides>().open,
             "opening systems drawer on <2200px must close knobs sheet"
         );
+        app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y = 42.;
+        click(&mut app, Action::DrawerTab(6));
+        assert_eq!(app.world().resource::<Panel>().drawer, 6);
+        assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 42.);
+        click(&mut app, Action::DrawerTab(1));
+        assert_eq!(app.world().resource::<Panel>().drawer, 1);
+        assert_eq!(app.world().get::<ScrollPosition>(body).unwrap().y, 0.);
+        assert_eq!(app.world().get::<ScrollPosition>(other).unwrap().y, 75.);
+        click(&mut app, Action::Drawer(0));
+        assert_eq!(app.world().resource::<Panel>().drawer, 0);
+        click(&mut app, Action::Drawer(6));
         click(&mut app, Action::Settings);
         assert_eq!(
             app.world().resource::<Panel>().drawer,

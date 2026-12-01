@@ -9,6 +9,50 @@ use crate::blast::{
 };
 
 #[test]
+fn detach_world_preserves_a_runtime_with_retained_commands() {
+    let mut runtime = owner(RangeUnitKind::Tank, true);
+    runtime.submit(Envelope {
+        epoch: 7,
+        producer: 0,
+        sequence: 0,
+        requested_tick: 0,
+        command: Command::Order { actor: 0, order: Order::Hold, destination: None },
+    }).unwrap();
+    let checkpoint = runtime.checkpoint().to_bytes();
+    let runtime = runtime.try_into_world().err().expect("retained command");
+    assert_eq!(runtime.checkpoint().to_bytes(), checkpoint);
+
+    let runtime = owner(RangeUnitKind::Tank, true);
+    let world = runtime.world().snapshot();
+    let detached = runtime.try_into_world().ok().expect("empty runtime");
+    assert_eq!(world, detached.snapshot());
+}
+
+#[test]
+fn tactical_orders_use_existing_admission_and_preserve_fallback() {
+    for allied in [true, false] {
+        let actor = usize::from(!allied);
+        let mut runtime = owner(RangeUnitKind::Tank, true);
+        let mut ordinary = replica(&runtime);
+        let checkpoint = runtime.state_hash();
+        let duplicate = Decision { actor, order: AiOrder::Move([260, 360]) };
+        assert!(runtime.step_with_tactical_orders(allied, vec![duplicate, duplicate]).is_err());
+        assert_eq!(runtime.state_hash(), checkpoint);
+        let invalid = Decision { actor, order: AiOrder::Move([-100, -100]) };
+        assert!(runtime.step_with_tactical_orders(allied, vec![invalid]).unwrap().is_empty());
+        ordinary.step().unwrap();
+        assert_eq!(runtime.state_hash(), ordinary.state_hash());
+
+        let mut changed = owner(RangeUnitKind::Tank, true);
+        changed.world.enable_battle_ai_trace();
+        assert_eq!(changed.step_with_tactical_orders(allied, vec![duplicate]).unwrap(), vec![duplicate]);
+        assert_eq!(changed.world.battle.actors[actor].order, Order::Move);
+        assert_eq!(changed.world.units[actor].motion.destination, Some([260, 360]));
+        assert!(changed.world.battle.ai_step.is_none());
+    }
+}
+
+#[test]
 fn manual_handoff_on_ai_deadline_records_and_replays_without_allied_rules() {
     for command in [
         Command::Order {
@@ -411,6 +455,7 @@ fn portable_frames_replay_both_sides_manual_queue_and_retained_plan_receipts() {
 #[test]
 fn rejected_external_move_uses_recorded_fallback_and_preserves_phase_outcomes() {
     let mut r = owner(RangeUnitKind::TurretT1, false);
+    r.world.enable_battle_ai_trace();
     let id = plan(&mut r, AiOrder::Move([450, 336]));
     let mut replay = replica(&r);
     let frame = r.step_record_ai().unwrap().unwrap();
@@ -422,8 +467,24 @@ fn rejected_external_move_uses_recorded_fallback_and_preserves_phase_outcomes() 
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].outcome, Outcome::Rejected);
     assert!(attempts[1].fallback && attempts[1].outcome.accepted());
+    let diagnostic = &r.world.battle_ai_trace().unwrap().enemy.actors[0];
+    assert_eq!(diagnostic.external.unwrap().outcome, Outcome::Rejected);
+    assert_eq!(diagnostic.policy_outcome, Some(attempts[1].outcome));
+    assert_eq!(diagnostic.accepted_order(), Some(attempts[1].decision.order));
     same(r.world(), replay.world());
     assert_eq!(r.state_hash(), replay.state_hash());
+}
+
+#[test]
+fn diagnostic_keeps_model_proposal_and_accepted_external_order_distinct() {
+    let mut r = owner(RangeUnitKind::Tank, false);
+    r.world.enable_battle_ai_trace();
+    let _ = plan(&mut r, AiOrder::Hold);
+    r.step_record_ai().unwrap().unwrap();
+    let diagnostic = &r.world.battle_ai_trace().unwrap().enemy.actors[0];
+    assert_eq!(diagnostic.order, AiOrder::Attack(0));
+    assert_eq!(diagnostic.policy_outcome, None);
+    assert_eq!(diagnostic.accepted_order(), Some(AiOrder::Hold));
 }
 
 #[test]

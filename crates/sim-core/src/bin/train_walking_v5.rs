@@ -88,6 +88,10 @@ struct ArenaMetrics {
     score: f64,
     reached: u32,
     total_units: u32,
+    unit_reached: Vec<bool>,
+    radius_entry_ticks: Vec<Option<u32>>,
+    order_completed_ticks: Vec<Option<u32>>,
+    group_completed: bool,
     mean_arrival: f64,
     stalls: u32,
     rejections: u32,
@@ -500,6 +504,8 @@ fn eval_arena(arena: &Arena, ml: Arc<Tuning>) -> ArenaMetrics {
         .collect();
     let start = prev.clone();
     let mut reached = vec![false; n];
+    let mut radius_entry_ticks = vec![None; n];
+    let mut order_completed_ticks = vec![None; n];
     let mut arrival = vec![arena.ticks; n];
     let mut stalls = 0u32;
     let mut rejections = 0u32;
@@ -512,31 +518,39 @@ fn eval_arena(arena: &Arena, ml: Arc<Tuning>) -> ArenaMetrics {
         let mut all_done = true;
         for i in 0..n {
             let m = &r.units[i].motion;
-            let cur = [fx_f64(m.pos[0]), fx_f64(m.pos[2])];
-            let disp = ((cur[0] - prev[i][0]).powi(2) + (cur[1] - prev[i][1]).powi(2)).sqrt();
-            prev[i] = cur;
+            let verdict = sim_core::blast::walking_arenas::evaluate_unit_arrival(m, arena.goals[i]);
+            if verdict.within_goal_radius && radius_entry_ticks[i].is_none() {
+                radius_entry_ticks[i] = Some(t + 1);
+            }
+            if verdict.order_completed && order_completed_ticks[i].is_none() {
+                order_completed_ticks[i] = Some(t + 1);
+            }
+            // Freeze `prev[i]` and stop accruing stalls once participant `i` has arrived,
+            // so `progress` and `arrival[i]` describe the exact same arrival moment!
             if reached[i] {
                 continue;
             }
-            all_done = false;
-            let gdist = ((cur[0] - arena.goals[i][0] as f64).powi(2)
-                + (cur[1] - arena.goals[i][1] as f64).powi(2))
-            .sqrt();
+            let cur = [fx_f64(m.pos[0]), fx_f64(m.pos[2])];
+            let disp = ((cur[0] - prev[i][0]).powi(2) + (cur[1] - prev[i][1]).powi(2)).sqrt();
+            prev[i] = cur;
             rejections += m.last_window_rejections;
             if m.blocked {
                 contacts += 1;
             }
             tilt_sum += fx_f64(m.hull.up.y).clamp(-1.0, 1.0).acos().to_degrees();
             tilt_n += 1;
-            if gdist <= 26.0 {
+            if verdict.arrived() {
                 reached[i] = true;
                 arrival[i] = t + 1;
-            } else if t >= 12 {
-                let cruise = m.speed.max(1) as f64;
-                let cruise_step = cruise / (sim_core::TICKS_PER_SECOND as f64);
-                let vel = fx_f64(m.drive.vel.abs());
-                if vel < cruise * 0.15 || disp < cruise_step * 0.10 {
-                    stalls += 1;
+            } else {
+                all_done = false;
+                if t >= 12 {
+                    let cruise = m.speed.max(1) as f64;
+                    let cruise_step = cruise / (sim_core::TICKS_PER_SECOND as f64);
+                    let vel = fx_f64(m.drive.vel.abs());
+                    if vel < cruise * 0.15 || disp < cruise_step * 0.10 {
+                        stalls += 1;
+                    }
                 }
             }
         }
@@ -573,15 +587,57 @@ fn eval_arena(arena: &Arena, ml: Arc<Tuning>) -> ArenaMetrics {
         - (contacts as f64 / nf) * 0.70
         - (mean_tilt - 3.0).max(0.0) * 6.0;
 
+    let group_completed = reached_cnt == n as u32;
     ArenaMetrics {
         score,
         reached: reached_cnt,
         total_units: n as u32,
+        unit_reached: reached,
+        radius_entry_ticks,
+        order_completed_ticks,
+        group_completed,
         mean_arrival: mean_arr,
         stalls,
         rejections,
         contacts,
         mean_tilt_deg: mean_tilt,
+    }
+}
+
+/// Hard per-participant & group-completion promotion gate (`Review #19`).
+/// Scalar score gains on other arenas NEVER excuse losing an arrived participant
+/// or breaking a completed group order relative to the baseline pack.
+fn check_promotion_gate(pairs: &[(&str, &ArenaMetrics, &ArenaMetrics)]) -> Result<(), String> {
+    let mut losses: Vec<String> = Vec::new();
+    for &(name, base, cand) in pairs {
+        let len = base.unit_reached.len().max(cand.unit_reached.len());
+        for u in 0..len {
+            let b_ok = base.unit_reached.get(u).copied().unwrap_or(false);
+            let c_ok = cand.unit_reached.get(u).copied().unwrap_or(false);
+            if b_ok && !c_ok {
+                let b_rad = base.radius_entry_ticks.get(u).copied().flatten();
+                let b_ord = base.order_completed_ticks.get(u).copied().flatten();
+                losses.push(format!(
+                    "{name}#{u} (base=arrived[rad={b_rad:?},ord={b_ord:?}] -> cand=lost, group {}/{} -> {}/{})",
+                    base.reached, base.total_units, cand.reached, cand.total_units
+                ));
+            }
+        }
+        if base.group_completed && !cand.group_completed && losses.iter().all(|s| !s.starts_with(name)) {
+            losses.push(format!(
+                "{name} group_incomplete ({}/{} -> {}/{})",
+                base.reached, base.total_units, cand.reached, cand.total_units
+            ));
+        }
+    }
+    if losses.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "participant arrival regression ({} lost): {}",
+            losses.len(),
+            losses.join("; ")
+        ))
     }
 }
 
@@ -647,7 +703,7 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
     let v5 = Arc::new(Tuning::from_ron(&fs::read_to_string(v5_path).expect("read v5")).expect("parse v5"));
 
     let mut csv = String::from(
-        "arena,split,plain_score,v4_score,v5_score,plain_reach,v4_reach,v5_reach,plain_stalls,v4_stalls,v5_stalls,plain_rej,v4_rej,v5_rej,plain_contacts,v4_contacts,v5_contacts,plain_tilt,v4_tilt,v5_tilt\n",
+        "arena,split,plain_score,v4_score,v5_score,plain_reach,v4_reach,v5_reach,plain_stalls,v4_stalls,v5_stalls,plain_rej,v4_rej,v5_rej,plain_contacts,v4_contacts,v5_contacts,plain_tilt,v4_tilt,v5_tilt,v5_group_completed,v5_last_radius_tick,v5_last_order_tick\n",
     );
     println!(
         "{:<30} | {:<7} | {:>7} -> {:>7} -> {:>7} | stalls {:>3}->{:>3}->{:>3} | rej {:>4}->{:>4}->{:>4} | reach",
@@ -663,6 +719,7 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
     let mut rj_p = 0u32;
     let mut rj_4 = 0u32;
     let mut rj_5 = 0u32;
+    let mut gate_rows: Vec<(&'static str, ArenaMetrics, ArenaMetrics)> = Vec::with_capacity(arenas.len());
 
     for a in &arenas {
         let mp = eval_arena(a, plain.clone());
@@ -694,8 +751,20 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
             m5.reached,
             m5.total_units,
         );
+        let last_rad = m5
+            .radius_entry_ticks
+            .iter()
+            .filter_map(|t| *t)
+            .max()
+            .unwrap_or(0);
+        let last_ord = m5
+            .order_completed_ticks
+            .iter()
+            .filter_map(|t| *t)
+            .max()
+            .unwrap_or(0);
         csv.push_str(&format!(
-            "{},{},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2}\n",
+            "{},{},{:.3},{:.3},{:.3},{},{},{},{},{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{},{},{}\n",
             a.name,
             sp,
             mp.score,
@@ -716,6 +785,9 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
             mp.mean_tilt_deg,
             m4.mean_tilt_deg,
             m5.mean_tilt_deg,
+            m5.group_completed,
+            last_rad,
+            last_ord,
         ));
         sum_p += mp.score;
         sum_4 += m4.score;
@@ -726,6 +798,7 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
         rj_p += mp.rejections;
         rj_4 += m4.rejections;
         rj_5 += m5.rejections;
+        gate_rows.push((a.name, m4, m5));
     }
     let nf = arenas.len() as f64;
     println!(
@@ -741,6 +814,12 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
         rj_4,
         rj_5
     );
+    let gate_refs: Vec<(&str, &ArenaMetrics, &ArenaMetrics)> =
+        gate_rows.iter().map(|(n, b, c)| (*n, b, c)).collect();
+    match check_promotion_gate(&gate_refs) {
+        Ok(()) => println!("PROMOTION_GATE: PASS (0 participant arrival regressions)"),
+        Err(report) => println!("PROMOTION_GATE: FAIL ({report})"),
+    }
     if let Some(parent) = std::path::Path::new(report_csv).parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -760,11 +839,17 @@ fn serve_loop(base_ron_path: &str) {
         .filter(|a| a.split == Split::Holdout)
         .collect();
 
-    // Precompute v4 reference per train arena for zero-regression hinge penalty!
+    // Precompute v4 reference across all arenas (`train + holdout`) for hinge penalty & promotion gate!
     let base_arc = Arc::new(base.clone());
-    let base_scores: Vec<f64> = train_arenas
+    let base_all_metrics: Vec<ArenaMetrics> = arenas
         .par_iter()
-        .map(|a| eval_arena(a, base_arc.clone()).score)
+        .map(|a| eval_arena(a, base_arc.clone()))
+        .collect();
+    let base_scores: Vec<f64> = arenas
+        .iter()
+        .zip(&base_all_metrics)
+        .filter(|(a, _)| a.split != Split::Holdout)
+        .map(|(_, m)| m.score)
         .collect();
     let base_mean = base_scores.iter().sum::<f64>() / (base_scores.len() as f64);
 
@@ -787,10 +872,37 @@ fn serve_loop(base_ron_path: &str) {
         if trimmed.is_empty() || trimmed == "QUIT" {
             break;
         }
+        if let Some(rest) = trimmed.strip_prefix("GATE ") {
+            let vals: Vec<i32> = rest
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse::<i32>().expect("int"))
+                .collect();
+            match apply_v5_params(&base, &vals) {
+                Ok(t) => {
+                    let cand_arc = Arc::new(t);
+                    let cand_metrics: Vec<ArenaMetrics> = arenas
+                        .par_iter()
+                        .map(|a| eval_arena(a, cand_arc.clone()))
+                        .collect();
+                    let pairs: Vec<(&str, &ArenaMetrics, &ArenaMetrics)> = arenas
+                        .iter()
+                        .zip(&base_all_metrics)
+                        .zip(&cand_metrics)
+                        .map(|((a, b), c)| (a.name, b, c))
+                        .collect();
+                    match check_promotion_gate(&pairs) {
+                        Ok(()) => writeln!(out, "GATE_PASS").unwrap(),
+                        Err(report) => writeln!(out, "GATE_FAIL {report}").unwrap(),
+                    }
+                }
+                Err(e) => writeln!(out, "GATE_FAIL invalid_params: {e}").unwrap(),
+            }
+            out.flush().unwrap();
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("SAVE ") {
-            let mut parts = rest.splitn(2, ' ');
-            let path = parts.next().unwrap();
-            let raw_nums = parts.next().unwrap_or("");
+            let (path, raw_nums) = rest.rsplit_once(' ').expect("save path and vector");
             let vals: Vec<i32> = raw_nums
                 .split(',')
                 .filter(|s| !s.is_empty())
@@ -851,7 +963,7 @@ fn serve_loop(base_ron_path: &str) {
 
 fn main() {
     rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+        .num_threads(std::env::var("RTS_ML_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4).clamp(1, 4))
         .build_global()
         .ok();
     let args: Vec<String> = std::env::args().collect();
@@ -862,7 +974,7 @@ fn main() {
         let v4 = args
             .get(2)
             .map(|s| s.as_str())
-            .unwrap_or("out/walking-ml-v4-20261121/walking-ml-v4.ron");
+            .unwrap_or("data/walking-ml.ron");
         let v5 = args.get(3).map(|s| s.as_str()).unwrap_or("data/walking-ml.ron");
         let csv = args
             .get(4)
@@ -872,5 +984,67 @@ fn main() {
     } else {
         eprintln!("Usage:\n  train_walking_v5 --serve <base_v4.ron>\n  train_walking_v5 --benchmark <v4.ron> <v5.ron> <out.csv>");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn promotion_gate_rejects_single_lost_participant_despite_higher_mean_score() {
+        let base_bridge = ArenaMetrics {
+            score: 80.0,
+            reached: 2,
+            total_units: 4,
+            unit_reached: vec![true, true, false, false],
+            group_completed: false,
+            ..ArenaMetrics::default()
+        };
+        let cand_bridge = ArenaMetrics {
+            score: 72.0,
+            reached: 1,
+            total_units: 4,
+            unit_reached: vec![true, false, false, false],
+            group_completed: false,
+            ..ArenaMetrics::default()
+        };
+        let base_holdout = ArenaMetrics {
+            score: 40.0,
+            reached: 0,
+            total_units: 4,
+            unit_reached: vec![false, false, false, false],
+            group_completed: false,
+            ..ArenaMetrics::default()
+        };
+        let cand_holdout = ArenaMetrics {
+            score: 145.0,
+            reached: 3,
+            total_units: 4,
+            unit_reached: vec![true, true, true, false],
+            group_completed: false,
+            ..ArenaMetrics::default()
+        };
+
+        let pairs = [
+            ("traffic_bridge_2v2_striders", &base_bridge, &cand_bridge),
+            ("holdout_bridge_mixed_2v2", &base_holdout, &cand_holdout),
+        ];
+        let err = check_promotion_gate(&pairs)
+            .expect_err("losing participant #1 must reject promotion even when holdout improves");
+        assert!(
+            err.contains("traffic_bridge_2v2_striders#1"),
+            "report must name exact lost participant, got: {err}"
+        );
+        assert!(
+            err.contains("group 2/4 -> 1/4"),
+            "report must include group arrival delta, got: {err}"
+        );
+
+        let clean_pairs = [
+            ("traffic_bridge_2v2_striders", &base_bridge, &base_bridge),
+            ("holdout_bridge_mixed_2v2", &base_holdout, &cand_holdout),
+        ];
+        assert!(check_promotion_gate(&clean_pairs).is_ok());
     }
 }

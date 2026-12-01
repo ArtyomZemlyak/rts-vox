@@ -204,7 +204,8 @@ impl crate::World {
                 part.cells,
                 frames,
                 part.shape,
-            );
+            )
+            .with_turret_y(template.turret_y);
             let speed = self.units.vel[id].div(Fx::from_int(crate::TICKS_PER_SECOND));
             let vmax = Fx::from_ratio(
                 self.tuning.blast.max_speed_mm_s as i32,

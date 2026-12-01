@@ -3294,15 +3294,18 @@ pub fn overlay(
             }
         }
         let mut selected_ranges = Vec::new();
+        let mut route_groups = std::collections::BTreeSet::new();
+        let mut route_segments = 0usize;
+        let mut rally_count = 0usize;
         for (i, u) in scene.sim.units.iter().enumerate() {
             if !u.status.alive {
                 continue;
             }
             let p = Vec3::from(u.motion.pos.map(|v| v.to_f64_lossy() as f32));
             let color = if scene.sim.allied(i) {
-                Color::srgb(0.15, 0.8, 1.0)
+                Color::srgba(0.55, 0.85, 0.91, 0.78)
             } else {
-                Color::srgb(1.0, 0.3, 0.16)
+                Color::srgba(1.0, 0.39, 0.30, 0.86)
             };
             let radius = (u.body.vol.nx.max(u.body.vol.nz) as f32 * u.body.mm as f32
                 / voxel::unit::WORLD_MM as f32
@@ -3338,7 +3341,8 @@ pub fn overlay(
                 }
             }
             if selected {
-                if let Some([x, z]) = scene.sim.factory_rally(i) {
+                if let Some([x, z]) = scene.sim.factory_rally(i).filter(|_| rally_count < 16) {
+                    rally_count += 1;
                     let goal = Vec3::new(x as f32,
                         sim_core::blast::motion::floor(&scene.sim.world, x, z) as f32 + 1.0,
                         z as f32);
@@ -3357,14 +3361,19 @@ pub fn overlay(
                 }
             }
             if selected && scene.sim.allied(i) {
-                let route_color = panel::theme::CYAN.with_alpha(0.92);
+                let route_color = panel::theme::CYAN.with_alpha(0.64);
                 let mut from = [u.at[0], u.at[2]];
-                let rem: Vec<[i32; 2]> = u.motion.path.iter().skip(u.motion.cursor).copied().collect();
+                let destination = u.motion.path.last().copied();
+                let unique = destination.is_some_and(|end| route_groups.len()<32 && route_groups.insert(
+                    (from[0].div_euclid(256),from[1].div_euclid(256),end[0].div_euclid(128),end[1].div_euclid(128))));
+                let rem: Vec<[i32; 2]> = u.motion.path.iter().skip(u.motion.cursor).take(if unique {16}else{0}).copied().collect();
                 for (idx, &to) in rem.iter().enumerate() {
+                    if route_segments >= 128 { break; }
+                    route_segments += 1;
                     ground_dash(&mut giz, &scene.sim, from, to, 0.95, route_color);
                     let wy = sim_core::blast::motion::floor(&scene.sim.world, to[0], to[1]) as f32 + 1.0;
                     let wp = Vec3::new(to[0] as f32, wy, to[1] as f32);
-                    if idx + 1 == rem.len() {
+                    if idx + 1 == rem.len() && destination == Some(to) {
                         giz.circle(Isometry3d::new(wp, flat), 9.0, panel::theme::CYAN);
                     }
                     // Optical waypoint diamond marker ◇ (ref_3_clean_hud & ref_7_styleguide).
@@ -3440,7 +3449,7 @@ pub fn overlay(
                                 line_front_heading(&scene.sim, &eligible_ids, start_xz, cur_xz);
                             let fwd3 = Vec3::new(fwd2.x, 0.0, fwd2.y);
                             let side3 = Vec3::new(-fwd2.y, 0.0, fwd2.x);
-                            for &(_actor, slot) in &slots {
+                            for &(_actor, slot) in slots.iter().take(64) {
                                 let sy = sim_core::blast::motion::floor(
                                     &scene.sim.world,
                                     slot[0],

@@ -1570,6 +1570,163 @@ console.log(JSON.stringify({
             self.assertIn("L0 Δknee 54.0°", dom_out["status2"])
             self.assertTrue(dom_out["statusSwing"].startswith("Peak Swing Knee: L0 "))
 
+    def test_replay_and_balance_gate_distinguishes_missing_roundtrip_legacy_and_full_replay(self):
+        # 1. Review 717 #11 exact reproducer: report missing replay & balance fields MUST NOT pass gate.
+        minimal_missing = {"schema_version": 1, "runs": [{"reached": True}]}
+        norm_missing = lab.normalize_summary(minimal_missing)
+        self.assertEqual(norm_missing["totals"]["replay_status"], "missing")
+        self.assertFalse(norm_missing["totals"]["all_matter_balanced"])
+        self.assertFalse(norm_missing["totals"]["all_replays_passed"])
+        ok_missing, fails_missing = lab.evaluate_gate(minimal_missing)
+        self.assertFalse(ok_missing)
+        self.assertIn("all_matter_balanced is False", fails_missing)
+        self.assertTrue(any("replay_status=missing" in f for f in fails_missing))
+
+        # 2. Short round_trip_only (0 compared steps) is distinguished and rejected when replay is claimed.
+        round_trip = {
+            "schema_version": 1,
+            "replay_check": True,
+            "runs": [make_run_record(ticks_simulated=20, replay_status="round_trip_only", replay_steps=0)],
+        }
+        norm_rt = lab.normalize_summary(round_trip)
+        self.assertEqual(norm_rt["totals"]["replay_status"], "round_trip_only")
+        self.assertEqual(norm_rt["totals"]["replay_compared_steps"], 0)
+        ok_rt, fails_rt = lab.evaluate_gate(round_trip)
+        self.assertFalse(ok_rt)
+        self.assertTrue(any("replay_status=round_trip_only" in f for f in fails_rt))
+
+        # 3. Mechanical-only check (replay_check=False -> replay_status='not_run') passes mechanical gate,
+        #    but fails when require_replay=True.
+        mech_only = {
+            "schema_version": 1,
+            "replay_check": False,
+            "runs": [make_run_record(replay_status="not_run", replay_steps=0)],
+        }
+        norm_mech = lab.normalize_summary(mech_only)
+        self.assertEqual(norm_mech["totals"]["replay_status"], "not_run")
+        ok_mech, fails_mech = lab.evaluate_gate(mech_only)
+        self.assertTrue(ok_mech, f"unexpected mechanical gate failures: {fails_mech}")
+        ok_mech_req, _ = lab.evaluate_gate(mech_only, require_replay=True)
+        self.assertFalse(ok_mech_req)
+
+        # 4. Legacy v1 JSON (replay_passed=True, no replay_status, ticks_simulated=420 -> 375 steps) -> 'legacy_passed'.
+        legacy = {
+            "schema_version": 1,
+            "replay_check": True,
+            "runs": [make_run_record(ticks_simulated=420)],
+        }
+        norm_leg = lab.normalize_summary(legacy)
+        self.assertEqual(norm_leg["totals"]["replay_status"], "legacy_passed")
+        self.assertEqual(norm_leg["totals"]["replay_compared_steps"], 375)
+        self.assertEqual(lab.evaluate_gate(legacy), (True, []))
+
+        # 5. Full explicit replay (replay_status='passed', replay_steps=180) -> 'passed'.
+        full_rep = {
+            "schema_version": 1,
+            "replay_check": True,
+            "runs": [make_run_record(replay_status="passed", replay_steps=180)],
+        }
+        norm_full = lab.normalize_summary(full_rep)
+        self.assertEqual(norm_full["totals"]["replay_status"], "passed")
+        self.assertEqual(norm_full["totals"]["replay_compared_steps"], 180)
+        self.assertEqual(lab.evaluate_gate(full_rep), (True, []))
+
+    def test_paired_manifest_publication_validates_keys_hashes_replays_and_r717_audit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def write_suite_dir(sub, binary_sha, runs, replay_check=True):
+                d = root / sub
+                d.mkdir(parents=True, exist_ok=True)
+                s_raw = {
+                    "schema_version": 1,
+                    "scenario": "bridge-2v2",
+                    "replay_check": replay_check,
+                    "runs": runs,
+                }
+                (d / "summary.json").write_text(json.dumps(s_raw), encoding="utf-8")
+                (d / "manifest.json").write_text(
+                    json.dumps({
+                        "schema_version": 1,
+                        "scenario": "bridge-2v2",
+                        "binary_sha256": binary_sha,
+                        "summary_json": str(d / "summary.json"),
+                    }),
+                    encoding="utf-8",
+                )
+                return d
+
+            # Overlapping surface_slug across 'solo-all' and 'solo-torture' is allowed and preserved in suite ID.
+            c1 = write_suite_dir(
+                "solo-all-classical",
+                "sha-same",
+                [
+                    make_run_record(surface_slug="sand", walker_slug="strider@w", reached=True, arrival_tick=300, stall_ticks=20, replay_status="passed", replay_steps=200),
+                    make_run_record(surface_slug="sand", walker_slug="spider@e", reached=False, arrival_tick=None, stall_ticks=120, replay_status="passed", replay_steps=200),
+                ],
+            )
+            h1 = write_suite_dir(
+                "solo-all-hybrid",
+                "sha-same",
+                [
+                    make_run_record(surface_slug="sand", walker_slug="strider@w", reached=True, arrival_tick=260, stall_ticks=10, replay_status="passed", replay_steps=200),
+                    make_run_record(surface_slug="sand", walker_slug="spider@e", reached=True, arrival_tick=480, stall_ticks=30, replay_status="passed", replay_steps=200),
+                ],
+            )
+            c2 = write_suite_dir(
+                "solo-torture-classical",
+                "sha-same",
+                [make_run_record(surface_slug="sand", walker_slug="strider@w", reached=True, arrival_tick=310, stall_ticks=15, replay_status="passed", replay_steps=200)],
+            )
+            h2 = write_suite_dir(
+                "solo-torture-hybrid",
+                "sha-same",
+                [make_run_record(surface_slug="sand", walker_slug="strider@w", reached=False, arrival_tick=None, stall_ticks=90, replay_status="passed", replay_steps=200)],
+            )
+
+            rep = lab.publish_paired_directory(root)
+            self.assertEqual(rep["total_rows"], 3)
+            self.assertEqual(rep["transitions"], {"both_reached": 1, "only_hybrid": 1, "only_classical": 1, "both_missed": 0})
+            self.assertEqual(rep["classical_groups_all_reached"], 1)
+            self.assertEqual(rep["hybrid_groups_all_reached"], 1)
+            self.assertEqual(rep["group_orders"][0]["hybrid_last_arrival_tick"], 480)
+            md = lab.format_paired_publication_markdown(rep)
+            self.assertIn("`solo-all`", md)
+            self.assertIn("`solo-torture`", md)
+
+            # Reject binary_sha256 mismatch
+            bad_bin = write_suite_dir("bad-hybrid", "sha-other", [make_run_record(surface_slug="sand", walker_slug="strider@w", replay_status="passed", replay_steps=50)])
+            with self.assertRaisesRegex(ValueError, "Mismatched binary_sha256"):
+                lab.compare_paired_manifests([("s1", c2, bad_bin)])
+
+            # Reject duplicate key within a suite
+            dup = write_suite_dir(
+                "dup-cls",
+                "sha-same",
+                [
+                    make_run_record(surface_slug="sand", walker_slug="strider@w", replay_status="passed", replay_steps=50),
+                    make_run_record(surface_slug="sand", walker_slug="strider@w", replay_status="passed", replay_steps=50),
+                ],
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate run key"):
+                lab.compare_paired_manifests([("dup", dup, h2)])
+
+        # If archival out/r717-audit is present locally, verify exact Review 717 #18 numbers (510/516 vs 503/516, +8/-1/5, 11889 vs 15555)
+        # AND confirm strict replay enforcement flags the failed archival squad-all replay!
+        archival = Path(__file__).resolve().parent.parent / "out" / "r717-audit"
+        if archival.is_dir():
+            with self.assertRaisesRegex(ValueError, "Unverified replay"):
+                lab.publish_paired_directory(archival, require_replay=True)
+            r717 = lab.publish_paired_directory(archival, require_replay=False)
+            self.assertEqual(r717["total_rows"], 516)
+            self.assertEqual(r717["hybrid_reached"], 510)
+            self.assertEqual(r717["classical_reached"], 503)
+            self.assertEqual(r717["transitions"]["only_hybrid"], 8)
+            self.assertEqual(r717["transitions"]["only_classical"], 1)
+            self.assertEqual(r717["transitions"]["both_missed"], 5)
+            self.assertEqual(r717["hybrid_stalls"], 11889)
+            self.assertEqual(r717["classical_stalls"], 15555)
+
 
 if __name__ == "__main__":
     unittest.main()

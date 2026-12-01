@@ -7,6 +7,12 @@ use modding::heat::HeatTuning;
 pub(crate) struct State {
     pub(crate) cells: BTreeMap<u64, u32>,
     cursor: Option<u64>,
+    pub(crate) drain_cursor: Option<u64>,
+    /// Derived O(1) `id -> fragments` slot cache; never serialized or hashed,
+    /// always verified against `fragments.get(slot).is_some_and(|f| f.id == id)`.
+    slots: FxLookup<u64, usize>,
+    /// Diagnostic count of candidate IDs inspected by the most recent drain call.
+    pub(crate) last_drain_checks: usize,
 }
 impl State {
     pub(crate) fn save(&self, b: &mut Blob) {
@@ -37,7 +43,13 @@ impl State {
             previous = id;
         }
         let cursor = if s.bool() { Some(s.u64()) } else { None };
-        s.ok().then_some(Self { cells, cursor })
+        s.ok().then_some(Self {
+            cells,
+            cursor,
+            drain_cursor: None,
+            slots: FxLookup::default(),
+            last_drain_checks: 0,
+        })
     }
     pub(crate) fn validate(&self, debris: &Bursts, t: &HeatTuning) -> Option<()> {
         let pieces: BTreeMap<_, _> = debris.fragments.iter().map(|f| (f.id, f)).collect();
@@ -54,7 +66,11 @@ impl State {
                 return None;
             }
         }
-        if self.cursor.is_some_and(|id| id > debris.next_id) {
+        if self.cursor.is_some_and(|id| id > debris.next_id)
+            || self
+                .drain_cursor
+                .is_some_and(|id| id == 0 || id > debris.next_id)
+        {
             return None;
         }
         Some(())
@@ -65,6 +81,10 @@ impl State {
         }
         mix(h, 81);
         mix(h, self.cursor.unwrap_or(0));
+        if let Some(dc) = self.drain_cursor {
+            mix(h, 87);
+            mix(h, dc);
+        }
         for (&id, &heat) in &self.cells {
             mix(h, id);
             mix(h, u64::from(heat));
@@ -72,9 +92,51 @@ impl State {
     }
 }
 
+/// Hard per-tick ceiling on candidate droplets inspected by `drain_settled_world_melt`.
+#[inline]
+pub(crate) fn drain_check_cap(heat: &HeatTuning) -> usize {
+    heat.melt_moves_per_tick.saturating_mul(4).clamp(16, 256)
+}
+
 impl Bursts {
     pub fn molten_heat(&self, id: u64) -> Option<u32> {
         self.molten.cells.get(&id).copied()
+    }
+
+    pub fn last_molten_drain_checks(&self) -> usize {
+        self.molten.last_drain_checks
+    }
+
+    fn rebuild_molten_slots(&mut self) {
+        self.molten.slots.clear();
+        if self.molten.cells.is_empty() {
+            return;
+        }
+        let target = self.molten.cells.len();
+        let mut found = 0usize;
+        for (i, f) in self.fragments.iter().enumerate() {
+            if self.molten.cells.contains_key(&f.id) {
+                self.molten.slots.insert(f.id, i);
+                found += 1;
+                if found == target {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn resolve_molten_slot(&mut self, id: u64) -> Option<usize> {
+        if let Some(&slot) = self.molten.slots.get(&id) {
+            if self.fragments.get(slot).is_some_and(|f| f.id == id) {
+                return Some(slot);
+            }
+        }
+        self.rebuild_molten_slots();
+        self.molten
+            .slots
+            .get(&id)
+            .copied()
+            .filter(|&slot| self.fragments.get(slot).is_some_and(|f| f.id == id))
     }
 
     /// Sparse droplet state only. Geometry and settled contacts are the frozen
@@ -99,11 +161,14 @@ impl Bursts {
             gravity,
             tick,
             hulls,
-            |_, _| 0,
+            |_, _, _| 0,
             |_, _| {},
         );
     }
 
+    /// `water_op(lo, hi, energy)`: when `energy == 0`, returns non-zero iff any
+    /// liquid water exists in `[lo..=hi]`; when `energy > 0` (`lo == hi == p`),
+    /// quenches up to `energy` against water at `p` and returns absorbed heat.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step_molten_interacting(
         &mut self,
@@ -114,11 +179,28 @@ impl Bursts {
         gravity: Fx,
         tick: u64,
         hulls: &[Hull],
-        mut quench_water: impl FnMut([u32; 3], u32) -> u32,
+        mut water_op: impl FnMut([u32; 3], [u32; 3], u32) -> u32,
         mut heat_terrain: impl FnMut([u32; 3], u32),
     ) {
         if self.molten.cells.is_empty() {
+            self.molten.cursor = None;
+            self.molten.drain_cursor = None;
+            if self.index.initialized {
+                self.index.flush_post_step(&self.fragments);
+            }
             return;
+        }
+        if self.index.initialized && !self.index.debris_phase_open {
+            self.index.ensure_synced(&self.fragments, t.pile_cell);
+            let _ = self.index.prepare_debris_phase(
+                &self.fragments,
+                hulls,
+                tick,
+                t,
+                false,
+                false,
+                &|_, _| {},
+            );
         }
         let cursor = self.molten.cursor.unwrap_or(0);
         let batch: Vec<_> = self
@@ -133,27 +215,6 @@ impl Bursts {
             .take(heat.cells_per_tick)
             .collect();
         self.molten.cursor = batch.last().map(|p| p.0);
-        // `fragments` is not guaranteed to be sorted by `id` (loaded snapshots
-        // may carry arbitrary order with unique IDs). Collect slots only for
-        // the active molten batch in one linear pass without building a full
-        // BTreeMap over every solid fragment.
-        let mut indices = FxLookup::with_capacity(batch.len());
-        for &(id, _) in &batch {
-            indices.insert(id, usize::MAX);
-        }
-        let target = indices.len();
-        let mut found = 0usize;
-        for (i, f) in self.fragments.iter().enumerate() {
-            if let Some(slot) = indices.get_mut(&f.id) {
-                if *slot == usize::MAX {
-                    *slot = i;
-                    found += 1;
-                    if found == target {
-                        break;
-                    }
-                }
-            }
-        }
         let divisor = self
             .molten
             .cells
@@ -165,11 +226,24 @@ impl Bursts {
         motion.bounce = Fx::ZERO;
         motion.friction = Fx::ZERO;
         motion.liquid = true;
+        let cell_in_bounds = |c: [i32; 3]| {
+            c[0] >= 0
+                && c[1] >= 0
+                && c[2] >= 0
+                && (c[0] as u32) < world.nx
+                && (c[1] as u32) < world.ny
+                && (c[2] as u32) < world.nz
+        };
+        let hull_queries = HullQueries::new(hulls);
+        let mut hull_cand_buf = Vec::new();
+        let mut touched_molten = Vec::new();
         for (id, energy) in batch {
-            let Some(&i) = indices.get(&id).filter(|&&slot| slot != usize::MAX) else {
+            let Some(i) = self.resolve_molten_slot(id) else {
                 self.molten.cells.remove(&id);
+                self.molten.slots.remove(&id);
                 continue;
             };
+            touched_molten.push(i);
             let f = &mut self.fragments[i];
             let Some(flow) = heat
                 .melt_flow
@@ -178,56 +252,175 @@ impl Bursts {
                 .find(|p| p.liquid == f.material)
             else {
                 self.molten.cells.remove(&id);
+                self.molten.slots.remove(&id);
                 continue;
             };
             let lost = (u64::from(energy) * u64::from(heat.cooling_milli) / 1000).max(1) as u32;
             let mut energy = energy.saturating_sub(lost);
-            // Quench immediately when a molten droplet enters water, transferring
+            // Quench immediately when a molten droplet starts in water, transferring
             // its remaining thermal energy into conserved steam.
-            let cell = [
+            let start_cell = [
                 f.position.x.to_int_trunc(),
                 f.position.y.to_int_trunc(),
                 f.position.z.to_int_trunc(),
             ];
-            let in_bounds = cell[0] >= 0
-                && cell[1] >= 0
-                && cell[2] >= 0
-                && (cell[0] as u32) < world.nx
-                && (cell[1] as u32) < world.ny
-                && (cell[2] as u32) < world.nz;
-            if in_bounds && energy > 0 {
-                let p = [cell[0] as u32, cell[1] as u32, cell[2] as u32];
-                let quenched = quench_water(p, energy).min(energy);
-                energy = energy.saturating_sub(quenched);
+            if cell_in_bounds(start_cell) && energy > 0 {
+                let p = [
+                    start_cell[0] as u32,
+                    start_cell[1] as u32,
+                    start_cell[2] as u32,
+                ];
+                if water_op(p, p, 0) != 0 {
+                    let quenched = water_op(p, p, energy).min(energy);
+                    energy = energy.saturating_sub(quenched);
+                }
             }
             if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
                 f.material = flow.solid;
                 self.molten.cells.remove(&id);
+                self.molten.slots.remove(&id);
+                if self.index.initialized {
+                    let view = settled_grid::SettledPhaseView {
+                        state: &self.index,
+                        carried_words: &self.index.phase_carried_words,
+                        bounds_override: None,
+                        tuning: Some(t),
+                    };
+                    advance_fragment_with_queries(
+                        f,
+                        world,
+                        t,
+                        &motion,
+                        gravity,
+                        &hull_queries,
+                        &view,
+                        u32::MAX,
+                        false,
+                        &mut hull_cand_buf,
+                    );
+                } else {
+                    advance_fragment_with_queries(
+                        f,
+                        world,
+                        t,
+                        &motion,
+                        gravity,
+                        &hull_queries,
+                        &self.settled_scratch,
+                        u32::MAX,
+                        false,
+                        &mut hull_cand_buf,
+                    );
+                }
+                f.resting = false;
                 continue;
             }
             self.molten.cells.insert(id, energy);
-            if heat.melt_moves_per_tick == 0
-                || moves >= heat.melt_moves_per_tick
-                || id.wrapping_add(tick) % divisor != 0
-            {
-                continue;
-            }
-            moves += 1;
+            let pos_before = f.position;
             // Inelastic contact and no tumbling: a liquid drop cannot bounce,
             // become a rigid support or be merged as a solid resting pile.
-            advance_fragment(
-                f,
-                world,
-                t,
-                &motion,
-                gravity,
-                hulls,
-                &self.settled_scratch,
-                u32::MAX,
-                false,
-            );
+            // Airborne ballistic fall integrates every tick at full 20 Hz gravity
+            // (ADR-173, ADR-658); only supported downhill creep below is throttled
+            // by `melt_moves_per_tick`.
+            if self.index.initialized {
+                let view = settled_grid::SettledPhaseView {
+                    state: &self.index,
+                    carried_words: &self.index.phase_carried_words,
+                    bounds_override: None,
+                    tuning: Some(t),
+                };
+                advance_fragment_with_queries(
+                    f,
+                    world,
+                    t,
+                    &motion,
+                    gravity,
+                    &hull_queries,
+                    &view,
+                    u32::MAX,
+                    false,
+                    &mut hull_cand_buf,
+                );
+            } else {
+                advance_fragment_with_queries(
+                    f,
+                    world,
+                    t,
+                    &motion,
+                    gravity,
+                    &hull_queries,
+                    &self.settled_scratch,
+                    u32::MAX,
+                    false,
+                    &mut hull_cand_buf,
+                );
+            }
             let landed = f.resting;
             f.resting = false;
+            let pos_after = f.position;
+            // Sweep the accepted ballistic segment against occupied liquid water
+            // before any contact heat transfer into a dry landing substrate: a fast
+            // droplet crossing a 1-voxel water sheet must quench on that first wet
+            // cell rather than skipping it. Dry regions skip sampling in O(1) via
+            // `has_water_in_box`.
+            if energy > 0 && pos_before != pos_after && world.nx > 0 && world.ny > 0 && world.nz > 0
+            {
+                let end_cell = [
+                    pos_after.x.to_int_trunc(),
+                    pos_after.y.to_int_trunc(),
+                    pos_after.z.to_int_trunc(),
+                ];
+                let raw_lo = [0, 1, 2].map(|a| start_cell[a].min(end_cell[a]));
+                let raw_hi = [0, 1, 2].map(|a| start_cell[a].max(end_cell[a]));
+                let max_bound = [
+                    world.nx as i32 - 1,
+                    world.ny as i32 - 1,
+                    world.nz as i32 - 1,
+                ];
+                if (0..3).all(|a| raw_hi[a] >= 0 && raw_lo[a] <= max_bound[a]) {
+                    let box_lo = [0, 1, 2].map(|a| raw_lo[a].max(0) as u32);
+                    let box_hi = [0, 1, 2].map(|a| raw_hi[a].min(max_bound[a]) as u32);
+                    if water_op(box_lo, box_hi, 0) != 0 {
+                        let dx = pos_after.x.sub(pos_before.x);
+                        let dy = pos_after.y.sub(pos_before.y);
+                        let dz = pos_after.z.sub(pos_before.z);
+                        let max_span = dx.abs().max(dy.abs()).max(dz.abs());
+                        let steps = max_span
+                            .mul(Fx::from_int(4))
+                            .to_int_trunc()
+                            .clamp(1, 256);
+                        let mut last_cell = start_cell;
+                        for step_i in 1..=steps {
+                            let frac = Fx::from_ratio(step_i, steps);
+                            let sample = [
+                                pos_before.x.add(dx.mul(frac)).to_int_trunc(),
+                                pos_before.y.add(dy.mul(frac)).to_int_trunc(),
+                                pos_before.z.add(dz.mul(frac)).to_int_trunc(),
+                            ];
+                            if sample == last_cell {
+                                continue;
+                            }
+                            last_cell = sample;
+                            if !cell_in_bounds(sample) {
+                                continue;
+                            }
+                            let cu = [sample[0] as u32, sample[1] as u32, sample[2] as u32];
+                            let quenched = water_op(cu, cu, energy).min(energy);
+                            if quenched > 0 {
+                                energy = energy.saturating_sub(quenched);
+                                break;
+                            }
+                        }
+                        if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
+                            f.material = flow.solid;
+                            self.molten.cells.remove(&id);
+                            self.molten.slots.remove(&id);
+                            continue;
+                        }
+                        self.molten.cells.insert(id, energy);
+                    }
+                }
+            }
             if !landed {
                 continue;
             }
@@ -254,12 +447,20 @@ impl Bursts {
                         if crate::blast::thermal::temperature(energy, f.mm) < flow.freeze {
                             f.material = flow.solid;
                             self.molten.cells.remove(&id);
+                            self.molten.slots.remove(&id);
                             continue;
                         }
                         self.molten.cells.insert(id, energy);
                     }
                 }
             }
+            if heat.melt_moves_per_tick == 0
+                || moves >= heat.melt_moves_per_tick
+                || id.wrapping_add(tick) % divisor != 0
+            {
+                continue;
+            }
+            moves += 1;
             let (low, high) = f.bounds();
             let from = arr(f.position);
             let step = Fx::ONE.min(Fx::from_ratio(
@@ -278,9 +479,20 @@ impl Bursts {
                 let clear = |from: [Fx; 3], to: [Fx; 3]| {
                     let lo = [0, 1, 2].map(|a| from[a].min(to[a]).add(low[a]));
                     let hi = [0, 1, 2].map(|a| from[a].max(to[a]).add(high[a]));
+                    let hit_settled = if self.index.initialized {
+                        let view = settled_grid::SettledPhaseView {
+                            state: &self.index,
+                            carried_words: &self.index.phase_carried_words,
+                            bounds_override: None,
+                            tuning: Some(t),
+                        };
+                        settled_grid::SettledRead::hit(&view, lo, hi, u32::MAX, None)
+                    } else {
+                        self.settled_scratch.hit(lo, hi, u32::MAX, None)
+                    };
                     !box_contact(world, [Fx::ZERO; 3], lo, hi, [world.nx, world.ny, world.nz])
                         && !hulls.iter().any(|h| h.meets_piece([Fx::ZERO; 3], lo, hi))
-                        && !self.settled_scratch.hit(lo, hi, u32::MAX, None)
+                        && !hit_settled
                 };
                 // Like terrain melt, a lone supported drop only runs downhill;
                 // it never random-walks across a level floor before freezing.
@@ -290,8 +502,17 @@ impl Bursts {
                 }
             }
         }
+        if self.index.initialized {
+            for i in touched_molten {
+                if let Some(f) = self.fragments.get(i) {
+                    self.index.sync_flying_fragment(i, f);
+                }
+            }
+            self.index.flush_post_step(&self.fragments);
+        }
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
+            self.molten.drain_cursor = None;
         }
     }
 
@@ -301,6 +522,10 @@ impl Bursts {
     /// Merge settled full-voxel molten droplets back into cellular world melt
     /// (`heat_melt_flow.rs`), returning `(world_pos, liquid_material, energy)`
     /// while transferring their exact matter container back into `e.ground`.
+    ///
+    /// Candidate inspection is bounded by `drain_check_cap(heat)` per tick and
+    /// resumes round-robin from `self.molten.drain_cursor` so a large airborne
+    /// droplet cloud never forces an unbounded full-map scan every tick.
     pub(crate) fn drain_settled_world_melt(
         &mut self,
         world: &voxel::World,
@@ -308,36 +533,39 @@ impl Bursts {
         heat: &HeatTuning,
         occupied: impl Fn([u32; 3]) -> bool,
     ) -> Vec<([u32; 3], u16, u32)> {
+        self.molten.last_drain_checks = 0;
         if self.molten.cells.is_empty() || heat.melt_moves_per_tick == 0 {
+            if self.molten.cells.is_empty() {
+                self.molten.drain_cursor = None;
+            }
             return Vec::new();
         }
-        // Resolve live fragment slots for all molten ids in one O(M + N) linear
-        // scan instead of O(M * N) repeated `fragments.iter().position(...)`.
-        let mut indices = FxLookup::with_capacity(self.molten.cells.len());
-        for &id in self.molten.cells.keys() {
-            indices.insert(id, usize::MAX);
-        }
-        let target_count = indices.len();
-        let mut found = 0usize;
-        for (i, f) in self.fragments.iter().enumerate() {
-            if let Some(slot) = indices.get_mut(&f.id) {
-                if *slot == usize::MAX {
-                    *slot = i;
-                    found += 1;
-                    if found == target_count {
-                        break;
-                    }
-                }
-            }
-        }
+        let check_cap = drain_check_cap(heat);
+        let total_candidates = self.molten.cells.len();
+        let cursor = self.molten.drain_cursor.unwrap_or(0);
+        let candidates: Vec<(u64, u32)> = self
+            .molten
+            .cells
+            .range((
+                std::ops::Bound::Excluded(cursor),
+                std::ops::Bound::Unbounded,
+            ))
+            .chain(self.molten.cells.range(..=cursor))
+            .map(|(&id, &energy)| (id, energy))
+            .take(check_cap)
+            .collect();
         let mut merged = Vec::new();
         let mut claimed_targets = std::collections::BTreeSet::new();
         let mut retire_slots: Vec<(usize, u64, [u32; 3], u16, u32)> = Vec::new();
-        for (&id, &energy) in &self.molten.cells {
+        let mut inspected = 0usize;
+        let mut last_checked_id = None;
+        for (id, energy) in candidates {
             if retire_slots.len() >= heat.melt_moves_per_tick {
                 break;
             }
-            let Some(&i) = indices.get(&id).filter(|&&slot| slot != usize::MAX) else {
+            inspected += 1;
+            last_checked_id = Some(id);
+            let Some(i) = self.resolve_molten_slot(id) else {
                 continue;
             };
             let f = &self.fragments[i];
@@ -398,31 +626,69 @@ impl Bursts {
             }
             retire_slots.push((i, id, p, f.material, energy));
         }
+        self.molten.last_drain_checks = inspected;
+        // Persist a round-robin cursor only when this tick stopped before
+        // inspecting every live molten droplet; small droplets that fit within
+        // `check_cap` without hitting `melt_moves_per_tick` keep `None` (0 extra
+        // snapshot bytes).
+        let partial_sweep = inspected < total_candidates;
         if retire_slots.is_empty() {
+            self.molten.drain_cursor = if partial_sweep { last_checked_id } else { None };
             return merged;
         }
-        // Retire `Ledger` containers in canonical ascending-`id` order so
-        // `Ledger::free_head` never depends on `self.fragments` physical order,
-        // then compact `self.fragments` in a single O(N) pass.
+        // Retire `Ledger` containers in canonical ascending-`id` order even when
+        // `drain_cursor` wrapped around `molten.cells`, batching `e.wrecks`
+        // cleanup into a single pass and updating `molten.slots` in place.
+        retire_slots.sort_unstable_by_key(|&(_, id, _, _, _)| id);
         let mut retired = vec![false; self.fragments.len()];
+        let mut retired_held = std::collections::BTreeSet::new();
         for (i, id, p, mat, energy) in retire_slots {
             let held = self.fragments[i].held;
             let amount = e.ledger.held(held);
             assert_eq!(e.ledger.transfer(held, e.ground, amount), amount);
             assert!(e.ledger.retire_empty_debris(held));
-            e.wrecks.retain(|w| w.held != held);
+            retired_held.insert(held);
             retired[i] = true;
             self.molten.cells.remove(&id);
+            self.molten.slots.remove(&id);
             merged.push((p, mat, energy));
         }
-        let mut idx = 0usize;
-        self.fragments.retain(|_| {
-            let keep = !retired[idx];
-            idx += 1;
-            keep
-        });
+        if !retired_held.is_empty() {
+            e.wrecks.retain(|w| !retired_held.contains(&w.held));
+        }
+        let mut write = 0usize;
+        let slots = &mut self.molten.slots;
+        if self.index.initialized {
+            self.index
+                .retain_fragments_with(&mut self.fragments, |idx, f| {
+                    let keep = !retired[idx];
+                    if keep {
+                        if let Some(s) = slots.get_mut(&f.id) {
+                            *s = write;
+                        }
+                        write += 1;
+                    }
+                    keep
+                });
+        } else {
+            let mut read = 0usize;
+            self.fragments.retain(|f| {
+                let keep = !retired[read];
+                read += 1;
+                if keep {
+                    if let Some(s) = slots.get_mut(&f.id) {
+                        *s = write;
+                    }
+                    write += 1;
+                }
+                keep
+            });
+        }
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
+            self.molten.drain_cursor = None;
+        } else {
+            self.molten.drain_cursor = if partial_sweep { last_checked_id } else { None };
         }
         merged
     }
@@ -513,10 +779,16 @@ impl Bursts {
             .sink(held, u64::MAX, crate::matter::Sink::Pulverised);
         assert!(e.ledger.retire_empty_debris(held));
         e.wrecks.retain(|w| w.held != held);
-        self.fragments.remove(i);
+        if self.index.initialized {
+            self.index.remove_fragment_at(&mut self.fragments, i);
+        } else {
+            self.fragments.remove(i);
+        }
         self.molten.cells.remove(&id);
+        self.molten.slots.clear();
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
+            self.molten.drain_cursor = None;
         }
         (used, true)
     }

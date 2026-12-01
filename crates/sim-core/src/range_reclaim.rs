@@ -587,8 +587,6 @@ impl BlastRange {
             if u.status.alive || rc.breached[id] {
                 continue;
             }
-            rc.breached[id] = true;
-            rc.work[id] = None;
             if u.kind == modding::range::RangeUnitKind::Crawler {
                 // Cargo is universal matter. Show a bounded part as real rock
                 // fragments, conserving its ledger quantity. Excess and any
@@ -596,6 +594,13 @@ impl BlastRange {
                 let material = 2;
                 let unit = cargo_unit;
                 let room = self.matter.debris.fragment_room(&self.matter.tuning).min(32);
+                if unit > 0 && ledger.held(tank) >= unit && room == 0 {
+                    // Defer spilling until flying debris frees a slot rather than
+                    // sealing the cargo silently inside the destroyed crawler.
+                    continue;
+                }
+                rc.breached[id] = true;
+                rc.work[id] = None;
                 if unit > 0 {
                     let pieces = room.min((ledger.held(tank) / unit).min(u64::from(u32::MAX)) as u32);
                     let half_width = (i32::from(u.body.vol.nz) * i32::from(u.body.mm)
@@ -637,6 +642,8 @@ impl BlastRange {
                 }
                 continue;
             }
+            rc.breached[id] = true;
+            rc.work[id] = None;
             // In u128 and down: the loss never exceeds the cargo.
             let held = u128::from(ledger.held(tank));
             let loss = (held * u128::from(num) / u128::from(den)) as Amount;

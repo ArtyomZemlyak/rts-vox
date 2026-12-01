@@ -4,7 +4,7 @@
 use super::*;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder};
 
-pub(super) fn source(text: &str) -> String {
+pub(crate) fn source(text: &str) -> String {
     text.replace("$CASCADES", &bevy::pbr::MAX_CASCADES_PER_LIGHT.to_string())
         .replace(
             "$DIRECTIONAL",

@@ -8,54 +8,26 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-import cma
-import numpy as np
-import torch
-import torch.nn as nn
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ml_lab_events as lab
 
 NAV_IN, NAV_HID, NAV_OUT = 32, 20, 4
 MOT_HID, MOT_OUT = 20, 6
 
 
-class QuantSCReLU(nn.Module):
-    """Exact Straight-Through Estimator (STE) matching Rust INT8 SCReLU `(acc >> 6).clamp(0,127)` -> `(z*z)>>7`."""
-
-    def __init__(self, in_dim: int, hid_dim: int, out_dim: int) -> None:
-        super().__init__()
-        self.w1 = nn.Parameter(torch.randn(hid_dim, in_dim) * 18.0)
-        self.b1 = nn.Parameter(torch.zeros(hid_dim))
-        self.w2 = nn.Parameter(torch.randn(out_dim, hid_dim) * 18.0)
-        self.b2 = nn.Parameter(torch.zeros(out_dim))
-
-    @staticmethod
-    def q_weight(w: torch.Tensor) -> torch.Tensor:
-        qc = w.clamp(-127.0, 127.0)
-        return qc + (qc.round() - qc).detach()
-
-    @staticmethod
-    def q_bias(b: torch.Tensor) -> torch.Tensor:
-        qc = b.clamp(-4096.0, 4096.0)
-        return qc + (qc.round() - qc).detach()
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w1 = self.q_weight(self.w1)
-        b1 = self.q_bias(self.b1)
-        w2 = self.q_weight(self.w2)
-        b2 = self.q_bias(self.b2)
-        acc1 = x @ w1.t() + b1 * 64.0
-        z = (acc1 / 64.0).clamp(0.0, 127.0)
-        h = (z * z) / 128.0
-        acc2 = h @ w2.t() + b2 * 64.0
-        return (acc2 / 64.0).clamp(-127.0, 127.0)
-
-
-def build_analytic_nav_dataset(n_samples: int = 16000, seed: int = 20261123) -> tuple[torch.Tensor, torch.Tensor]:
+def build_analytic_nav_dataset(n_samples: int = 16000, seed: int = 20261123):
     """Synthetic C2-mirrored oracle supervision for L2 exteroceptive + traffic steering warm-start."""
+    import numpy as np
+    import torch
+
     rng = np.random.default_rng(seed)
     xs = np.zeros((n_samples, NAV_IN), dtype=np.float32)
     ys = np.zeros((n_samples, NAV_OUT), dtype=np.float32)
@@ -133,24 +105,42 @@ def build_analytic_nav_dataset(n_samples: int = 16000, seed: int = 20261123) -> 
         caution = np.clip(-40.0 + hazard * 150.0, -90.0, 120.0)
         ys[i] = [speed_out, steer, veer_bias, caution]
 
+    xs = np.round(np.clip(xs, -127.0, 127.0)).astype(np.float32)
     return torch.from_numpy(xs), torch.from_numpy(ys)
 
 
-def train_qat_nav_warmstart() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    torch.manual_seed(20261123)
-    x, y = build_analytic_nav_dataset()
-    model = QuantSCReLU(NAV_IN, NAV_HID, NAV_OUT)
-    opt = torch.optim.AdamW(model.parameters(), lr=0.45, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=260)
+def train_qat_nav_warmstart(
+    epochs: int = 260,
+    n_samples: int = 16000,
+    seed: int = 20261123,
+    learning_rate: float = 0.45,
+    weight_decay: float = 1e-4,
+):
+    import numpy as np
+    import torch
+    import torch.nn as nn
+    from quant_screlu import QuantSCReLU
+
+    torch.manual_seed(seed)
+    if lab.run_directory() is not None:
+        torch.set_num_threads(int(os.environ.get("RTS_ML_THREADS", "2")))
+    lab.stage("oracle", "Генерация примеров рельефа и встречного движения")
+    x, y = build_analytic_nav_dataset(n_samples=n_samples, seed=seed)
+    lab.stage("qat", "NavHead учится выбирать курс и скорость", epochs)
+    model = QuantSCReLU(NAV_IN, NAV_HID, NAV_OUT, init_scale=18.0)
+    opt = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
     loss_fn = nn.SmoothL1Loss(beta=8.0)
 
-    for _ in range(260):
+    for epoch in range(1, epochs + 1):
         opt.zero_grad()
         pred = model(x)
         loss = loss_fn(pred, y)
         loss.backward()
         opt.step()
         sched.step()
+        if lab.run_directory() is not None:
+            lab.metrics("qat", epoch, loss=loss.item())
 
     with torch.no_grad():
         final_loss = float(loss_fn(model(x), y).item())
@@ -162,7 +152,9 @@ def train_qat_nav_warmstart() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.nd
     return w1, b1, w2, b2
 
 
-def parse_v4_motor_l2(ron_path: Path) -> tuple[np.ndarray, np.ndarray]:
+def parse_v4_motor_l2(ron_path: Path) -> tuple[list[int], list[int]]:
+    if not ron_path.is_file():
+        raise FileNotFoundError(f"Base walking-ml RON pack not found: {ron_path}")
     text = ron_path.read_text(encoding="utf-8")
     m = re.search(
         r"motor_l2:\s*\(\s*weights:\s*\[([^\]]+)\]\s*,\s*biases:\s*\[([^\]]+)\]",
@@ -170,29 +162,78 @@ def parse_v4_motor_l2(ron_path: Path) -> tuple[np.ndarray, np.ndarray]:
         re.S,
     )
     if not m:
-        raise RuntimeError(f"Could not parse motor_l2 from {ron_path}")
-    w2 = np.array([int(x.strip()) for x in m.group(1).split(",") if x.strip()], dtype=np.int32)
-    b2 = np.array([int(x.strip()) for x in m.group(2).split(",") if x.strip()], dtype=np.int32)
-    assert len(w2) == MOT_OUT * MOT_HID and len(b2) == MOT_OUT
+        raise ValueError(f"Could not parse motor_l2 from {ron_path}")
+    w2 = [int(x.strip()) for x in m.group(1).split(",") if x.strip()]
+    b2 = [int(x.strip()) for x in m.group(2).split(",") if x.strip()]
+    if len(w2) != MOT_OUT * MOT_HID or len(b2) != MOT_OUT:
+        raise ValueError(
+            f"Invalid motor_l2 dimensions in {ron_path}: got ({len(w2)}, {len(b2)}), expected ({MOT_OUT * MOT_HID}, {MOT_OUT})"
+        )
     return w2, b2
 
 
-def main() -> None:
+def validate_inputs_before_training(repo: Path, base_ron: Path, require_worker: bool = True, worker=None) -> tuple[Path, list[int], list[int], Path]:
+    """Validate tracked/explicit base RON pack and worker binary BEFORE launching PyTorch warm-start."""
+    base_path = base_ron if base_ron.is_absolute() else (repo / base_ron)
+    mot_w2, mot_b2 = parse_v4_motor_l2(base_path)
+    exe_name = "train_walking_v5.exe" if sys.platform == "win32" else "train_walking_v5"
+    worker_exe = worker or repo / "target" / "sim-test" / exe_name
+    if require_worker and not worker_exe.is_file():
+        raise FileNotFoundError(f"Build {worker_exe} first!")
+    return base_path, mot_w2, mot_b2, worker_exe
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base-v4", type=Path, default=Path("out/walking-ml-v4-20261121/walking-ml-v4.ron"))
-    parser.add_argument("--out-ron", type=Path, default=Path("data/walking-ml.ron"))
+    parser.add_argument(
+        "--base-v4",
+        "--base-ron",
+        dest="base_v4",
+        type=Path,
+        default=Path("data/walking-ml.ron"),
+        help="Reproducible base walking-ml RON pack (defaults to tracked data/walking-ml.ron)",
+    )
+    parser.add_argument(
+        "--out-ron",
+        type=Path,
+        default=Path("out/walking-ml-v5/walking-ml-v5.ron"),
+        help="Candidate output RON path (defaults to run directory; never overwrites data/walking-ml.ron unless --promote-to-stock passes gate)",
+    )
+    parser.add_argument(
+        "--promote-to-stock",
+        action="store_true",
+        help="Copy verified candidate to data/walking-ml.ron ONLY if train + holdout arrival gates pass with zero lost participants",
+    )
     parser.add_argument("--gens", type=int, default=20)
     parser.add_argument("--popsize", type=int, default=16)
+    parser.add_argument("--warmstart-epochs", type=int, default=260)
+    parser.add_argument("--seed", type=int, default=20261123)
+    parser.add_argument("--learning-rate", type=float, default=0.45)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--dataset-samples", type=int, default=16000)
+    parser.add_argument("--cma-sigma", type=float, default=1.0)
     parser.add_argument("--freeze-motor", action=argparse.BooleanOptionalAction, default=True)
-    args = parser.parse_args()
+    parser.add_argument("--rust-bin", type=Path)
+    args = parser.parse_args(argv)
 
     repo = Path(__file__).resolve().parent.parent
-    worker_exe = repo / "target" / "sim-test" / "train_walking_v5.exe"
-    if not worker_exe.exists():
-        raise SystemExit(f"Build {worker_exe} first!")
+    try:
+        base_path, mot_w2_list, mot_b2_list, worker_exe = validate_inputs_before_training(repo, args.base_v4, worker=args.rust_bin)
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
 
-    nav_w1, nav_b1, nav_w2, nav_b2 = train_qat_nav_warmstart()
-    mot_w2, mot_b2 = parse_v4_motor_l2(repo / args.base_v4)
+    import cma
+    import numpy as np
+
+    mot_w2 = np.array(mot_w2_list, dtype=np.int32)
+    mot_b2 = np.array(mot_b2_list, dtype=np.int32)
+    nav_w1, nav_b1, nav_w2, nav_b2 = train_qat_nav_warmstart(
+        epochs=args.warmstart_epochs,
+        n_samples=args.dataset_samples,
+        seed=args.seed,
+        learning_rate=args.learning_rate,
+        weight_decay=args.weight_decay,
+    )
 
     # Initial vector: [nav_w1, nav_b1, nav_w2, nav_b2, nav_w, quad_w, octo_w, mot_w2, mot_b2]
     init_weights = np.array([200, 0, 0] if args.freeze_motor else [200, 100, 60], dtype=np.int32)
@@ -211,12 +252,14 @@ def main() -> None:
     print(f"[v5 CMA-ES] dim={dim} (NavHead 32->20->4 + weights + multi-leg MotorHead L2)", flush=True)
 
     # Spawn persistent Rust evaluator
+    lab.stage("arena", "Rust проверяет базовый контроллер и NavHead после обучения", 2)
     proc = subprocess.Popen(
-        [str(worker_exe), "--serve", str(repo / args.base_v4)],
+        [str(worker_exe), "--serve", str(base_path)],
         cwd=str(repo),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         bufsize=1,
     )
     assert proc.stdin is not None and proc.stdout is not None
@@ -239,6 +282,8 @@ def main() -> None:
     zero_nav = x0_int.copy()
     zero_nav[len(nav_w1) + len(nav_b1) + len(nav_w2) + len(nav_b2) : len(nav_w1) + len(nav_b1) + len(nav_w2) + len(nav_b2) + 3] = [0, 0, 0]
     init_scores = eval_batch([zero_nav.astype(np.float64), x0_int.astype(np.float64)])
+    lab.metrics("arena", 1, baseline=init_scores[0][0])
+    lab.metrics("arena", 2, warmstart=init_scores[1][0])
     print(
         f"[init] v4_base fitness={init_scores[0][0]:.3f} (mean={init_scores[0][1]:.3f}) | "
         f"v5_QAT_warmstart fitness={init_scores[1][0]:.3f} (mean={init_scores[1][1]:.3f})",
@@ -276,29 +321,54 @@ def main() -> None:
 
     es = cma.CMAEvolutionStrategy(
         x0_int[:opt_dim].astype(np.float64) / scales,
-        1.0,
+        args.cma_sigma,
         {
             "CMA_diagonal": True,
             "popsize": args.popsize,
-            "seed": 20261123,
+            "seed": args.seed,
             "verbose": -9,
         },
     )
 
+    out_path = args.out_ron if args.out_ron.is_absolute() else (repo / args.out_ron)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def save(path, vector):
+        payload = ",".join(str(int(round(v))) for v in vector)
+        proc.stdin.write(f"SAVE {path} {payload}\n")
+        proc.stdin.flush()
+        reply = proc.stdout.readline().strip()
+        if not reply.startswith("SAVED "):
+            raise RuntimeError(f"Navigation checkpoint failed: {reply}")
+        print(f"[worker] {reply}", flush=True)
+
+    if lab.run_directory() is not None:
+        warmstart = out_path.with_name("checkpoint-warmstart.ron")
+        save(warmstart, best_vec)
+        lab.artifact(warmstart, "Лучший контроллер после QAT", "arena", 2, "checkpoint")
+
+    lab.stage("nav_cma", "CMA-ES: варианты маршрутов проходят симуляцию", args.gens)
     t0 = time.perf_counter()
     for gen in range(1, args.gens + 1):
         xs_norm = es.ask()
         cands = [expand_vec(x * scales) for x in xs_norm]
+        lab.begin_generation("nav_cma", gen, len(cands))
         res = eval_batch(cands)
         fits = [r[0] for r in res]
         means = [r[1] for r in res]
         es.tell(xs_norm, [-f for f in fits])
+        lab.population("nav_cma", gen, fits, mean_score=means)
 
         bi = int(np.argmax(fits))
         if fits[bi] > best_fit:
             best_fit = fits[bi]
             best_mean = means[bi]
             best_vec = cands[bi].copy()
+            if lab.run_directory() is not None:
+                checkpoint = out_path.with_name(f"checkpoint-{gen:04d}.ron")
+                save(checkpoint, best_vec)
+                lab.artifact(checkpoint, "Веса лидера", "nav_cma", gen, "checkpoint")
+        lab.metrics("nav_cma", gen, champion=best_fit, mean_score=best_mean)
         if gen % 4 == 0 or gen == 1 or gen == args.gens:
             elapsed = time.perf_counter() - t0
             print(
@@ -308,19 +378,46 @@ def main() -> None:
                 flush=True,
             )
 
-    out_path = repo / args.out_ron
-    backup_path = repo / "out" / "walking-ml-v5" / "walking-ml-v5.ron"
-    backup_path.parent.mkdir(parents=True, exist_ok=True)
     payload = ",".join(str(int(round(v))) for v in best_vec)
-    for target in (out_path, backup_path):
-        proc.stdin.write(f"SAVE {target} {payload}\n")
+    save(out_path, best_vec)
+    lab.artifact(out_path, "Итоговые веса", "nav_cma", args.gens, "checkpoint")
+
+    lab.stage("verify", "Проверка прибытия на знакомых и незнакомых картах")
+    proc.stdin.write(f"GATE {payload}\n")
+    proc.stdin.flush()
+    gate_reply = proc.stdout.readline().strip()
+    print(f"[gate] {gate_reply}", flush=True)
+    if not gate_reply.startswith(("GATE_PASS", "GATE_FAIL")):
+        raise RuntimeError(f"Navigation gate did not return a result: {gate_reply}")
+    gate_ok = gate_reply.startswith("GATE_PASS")
+    lab.emit("gate", stage="verify", passed=gate_ok, message=gate_reply)
+
+    if args.promote_to_stock:
+        if not gate_ok:
+            proc.stdin.write("QUIT\n")
+            proc.stdin.flush()
+            proc.wait()
+            raise SystemExit(f"Refusing to overwrite data/walking-ml.ron: {gate_reply}")
+        stock_path = repo / "data" / "walking-ml.ron"
+        proc.stdin.write(f"SAVE {stock_path} {payload}\n")
         proc.stdin.flush()
-        print(f"[worker] {proc.stdout.readline().strip()}", flush=True)
+        print(f"[worker] promoted -> {proc.stdout.readline().strip()}", flush=True)
 
     proc.stdin.write("QUIT\n")
     proc.stdin.flush()
-    proc.wait()
+    if proc.wait() != 0:
+        raise RuntimeError("Navigation evaluator failed")
+    if lab.run_directory() is not None:
+        report = out_path.with_name("benchmark-v5.csv")
+        subprocess.run([str(worker_exe), "--benchmark", str(base_path), str(out_path), str(report)], cwd=repo, check=True)
+        lab.artifact(report, "По картам: прибытие, застревания, контакты и наклон", "verify")
+        with report.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        for step, row in enumerate(rows, 1):
+            lab.emit("evaluation", stage="verify", step=step, id=row["arena"], split=row["split"],
+                     values={key: float(row[key]) for key in ("v4_score", "v5_score", "v4_reach", "v5_reach")})
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

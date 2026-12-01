@@ -1,6 +1,7 @@
 //! Lightweight native scrollbars for the editor docks. No scene or SIM work.
 use super::*;
 use bevy::ui::RelativeCursorPosition;
+use panel::scrolling::geometry;
 
 #[derive(Component)]
 pub struct Area(pub u8);
@@ -66,22 +67,6 @@ pub fn area(
     });
 }
 
-/// (maximum scroll, thumb height, thumb top), all in logical UI pixels.
-fn geometry(view: f32, content: f32, track: f32, position: f32) -> (f32, f32, f32) {
-    let max = (content - view).max(0.0);
-    let thumb = if content > 0.0 {
-        (track * view / content).clamp(24.0_f32.min(track), track)
-    } else {
-        track
-    };
-    let top = if max > 0.0 {
-        position.clamp(0.0, max) / max * (track - thumb)
-    } else {
-        0.0
-    };
-    (max, thumb, top)
-}
-
 pub fn update(
     lab: Res<Laboratory>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -95,7 +80,7 @@ pub fn update(
     )>,
     mut thumbs: Query<(&Thumb, &mut Node, &mut BackgroundColor)>,
     mut drag: Local<Option<(Entity, f32)>>,
-    mut context: Local<Option<(u8, Option<usize>, usize)>>,
+    mut context: Local<Option<(u8, Option<usize>, usize, bool)>>,
 ) {
     let input = !windows.single().is_ok_and(|w| !w.focused) && !lab.ui.help && !lab.browser;
     if !lab.active() || !input {
@@ -114,6 +99,7 @@ pub fn update(
             1 => lab.constructor.material(&lab.definition, lab.recipe) as usize,
             _ => 0,
         },
+        lab.ui.tab == battle_ai::DECISIONS && lab.battle_ai.overview,
     );
     let changed_context = *context != Some(current);
     *context = Some(current);
@@ -143,7 +129,8 @@ pub fn update(
         if *visibility != show {
             *visibility = show;
         }
-        let y = cursor.normalized.map(|p| p.y * height);
+        // Bevy's normalized UI coordinates run from -0.5 to +0.5 inside the track.
+        let y = cursor.normalized.map(|p| (p.y + 0.5) * height);
         if max > 0.5 && mouse.just_pressed(MouseButton::Left) && cursor.cursor_over() && input {
             if let Some(y) = y {
                 let grab = if (top..=top + thumb).contains(&y) {
@@ -240,7 +227,7 @@ mod tests {
                 },
                 RelativeCursorPosition {
                     cursor_over: true,
-                    normalized: Some(Vec2::new(0.5, 0.5)),
+                    normalized: Some(Vec2::ZERO),
                 },
                 Visibility::Inherited,
             ))
@@ -266,7 +253,7 @@ mod tests {
         app.world_mut()
             .get_mut::<RelativeCursorPosition>(track)
             .unwrap()
-            .normalized = Some(Vec2::new(0.5, 1.5));
+            .normalized = Some(Vec2::new(0., 1.));
         app.update();
         assert_eq!(
             app.world().get::<ScrollPosition>(viewport).unwrap().y,

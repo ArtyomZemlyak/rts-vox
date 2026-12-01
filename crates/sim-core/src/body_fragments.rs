@@ -151,6 +151,8 @@ pub(crate) fn set_geometry(
         let mut chunk = chunk::Chunk::new(template, f.paint.unwrap()[0], cells, [frame; 2], shape);
         if let Some(segment) = segment {
             chunk = chunk.in_segment(segment);
+        } else {
+            chunk = chunk.with_turret_y(turret_y);
         }
         f.position = chunk.centre;
         f.basis = IDENTITY;

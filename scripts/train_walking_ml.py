@@ -23,6 +23,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import ml_lab_events as lab
 
 LEG_IN, LEG_HID, LEG_EMB = 12, 16, 8
 MOTOR_IN, MOTOR_HID, MOTOR_OUT = 24, 20, 6
@@ -371,6 +372,7 @@ class RustSimServer:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
             bufsize=1,
         )
 
@@ -398,7 +400,8 @@ class RustSimServer:
     def save_ron(self, out_path: Path, genome: list[int]) -> int:
         assert self.proc.stdin and self.proc.stdout
         flat = " ".join(str(v) for v in genome)
-        self.proc.stdin.write(f"SAVE_RON {out_path} {flat}\n")
+        separator = "\t" if any(char.isspace() for char in str(out_path)) else " "
+        self.proc.stdin.write(f"SAVE_RON {out_path}{separator}{flat}\n")
         self.proc.stdin.flush()
         resp = self.proc.stdout.readline().strip().split()
         assert resp[0] == "OK", f"SAVE_RON failed: {resp}"
@@ -459,17 +462,26 @@ def main() -> None:
     ap.add_argument("--cma-gens-damaged", type=int, default=10)
     ap.add_argument("--cma-gens-joint", type=int, default=6)
     ap.add_argument("--popsize", type=int, default=16)
+    ap.add_argument("--seed", type=int, default=20261121)
+    ap.add_argument("--learning-rate", type=float)
+    ap.add_argument("--weight-decay", type=float, default=1e-4)
+    ap.add_argument("--gradient-clip", type=float, default=25.0)
+    ap.add_argument("--anchor-l2", type=float)
+    ap.add_argument("--sigma-intact", type=float, default=0.35)
+    ap.add_argument("--sigma-damaged", type=float, default=0.25)
+    ap.add_argument("--sigma-joint", type=float, default=0.20)
     ap.add_argument("--reuse-oracle", action="store_true")
     args = ap.parse_args()
 
-    torch.manual_seed(20261121)
-    np.random.seed(20261121)
+    torch.manual_seed(args.seed)
+    np.random.seed(args.seed)
     torch.set_num_threads(min(4, args.threads))
 
     args.report_dir.mkdir(parents=True, exist_ok=True)
     oracle_tsv = args.report_dir / "oracle-dataset.tsv"
 
     t_total = time.perf_counter()
+    lab.stage("oracle", "Rust собирает примеры шагов, опор и восстановления")
     if args.reuse_oracle and oracle_tsv.exists():
         print(f"=== Step 1/4: Reusing Counterfactual Oracle ({oracle_tsv}) ===", flush=True)
     else:
@@ -479,6 +491,7 @@ def main() -> None:
             check=True,
         )
     data = load_oracle_dataset(oracle_tsv)
+    lab.metrics("oracle", 1, motor_samples=len(data['m_tgt']), limp_samples=len(data['l_htgt']), foot_samples=len(data['f_tgt']))
     print(
         f"Loaded counterfactual oracle tensors: motor={len(data['m_tgt'])} limp={len(data['l_htgt'])} foot={len(data['f_tgt'])}",
         flush=True,
@@ -506,12 +519,21 @@ def main() -> None:
             for p in frozen_mod.parameters():
                 p.requires_grad_(False)
         trainable_params = [p for p in net.parameters() if p.requires_grad]
-        opt = torch.optim.AdamW(trainable_params, lr=0.12, weight_decay=1e-4)
+        opt = torch.optim.AdamW(
+            trainable_params,
+            lr=0.12 if args.learning_rate is None else args.learning_rate,
+            weight_decay=args.weight_decay,
+        )
     else:
-        opt = torch.optim.AdamW(net.parameters(), lr=0.45, weight_decay=1e-4)
+        opt = torch.optim.AdamW(
+            net.parameters(),
+            lr=0.45 if args.learning_rate is None else args.learning_rate,
+            weight_decay=args.weight_decay,
+        )
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, args.qat_epochs), eta_min=0.01)
 
     t_qat = time.perf_counter()
+    lab.stage("qat", "MotorHead, LimpHead и FootholdHead учатся на примерах", args.qat_epochs)
     for ep in range(1, args.qat_epochs + 1):
         opt.zero_grad()
 
@@ -537,10 +559,13 @@ def main() -> None:
 
         loss = loss_motor + 1.35 * loss_hull + 0.75 * loss_leg + 0.45 * loss_foot
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(net.parameters(), 25.0)
+        torch.nn.utils.clip_grad_norm_(net.parameters(), args.gradient_clip)
         opt.step()
         sched.step()
 
+        if lab.run_directory() is not None:
+            lab.metrics("qat", ep, loss=loss.item(), motor_loss=loss_motor.item(),
+                        limp_hull_loss=loss_hull.item(), limp_leg_loss=loss_leg.item(), foot_loss=loss_foot.item())
         if ep == 1 or ep % 100 == 0 or ep == args.qat_epochs:
             print(
                 f"  [PyTorch QAT epoch {ep:03d}/{args.qat_epochs}] total={loss.item():.3f} "
@@ -554,6 +579,7 @@ def main() -> None:
 
     print("\n=== Step 3/4: Closed-Loop Fine-Tuning via Nikolaus Hansen's `pycma` (sep-CMA-ES) ===", flush=True)
     history_path = args.report_dir / "training-history.csv"
+    lab.stage("arena", "Оценка контроллера до обучения, после QAT и после отбора", 3)
     try:
         base_all, base_intact, base_damaged, base_holdout = server.baseline()
         qat_intact = server.eval_batch("INTACT", [qat_genome])[0]
@@ -637,10 +663,16 @@ def main() -> None:
         x_cur[damaged_idx] = np.clip(x_id[damaged_idx] + best_ad * (x_qat[damaged_idx] - x_id[damaged_idx]), lo[damaged_idx], hi[damaged_idx])
 
         cal_g = quantize_vec(x_cur, lo, hi)
+        if lab.run_directory() is not None:
+            warmstart = args.report_dir / "checkpoint-warmstart.ron"
+            server.save_ron(warmstart, cal_g)
+            lab.artifact(warmstart, "Модель после QAT и калибровки", "arena", 2, "checkpoint")
         qat_intact = server.eval_batch("INTACT", [cal_g])[0]
         qat_damaged = server.eval_batch("DAMAGED", [cal_g])[0]
         qat_all = server.eval_batch("ALL", [cal_g])[0]
         qat_holdout = server.eval_batch("HOLDOUT", [cal_g])[0]
+        lab.metrics("arena", 1, baseline=base_all, baseline_holdout=base_holdout)
+        lab.metrics("arena", 2, warmstart=qat_all, holdout=qat_holdout)
         print(
             f"  Post-QAT Calibrated (a_int={best_ai:.2f}, a_dmg={best_ad:.2f}): "
             f"all={qat_all:.2f} intact={qat_intact:.2f} damaged={qat_damaged:.2f} unseen_holdout={qat_holdout:.2f}",
@@ -664,6 +696,12 @@ def main() -> None:
                 nonlocal x_cur, global_gen
                 if n_gens <= 0:
                     return
+                stage_title = {
+                    "pycma_intact": "CMA-ES: ходьба, повороты и постановка ноги",
+                    "pycma_damaged": "CMA-ES: восстановление после потери опоры",
+                    "pycma_joint": "CMA-ES: совместная настройка четырёх выходных голов",
+                }
+                lab.stage(stage_name, stage_title[stage_name], n_gens)
                 sub_x0 = x_cur[active_indices].copy()
                 sub_lo = lo[active_indices]
                 sub_hi = hi[active_indices]
@@ -690,7 +728,7 @@ def main() -> None:
                         "popsize": args.popsize,
                         "CMA_stds": sub_stds.tolist(),
                         "bounds": [sub_lo.tolist(), sub_hi.tolist()],
-                        "seed": 20261121 + global_gen * 101,
+                        "seed": args.seed + global_gen * 101,
                         "verbose": -9,
                     },
                 )
@@ -708,17 +746,20 @@ def main() -> None:
                         v[active_indices] = cand_arr
                         full_vecs.append(v)
                         batch_genomes.append(quantize_vec(v, lo, hi))
-                        l2_w = 0.12 if init_genome is not None else 0.045
+                        l2_w = args.anchor_l2 if args.anchor_l2 is not None else (0.12 if init_genome is not None else 0.045)
                         regs.append(l2_w * float(np.mean(((cand_arr - sub_x0) / denom) ** 2)))
 
+                    lab.begin_generation(stage_name, g, len(batch_genomes))
                     scores = server.eval_batch(eval_mode, batch_genomes)
                     # `pycma` minimizes -> pass `-(score - proximal_l2_anchor)`!
                     es.tell(ask_list, [-(s - r) for s, r in zip(scores, regs)])
 
                     gen_best_idx = int(np.argmax(scores))
+                    improved = False
                     if scores[gen_best_idx] > incumbent_score + 0.01:
                         incumbent_score = scores[gen_best_idx]
                         incumbent_x = full_vecs[gen_best_idx].copy()
+                        improved = True
 
                     # Also check `es.result.xfavorite` (mean of CMA distribution)!
                     fav_v = incumbent_x.copy()
@@ -729,6 +770,12 @@ def main() -> None:
                     if fav_score > incumbent_score + 0.01:
                         incumbent_score = fav_score
                         incumbent_x = fav_v.copy()
+                        improved = True
+
+                    if improved and lab.run_directory() is not None:
+                        preview = args.report_dir / f"preview-{stage_name}-{g:04d}.ron"
+                        server.save_ron(preview, quantize_vec(incumbent_x, lo, hi))
+                        lab.artifact(preview, "Лидер для живого 3D-просмотра", stage_name, g, "checkpoint")
 
                     hold = (
                         server.eval_batch("HOLDOUT", [quantize_vec(incumbent_x, lo, hi)])[0]
@@ -739,6 +786,8 @@ def main() -> None:
                     global_gen += 1
                     pop_mean = float(np.mean(scores))
                     pop_best = float(np.max(scores))
+                    lab.population(stage_name, g, scores, anchor_penalty=regs)
+                    lab.metrics(stage_name, g, champion=incumbent_score, holdout=hold)
                     writer.writerow(
                         [global_gen, stage_name, g, f"{pop_mean:.4f}", f"{pop_best:.4f}", f"{incumbent_score:.4f}", f"{hold:.4f}", ms]
                     )
@@ -751,18 +800,22 @@ def main() -> None:
                         )
 
                 x_cur = incumbent_x
+                if lab.run_directory() is not None:
+                    checkpoint = args.report_dir / f"checkpoint-{stage_name}.ron"
+                    server.save_ron(checkpoint, quantize_vec(x_cur, lo, hi))
+                    lab.artifact(checkpoint, "Веса после этапа", stage_name, n_gens, "checkpoint")
 
             # Subspace 1: Intact rough terrain, turns & blast shoves (`MotorHead` + `FootholdHead` readouts)
-            run_pycma_subspace("pycma_intact", "ALL", intact_idx, args.cma_gens_intact, 0.35)
+            run_pycma_subspace("pycma_intact", "ALL", intact_idx, args.cma_gens_intact, args.sigma_intact)
             # Subspace 2: Damaged limb-loss & blast shoves (`LimpHullHead` + `LimpLegHead` readouts)
-            run_pycma_subspace("pycma_damaged", "DAMAGED", damaged_idx, args.cma_gens_damaged, 0.25)
+            run_pycma_subspace("pycma_damaged", "DAMAGED", damaged_idx, args.cma_gens_damaged, args.sigma_damaged)
             # Subspace 3: Joint 269-dim readout polish across all 4 heads + 7 scalars (Pareto-guarded)
             pre_joint_x = x_cur.copy()
             pre_joint_g = quantize_vec(pre_joint_x, lo, hi)
             pre_all = server.eval_batch("ALL", [pre_joint_g])[0]
             pre_intact = server.eval_batch("INTACT", [pre_joint_g])[0]
             pre_damaged = server.eval_batch("DAMAGED", [pre_joint_g])[0]
-            run_pycma_subspace("pycma_joint", "ALL", joint_readout_idx, args.cma_gens_joint, 0.20)
+            run_pycma_subspace("pycma_joint", "ALL", joint_readout_idx, args.cma_gens_joint, args.sigma_joint)
             post_joint_g = quantize_vec(x_cur, lo, hi)
             post_all = server.eval_batch("ALL", [post_joint_g])[0]
             post_intact = server.eval_batch("INTACT", [post_joint_g])[0]
@@ -774,6 +827,8 @@ def main() -> None:
                     flush=True,
                 )
                 x_cur = pre_joint_x
+                lab.emit("gate", stage="pycma_joint", passed=False,
+                         message="Совместная настройка ухудшила один из режимов. Выбраны веса до этого этапа.")
 
             final_genome = quantize_vec(x_cur, lo, hi)
             final_all = server.eval_batch("ALL", [final_genome])[0]
@@ -782,6 +837,8 @@ def main() -> None:
             final_holdout = server.eval_batch("HOLDOUT", [final_genome])[0]
 
             ron_bytes = server.save_ron(args.out_ron, final_genome)
+            lab.artifact(args.out_ron, "Итоговые веса", kind="checkpoint")
+            lab.metrics("arena", 3, final_score=final_all, final_holdout=final_holdout)
             print(f"\nSaved validated {ron_bytes}-byte RON weights to {args.out_ron}", flush=True)
 
             summary = {
@@ -810,10 +867,13 @@ def main() -> None:
             (args.report_dir / "summary.json").write_text(
                 json.dumps(summary, indent=2), encoding="utf-8"
             )
+            lab.artifact(args.report_dir / "summary.json", "Сравнение базового, QAT и итогового контроллеров")
+            lab.artifact(history_path, "История отбора по поколениям")
     finally:
         server.close()
 
     print("\n=== Step 4/4: Detailed Per-Scenario A/B Verification (Including Zero-Shot 6-Leg Hexapod) ===", flush=True)
+    lab.stage("verify", "Сравнение на отдельных сценариях, включая шестиногий ходок")
     subprocess.run(
         [
             str(args.rust_bin),
@@ -826,6 +886,13 @@ def main() -> None:
         ],
         check=True,
     )
+    report = args.report_dir / "benchmark-comparison.csv"
+    lab.artifact(report, "По сценариям: балл, прогресс, застревания и скольжение", "verify")
+    if lab.run_directory() is not None:
+        with report.open(encoding="utf-8", newline="") as stream:
+            for step, row in enumerate(csv.DictReader(stream), 1):
+                lab.emit("evaluation", stage="verify", step=step, id=row["scenario"], split=row["split"],
+                         values={key: float(row[key]) for key in ("base_score", "ml_score", "delta_score")})
 
 
 if __name__ == "__main__":

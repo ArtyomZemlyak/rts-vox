@@ -86,29 +86,68 @@ impl BlastRange {
 
     fn economic_face(&self, id: usize) -> Option<[i32; 3]> {
         let at = self.units[id].motion.ground_pos().map(|v| v.to_int_trunc());
-        // Do not undermine the actor or any building. Visit nearby columns in
-        // fixed order and search below the surface for an actual solid cell.
-        for [dx, dz] in [
-            [0, 90],
-            [0, -90],
-            [90, 0],
-            [-90, 0],
-            [140, 80],
-            [-140, 80],
-            [140, -80],
-            [-140, -80],
-        ] {
+        let is_crawler = self.units[id].kind == modding::range::RangeUnitKind::Crawler;
+        let building_pad = if is_crawler { 48 } else { 16 };
+        let offsets: &[[i32; 2]] = if is_crawler {
+            &[
+                [0, 90],
+                [0, -90],
+                [90, 0],
+                [-90, 0],
+                [140, 80],
+                [-140, 80],
+                [140, -80],
+                [-140, -80],
+                [0, 150],
+                [0, -150],
+                [150, 0],
+                [-150, 0],
+                [180, 120],
+                [-180, 120],
+                [180, -120],
+                [-180, -120],
+            ]
+        } else {
+            &[
+                [0, 90],
+                [0, -90],
+                [90, 0],
+                [-90, 0],
+                [140, 80],
+                [-140, 80],
+                [140, -80],
+                [-140, -80],
+            ]
+        };
+        // Do not undermine the actor, any building, or a Greben unloading bay.
+        // Visit nearby columns in fixed order and search below the surface for
+        // an actual solid cell.
+        for &[dx, dz] in offsets {
             let x = at[0] + dx;
             let z = at[2] + dz;
             if x < 2 || z < 2 || x >= self.size[0] as i32 - 2 || z >= self.size[2] as i32 - 2 {
                 continue;
             }
-            if self.units.iter().any(|u| {
+            if self.units.iter().enumerate().any(|(u_idx, u)| {
                 if !u.status.alive || !u.kind.emplacement() {
                     return false;
                 }
                 let (lo, hi) = u.bounds();
-                x >= lo[0] - 16 && x < hi[0] + 16 && z >= lo[2] - 16 && z < hi[2] + 16
+                if x >= lo[0] - building_pad
+                    && x < hi[0] + building_pad
+                    && z >= lo[2] - building_pad
+                    && z < hi[2] + building_pad
+                {
+                    return true;
+                }
+                is_crawler
+                    && self.greben_crawler_bays(u_idx).is_some_and(|bays| {
+                        bays.iter().any(|b| {
+                            let bx = i64::from(x - b[0]);
+                            let bz = i64::from(z - b[1]);
+                            bx * bx + bz * bz < 100 * 100
+                        })
+                    })
             }) {
                 continue;
             }

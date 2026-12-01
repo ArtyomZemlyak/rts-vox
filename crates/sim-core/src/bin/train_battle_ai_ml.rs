@@ -4,21 +4,91 @@
 //! Modes:
 //! - `--serve` : Stdin/stdout league self-play batch server for `scripts/train_battle_ai_ml.py`
 //!   (supports playing against `Rules` AND a Hall-of-Fame pool of past ML checkpoints!).
+//! - `--serve-weights` : Read and write weight packs without constructing arenas.
 //! - `--benchmark <ml_ron> <report_csv>` : Symmetric `ML vs Rules` evaluation (both Allied and
 //!   Enemy sides) across all 4 training arenas + 2 strict unseen holdout arenas.
+//! - `--benchmark-extra <ml_ron> <report_csv> <seed> <variants>` : Fresh paired procedural maps.
+//! - `--benchmark-mixed <ml_ron> <report_csv> <seed> <variants>` : Known and procedural maps.
+//! - `--serve-diverse <seed> <variants>` : League with extra procedural training maps.
+//! - `--serve-family <seed> <variants> <family> <deployment>` : Train on one procedural family.
+//! - `--benchmark-approach` and `--serve-approach` : Larger maps with room to approach.
+//! - `--benchmark-joint` and `--serve-both` : Evaluate or train across both deployment distances.
+//! - `--benchmark-laboratory <ml_ron> <report_csv>` : Every authored AI comparison in the laboratory.
+//! - `--benchmark-siege-extra <ml_ron> <report_csv> <seed> <variants>` : Fresh siege deployments.
+//! - `--benchmark-arc-extra <ml_ron> <report_csv> <seed> <variants>` : Fresh terrain and deployments around the authored wall.
+//! - `--benchmark-family <ml_ron> <report_csv> <seed> <variants> <family> <deployment>` : One family.
+//! - Append `--opening-gate` to a benchmark to choose a controller once from opening weapon reach.
+//! - `--inspect-match <ml_ron> <report_tsv> <arena> <side> [<seed> <variants> [--mixed-armies]]` : Order trace.
+//! - `--probe-fire-cadence <ml_ron> <opening_csv> <seed> <variants> <close|approach> [<matches_csv>] [--mixed-armies] [--family <name>]` : First shots, actual firing gates, and optional full outcomes.
+//! - `--export-target-pairs <ml_ron> <report_tsv> <seed> <variants>` : Winning decisions for imitation.
+//! - `--export-target-counterfactuals <report_tsv> <seed> <variants> [--full-match] [--at-tick <tick>] [--on-policy <ml_ron>]` : Paired target trials. Use `--lab <id>` or `--siege-extra <seed> <variants>` for laboratory arenas.
+//! - `--probe-target-replay <ml_ron> <report_tsv> <seed> <variants> <tick> [close|approach] [--mixed-armies]` : Cost-aware target pairs from recorded orders on both sides.
+//! - `--probe-joint-actions <ml_ron> <report_tsv> <seed> <variants> <tick[,tick...]> <close|approach> [--mixed-armies] [--family <name>]` : Measure retargeting and repositioning separately and together.
+//! - `--benchmark-joint-actions <ml_ron> <coefficients> <report_csv> <seed> <variants> <tick[,tick...]> <close|approach> [--mixed-armies] [--family <name>] [--singles-only]` : Run a learned plan over full mirrored matches.
+//! - `--probe-formation <ml_ron> <report_tsv> <seed> <variants> <duration> <close|approach> [--mixed-armies]` : Compare opening strategies on full mirrored matches.
+//! - `--benchmark-formation <ml_ron> <base|focus|left|right|coefficients> <report_csv> <seed> <variants> <duration> <close|approach> [--mixed-armies]` : Use one chosen opening strategy through several decisions.
+//! - `--probe-plan-search <ml_ron> <report_tsv> <seed> <variants> <horizon> <close|approach> [--mixed-armies]` : Measure opening search branches and their full outcomes.
+//!   Use `--lab <scenario> <horizon>` in place of the procedural arguments or add `--priority-targets` to measure the two extra target preferences.
+//! - `--probe-replan <ml_ron> <report_tsv> <seed> <variants> <horizon> <close|approach> [--mixed-armies] --replan <ticks>` : Measure full outcomes from the first contact.
+//! - `--benchmark-plan-search <ml_ron> <short|coefficients> <report_csv> <seed> <variants> <horizon> <close|approach>` : Play the chosen opening plan. Use `--laboratory <horizon>` in place of the procedural arguments for authored maps.
+//!   Short ranking accepts `--replan <ticks>`, `--phase-report <report_tsv>`, `--rules-opening`,
+//!   `--priority-targets`, and `--settle-blocked <ticks>` with optional `--settle-on-abstention`.
+//!   Learned ranking accepts `--opening-only` to use only features observable before the forecast.
+//! - `--replay-opening-ranks <ml_ron> <pairs_tsv> <report_tsv> <seed> <variants> [--on-policy]` : Engine ranking inputs.
+//! - `--probe-squad-targets <report_csv> <seed> <variants> <tick>` : Coordinated target assignment trials.
+//! - `--export-maneuver-trials <ml_ron> <report_csv> <seed> <variants> <deployment> [<family>]` : Move versus attack trials.
+//! - `--probe-contact-waypoints <ml_ron> <report_csv> <seed> <variants> <tick> [close|approach]` : Compare firing with new lateral positions.
+//! - `--benchmark-contact-policy <ml_ron> <coefficients> <report_csv> <seed> <variants> <tick> [close|approach]` : Play the selected move on both mirrored sides.
+//!   Add `--mixed-armies` after the deployment for either contact mode and `--mirrored` for replay labels on both sides.
+//!   Add `--range-axis` to test advance and retreat in the mirrored contact probe or benchmark.
+//! - `--rollout-meta <learner> <opponent|rules> <trace_tsv|-> <report_csv> <seed> <variants> <epsilon> <ml_ron...>` : Self-play.
+//!   Add `--mixed-armies` for uneven rosters, wider formations, and low cover.
+//!   Add `--rules-opening-ticks=N` to use Rules for the first N ticks if combat begins in reach.
+//!   Add `--baseline-out=<csv>` to record the frozen opponent playing both sides on those maps.
 
-use modding::battle_ai_ml::{BattleAiMode, RawLayer, Tuning, TGT_HID, TGT_IN, TGT_OUT};
+use fx::rng::Rng;
+use modding::battle_ai_ml::{
+    BattleAiMode, RawLayer, Tuning, AIM_WAIT_VERSION, APPROACH_FLANK_VERSION, ARTILLERY_SHIELD_EXIT_VERSION,
+    ARTILLERY_STANDOFF_EXIT_VERSION, FIRE_THEN_MOVE_VERSION,
+    CONTACT_ORDER_APPROACH_VERSION,
+    DISTRIBUTED_FOCUS_VERSION, FIRE_PRIORITY_APPROACH_VERSION, FIRE_PRIORITY_VERSION, GATED_APPROACH_VERSION,
+    LEARNED_FLANK_VERSION, PRE_CONTACT_APPROACH_VERSION, RULES_MOVEMENT_VERSION,
+    SIEGE_FIRE_THEN_MOVE_VERSION, SNAPSHOT_FOCUS_APPROACH_VERSION, STRONG_AIM_WAIT_VERSION,
+    TGT_HID, TGT_IN, TGT_OUT,
+};
 use modding::explosion::ExplosionConfig;
 use modding::range::{
     RangeBlock, RangeLayout, RangeMound, RangeShieldDef, RangeUnitDef, RangeUnitKind,
 };
+use modding::shield::SHIELD_RADIUS;
 use rayon::prelude::*;
-use sim_core::blast::BlastRange;
+use sim_core::battle_ai_ml::{
+    artillery_standoff_waypoint, build_target_features, decide_tactical_ml, dist_euclid,
+    ground_top_near, terrain_los_features,
+    trace::{ActorTrace, DecisionFrame, Reason, TargetScore},
+};
+use sim_core::blast::ai::{AiOrder, Decision, Observation, Rules, UnitObservation};
+use sim_core::blast::{
+    battle::{commands::runtime::{AiFrame, CommandRuntime, Limits}, FireGate, Order},
+    placement::Validator,
+    BlastRange,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::sync::Arc;
 
+#[path = "train_battle_ai_ml/joint_actions.rs"]
+mod joint_actions;
+#[path = "train_battle_ai_ml/formation.rs"]
+mod formation;
+
 const FLOOR: i32 = 16;
+const TARGET_PAIR_HEADER: &str =
+    "arena\tside\ttick\tactor\tchosen\talternative\tchosen_features\talternative_features";
+const BATTLE_RESULT_HEADER: &str =
+    "arena,split,side,ml_alive,rules_alive,ml_dmg_pct,rules_dmg_pct,win,score,ml_armed,rules_armed,score_alive,score_armed,score_damage,score_outcome\n";
 
 // Parameter vector layout (`592` total integers):
 // - `target_l1.w`: 24 * 20 = 480 (`i8`, [-127..=127])
@@ -84,15 +154,456 @@ enum Split {
     Holdout,
 }
 
+#[derive(Clone, Copy)]
+enum Deployment {
+    Close,
+    Approach,
+}
+
 struct SkirmishArena {
-    name: &'static str,
+    name: String,
     split: Split,
     snapshot: Vec<u8>,
     ticks: u32,
 }
 
+fn snapshot_arena(name: String, split: Split, layout: RangeLayout, ticks: u32) -> SkirmishArena {
+    let mut range = BlastRange::with_layout(config(), layout)
+        .unwrap_or_else(|error| panic!("arena {name} build failed: {error}"));
+    range.set_physics_workers(1);
+    assert!(range.set_ai_vs_ai(true), "arena {name} set_ai_vs_ai failed");
+    range
+        .start_battle()
+        .unwrap_or_else(|error| panic!("arena {name} start_battle failed: {error}"));
+    SkirmishArena {
+        name,
+        split,
+        snapshot: range.snapshot(),
+        ticks,
+    }
+}
+
+fn laboratory_arenas(name: Option<&str>) -> Vec<SkirmishArena> {
+    modding::laboratory::experiments::stock()
+        .into_iter()
+        .filter(|experiment| {
+            experiment.plan.is_ai_comparison() && name.is_none_or(|name| experiment.id == name)
+        })
+        .map(|experiment| {
+            snapshot_arena(
+                experiment.id,
+                Split::Holdout,
+                experiment.layout,
+                experiment.plan.duration_ticks,
+            )
+        })
+        .collect()
+}
+
+fn siege_variants(seed: u64, variants: usize) -> Vec<SkirmishArena> {
+    let experiment = modding::laboratory::experiments::stock()
+        .into_iter()
+        .find(|experiment| experiment.id == "ai-siege")
+        .expect("authored siege scenario");
+    let mut rng = Rng::new(seed, 0x31a_d7ce);
+    let mut seen = BTreeSet::new();
+    let validator = Validator::default();
+    let mut arenas = Vec::with_capacity(variants);
+    for index in 0..variants {
+        let layout = (0..32)
+            .find_map(|_| {
+                let offset = [rng.range(-18, 18), rng.range(-28, 28)];
+                if offset == [0, 0] || !seen.insert(offset) {
+                    return None;
+                }
+                let mut layout = experiment.layout.clone();
+                for unit in &mut layout.units {
+                    if !unit.kind.emplacement() {
+                        let side = if unit.allied { 1 } else { -1 };
+                        unit.at[0] += side * offset[0];
+                        unit.at[2] += side * offset[1];
+                    }
+                }
+                validator.validate(&layout).ok().map(|()| layout)
+            })
+            .expect("valid distinct siege deployment");
+        arenas.push(snapshot_arena(
+            format!("ai-siege_{seed}_{index:02}"),
+            Split::Holdout,
+            layout,
+            experiment.plan.duration_ticks,
+        ));
+    }
+    arenas
+}
+
+fn arc_variants(seed: u64, variants: usize) -> Vec<SkirmishArena> {
+    let experiment = modding::laboratory::experiments::stock()
+        .into_iter()
+        .find(|experiment| experiment.id == "ai-arc")
+        .expect("authored arc scenario");
+    let mut rng = Rng::new(seed, 0x61e3_70a2);
+    let mut seen = BTreeSet::new();
+    let validator = Validator::default();
+    (0..variants)
+        .map(|index| {
+            let layout = (0..32)
+                .find_map(|_| {
+                    let variation = [
+                        rng.range(-18, 19),
+                        rng.range(-22, 23),
+                        rng.range(-10, 11),
+                        rng.range(-8, 9),
+                        rng.range(-32, 33),
+                    ];
+                    if variation == [0; 5] || !seen.insert(variation) {
+                        return None;
+                    }
+                    let [deploy_x, deploy_z, wall_height, wall_width, wall_z] = variation;
+                    let mut layout = experiment.layout.clone();
+                    for unit in &mut layout.units {
+                        let side = if unit.allied { 1 } else { -1 };
+                        unit.at[0] += side * deploy_x;
+                        unit.at[2] += side * deploy_z;
+                    }
+                    for block in &mut layout.blocks {
+                        block.min[0] -= wall_width;
+                        block.max[0] += wall_width;
+                        block.max[1] += wall_height;
+                        block.min[2] += wall_z;
+                        block.max[2] += wall_z;
+                    }
+                    validator.validate(&layout).ok().map(|()| layout)
+                })
+                .expect("valid distinct arc deployment");
+            snapshot_arena(
+                format!("ai-arc_{seed}_{index:02}"),
+                Split::Holdout,
+                layout,
+                experiment.plan.duration_ticks,
+            )
+        })
+        .collect()
+}
+
+fn procedural_arenas(seed: u64, variants: usize, split: Split, deployment: Deployment) -> Vec<SkirmishArena> {
+    procedural_arenas_for(seed, variants, split, deployment, None)
+}
+
+fn procedural_arenas_for(
+    seed: u64,
+    variants: usize,
+    split: Split,
+    deployment: Deployment,
+    family_filter: Option<&str>,
+) -> Vec<SkirmishArena> {
+    procedural_arenas_with_rosters(seed, variants, split, deployment, family_filter, false)
+}
+
+fn procedural_arenas_with_rosters(
+    seed: u64,
+    variants: usize,
+    split: Split,
+    deployment: Deployment,
+    family_filter: Option<&str>,
+    mixed_armies: bool,
+) -> Vec<SkirmishArena> {
+    let (size, ticks, prefix) = match deployment {
+        Deployment::Close => ([1152, 144, 1024], 440, "generated"),
+        Deployment::Approach => ([2048, 144, 1280], 720, "approach"),
+    };
+    use RangeUnitKind::{Artillery, Commander, Spider, Strider, Tank};
+    let families = [
+        ("ridge", [Tank, Strider, Tank]),
+        ("shield", [Tank, Artillery, Strider]),
+        ("crossing", [Commander, Tank, Strider]),
+        ("spider", [Spider, Tank, Strider]),
+        ("open", [Tank, Artillery, Tank]),
+    ];
+    let family_count = if family_filter.is_some() { 1 } else { families.len() };
+    let mut arenas = Vec::with_capacity(family_count * variants);
+    for (family_index, (family, composition)) in families.into_iter().enumerate() {
+        if family_filter.is_some_and(|filter| family != filter) {
+            continue;
+        }
+        for variant in 0..variants {
+            let mut rng = Rng::new(seed, (family_index * 8 + variant) as u64);
+            let mut units = Vec::with_capacity(6);
+            let center = size[2] as i32 / 2 + rng.range(-64, 64);
+            let separation = rng.range(182, 218);
+            let spawn_x = rng.range(240, 344);
+            for allied in [true, false] {
+                for (lane, kind) in composition.into_iter().enumerate() {
+                    let inset = rng.range(-40, 40) + if lane == 1 { -28 } else { 0 };
+                    let x = spawn_x + inset;
+                    units.push(RangeUnitDef {
+                        kind,
+                        at: [
+                            if allied { x } else { size[0] as i32 - x },
+                            FLOOR,
+                            center + (lane as i32 - 1) * separation + rng.range(-12, 12),
+                        ],
+                        allied,
+                        weapon: None,
+                    });
+                }
+            }
+            let mut blocks = Vec::new();
+            let mut shields = Vec::new();
+            let ridge_x = size[0] as i32 / 2 + rng.range(-48, 48);
+            let ridge_width = rng.range(60, 110);
+            let mut block = |z: i32, width: i32| {
+                let height = rng.range(24, 51);
+                blocks.push(RangeBlock {
+                    min: [ridge_x - 20, FLOOR, z - width],
+                    max: [ridge_x + 20, FLOOR + height, z + width],
+                    material: 1,
+                });
+            };
+            match family {
+                "ridge" | "spider" => block(center, ridge_width),
+                "shield" => block(center, 46),
+                "crossing" => {
+                    block(center - separation, 42);
+                    block(center + separation, 42);
+                }
+                _ => {}
+            }
+            if matches!(family, "shield" | "spider") {
+                for x in [spawn_x - 88, size[0] as i32 - spawn_x + 88] {
+                    shields.push(RangeShieldDef {
+                        at: [x, FLOOR, center + rng.range(-48, 48)],
+                        radius: rng.range(76, *SHIELD_RADIUS.end()),
+                    });
+                }
+            }
+            let mut layout = base_skirmish_layout(size, units, blocks, vec![], shields);
+            if mixed_armies {
+                let mut mix = Rng::new(seed, 0x7d13_a264 + (family_index * 8 + variant) as u64);
+                vary_layout(&mut layout, center, &mut mix);
+            }
+            let name = format!("{prefix}_{family}_{seed}_{variant:02}");
+            arenas.push(snapshot_arena(name, split, layout, ticks));
+        }
+    }
+    arenas
+}
+
+fn vary_layout(layout: &mut RangeLayout, center: i32, rng: &mut Rng) {
+    let mid_x = layout.size[0] as i32 / 2;
+    let offset = rng.range(138, 190);
+    layout.mounds = vec![
+        RangeMound {
+            min: [mid_x - 104, FLOOR, center - offset - 36],
+            max: [mid_x - 32, FLOOR + rng.range(6, 12), center - offset + 36],
+        },
+        RangeMound {
+            min: [mid_x + 32, FLOOR, center + offset - 36],
+            max: [mid_x + 104, FLOOR + rng.range(6, 12), center + offset + 36],
+        },
+    ];
+    let original = layout.units.clone();
+    let validator = Validator::default();
+    for _ in 0..4 {
+        layout.units.clone_from(&original);
+        vary_formation(&mut layout.units, layout.size, rng);
+        if validator.validate(layout).is_ok() {
+            return;
+        }
+    }
+    layout.units = original;
+    if validator.validate(layout).is_err() {
+        layout.mounds.clear();
+    }
+}
+
+fn vary_formation(units: &mut Vec<RangeUnitDef>, size: [u32; 3], rng: &mut Rng) {
+    use RangeUnitKind::{Artillery, Commander, Spider, Strider, Tank};
+    let options = [Artillery, Commander, Spider, Strider, Tank];
+    let mut original = std::mem::take(units).into_iter();
+    for allied in [true, false] {
+        let mut army: Vec<_> = original.by_ref().take(3).collect();
+        let changed = rng.range(0, 2) as usize;
+        army[changed].kind = options[rng.range(0, options.len() as i32 - 1) as usize];
+        let axis = if allied { 1 } else { -1 };
+        let stagger = rng.range(-46, 46);
+        for (lane, unit) in army.iter_mut().enumerate() {
+            unit.at[0] += axis * (lane as i32 - 1) * stagger;
+            unit.at[2] += rng.range(-32, 32);
+        }
+        match rng.range(0, 3) {
+            0 => {
+                army.remove(if rng.range(0, 1) == 0 { 0 } else { 2 });
+            }
+            3 => {
+                let rear = if allied { 150 } else { size[0] as i32 - 150 };
+                army.push(RangeUnitDef {
+                    kind: options[rng.range(0, options.len() as i32 - 1) as usize],
+                    at: [rear, FLOOR, army[1].at[2] + 90 * if rng.range(0, 1) == 0 { -1 } else { 1 }],
+                    allied,
+                    weapon: None,
+                });
+            }
+            _ => {}
+        }
+        units.extend(army);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_aim_cost_prefers_an_equally_good_target_along_the_barrel() {
+        let units = [[380, FLOOR, 380], [380, FLOOR, 620], [620, FLOOR, 380]]
+            .into_iter()
+            .enumerate()
+            .map(|(index, at)| RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at,
+                allied: index == 0,
+                weapon: None,
+            })
+            .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("aim-test".to_string(), Split::Holdout, layout, 20);
+        let first = |version| {
+            let mut tuning = Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid);
+            tuning.version = version;
+            tuning.kite_threshold = 127;
+            tuning.flank_threshold = 127;
+            tuning.cover_threshold = 127;
+            let mut range = restore_match(
+                &arena,
+                Arc::new(tuning),
+                Arc::new(Tuning::disabled_zero()),
+                true,
+            );
+            range.enable_battle_ai_trace();
+            range.step();
+            range.battle_ai_trace().unwrap().allied.actors[0].accepted_order()
+        };
+        assert_eq!(first(GATED_APPROACH_VERSION), Some(AiOrder::Attack(1)));
+        assert_eq!(first(AIM_WAIT_VERSION), Some(AiOrder::Attack(2)));
+    }
+
+    #[test]
+    fn varied_formations_fit_the_map_and_change_both_army_sizes() {
+        let size = [1152, 144, 1024];
+        let units: Vec<_> = [true, false]
+            .into_iter()
+            .flat_map(|allied| {
+                (0..3).map(move |lane| RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [if allied { 250 } else { 902 }, FLOOR, 302 + lane * 200],
+                    allied,
+                    weapon: None,
+                })
+            })
+            .collect();
+        let base = base_skirmish_layout(size, units, vec![], vec![], vec![]);
+        let validator = Validator::default();
+        let mut own_sizes = BTreeSet::new();
+        let mut enemy_sizes = BTreeSet::new();
+        for seed in 0..24 {
+            let mut layout = base.clone();
+            vary_layout(&mut layout, 502, &mut Rng::new(20261352, seed));
+            validator.validate(&layout).expect("mixed placement");
+            let own = layout.units.iter().filter(|unit| unit.allied).count();
+            own_sizes.insert(own);
+            enemy_sizes.insert(layout.units.len() - own);
+        }
+        assert_eq!(own_sizes, BTreeSet::from([2, 3, 4]));
+        assert_eq!(enemy_sizes, BTreeSet::from([2, 3, 4]));
+    }
+
+    #[test]
+    fn late_contact_move_replays_on_both_sides_and_abstention_preserves_outcome() {
+        let units = vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [352, FLOOR, 512],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [632, FLOOR, 512],
+                allied: false,
+                weapon: None,
+            },
+        ];
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("contact-test".to_string(), Split::Holdout, layout, 80);
+        let rules = Arc::new(Tuning::disabled_zero());
+        let model = Arc::new(Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid));
+        let range = restore_match(&arena, Arc::clone(&model), Arc::clone(&rules), true);
+        let mut observation = range.enemy_ai_observation().unwrap();
+        let target_kind = observation.units[1].kind.index();
+        observation.units[0].attack_ranges[target_kind] = 232;
+        let plan = [Decision { actor: 0, order: AiOrder::Attack(1) }];
+        assert!(contact_waypoints(&range, &observation, &plan).is_empty());
+        let advances = contact_waypoints_on_axis(&range, &observation, &plan, true);
+        assert_eq!(advances.len(), 1);
+        assert_eq!(advances[0].after_distance, 184);
+        let mut always_move = [0; 15];
+        always_move[0] = 10_000;
+        for allied in [true, false] {
+            let ordinary = eval_match(&arena, Arc::clone(&model), Arc::clone(&rules), allied);
+            let (abstained, applied) =
+                contact_policy_match(&arena, &model, &rules, &[0; 15], allied, 40, false);
+            assert!(!applied);
+            assert_eq!(abstained.score_parts, ordinary.score_parts);
+            assert_eq!(abstained.win, ordinary.win);
+            let (moved, applied) =
+                contact_policy_match(&arena, &model, &rules, &always_move, allied, 40, false);
+            assert!(applied);
+            let rows = replay_contact_trials(&arena, &model, &rules, 40, allied, false);
+            let selected = rows
+                .lines()
+                .map(|row| row.split(',').collect::<Vec<_>>())
+                .max_by_key(|row| (std::cmp::Reverse(row[2].parse::<usize>().unwrap()),
+                                   row[5].parse::<i32>().unwrap()))
+                .expect("accepted replay label");
+            assert_eq!(selected[8].parse::<i32>().unwrap(), ordinary.win);
+            assert_eq!(selected[9].parse::<i32>().unwrap(), moved.win);
+            assert_eq!(selected[10], format!("{:.3}", ordinary.score));
+            assert_eq!(selected[11], format!("{:.3}", moved.score));
+            assert_eq!(selected[20], if allied { "Allied" } else { "Enemy" });
+            let range_rows = replay_contact_trials(&arena, &model, &rules, 40, allied, true);
+            assert!(range_rows.lines().any(|row| {
+                let columns: Vec<_> = row.split(',').collect();
+                columns[19].parse::<i64>().unwrap() < columns[18].parse::<i64>().unwrap()
+            }));
+            assert!(contact_policy_match(&arena, &model, &rules, &always_move, allied, 40, true).1);
+        }
+    }
+
+    #[test]
+    fn contact_interaction_matches_python_integer_truncation() {
+        let option = ContactWaypoint {
+            actor: 0,
+            target: 1,
+            kind: RangeUnitKind::Tank,
+            step: 96,
+            point: [100, 100],
+            reload: 0,
+            clear: true,
+            incoming: 1,
+            incoming_after: 1,
+            auto_switch: false,
+            friendly_gap: 200,
+            distance: 300,
+            after_distance: 299,
+        };
+        let mut weights = [0; CONTACT_INTERACTION_FEATURES];
+        weights[CONTACT_LINEAR_FEATURES + 8] = 1000;
+        assert_eq!(option.score(1, &weights), -1000);
+    }
+}
+
 fn build_arenas() -> Vec<SkirmishArena> {
-    let cfg = config();
     let specs: Vec<(&'static str, Split, RangeLayout, u32)> = vec![
         // 1. Central cover ridge splitting direct fire: rewards voxel LOS flanking + focus fire!
         (
@@ -249,25 +760,11 @@ fn build_arenas() -> Vec<SkirmishArena> {
 
     specs
         .into_iter()
-        .map(|(name, split, layout, ticks)| {
-            let mut r = BlastRange::with_layout(cfg.clone(), layout)
-                .unwrap_or_else(|e| panic!("arena {name} build failed: {e}"));
-            r.set_physics_workers(1);
-            assert!(r.set_ai_vs_ai(true), "arena {name} set_ai_vs_ai failed");
-            r.start_battle()
-                .unwrap_or_else(|e| panic!("arena {name} start_battle failed: {e}"));
-            let snapshot = r.snapshot();
-            SkirmishArena {
-                name,
-                split,
-                snapshot,
-                ticks,
-            }
-        })
+        .map(|(name, split, layout, ticks)| snapshot_arena(name.to_owned(), split, layout, ticks))
         .collect()
 }
 
-fn tuning_from_vec(vals: &[i32]) -> Tuning {
+fn tuning_from_vec(vals: &[i32], version: u32) -> Tuning {
     assert_eq!(vals.len(), PARAM_DIM, "expected {PARAM_DIM} params");
     let mut off = 0;
     let w1: Vec<i8> = vals[off..off + W1_LEN]
@@ -294,15 +791,15 @@ fn tuning_from_vec(vals: &[i32]) -> Tuning {
     Tuning {
         enabled: true,
         mode: BattleAiMode::Hybrid,
-        version: 1,
-        target_weight_milli: vals[off].clamp(150, 360),
-        los_block_penalty: vals[off + 1].clamp(380, 780),
-        focus_bonus: vals[off + 2].clamp(550, 1150),
-        wounded_finish_bonus: vals[off + 3].clamp(350, 900),
-        kite_threshold: vals[off + 4].clamp(36, 84),
-        flank_threshold: vals[off + 5].clamp(56, 92),
-        cover_threshold: vals[off + 6].clamp(22, 42),
-        kite_step: vals[off + 7].clamp(120, 220),
+        version,
+        target_weight_milli: vals[off].clamp(0, 1000),
+        los_block_penalty: vals[off + 1].clamp(0, 4000),
+        focus_bonus: vals[off + 2].clamp(0, 2000),
+        wounded_finish_bonus: vals[off + 3].clamp(0, 2000),
+        kite_threshold: vals[off + 4].clamp(0, 127),
+        flank_threshold: vals[off + 5].clamp(0, 127),
+        cover_threshold: vals[off + 6].clamp(0, 127),
+        kite_step: vals[off + 7].clamp(40, 600),
         target_l1: RawLayer {
             in_dim: TGT_IN,
             out_dim: TGT_HID,
@@ -318,15 +815,45 @@ fn tuning_from_vec(vals: &[i32]) -> Tuning {
     }
 }
 
+fn tuning_vector(tuning: &Tuning) -> Vec<i32> {
+    tuning
+        .target_l1
+        .w
+        .iter()
+        .map(|&v| i32::from(v))
+        .chain(tuning.target_l1.b.iter().map(|&v| i32::from(v)))
+        .chain(tuning.target_l2.w.iter().map(|&v| i32::from(v)))
+        .chain(tuning.target_l2.b.iter().map(|&v| i32::from(v)))
+        .chain([
+            tuning.target_weight_milli,
+            tuning.los_block_penalty,
+            tuning.focus_bonus,
+            tuning.wounded_finish_bonus,
+            tuning.kite_threshold,
+            tuning.flank_threshold,
+            tuning.cover_threshold,
+            tuning.kite_step,
+        ])
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug)]
 struct MatchOutcome {
     score: f64,
     own_alive: i32,
     opp_alive: i32,
+    own_armed: i32,
+    opp_armed: i32,
     own_dmg_pct: f64,
     opp_dmg_pct: f64,
     win: i32, // +1 win, 0 draw, -1 loss
+    score_parts: [f64; 4],
+    failed: bool,
 }
+
+type MatchObserver<'a> = dyn FnMut(&BlastRange, &DecisionFrame) + 'a;
+type StepController<'a> = dyn FnMut(&mut BlastRange) + 'a;
+type StepObserver<'a> = dyn FnMut(&BlastRange) + 'a;
 
 fn eval_match(
     arena: &SkirmishArena,
@@ -334,6 +861,55 @@ fn eval_match(
     opp: Arc<Tuning>,
     cand_is_allied: bool,
 ) -> MatchOutcome {
+    simulate_match(arena, cand, opp, cand_is_allied, None)
+}
+
+fn eval_match_with_opening_gate(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    allied: bool,
+) -> (MatchOutcome, bool) {
+    let mut range = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let observation = range.enemy_ai_observation().expect("opening observation");
+    let close_start = opening_weapon_contact(&observation, allied);
+    if close_start {
+        range.set_battle_ai_ml_overrides(Some(Arc::clone(rules)), Some(Arc::clone(rules)));
+    }
+    let outcome = simulate_restored_match(range, arena.ticks, allied, None);
+    (outcome, close_start || !model.is_active())
+}
+
+fn opening_weapon_contact(observation: &Observation, allied: bool) -> bool {
+    observation.units.iter().any(|actor| {
+        actor.allied == allied
+            && actor.alive
+            && actor.armed
+            && actor.can_reposition
+            && !actor.kind.artillery()
+            && observation.units.iter().any(|target| {
+                target.allied != allied && target.alive && target.armed && actor.in_weapon_reach(target)
+            })
+    })
+}
+
+fn simulate_match(
+    arena: &SkirmishArena,
+    cand: Arc<Tuning>,
+    opp: Arc<Tuning>,
+    cand_is_allied: bool,
+    observer: Option<&mut MatchObserver<'_>>,
+) -> MatchOutcome {
+    let range = restore_match(arena, cand, opp, cand_is_allied);
+    simulate_restored_match(range, arena.ticks, cand_is_allied, observer)
+}
+
+fn restore_match(
+    arena: &SkirmishArena,
+    cand: Arc<Tuning>,
+    opp: Arc<Tuning>,
+    cand_is_allied: bool,
+) -> BlastRange {
     let mut r = BlastRange::restore(config(), &arena.snapshot).expect("restore skirmish snapshot");
     r.set_physics_workers(1);
     if cand_is_allied {
@@ -341,26 +917,69 @@ fn eval_match(
     } else {
         r.set_battle_ai_ml_overrides(Some(opp), Some(cand));
     }
+    r
+}
 
-    for _ in 0..arena.ticks {
-        r.step();
-        // Early-exit once either side has no living armed combat units left!
-        let mut a_armed = 0;
-        let mut e_armed = 0;
-        for (id, u) in r.units.iter().enumerate() {
-            if u.status.alive && u.status.weapon {
-                if r.allied(id) {
-                    a_armed += 1;
-                } else {
-                    e_armed += 1;
-                }
+fn simulate_restored_match(
+    r: BlastRange,
+    ticks: u32,
+    cand_is_allied: bool,
+    observer: Option<&mut MatchObserver<'_>>,
+) -> MatchOutcome {
+    simulate_controlled_match(r, ticks, cand_is_allied, observer, None, None)
+}
+
+fn both_sides_armed(range: &BlastRange) -> bool {
+    let mut sides = 0u8;
+    for (id, unit) in range.units.iter().enumerate() {
+        if unit.status.alive && unit.status.weapon {
+            sides |= if range.allied(id) { 1 } else { 2 };
+            if sides == 3 {
+                return true;
             }
         }
-        if a_armed == 0 || e_armed == 0 {
+    }
+    false
+}
+
+fn simulate_controlled_match(
+    mut r: BlastRange,
+    ticks: u32,
+    cand_is_allied: bool,
+    mut observer: Option<&mut MatchObserver<'_>>,
+    mut controller: Option<&mut StepController<'_>>,
+    mut after_step: Option<&mut StepObserver<'_>>,
+) -> MatchOutcome {
+    if observer.is_some() {
+        r.enable_battle_ai_trace();
+    }
+    let mut last_decision_tick = None;
+
+    for _ in 0..ticks {
+        if let Some(control) = controller.as_deref_mut() {
+            control(&mut r);
+        }
+        r.step();
+        if let Some(observe) = after_step.as_deref_mut() {
+            observe(&r);
+        }
+        if let Some(inspect) = observer.as_deref_mut() {
+            if let Some(frame) = r
+                .battle_ai_trace()
+                .filter(|frame| Some(frame.tick) != last_decision_tick)
+            {
+                last_decision_tick = Some(frame.tick);
+                inspect(&r, frame);
+            }
+        }
+        if !both_sides_armed(&r) {
             break;
         }
     }
+    assess_match(&r, cand_is_allied)
+}
 
+fn assess_match(r: &BlastRange, cand_is_allied: bool) -> MatchOutcome {
     let mut own_alive = 0;
     let mut opp_alive = 0;
     let mut own_armed = 0;
@@ -415,18 +1034,25 @@ fn eval_match(
         0
     };
 
-    let score = (own_alive - opp_alive) as f64 * 120.0
-        + (own_armed - opp_armed) as f64 * 50.0
-        + (opp_dmg_pct - own_dmg_pct) * 140.0
-        + (win as f64) * 100.0;
+    let score_parts = [
+        (own_alive - opp_alive) as f64 * 120.0,
+        (own_armed - opp_armed) as f64 * 50.0,
+        (opp_dmg_pct - own_dmg_pct) * 140.0,
+        (win as f64) * 100.0,
+    ];
+    let score = score_parts.into_iter().sum();
 
     MatchOutcome {
         score,
         own_alive,
         opp_alive,
+        own_armed,
+        opp_armed,
         own_dmg_pct,
         opp_dmg_pct,
         win,
+        score_parts,
+        failed: false,
     }
 }
 
@@ -434,6 +1060,7 @@ fn eval_candidate_train(
     arenas: &[SkirmishArena],
     cand: Arc<Tuning>,
     opponents: &[Arc<Tuning>],
+    mut trace: impl FnMut(&str, usize, bool, &MatchOutcome),
 ) -> (f64, f64) {
     let train_arenas: Vec<&SkirmishArena> =
         arenas.iter().filter(|a| a.split == Split::Train).collect();
@@ -442,30 +1069,37 @@ fn eval_candidate_train(
         for (oi, opp) in opponents.iter().enumerate() {
             // Symmetric side-swap against primary opponent (Rules); alternating side against HOF pool for speed!
             if oi == 0 {
-                jobs.push((arena, opp.clone(), true));
-                jobs.push((arena, opp.clone(), false));
+                jobs.push((arena, opp, oi, true));
+                jobs.push((arena, opp, oi, false));
             } else {
                 let side = (ai + oi) % 2 == 0;
-                jobs.push((arena, opp.clone(), side));
+                jobs.push((arena, opp, oi, side));
             }
         }
     }
     let results: Vec<MatchOutcome> = jobs
         .par_iter()
-        .map(|(arena, opp, side)| {
+        .map(|(arena, opp, _, side)| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                eval_match(arena, cand.clone(), opp.clone(), *side)
+                eval_match(arena, cand.clone(), Arc::clone(opp), *side)
             }))
             .unwrap_or(MatchOutcome {
                 score: -600.0,
                 own_alive: 0,
                 opp_alive: 3,
+                own_armed: 0,
+                opp_armed: 0,
                 own_dmg_pct: 1.0,
                 opp_dmg_pct: 0.0,
                 win: -1,
+                score_parts: [0.0; 4],
+                failed: true,
             })
         })
         .collect();
+    for ((arena, _, opponent, side), result) in jobs.iter().zip(&results) {
+        trace(&arena.name, *opponent, *side, result);
+    }
     let n = results.len().max(1) as f64;
     let mean_score = results.iter().map(|r| r.score).sum::<f64>() / n;
     let win_rate = results
@@ -480,14 +1114,12 @@ fn eval_candidate_train(
     (mean_score, win_rate)
 }
 
-fn run_benchmark(arenas: &[SkirmishArena], ml_path: &str, csv_path: &str) {
+fn run_benchmark(arenas: &[SkirmishArena], ml_path: &str, csv_path: &str, opening_gate: bool) {
     let ml_src = fs::read_to_string(ml_path).expect("read ml ron");
     let ml = Arc::new(Tuning::from_ron(&ml_src).expect("parse ml ron"));
     let rules = Arc::new(Tuning::disabled_zero());
 
-    let mut csv = String::from(
-        "arena,split,side,ml_alive,rules_alive,ml_dmg_pct,rules_dmg_pct,win,score\n",
-    );
+    let mut csv = String::from(BATTLE_RESULT_HEADER);
     println!(
         "{:<30} | {:<7} | {:<7} | alive ml:ru | dmg%  ml : ru  | res  | score",
         "arena", "split", "side"
@@ -499,64 +1131,87 @@ fn run_benchmark(arenas: &[SkirmishArena], ml_path: &str, csv_path: &str) {
     let mut total_draws = 0;
     let mut total_losses = 0;
 
-    for arena in arenas {
+    let jobs: Vec<_> = arenas
+        .iter()
+        .flat_map(|arena| [(arena, "Allied", true), (arena, "Enemy", false)])
+        .collect();
+    let results: Vec<_> = jobs
+        .par_iter()
+        .map(|(arena, _, allied)| {
+            if opening_gate {
+                eval_match_with_opening_gate(arena, &ml, &rules, *allied)
+            } else {
+                (eval_match(arena, Arc::clone(&ml), Arc::clone(&rules), *allied), false)
+            }
+        })
+        .collect();
+
+    if opening_gate {
+        let standard = results.iter().filter(|(_, rules)| *rules).count();
+        println!("OPENING_POLICY rules={standard} learned={}", results.len() - standard);
+    }
+    for ((arena, side_name, _), (out, _)) in jobs.into_iter().zip(results) {
         let sp = match arena.split {
             Split::Train => "TRAIN",
             Split::Holdout => "HOLDOUT",
         };
-        for &(side_name, cand_allied) in &[("Allied", true), ("Enemy", false)] {
-            let out = eval_match(arena, ml.clone(), rules.clone(), cand_allied);
-            match out.win {
-                1 => total_wins += 1,
-                0 => total_draws += 1,
-                _ => total_losses += 1,
-            }
-            if arena.split == Split::Train {
-                train_scores.push(out.score);
-            } else {
-                hold_scores.push(out.score);
-            }
-            let res_str = match out.win {
-                1 => "WIN ",
-                0 => "DRAW",
-                _ => "LOSS",
-            };
-            println!(
-                "{:<30} | {:<7} | {:<7} |    {:>2} : {:<2}  | {:>5.1}% : {:>5.1}% | {} | {:>+7.1}",
-                arena.name,
-                sp,
-                side_name,
-                out.own_alive,
-                out.opp_alive,
-                out.own_dmg_pct * 100.0,
-                out.opp_dmg_pct * 100.0,
-                res_str,
-                out.score
-            );
-            csv.push_str(&format!(
-                "{},{},{},{},{},{:.4},{:.4},{},{:.2}\n",
-                arena.name,
-                sp,
-                side_name,
-                out.own_alive,
-                out.opp_alive,
-                out.own_dmg_pct,
-                out.opp_dmg_pct,
-                out.win,
-                out.score
-            ));
+        match out.win {
+            1 => total_wins += 1,
+            0 => total_draws += 1,
+            _ => total_losses += 1,
         }
+        if arena.split == Split::Train {
+            train_scores.push(out.score);
+        } else {
+            hold_scores.push(out.score);
+        }
+        let res_str = match out.win {
+            1 => "WIN ",
+            0 => "DRAW",
+            _ => "LOSS",
+        };
+        println!(
+            "{:<30} | {:<7} | {:<7} |    {:>2} : {:<2}  | {:>5.1}% : {:>5.1}% | {} | {:>+7.1}",
+            arena.name,
+            sp,
+            side_name,
+            out.own_alive,
+            out.opp_alive,
+            out.own_dmg_pct * 100.0,
+            out.opp_dmg_pct * 100.0,
+            res_str,
+            out.score
+        );
+        append_match_result(&mut csv, &arena.name, sp, side_name, &out);
     }
 
-    let mean_tr = train_scores.iter().sum::<f64>() / train_scores.len().max(1) as f64;
-    let mean_ho = hold_scores.iter().sum::<f64>() / hold_scores.len().max(1) as f64;
+    let mean = |scores: &[f64]| {
+        if scores.is_empty() {
+            "n/a".to_owned()
+        } else {
+            format!("{:+.1}", scores.iter().sum::<f64>() / scores.len() as f64)
+        }
+    };
+    let mean_tr = mean(&train_scores);
+    let mean_ho = mean(&hold_scores);
     println!(
-        "\nSUMMARY ML vs Rules: W/D/L = {total_wins}/{total_draws}/{total_losses} | train_mean={mean_tr:+.1} | holdout_mean={mean_ho:+.1}"
+        "\nSUMMARY ML vs Rules: W/D/L = {total_wins}/{total_draws}/{total_losses} | train_mean={mean_tr} | holdout_mean={mean_ho}"
     );
     if let Some(p) = std::path::Path::new(csv_path).parent() {
         let _ = fs::create_dir_all(p);
     }
     fs::write(csv_path, csv).expect("write benchmark csv");
+}
+
+fn append_match_result(csv: &mut String, arena: &str, split: &str, side: &str, out: &MatchOutcome) {
+    writeln!(
+        csv,
+        "{arena},{split},{side},{},{},{:.4},{:.4},{},{:.2},{},{},{:.3},{:.3},{:.3},{:.3}",
+        out.own_alive, out.opp_alive, out.own_dmg_pct, out.opp_dmg_pct, out.win, out.score,
+        out.own_armed, out.opp_armed, out.score_parts[0], out.score_parts[1],
+        out.score_parts[2], out.score_parts[3],
+    )
+    .unwrap();
 }
 
 fn parse_vec(s: &str) -> Vec<i32> {
@@ -566,21 +1221,1924 @@ fn parse_vec(s: &str) -> Vec<i32> {
         .collect()
 }
 
+fn procedural_budget(args: &[String], start: usize) -> (u64, usize) {
+    let seed = args.get(start).expect("arena seed").parse().expect("u64 seed");
+    let variants = args
+        .get(start + 1)
+        .expect("variants per layout family")
+        .parse()
+        .expect("integer variants");
+    assert!((1..=8).contains(&variants), "variants must be between 1 and 8");
+    (seed, variants)
+}
+
+fn target_trial_arenas(args: &[String], start: usize) -> (Vec<SkirmishArena>, usize) {
+    let mode = args.get(start).map(String::as_str);
+    if mode == Some("--lab") {
+        let name = args.get(start + 1).expect("laboratory scenario id");
+        return (laboratory_arenas(Some(name)), start + 2);
+    }
+    if mode == Some("--siege-extra") {
+        let (seed, variants) = procedural_budget(args, start + 1);
+        return (siege_variants(seed, variants), start + 3);
+    }
+    let (seed, variants) = procedural_budget(args, start);
+    (procedural_arenas(seed, variants, Split::Train, Deployment::Close), start + 2)
+}
+
+fn inspect_match(args: &[String]) {
+    let ml_path = args.get(2).expect("ml ron path");
+    let output_path = args.get(3).expect("trace tsv path");
+    let arena_name = args.get(4).expect("arena name");
+    let allied = match args.get(5).map(String::as_str) {
+        Some("Allied") => true,
+        Some("Enemy") => false,
+        _ => panic!("side must be Allied or Enemy"),
+    };
+    let arenas = if args.len() > 6 {
+        let (seed, variants) = procedural_budget(args, 6);
+        let deployment = if arena_name.starts_with("approach_") {
+            Deployment::Approach
+        } else {
+            Deployment::Close
+        };
+        let mixed = args.get(8).is_some_and(|arg| arg == "--mixed-armies");
+        procedural_arenas_with_rosters(seed, variants, Split::Holdout, deployment, None, mixed)
+    } else if arena_name.starts_with("ai-") {
+        laboratory_arenas(Some(arena_name))
+    } else {
+        build_arenas()
+    };
+    let arena = arenas
+        .iter()
+        .find(|arena| &arena.name == arena_name)
+        .expect("arena in declared set");
+    let ml = Tuning::from_ron(&fs::read_to_string(ml_path).expect("read ml ron"))
+        .expect("parse ml ron");
+    let mut trace = String::from(
+        "tick\tcontroller\tactor\tkind\treason\ttarget\taccepted_order\tdistance_ratio\tblock_excess\tflank_score\tactor_shield\ttarget_shield\texposed_alternatives\tkite_score\tcan_fire_again_at\n",
+    );
+    let mut observer = |range: &BlastRange, frame: &DecisionFrame| {
+        for (is_allied, side) in [(true, &frame.allied), (false, &frame.enemy)] {
+            let controller = if is_allied == allied { "ML" } else { "Rules" };
+            for actor in &side.actors {
+                let chosen = actor
+                    .ranked_target
+                    .and_then(|id| actor.candidates.iter().find(|score| score.target == id));
+                let model = chosen.and_then(|score| score.model);
+                let exposed_alternatives = actor.candidates.iter().filter(|score| {
+                    Some(score.target) != actor.ranked_target
+                        && score.in_reach
+                        && score.model.is_some_and(|candidate| {
+                            candidate.inputs[12] > 0
+                                && candidate.inputs[22] <= 0
+                                && (candidate.los.los_clear
+                                    || (range.units[actor.actor].kind.artillery()
+                                        && candidate.los.arc_clear))
+                        })
+                }).count();
+                writeln!(
+                    trace,
+                    "{}\t{controller}\t{}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}\t{:?}\t{}\t{:?}\t{:?}",
+                    frame.tick,
+                    actor.actor,
+                    range.units[actor.actor].kind,
+                    actor.reason,
+                    actor.ranked_target,
+                    actor.accepted_order(),
+                    model.map(|m| m.inputs[0]),
+                    model.map(|m| m.los.block_excess),
+                    model.map(|m| m.outputs[2]),
+                    model.map(|m| m.inputs[20]),
+                    model.map(|m| m.inputs[22]),
+                    exposed_alternatives,
+                    model.map(|m| m.outputs[1]),
+                    range.battle_reload_until(actor.actor),
+                )
+                .unwrap();
+            }
+        }
+    };
+    let result = simulate_match(
+        arena,
+        Arc::new(ml),
+        Arc::new(Tuning::disabled_zero()),
+        allied,
+        Some(&mut observer),
+    );
+    fs::write(output_path, trace).expect("write match trace");
+    println!("{} win={} score={:+.3}", arena.name, result.win, result.score);
+}
+
+#[derive(Default)]
+struct FireCadence {
+    gates: [u32; FireGate::COUNT],
+    first_shot: Option<u32>,
+    shots: u32,
+    target_switches: u32,
+    cancelled_charges: u32,
+    target: Option<usize>,
+    charging: bool,
+}
+
+fn probe_fire_cadence(args: &[String]) {
+    let path = args.get(2).expect("model ron path");
+    let output = args.get(3).expect("fire cadence report path");
+    let full_report = args.get(7).filter(|arg| !arg.starts_with("--"));
+    let flags = args.get(7 + usize::from(full_report.is_some())..).unwrap_or_default();
+    let family = flags.windows(2)
+        .find(|pair| pair[0] == "--family")
+        .map(|pair| pair[1].as_str());
+    let mixed = flags.iter().any(|arg| arg == "--mixed-armies");
+    let (seed, variants) = procedural_budget(args, 4);
+    let deployment = match args.get(6).map(String::as_str) {
+        Some("close") => Deployment::Close,
+        Some("approach") => Deployment::Approach,
+        _ => panic!("fire cadence deployment must be close or approach"),
+    };
+    let model = Arc::new(Tuning::from_ron(&fs::read_to_string(path).expect("read model"))
+        .expect("parse model"));
+    let rules = Arc::new(Tuning::disabled_zero());
+    let arenas = procedural_arenas_with_rosters(
+        seed, variants, Split::Holdout, deployment, family, mixed,
+    );
+    let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    let rows: Vec<_> = jobs.par_iter().map(|(arena, allied)| {
+        let mut range = restore_match(arena, Arc::clone(&model), Arc::clone(&rules), *allied);
+        let roster: Vec<_> = range.units.iter().enumerate()
+            .filter(|(_, unit)| unit.status.alive && unit.status.weapon)
+            .map(|(id, unit)| (id, unit.kind, range.allied(id) == *allied))
+            .collect();
+        let mut cadence: Vec<_> = roster.iter().map(|_| FireCadence::default()).collect();
+        range.battle.trace_fire(true);
+        let mut control = |range: &mut BlastRange| {
+            if range.tick == 140 {
+                range.battle.trace_fire(false);
+            }
+        };
+        let mut read_step = |range: &BlastRange| {
+            if range.tick > 140 {
+                return;
+            }
+            for ((id, _, _), summary) in roster.iter().zip(&mut cadence) {
+                let id = *id;
+                let actor = &range.battle.actors[id];
+                if actor.fired > summary.shots {
+                    if summary.first_shot.is_none() {
+                        summary.first_shot = Some(range.tick.saturating_sub(1));
+                    }
+                } else if summary.charging && range.battle_charge(id).is_none() {
+                    summary.cancelled_charges += 1;
+                }
+                if summary.target.is_some() && actor.target.is_some() && summary.target != actor.target {
+                    summary.target_switches += 1;
+                }
+                summary.shots = actor.fired;
+                summary.target = actor.target;
+                summary.charging = range.battle_charge(id).is_some();
+                if let Some(gate) = range.battle.fire_gate(id) {
+                    summary.gates[gate as usize] += 1;
+                }
+            }
+        };
+        let ticks = if full_report.is_some() { arena.ticks } else { arena.ticks.min(140) };
+        let result = simulate_controlled_match(range, ticks, *allied, None, Some(&mut control), Some(&mut read_step));
+        let mut text = String::new();
+        let side = if *allied { "Allied" } else { "Enemy" };
+        for ((id, kind, candidate), summary) in roster.into_iter().zip(cadence) {
+            let first = summary.first_shot.map(|tick| tick.to_string()).unwrap_or_default();
+            let role = if candidate { "candidate" } else { "rules" };
+            write!(text, "{},{side},{role},{id},{kind:?},{first},{},{},{},{}",
+                arena.name, summary.shots, summary.target_switches, summary.cancelled_charges, result.win).unwrap();
+            for count in summary.gates {
+                write!(text, ",{count}").unwrap();
+            }
+            text.push('\n');
+        }
+        let mut match_row = String::new();
+        if full_report.is_some() {
+            append_match_result(&mut match_row, &arena.name, "HOLDOUT", side, &result);
+        }
+        (text, match_row)
+    }).collect();
+    let mut report = String::from("arena,side,controller,actor,kind,first_shot,shots,target_switches,cancelled_charges,win");
+    for column in FireGate::NAMES {
+        write!(report, ",{column}").unwrap();
+    }
+    report.push('\n');
+    let mut full = String::from(BATTLE_RESULT_HEADER);
+    for (row, match_row) in rows {
+        report.push_str(&row);
+        full.push_str(&match_row);
+    }
+    fs::write(output, report).expect("write fire cadence CSV");
+    if let Some(path) = full_report {
+        fs::write(path, full).expect("write fire cadence match report");
+    }
+    println!("Recorded the first 140 ticks of {} mirrored matches", jobs.len());
+}
+
+fn write_target_pairs(output: &mut String, frame: &DecisionFrame, arena: &str, allied: bool) {
+    let side = if allied { &frame.allied } else { &frame.enemy };
+    let side_name = if allied { "Allied" } else { "Enemy" };
+    for actor in &side.actors {
+        let Some(AiOrder::Attack(selected)) = actor.accepted_order() else {
+            continue;
+        };
+        let Some(chosen) = actor.candidates.iter().find(|score| score.target == selected) else {
+            continue;
+        };
+        let Some(model) = chosen.model else {
+            continue;
+        };
+        for alternative in actor.candidates.iter().filter(|score| {
+            score.target != selected && score.in_reach == chosen.in_reach
+        }) {
+            let Some(other) = alternative.model else {
+                continue;
+            };
+            if other.los.los_clear != model.los.los_clear || other.los.arc_clear != model.los.arc_clear {
+                continue;
+            }
+            writeln!(
+                output,
+                "{arena}\t{side_name}\t{}\t{}\t{selected}\t{}\t{:?}\t{:?}",
+                frame.tick, actor.actor, alternative.target, model.inputs, other.inputs,
+            )
+            .unwrap();
+        }
+    }
+}
+
+fn export_target_pairs(args: &[String]) {
+    let ml_path = args.get(2).expect("teacher ron path");
+    let output_path = args.get(3).expect("target pairs tsv path");
+    let (seed, variants) = procedural_budget(args, 4);
+    let mut arenas = build_arenas();
+    arenas.retain(|arena| arena.split == Split::Train);
+    arenas.extend(procedural_arenas(seed, variants, Split::Train, Deployment::Close));
+    let teacher = Arc::new(
+        Tuning::from_ron(&fs::read_to_string(ml_path).expect("read teacher ron"))
+            .expect("parse teacher ron"),
+    );
+    assert!(teacher.is_active(), "target pairs require an ML teacher");
+    let rules = Arc::new(Tuning::disabled_zero());
+    let jobs: Vec<_> = arenas
+        .iter()
+        .flat_map(|arena| [(arena, true), (arena, false)])
+        .collect();
+    let matches: Vec<_> = jobs
+        .par_iter()
+        .map(|(arena, allied)| {
+            let mut rows = String::new();
+            let mut observer = |_: &BlastRange, frame: &DecisionFrame| {
+                write_target_pairs(&mut rows, frame, &arena.name, *allied);
+            };
+            let result = simulate_match(arena, teacher.clone(), rules.clone(), *allied, Some(&mut observer));
+            (result.win, rows)
+        })
+        .collect();
+    let mut output = format!("{TARGET_PAIR_HEADER}\n");
+    let mut wins = 0;
+    let mut pairs = 0;
+    for (win, rows) in matches {
+        if win > 0 {
+            wins += 1;
+            pairs += rows.lines().count();
+            output.push_str(&rows);
+        }
+    }
+    assert!(pairs > 0, "teacher produced no winning target pairs");
+    fs::write(output_path, output).expect("write training target pairs");
+    println!("Exported {pairs} target pairs from {wins}/{} winning matches", jobs.len());
+}
+
+fn opening_score(
+    arena: &SkirmishArena,
+    policy: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    decision_tick: u32,
+    plan: Vec<Decision>,
+    ticks: u32,
+) -> Option<MatchOutcome> {
+    let mut range = restore_match(arena, Arc::clone(policy), Arc::clone(rules), false);
+    let required_orders: Vec<_> = plan
+        .iter()
+        .filter(|decision| {
+            matches!(decision.order, AiOrder::Attack(_))
+                || (policy.is_active() && matches!(decision.order, AiOrder::Move(_)))
+        })
+        .copied()
+        .collect();
+    range
+        .submit_enemy_ai_plan(decision_tick, plan)
+        .expect("submit counterfactual opening");
+    let mut accepted = false;
+    let mut observe = |_: &BlastRange, frame: &DecisionFrame| {
+        if frame.tick == decision_tick {
+            accepted = required_orders.iter().all(|decision| {
+                frame.enemy.actors.iter().any(|actor| {
+                    actor.actor == decision.actor
+                        && actor.external.is_some_and(|attempt| {
+                            attempt.order == decision.order && attempt.outcome.accepted()
+                        })
+                })
+            });
+        }
+    };
+    let outcome = simulate_restored_match(range, ticks, false, Some(&mut observe));
+    accepted.then_some(outcome)
+}
+
+fn state_at_decision(
+    arena: &SkirmishArena,
+    policy: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    decision_tick: u32,
+) -> Option<BlastRange> {
+    if decision_tick >= arena.ticks {
+        return None;
+    }
+    let mut range = restore_match(arena, Arc::clone(policy), Arc::clone(rules), false);
+    for _ in range.tick..decision_tick {
+        range.step();
+    }
+    range
+        .enemy_ai_observation()
+        .filter(|obs| obs.observed_tick == decision_tick && obs.decision_tick == decision_tick)
+        .map(|_| range)
+}
+
+fn arena_tail(arena: &SkirmishArena, range: &BlastRange, tick: u32) -> SkirmishArena {
+    SkirmishArena {
+        name: arena.name.clone(),
+        split: arena.split,
+        snapshot: range.snapshot(),
+        ticks: arena.ticks - tick,
+    }
+}
+
+fn complete_enemy_plan(observation: &Observation, decisions: &[Decision]) -> Vec<Decision> {
+    observation
+        .units
+        .iter()
+        .filter(|unit| !unit.allied && unit.alive)
+        .map(|unit| {
+            decisions
+                .iter()
+                .find(|decision| decision.actor == unit.id)
+                .copied()
+                .unwrap_or(Decision { actor: unit.id, order: AiOrder::Hold })
+        })
+        .collect()
+}
+
+fn opening_pairs(
+    arena: &SkirmishArena,
+    policy: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    full_match: bool,
+    decision_tick: u32,
+) -> (String, usize) {
+    let mut output = String::new();
+    let Some(range) = state_at_decision(arena, policy, rules, decision_tick) else {
+        return (output, 0);
+    };
+    let observation = range.enemy_ai_observation().expect("scheduled tactical observation");
+    let plan = if policy.is_active() {
+        let ranked = decide_tactical_ml(
+            &range, range.enemy_ai_tuning(), range.enemy_ai_radii(), &observation, false, policy,
+        );
+        complete_enemy_plan(&observation, &ranked)
+    } else {
+        Rules {
+            tuning: range.enemy_ai_tuning(),
+            radii: range.enemy_ai_radii(),
+            controlled_allied: false,
+        }
+        .whole_plan(&observation)
+    };
+    let later_state = (decision_tick > 0).then(|| arena_tail(arena, &range, decision_tick));
+    let arena = later_state.as_ref().unwrap_or(arena);
+    let ticks = if full_match { arena.ticks } else { arena.ticks.min(160) };
+    let Some(baseline) =
+        opening_score(arena, policy, rules, observation.decision_tick, plan.clone(), ticks)
+    else {
+        return (output, 0);
+    };
+    let mut compared = 0;
+    let own_base = observation
+        .units
+        .iter()
+        .find(|unit| !unit.allied && unit.alive && unit.kind == RangeUnitKind::Commander)
+        .map(|unit| unit.position);
+    let radii = range.enemy_ai_radii();
+    let ground = |unit: &UnitObservation| {
+        let y = range.units[unit.id].motion.pos[1].to_int_trunc();
+        ground_top_near(&range.world, unit.position[0], unit.position[1], y)
+    };
+    for (index, decision) in plan.iter().enumerate() {
+        let AiOrder::Attack(target_id) = decision.order else {
+            continue;
+        };
+        let actor = &observation.units[decision.actor];
+        let target = &observation.units[target_id];
+        if !target.armed || !actor.in_weapon_reach(target) {
+            continue;
+        }
+        let actor_y = ground(actor);
+        let los_to = |unit: &UnitObservation| {
+            terrain_los_features(
+                &range.world, actor.position, actor_y, unit.position, ground(unit),
+            )
+        };
+        let local = |allied| {
+            observation
+                .units
+                .iter()
+                .filter(|unit| {
+                    unit.allied == allied
+                        && unit.alive
+                        && (unit.allied || unit.armed)
+                        && dist_euclid(actor.position, unit.position) <= 900
+                })
+                .count()
+        };
+        let (local_allies, local_enemies) = (local(false), local(true));
+        let features = |unit: &UnitObservation, los| {
+            let focus = plan
+                .iter()
+                .enumerate()
+                .filter(|(other_index, other_order)| {
+                    if *other_index == index {
+                        return false;
+                    }
+                    let other = &observation.units[other_order.actor];
+                    let position = other.position;
+                    let distance = (i64::from(actor.position[0]) - i64::from(position[0])).abs()
+                        + (i64::from(actor.position[1]) - i64::from(position[1])).abs();
+                    let target = if *other_index < index {
+                        matches!(other_order.order, AiOrder::Attack(id) if id == unit.id)
+                    } else {
+                        other.ordered_target == Some(unit.id)
+                    };
+                    range.enemy_ai_tuning().focus_fire
+                        && target
+                        && distance <= i64::from(radii.support)
+                })
+                .count();
+            build_target_features(
+                &range, actor, unit, los, focus, local_allies, local_enemies, own_base, radii.defend,
+            )
+        };
+        let target_los = los_to(target);
+        for alternative in observation.units.iter().filter(|unit| {
+            unit.allied
+                && unit.alive
+                && unit.armed
+                && unit.id != target_id
+                && actor.in_weapon_reach(unit)
+        }) {
+            let alternative_los = los_to(alternative);
+            if (alternative_los.los_clear, alternative_los.arc_clear)
+                != (target_los.los_clear, target_los.arc_clear)
+            {
+                continue;
+            }
+            let mut varied = plan.clone();
+            varied[index].order = AiOrder::Attack(alternative.id);
+            let Some(outcome) =
+                opening_score(arena, policy, rules, observation.decision_tick, varied, ticks)
+            else {
+                continue;
+            };
+            compared += 1;
+            let gain = if full_match {
+                if outcome.win == baseline.win {
+                    continue;
+                }
+                f64::from(outcome.win - baseline.win)
+            } else {
+                let delta = outcome.score - baseline.score;
+                if delta.abs() < 25.0 {
+                    continue;
+                }
+                delta
+            };
+            let mut preferred = (target_id, features(target, target_los));
+            let mut rejected = (alternative.id, features(alternative, alternative_los));
+            if gain > 0.0 {
+                std::mem::swap(&mut preferred, &mut rejected);
+            }
+            writeln!(
+                output,
+                "{}\tEnemy\t{}\t{}\t{}\t{}\t{:?}\t{:?}",
+                arena.name, observation.decision_tick, actor.id,
+                preferred.0, rejected.0, preferred.1, rejected.1,
+            )
+            .unwrap();
+        }
+    }
+    (output, compared)
+}
+
+fn export_target_counterfactuals(args: &[String]) {
+    let output_path = args.get(2).expect("counterfactual TSV path");
+    let (arenas, options_start) = target_trial_arenas(args, 3);
+    assert!(!arenas.is_empty(), "no matching counterfactual scenarios");
+    let mut full_match = false;
+    let mut decision_tick = 0;
+    let mut on_policy_path = None;
+    let mut flags = args[options_start..].iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            "--full-match" => full_match = true,
+            "--at-tick" => {
+                decision_tick = flags.next().expect("decision tick").parse().expect("integer tick")
+            }
+            "--on-policy" => on_policy_path = Some(flags.next().expect("on-policy model path")),
+            _ => panic!("unknown counterfactual option {flag}"),
+        }
+    }
+    let rules = Arc::new(Tuning::disabled_zero());
+    let policy = on_policy_path.map_or_else(
+        || Arc::clone(&rules),
+        |path| {
+            let tuning = Tuning::from_ron(&fs::read_to_string(path).expect("read on-policy model"))
+                .expect("parse on-policy model");
+            assert!(tuning.is_active(), "active ML required for on-policy trials");
+            Arc::new(tuning)
+        },
+    );
+    let pairs: Vec<_> = arenas
+        .par_iter()
+        .map(|arena| opening_pairs(arena, &policy, &rules, full_match, decision_tick))
+        .collect();
+    let mut output = format!("{TARGET_PAIR_HEADER}\n");
+    let mut kept = 0;
+    let mut compared = 0;
+    for (rows, count) in pairs {
+        kept += rows.lines().count();
+        compared += count;
+        output.push_str(&rows);
+    }
+    assert!(kept > 0, "no accepted opening counterfactual met the preference threshold");
+    fs::write(output_path, output).expect("write opening target pairs");
+    println!("Exported {kept}/{compared} opening comparisons on {} maps", arenas.len());
+}
+
+fn replay_opening_ranks(args: &[String]) {
+    let model_path = args.get(2).expect("model ron path");
+    let pairs_path = args.get(3).expect("opening pair TSV path");
+    let output_path = args.get(4).expect("rank TSV path");
+    let (arenas, options_start) = target_trial_arenas(args, 5);
+    let on_policy = args.get(options_start).is_some_and(|flag| flag == "--on-policy");
+    assert!(
+        args.len() == options_start || (args.len() == options_start + 1 && on_policy),
+        "expected optional --on-policy"
+    );
+    assert!(!arenas.is_empty(), "no matching rank replay scenarios");
+    let text = fs::read_to_string(pairs_path).expect("read opening pairs");
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(TARGET_PAIR_HEADER), "opening pair TSV header");
+    let labels: Vec<(&str, u32, usize, usize, usize)> = lines
+        .enumerate()
+        .map(|(index, line)| {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [arena, "Enemy", tick, actor, chosen, alternative, _, _] = fields.as_slice() else {
+                panic!("invalid opening pair on line {}", index + 2);
+            };
+            (
+                *arena,
+                tick.parse().expect("pair decision tick"),
+                actor.parse().expect("pair actor id"),
+                chosen.parse().expect("chosen target id"),
+                alternative.parse().expect("alternative target id"),
+            )
+        })
+        .collect();
+    let states: BTreeSet<_> = labels.iter().map(|&(arena, tick, ..)| (arena, tick)).collect();
+    let arenas: BTreeMap<_, _> = arenas.iter().map(|arena| (arena.name.as_str(), arena)).collect();
+    let model = Arc::new(
+        Tuning::from_ron(&fs::read_to_string(model_path).expect("read model ron"))
+            .expect("parse model ron"),
+    );
+    assert!(model.is_active(), "active ML required for opening rank traces");
+    let rules = Arc::new(Tuning::disabled_zero());
+    let history = if on_policy { &model } else { &rules };
+    let traces: BTreeMap<_, _> = states
+        .into_par_iter()
+        .map(|(arena, tick)| {
+            let mut range = state_at_decision(arenas[arena], history, &rules, tick)
+                .expect("recorded decision tick in the seeded arena");
+            let switch_margin = i64::from(range.enemy_ai_tuning().switch_margin);
+            range.set_battle_ai_ml_overrides(Some(Arc::clone(&rules)), Some(Arc::clone(&model)));
+            range.enable_battle_ai_trace();
+            range.step();
+            let frame = range.battle_ai_trace().expect("decision frame");
+            assert_eq!(frame.tick, tick);
+            ((arena, tick), (switch_margin, frame.enemy.actors.clone()))
+        })
+        .collect();
+    let mut output = format!("{TARGET_PAIR_HEADER}\tchosen_base_cost\talternative_base_cost\n");
+    let mut kept = 0;
+    for (arena, tick, actor, chosen, alternative) in labels {
+        let (switch_margin, actors) = &traces[&(arena, tick)];
+        let Some(decision) = actors.iter().find(|decision| decision.actor == actor) else {
+            continue;
+        };
+        let candidate = |id| {
+            decision
+                .candidates
+                .iter()
+                .find(|target| target.target == id)
+                .and_then(|target| target.model.map(|trace| (target, trace)))
+        };
+        let (Some((first, first_trace)), Some((second, second_trace))) =
+            (candidate(chosen), candidate(alternative))
+        else {
+            continue;
+        };
+        if first.priority_group != second.priority_group
+            || first.in_reach != second.in_reach
+            || first_trace.los.los_clear != second_trace.los.los_clear
+            || first_trace.los.arc_clear != second_trace.los.arc_clear
+        {
+            continue;
+        }
+        let base_cost = |target, cost, model_delta| {
+            let retained_credit = if decision.previous == Some(target) {
+                *switch_margin
+            } else {
+                0
+            };
+            cost - model_delta - retained_credit
+        };
+        writeln!(
+            output,
+            "{arena}\tEnemy\t{tick}\t{actor}\t{chosen}\t{alternative}\t{:?}\t{:?}\t{}\t{}",
+            first_trace.inputs,
+            second_trace.inputs,
+            base_cost(first.target, first.cost, first_trace.cost_delta),
+            base_cost(second.target, second.cost, second_trace.cost_delta),
+        )
+        .unwrap();
+        kept += 1;
+    }
+    assert!(kept > 0, "no labeled openings reached the same engine ranking group");
+    fs::write(output_path, output).expect("write ranked opening pairs");
+    println!("Exported {kept} opening pairs with engine costs");
+}
+
+fn squad_target_trials(arena: &SkirmishArena, rules: &Arc<Tuning>, tick: u32) -> String {
+    let mut output = String::new();
+    let Some(range) = state_at_decision(arena, rules, rules, tick) else {
+        return output;
+    };
+    let observation = range.enemy_ai_observation().expect("scheduled tactical observation");
+    let plan = Rules {
+        tuning: range.enemy_ai_tuning(),
+        radii: range.enemy_ai_radii(),
+        controlled_allied: false,
+    }
+    .whole_plan(&observation);
+    let later_state = (tick > 0).then(|| arena_tail(arena, &range, tick));
+    let arena = later_state.as_ref().unwrap_or(arena);
+    let Some(baseline) = opening_score(arena, rules, rules, tick, plan.clone(), arena.ticks) else {
+        return output;
+    };
+    let ground = |unit: &UnitObservation| {
+        let y = range.units[unit.id].motion.pos[1].to_int_trunc();
+        ground_top_near(&range.world, unit.position[0], unit.position[1], y)
+    };
+    for target in observation.units.iter().filter(|unit| unit.allied && unit.alive && unit.armed) {
+        let mut varied = plan.clone();
+        let target_y = ground(target);
+        let mut changed = 0;
+        let mut current_focus = 0;
+        let mut ready_before = 0;
+        let mut distance_before = 0;
+        let mut distance_after = 0;
+        let mut attackers_in_danger = 0;
+        let mut attacker_health = 0;
+        let mut target_features = [0; TGT_IN];
+        for decision in &mut varied {
+            let AiOrder::Attack(current) = decision.order else {
+                continue;
+            };
+            let actor = &observation.units[decision.actor];
+            if target.id == current {
+                current_focus += 1;
+                continue;
+            }
+            if !actor.in_weapon_reach(target) {
+                continue;
+            }
+            let los = terrain_los_features(
+                &range.world, actor.position, ground(actor), target.position, target_y,
+            );
+            if los.los_clear || (actor.kind.artillery() && los.arc_clear) {
+                let old = &observation.units[current];
+                let old_los = terrain_los_features(
+                    &range.world, actor.position, ground(actor), old.position, ground(old),
+                );
+                let old_range = i64::from(actor.attack_ranges[old.kind.index()].max(1));
+                let new_range = i64::from(actor.attack_ranges[target.kind.index()].max(1));
+                ready_before += u8::from(actor.in_weapon_reach(old)
+                    && (old_los.los_clear || (actor.kind.artillery() && old_los.arc_clear)));
+                distance_before += (dist_euclid(actor.position, old.position) * 64 / old_range).min(127);
+                distance_after += (dist_euclid(actor.position, target.position) * 64 / new_range).min(127);
+                attackers_in_danger += u8::from(target.in_weapon_reach(actor));
+                target_features = build_target_features(
+                    &range, actor, target, los, 0, 0, 0, None, 0,
+                );
+                attacker_health += i64::from(target_features[16]);
+                decision.order = AiOrder::Attack(target.id);
+                changed += 1;
+            }
+        }
+        if changed < 2 {
+            continue;
+        }
+        let Some(trial) = opening_score(arena, rules, rules, tick, varied, arena.ticks) else {
+            continue;
+        };
+        writeln!(
+            output,
+            "{},{tick},{},{changed},{},{},{:.3},{:.3},{current_focus},{ready_before},{distance_before},{distance_after},{attackers_in_danger},{attacker_health},{},{},{}",
+            arena.name, target.id, baseline.win, trial.win, baseline.score, trial.score,
+            target_features[10], target_features[14], target_features[22],
+        )
+        .unwrap();
+    }
+    output
+}
+
+fn probe_squad_targets(args: &[String]) {
+    let output_path = args.get(2).expect("squad trial CSV path");
+    let (seed, variants) = procedural_budget(args, 3);
+    let tick = args.get(5).expect("decision tick").parse().expect("integer tick");
+    let arenas = procedural_arenas(seed, variants, Split::Train, Deployment::Close);
+    let rules = Arc::new(Tuning::disabled_zero());
+    let trials: Vec<_> = arenas
+        .par_iter()
+        .map(|arena| squad_target_trials(arena, &rules, tick))
+        .collect();
+    let mut output = String::from(
+        "arena,tick,target,changed,baseline_win,trial_win,baseline_score,trial_score,current_focus,ready_before,distance_before,distance_after,attackers_in_danger,attacker_health,target_damage,target_value,target_shield\n",
+    );
+    let measured: usize = trials.iter().map(|trial| trial.lines().count()).sum();
+    assert!(measured > 0, "no coordinated target assignments were accepted");
+    for result in trials {
+        output.push_str(&result);
+    }
+    fs::write(output_path, output).expect("write squad target trials");
+    println!("Measured {measured} coordinated plans on {} maps", arenas.len());
+}
+
+struct ManeuverTrial {
+    tick: u32,
+    actor: usize,
+    target: usize,
+    channel: usize,
+    shield_exit: bool,
+    network_output: i8,
+    destination: [i32; 2],
+    features: [i8; TGT_IN],
+    decisions: Vec<Decision>,
+}
+
+fn maneuver_trials(arena: &SkirmishArena, model: &Arc<Tuning>, rules: &Arc<Tuning>) -> String {
+    let mut trials = Vec::new();
+    let mut seen = [false; 4];
+    let mut inspect = |range: &BlastRange, frame: &DecisionFrame| {
+        for actor in &frame.enemy.actors {
+            let channel = match actor.reason {
+                Reason::Kite => 1,
+                Reason::Flank => 2,
+                Reason::Cover => 3,
+                _ => continue,
+            };
+            let (Some(AiOrder::Move(destination)), Some(target)) =
+                (actor.accepted_order(), actor.ranked_target)
+            else {
+                continue;
+            };
+            let Some(candidate) = actor
+                .candidates
+                .iter()
+                .find(|candidate| candidate.target == target)
+                .and_then(|candidate| candidate.model)
+            else {
+                continue;
+            };
+            let unit = &range.units[actor.actor];
+            let shield_exit = matches!(
+                model.version, ARTILLERY_SHIELD_EXIT_VERSION | ARTILLERY_STANDOFF_EXIT_VERSION
+            )
+                && channel == 2
+                && unit.kind.artillery()
+                && candidate.inputs[1] > 0
+                && candidate.inputs[22] <= 0
+                && range.shields.iter().any(|shield| {
+                    if !shield.standing() {
+                        return false;
+                    }
+                    let center = [shield.at[0], shield.at[2]];
+                    let origin = [unit.motion.pos[0].to_int_trunc(), unit.motion.pos[2].to_int_trunc()];
+                    dist_euclid(origin, center) <= i64::from(shield.radius)
+                        && dist_euclid(destination, center) > i64::from(shield.radius + 12)
+                });
+            let slot = if shield_exit { 3 } else { channel - 1 };
+            if seen[slot] {
+                continue;
+            }
+            seen[slot] = true;
+            let decisions = frame
+                .enemy
+                .actors
+                .iter()
+                .filter_map(|actor| actor.accepted_order().map(|order| Decision { actor: actor.actor, order }))
+                .collect();
+            trials.push(ManeuverTrial {
+                tick: frame.tick, actor: actor.actor, target, channel, destination,
+                shield_exit, network_output: candidate.outputs[channel],
+                features: candidate.inputs, decisions,
+            });
+        }
+    };
+    simulate_match(arena, Arc::clone(model), Arc::clone(rules), false, Some(&mut inspect));
+
+    let mut output = String::new();
+    for trial in trials {
+        let Some(range) = state_at_decision(arena, model, rules, trial.tick) else {
+            continue;
+        };
+        let observation = range.enemy_ai_observation().expect("maneuver observation");
+        if !observation.units[trial.target].alive {
+            continue;
+        }
+        let plan = complete_enemy_plan(&observation, &trial.decisions);
+        let standoff = trial.shield_exit.then(|| {
+            artillery_standoff_waypoint(
+                &range, &observation, &observation.units[trial.actor], &observation.units[trial.target],
+            )
+        }).flatten().filter(|&point| point != trial.destination);
+        let mut attack_plan = plan.clone();
+        let Some(actor) = attack_plan.iter_mut().find(|decision| decision.actor == trial.actor) else {
+            continue;
+        };
+        actor.order = AiOrder::Attack(trial.target);
+        let arena = arena_tail(arena, &range, trial.tick);
+        let Some(moved) = opening_score(&arena, model, rules, trial.tick, plan.clone(), arena.ticks) else {
+            continue;
+        };
+        let Some(attacked) = opening_score(&arena, model, rules, trial.tick, attack_plan, arena.ticks)
+        else {
+            continue;
+        };
+        let standoff_trial = standoff.and_then(|point| {
+            let mut varied = plan;
+            let actor = varied.iter_mut().find(|decision| decision.actor == trial.actor)?;
+            actor.order = AiOrder::Move(point);
+            let outcome = opening_score(&arena, model, rules, trial.tick, varied, arena.ticks)?;
+            Some(format!("{},{},{},{:.3}", point[0], point[1], outcome.win, outcome.score))
+        });
+        writeln!(
+            output,
+            "{},{},{},{},{},{},{},{},{},{:.3},{:.3},\"{:?}\",{},{},{}",
+            arena.name, trial.tick, trial.actor, trial.target, trial.channel,
+            trial.destination[0], trial.destination[1], moved.win, attacked.win,
+            moved.score, attacked.score, trial.features,
+            u8::from(trial.shield_exit), trial.network_output,
+            standoff_trial.as_deref().unwrap_or(",,,"),
+        )
+        .unwrap();
+    }
+    output
+}
+
+fn export_maneuver_trials(args: &[String]) {
+    let model_path = args.get(2).expect("model ron path");
+    let output_path = args.get(3).expect("maneuver trial CSV path");
+    let (seed, variants) = procedural_budget(args, 4);
+    let deployment = match args.get(6).map(String::as_str) {
+        Some("close") => Deployment::Close,
+        Some("approach") => Deployment::Approach,
+        _ => panic!("maneuver deployment must be close or approach"),
+    };
+    let model = Arc::new(
+        Tuning::from_ron(&fs::read_to_string(model_path).expect("read model ron"))
+            .expect("parse model ron"),
+    );
+    assert!(model.is_active(), "active ML required for maneuver trials");
+    let rules = Arc::new(Tuning::disabled_zero());
+    let family = args.get(7).map(String::as_str);
+    let arenas = procedural_arenas_for(seed, variants, Split::Train, deployment, family);
+    assert!(!arenas.is_empty(), "unknown maneuver family");
+    let rows: Vec<_> = arenas
+        .par_iter()
+        .map(|arena| maneuver_trials(arena, &model, &rules))
+        .collect();
+    let count: usize = rows.iter().map(|row| row.lines().count()).sum();
+    assert!(count > 0, "no maneuver trials were accepted");
+    let mut output = String::from(
+        "arena,tick,actor,target,channel,move_x,move_z,move_win,attack_win,move_score,attack_score,features,shield_exit,network_output,standoff_x,standoff_z,standoff_win,standoff_score\n",
+    );
+    for row in rows {
+        output.push_str(&row);
+    }
+    fs::write(output_path, output).expect("write maneuver trial CSV");
+    println!("Exported {count} accepted movement comparisons on {} maps", arenas.len());
+}
+
+struct ContactWaypoint {
+    actor: usize,
+    target: usize,
+    kind: RangeUnitKind,
+    step: i32,
+    point: [i32; 2],
+    reload: u32,
+    clear: bool,
+    incoming: usize,
+    incoming_after: usize,
+    auto_switch: bool,
+    friendly_gap: i64,
+    distance: i64,
+    after_distance: i64,
+}
+
+const CONTACT_FEATURE_SCALE: i64 = 12_000;
+const CONTACT_SCORE_THRESHOLD: i64 = CONTACT_FEATURE_SCALE * 2_000;
+const CONTACT_LINEAR_FEATURES: usize = 15;
+const CONTACT_INTERACTION_FEATURES: usize =
+    CONTACT_LINEAR_FEATURES * (CONTACT_LINEAR_FEATURES + 1) / 2;
+
+impl ContactWaypoint {
+    fn features(&self, tick: u32) -> [i64; CONTACT_LINEAR_FEATURES] {
+        let kind = [
+            RangeUnitKind::Artillery, RangeUnitKind::Commander, RangeUnitKind::Spider,
+            RangeUnitKind::Strider, RangeUnitKind::Tank,
+        ].map(|kind| i64::from(self.kind == kind) * CONTACT_FEATURE_SCALE);
+        [
+            CONTACT_FEATURE_SCALE, i64::from(tick.min(80)) * 150, i64::from(self.reload.min(80)) * 150,
+            i64::from(self.clear) * CONTACT_FEATURE_SCALE, self.incoming.min(4) as i64 * 3_000,
+            self.incoming_after.min(4) as i64 * 3_000, i64::from(self.auto_switch) * CONTACT_FEATURE_SCALE,
+            self.friendly_gap.min(400) * 30, self.distance.min(1000) * 12,
+            (self.after_distance - self.distance).clamp(-96, 96) * 125,
+            kind[0], kind[1], kind[2], kind[3], kind[4],
+        ]
+    }
+
+    fn score(&self, tick: u32, coefficients: &[i32]) -> i64 {
+        let inputs = self.features(tick);
+        let linear = inputs.iter().zip(coefficients)
+            .map(|(&input, &weight)| input * i64::from(weight))
+            .sum::<i64>();
+        let interactions = inputs.iter().enumerate().skip(1)
+            .flat_map(|(index, &left)| {
+                inputs[index..].iter().map(move |&right| left * right / CONTACT_FEATURE_SCALE)
+            });
+        linear + interactions.zip(&coefficients[CONTACT_LINEAR_FEATURES..])
+            .map(|(input, &weight)| input * i64::from(weight)).sum::<i64>()
+    }
+
+    fn write_trial(
+        &self,
+        output: &mut String,
+        arena: &str,
+        tick: u32,
+        baseline: MatchOutcome,
+        trial: MatchOutcome,
+        side: Option<&str>,
+    ) {
+        let Self {
+            actor, target, kind, step, point, reload, clear, incoming, incoming_after,
+            auto_switch, friendly_gap, distance, after_distance,
+        } = self;
+        write!(output, "{arena},{tick},{actor},{target},{kind:?},{step},{},{},{},{},{:.3},{:.3},{reload},{},{incoming},{incoming_after},{},{friendly_gap},{distance},{after_distance}",
+            point[0], point[1], baseline.win, trial.win, baseline.score, trial.score,
+            u8::from(*clear), u8::from(*auto_switch)).unwrap();
+        if let Some(side) = side {
+            write!(output, ",{side}").unwrap();
+        }
+        output.push('\n');
+    }
+}
+
+fn contact_waypoints(
+    range: &BlastRange,
+    observation: &Observation,
+    plan: &[Decision],
+) -> Vec<ContactWaypoint> {
+    contact_waypoints_on_axis(range, observation, plan, false)
+}
+
+fn contact_waypoints_on_axis(
+    range: &BlastRange,
+    observation: &Observation,
+    plan: &[Decision],
+    along_range: bool,
+) -> Vec<ContactWaypoint> {
+    let tick = observation.decision_tick;
+    let ground = |unit: &UnitObservation| {
+        range.units[unit.id].motion.pos[1].to_int_trunc()
+    };
+    let mut waypoints = Vec::new();
+    for decision in plan {
+        let AiOrder::Attack(target_id) = decision.order else {
+            continue;
+        };
+        let actor = &observation.units[decision.actor];
+        let target = &observation.units[target_id];
+        if !actor.can_reposition || !target.armed
+            || (!along_range && !actor.in_weapon_reach(target))
+        {
+            continue;
+        }
+        let dx = i64::from(target.position[0]) - i64::from(actor.position[0]);
+        let dz = i64::from(target.position[1]) - i64::from(actor.position[1]);
+        let distance = (dx * dx + dz * dz).isqrt().max(1);
+        let exposure = |at: &UnitObservation, height| {
+            observation.units.iter().filter(|unit| {
+                if unit.allied == at.allied || !unit.alive || !unit.armed || !unit.in_weapon_reach(at) {
+                    return false;
+                }
+                let los = terrain_los_features(&range.world, unit.position, ground(unit), at.position, height);
+                los.los_clear || (unit.kind.artillery() && los.arc_clear)
+            }).count()
+        };
+        let incoming = exposure(actor, ground(actor));
+        let old_los = terrain_los_features(&range.world, actor.position, ground(actor), target.position, ground(target));
+        let clear = old_los.los_clear || (actor.kind.artillery() && old_los.arc_clear);
+        let reload = range.battle_reload_until(actor.id).unwrap_or(tick).saturating_sub(tick);
+        let (axis_x, axis_z) = if along_range { (dx, dz) } else { (-dz, dx) };
+        for step in [96, -96] {
+            let point = [
+                (i64::from(actor.position[0]) + axis_x * i64::from(step) / distance) as i32,
+                (i64::from(actor.position[1]) + axis_z * i64::from(step) / distance) as i32,
+            ];
+            let interior = (48..observation.size[0] as i32 - 48).contains(&point[0])
+                && (48..observation.size[2] as i32 - 48).contains(&point[1]);
+            if !interior || observation.units.iter().any(|unit| {
+                unit.alive && unit.id != actor.id && dist_euclid(unit.position, point) < 70
+            }) {
+                continue;
+            }
+            let height = ground_top_near(&range.world, point[0], point[1], ground(actor));
+            let prospective = UnitObservation { position: point, ..*actor };
+            if (height - ground(actor)).abs() > 12 || !prospective.in_weapon_reach(target) {
+                continue;
+            }
+            let new_los = terrain_los_features(&range.world, point, height, target.position, ground(target));
+            if !(new_los.los_clear || (actor.kind.artillery() && new_los.arc_clear)) {
+                continue;
+            }
+            let auto_target = observation.units.iter()
+                .filter(|unit| unit.allied != actor.allied && unit.alive)
+                .min_by_key(|unit| (dist_euclid(point, unit.position), unit.id))
+                .map(|unit| unit.id);
+            let friendly_gap = observation.units.iter()
+                .filter(|unit| unit.allied == actor.allied && unit.alive && unit.id != actor.id)
+                .map(|unit| dist_euclid(point, unit.position))
+                .min().unwrap_or(1024);
+            waypoints.push(ContactWaypoint {
+                actor: actor.id, target: target.id, kind: actor.kind, step, point, reload, clear, incoming,
+                incoming_after: exposure(&prospective, height), auto_switch: auto_target != Some(target_id),
+                friendly_gap, distance, after_distance: dist_euclid(point, target.position),
+            });
+        }
+    }
+    waypoints
+}
+
+fn contact_waypoint_trials(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    tick: u32,
+) -> String {
+    let Some(range) = state_at_decision(arena, model, rules, tick) else {
+        return String::new();
+    };
+    let observation = range.enemy_ai_observation().expect("contact decision observation");
+    let orders = decide_tactical_ml(
+        &range, range.enemy_ai_tuning(), range.enemy_ai_radii(), &observation, false, model,
+    );
+    let plan = complete_enemy_plan(&observation, &orders);
+    let remainder = arena_tail(arena, &range, tick);
+    let Some(baseline) = opening_score(&remainder, model, rules, tick, plan.clone(), remainder.ticks) else {
+        return String::new();
+    };
+    let mut output = String::new();
+    for move_option in contact_waypoints(&range, &observation, &plan) {
+        let mut varied = plan.clone();
+        let order = varied.iter_mut().find(|decision| decision.actor == move_option.actor)
+            .expect("contact actor");
+        order.order = AiOrder::Move(move_option.point);
+        if let Some(trial) = opening_score(&remainder, model, rules, tick, varied, remainder.ticks) {
+            move_option.write_trial(&mut output, &arena.name, tick, baseline, trial, None);
+        }
+    }
+    output
+}
+
+fn probe_contact_waypoints(args: &[String]) {
+    let path = args.get(2).expect("model ron path");
+    let output = args.get(3).expect("contact waypoint CSV");
+    let (seed, variants) = procedural_budget(args, 4);
+    let tick = args.get(6).expect("decision tick").parse().expect("integer tick");
+    let deployment = contact_deployment(args.get(7));
+    let model = Arc::new(Tuning::from_ron(&fs::read_to_string(path).expect("read model"))
+        .expect("parse model"));
+    assert!(model.is_active(), "active ML required for contact trials");
+    let rules = Arc::new(Tuning::disabled_zero());
+    let mixed = args.iter().skip(8).any(|arg| arg == "--mixed-armies");
+    let mirrored = args.iter().skip(8).any(|arg| arg == "--mirrored");
+    let along_range = args.iter().skip(8).any(|arg| arg == "--range-axis");
+    assert!(!along_range || mirrored, "range-axis probes require both mirrored sides");
+    let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, None, mixed);
+    let rows: Vec<_> = arenas.par_iter()
+        .map(|arena| {
+            if mirrored {
+                let mut output = replay_contact_trials(arena, &model, &rules, tick, true, along_range);
+                output.push_str(&replay_contact_trials(arena, &model, &rules, tick, false, along_range));
+                output
+            } else {
+                contact_waypoint_trials(arena, &model, &rules, tick)
+            }
+        })
+        .collect();
+    let count: usize = rows.iter().map(|row| row.lines().count()).sum();
+    let mut csv = String::from(
+        "arena,tick,actor,target,kind,step,dest_x,dest_z,attack_win,move_win,attack_score,move_score,reload,clear_before,exposed_before,exposed_after,auto_switch,friendly_gap,distance_before,distance_after",
+    );
+    if mirrored {
+        csv.push_str(",side");
+    }
+    csv.push('\n');
+    for row in rows {
+        csv.push_str(&row);
+    }
+    fs::write(output, csv).expect("write contact waypoints CSV");
+    let axis = if along_range { "longitudinal" } else { "lateral" };
+    println!("Compared {count} {axis} positions on {} arenas", arenas.len());
+}
+
+fn contact_deployment(argument: Option<&String>) -> Deployment {
+    match argument.map(String::as_str) {
+        None | Some("close") => Deployment::Close,
+        Some("approach") => Deployment::Approach,
+        _ => panic!("contact deployment must be close or approach"),
+    }
+}
+
+const CONTACT_LIMITS: Limits = Limits { retained: 1, producers: 1, per_tick: 1 };
+
+fn replay_contact_waypoint(
+    before: &[u8],
+    frame: AiFrame,
+    allied: bool,
+    option: &ContactWaypoint,
+) -> Option<BlastRange> {
+    let runtime = replay_attack_order(
+        before, frame, allied, option.actor, option.target, AiOrder::Move(option.point),
+    )?;
+    let world = runtime.world();
+    (world.battle.actors[option.actor].order == Order::Move
+        && world.units[option.actor].motion.destination == Some(option.point))
+        .then(|| contact_world(runtime))
+}
+
+fn replay_attack_order(
+    before: &[u8],
+    mut frame: AiFrame,
+    allied: bool,
+    actor: usize,
+    target: usize,
+    replacement: AiOrder,
+) -> Option<CommandRuntime> {
+    if !frame.substitute_attack(allied, actor, target, replacement) {
+        return None;
+    }
+    Some(replay_recorded_step(before, frame))
+}
+
+fn replay_recorded_step(before: &[u8], frame: AiFrame) -> CommandRuntime {
+    let mut range = BlastRange::restore(config(), before).expect("restore contact step");
+    range.set_physics_workers(1);
+    let mut runtime = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("replay contact step");
+    runtime.step_replay_ai(Some(frame)).expect("replay contact AI");
+    runtime
+}
+
+fn finish_contact_match(snapshot: &[u8], end: u32, allied: bool) -> MatchOutcome {
+    let mut range = BlastRange::restore(config(), snapshot).expect("continue contact match");
+    range.set_physics_workers(1);
+    finish_contact_world(range, end, allied)
+}
+
+fn contact_world(runtime: CommandRuntime) -> BlastRange {
+    runtime.try_into_world().unwrap_or_else(|_| panic!("contact trial retained commands"))
+}
+
+fn finish_contact_world(range: BlastRange, end: u32, allied: bool) -> MatchOutcome {
+    let remaining = if both_sides_armed(&range) { end - range.tick } else { 0 };
+    simulate_restored_match(range, remaining, allied, None)
+}
+
+fn target_alternatives<'a>(
+    decision: &'a ActorTrace,
+    world: &'a BlastRange,
+) -> impl Iterator<Item = (TargetScore, TargetScore)> + 'a {
+    let chosen = decision.accepted_order().and_then(|order| {
+        let AiOrder::Attack(target) = order else { return None };
+        decision.candidates.iter().find(|candidate| {
+            candidate.target == target && candidate.in_reach && world.units[target].status.weapon
+        }).copied()
+    });
+    decision.candidates.iter().filter_map(move |&alternative| {
+        let chosen = chosen?;
+        let chosen_model = chosen.model?;
+        let alternative_model = alternative.model?;
+        (alternative.target != chosen.target
+            && alternative.in_reach
+            && world.units[alternative.target].status.weapon
+            && chosen.priority_group == alternative.priority_group
+            && chosen_model.los.los_clear == alternative_model.los.los_clear
+            && chosen_model.los.arc_clear == alternative_model.los.arc_clear)
+            .then_some((chosen, alternative))
+    })
+}
+
+fn target_replay_trials(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    tick: u32,
+    allied: bool,
+) -> (String, usize) {
+    let mut output = String::new();
+    let mut range = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let end = range.tick.saturating_add(arena.ticks);
+    assert!(tick >= range.tick && tick < end);
+    while range.tick < tick && both_sides_armed(&range) {
+        range.step();
+    }
+    if !both_sides_armed(&range) {
+        return (output, 0);
+    }
+    let margin = i64::from(range.enemy_ai_tuning().switch_margin);
+    let before = range.snapshot();
+    range.enable_battle_ai_trace();
+    let mut baseline = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("record target step");
+    let frame = baseline.step_record_ai().expect("record target AI").expect("target deadline");
+    let world = baseline.world();
+    let trace = world.battle_ai_trace().expect("target decision trace");
+    assert_eq!(trace.tick, tick);
+    let side = if allied { "Allied" } else { "Enemy" };
+    let traces = if allied { &trace.allied } else { &trace.enemy };
+    let mut baseline_win = None;
+    let mut compared = 0;
+    for decision in &traces.actors {
+        for (chosen, alternative) in target_alternatives(decision, world) {
+            let Some(runtime) = replay_attack_order(
+                &before, frame.clone(), allied, decision.actor, chosen.target,
+                AiOrder::Attack(alternative.target),
+            ) else {
+                continue;
+            };
+            let trial = runtime.world();
+            if trial.battle.actors[decision.actor].order != Order::Attack(alternative.target) {
+                continue;
+            }
+            let expected = *baseline_win.get_or_insert_with(|| finish_contact_match(&world.snapshot(), end, allied).win);
+            let actual = finish_contact_match(&trial.snapshot(), end, allied).win;
+            compared += 1;
+            let (winner, loser) = match actual.cmp(&expected) {
+                std::cmp::Ordering::Greater => (&alternative, &chosen),
+                std::cmp::Ordering::Less => (&chosen, &alternative),
+                std::cmp::Ordering::Equal => continue,
+            };
+            let rank = |candidate: &TargetScore| {
+                let score = candidate.model.expect("target model trace");
+                let retained = i64::from(decision.previous == Some(candidate.target)) * margin;
+                (score.inputs, candidate.cost - score.cost_delta - retained)
+            };
+            let (winner_inputs, winner_cost) = rank(winner);
+            let (loser_inputs, loser_cost) = rank(loser);
+            writeln!(
+                output, "{}\t{side}\t{tick}\t{}\t{}\t{}\t{winner_inputs:?}\t{loser_inputs:?}\t{winner_cost}\t{loser_cost}",
+                arena.name, decision.actor, winner.target, loser.target,
+            ).unwrap();
+        }
+    }
+    (output, compared)
+}
+
+fn probe_target_replay(args: &[String]) {
+    let path = args.get(2).expect("model ron path");
+    let output = args.get(3).expect("target replay TSV");
+    let (seed, variants) = procedural_budget(args, 4);
+    let tick = args.get(6).expect("decision tick").parse().expect("integer tick");
+    let deployment = contact_deployment(args.get(7));
+    let model = Arc::new(Tuning::from_ron(&fs::read_to_string(path).expect("read model"))
+        .expect("parse model"));
+    assert!(model.is_active(), "active ML required for target replay trials");
+    let rules = Arc::new(Tuning::disabled_zero());
+    let mixed = args.iter().skip(8).any(|arg| arg == "--mixed-armies");
+    let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, None, mixed);
+    let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    let rows: Vec<_> = jobs.par_iter()
+        .map(|(arena, allied)| target_replay_trials(arena, &model, &rules, tick, *allied))
+        .collect();
+    let mut text = format!("{TARGET_PAIR_HEADER}\tchosen_base_cost\talternative_base_cost\n");
+    let mut kept = 0;
+    let mut compared = 0;
+    for (row, count) in rows {
+        kept += row.lines().count();
+        compared += count;
+        text.push_str(&row);
+    }
+    fs::write(output, text).expect("write ranked replay pairs");
+    println!("Exported {kept}/{compared} live target comparisons on {} maps", arenas.len());
+}
+
+fn replay_contact_trials(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    tick: u32,
+    allied: bool,
+    along_range: bool,
+) -> String {
+    let mut output = String::new();
+    let mut range = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let end = range.tick.saturating_add(arena.ticks);
+    assert!(tick >= range.tick && tick < end);
+    while range.tick < tick && both_sides_armed(&range) {
+        range.step();
+    }
+    if !both_sides_armed(&range) {
+        return output;
+    }
+    let observation = range.enemy_ai_observation().expect("contact trial observation");
+    assert_eq!(observation.decision_tick, tick, "contact trials require an AI deadline");
+    let plan = decide_tactical_ml(
+        &range, range.enemy_ai_tuning(), range.enemy_ai_radii(), &observation, allied, model,
+    );
+    let options = contact_waypoints_on_axis(&range, &observation, &plan, along_range);
+    if options.is_empty() {
+        return output;
+    }
+    let before = range.snapshot();
+    let mut baseline = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("record contact step");
+    let frame = baseline.step_record_ai().expect("record contact AI").expect("contact deadline");
+    let baseline = finish_contact_world(contact_world(baseline), end, allied);
+    let side = if allied { "Allied" } else { "Enemy" };
+    for option in options {
+        let Some(after) = replay_contact_waypoint(&before, frame.clone(), allied, &option) else {
+            continue;
+        };
+        let trial = finish_contact_world(after, end, allied);
+        option.write_trial(&mut output, &arena.name, tick, baseline, trial, Some(side));
+    }
+    output
+}
+
+fn contact_policy_match(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    rules: &Arc<Tuning>,
+    coefficients: &[i32],
+    allied: bool,
+    decision_tick: u32,
+    along_range: bool,
+) -> (MatchOutcome, bool) {
+    let range = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    contact_policy_world(range, model, coefficients, allied, decision_tick, along_range, arena.ticks)
+}
+
+fn contact_policy_world(
+    mut range: BlastRange,
+    model: &Tuning,
+    coefficients: &[i32],
+    allied: bool,
+    decision_tick: u32,
+    along_range: bool,
+    ticks: u32,
+) -> (MatchOutcome, bool) {
+    let end = range.tick.saturating_add(ticks);
+    assert!(decision_tick >= range.tick && decision_tick < end);
+    while range.tick < decision_tick && both_sides_armed(&range) {
+        range.step();
+    }
+    if !both_sides_armed(&range) {
+        return (simulate_restored_match(range, 0, allied, None), false);
+    }
+
+    let observation = range.enemy_ai_observation().expect("contact policy observation");
+    assert_eq!(observation.decision_tick, decision_tick, "contact policy requires an AI deadline");
+    let plan = decide_tactical_ml(
+        &range, range.enemy_ai_tuning(), range.enemy_ai_radii(), &observation, allied, model,
+    );
+    let ranked = contact_waypoints_on_axis(&range, &observation, &plan, along_range)
+        .into_iter()
+        .filter_map(|option| {
+            let score = option.score(decision_tick, coefficients);
+            (score >= CONTACT_SCORE_THRESHOLD).then_some((score, option))
+        })
+        .max_by_key(|(score, option)| (*score, std::cmp::Reverse(option.actor), option.step));
+    let Some((_, option)) = ranked else {
+        return (simulate_restored_match(range, end - decision_tick, allied, None), false);
+    };
+
+    let before = range.snapshot();
+    let mut baseline = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("record contact step");
+    let frame = baseline.step_record_ai().expect("record contact AI").expect("contact deadline");
+    let candidate = replay_contact_waypoint(&before, frame, allied, &option);
+    let applied = candidate.is_some();
+    let after = candidate.unwrap_or_else(|| contact_world(baseline));
+    (finish_contact_world(after, end, allied), applied)
+}
+
+fn benchmark_contact_policy(args: &[String]) {
+    let model_path = args.get(2).expect("base ML model");
+    let weights = args.get(3).expect("contact coefficients path");
+    let output = args.get(4).expect("contact policy match report");
+    let (seed, variants) = procedural_budget(args, 5);
+    let tick = args.get(7).expect("contact decision tick").parse().expect("integer tick");
+    let deployment = contact_deployment(args.get(8));
+    let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read base model"))
+        .expect("parse base model"));
+    let coefficients = parse_vec(fs::read_to_string(weights).expect("read contact weights").trim());
+    assert!(matches!(coefficients.len(), CONTACT_LINEAR_FEATURES | CONTACT_INTERACTION_FEATURES),
+        "contact coefficient count");
+    assert!(coefficients.iter().all(|coefficient| (-1_000_000..=1_000_000).contains(coefficient)));
+    let rules = Arc::new(Tuning::disabled_zero());
+    let mixed = args.iter().skip(9).any(|arg| arg == "--mixed-armies");
+    let along_range = args.iter().skip(9).any(|arg| arg == "--range-axis");
+    let arenas = procedural_arenas_with_rosters(seed, variants, Split::Holdout, deployment, None, mixed);
+    let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    let results: Vec<_> = jobs.par_iter()
+        .map(|(arena, allied)| contact_policy_match(
+            arena, &model, &rules, &coefficients, *allied, tick, along_range,
+        ))
+        .collect();
+    let mut report = String::from(BATTLE_RESULT_HEADER);
+    let mut applied = [0; 2];
+    for ((arena, allied), (result, promoted)) in jobs.iter().zip(results) {
+        let side = if *allied { "Allied" } else { "Enemy" };
+        applied[usize::from(!*allied)] += usize::from(promoted);
+        append_match_result(&mut report, &arena.name, "HOLDOUT", side, &result);
+    }
+    fs::write(output, report).expect("write contact policy matches");
+    println!("CONTACT_MOVES {} {} {}", applied[0], applied[1], jobs.len());
+}
+
+const META_INPUTS: usize = 14;
+
+#[derive(Clone)]
+struct MetaPolicy {
+    weights: Vec<[i32; META_INPUTS + 1]>,
+}
+
+impl MetaPolicy {
+    fn read(path: &str, action_count: usize) -> Self {
+        let coefficients = parse_vec(fs::read_to_string(path).expect("read self-play policy").trim());
+        assert_eq!(coefficients.len(), action_count * (META_INPUTS + 1));
+        assert!(coefficients.iter().all(|weight| (-1_000_000..=1_000_000).contains(weight)));
+        Self {
+            weights: coefficients
+                .chunks_exact(META_INPUTS + 1)
+                .map(|row| row.try_into().expect("self-play coefficient row"))
+                .collect(),
+        }
+    }
+
+    fn choose(&self, features: &[i8; META_INPUTS], rng: &mut Rng, exploration: i32) -> usize {
+        if exploration > 0 && rng.range(0, 999) < exploration {
+            return rng.range(0, self.weights.len() as i32 - 1) as usize;
+        }
+        self.weights
+            .iter()
+            .enumerate()
+            .min_by_key(|(index, row)| {
+                let score = i64::from(row[META_INPUTS]) * 127
+                    + row.iter().zip(features).map(|(&w, &x)| i64::from(w) * i64::from(x)).sum::<i64>();
+                (-score, *index)
+            })
+            .expect("at least one self-play action")
+            .0
+    }
+}
+
+fn meta_features(range: &BlastRange, observation: &Observation, allied: bool, ticks: u32) -> [i8; META_INPUTS] {
+    let (own, enemy): (Vec<&UnitObservation>, Vec<&UnitObservation>) = observation
+        .units
+        .iter()
+        .filter(|unit| unit.alive)
+        .partition(|unit| unit.allied == allied);
+    let count = |n: usize| (n * 32).min(127) as i8;
+    let armed = |army: &[&UnitObservation]| army.iter().filter(|unit| unit.armed).count();
+    let domes = |army: &[&UnitObservation]| {
+        army.iter().filter(|unit| {
+            range.shields.iter().any(|shield| {
+                shield.standing()
+                    && dist_euclid(unit.position, [shield.at[0], shield.at[2]]) <= i64::from(shield.radius)
+            })
+        }).count()
+    };
+    let damage = |army: &[&UnitObservation]| {
+        let total: usize = army.iter().map(|unit| {
+            let unit = &range.units[unit.id];
+            let solid = sim_core::battle_ai_ml::unit_solid_voxels(unit);
+            unit.removed.len() * 127 / (solid + unit.removed.len()).max(1)
+        }).sum();
+        (total / army.len().max(1)) as i8
+    };
+    let contacts = |attackers: &[&UnitObservation], defenders: &[&UnitObservation]| {
+        attackers.iter().filter(|actor| {
+            actor.armed && defenders.iter().any(|enemy| enemy.armed && actor.in_weapon_reach(enemy))
+        }).count()
+    };
+    let distance = own
+        .iter()
+        .filter(|unit| unit.armed)
+        .flat_map(|unit| {
+            enemy.iter().filter(|other| other.armed)
+                .map(|other| dist_euclid(unit.position, other.position))
+        })
+        .min()
+        .unwrap_or(2048);
+    let artillery = |army: &[&UnitObservation]| {
+        if army.iter().any(|unit| unit.armed && unit.kind.artillery()) { 127 } else { 0 }
+    };
+    [
+        count(own.len()), count(enemy.len()), count(armed(&own)), count(armed(&enemy)),
+        damage(&own), damage(&enemy), count(domes(&own)), count(domes(&enemy)),
+        count(contacts(&own, &enemy)), count(contacts(&enemy, &own)),
+        (distance * 127 / 2048).min(127) as i8,
+        artillery(&own), artillery(&enemy),
+        (u64::from(observation.decision_tick) * 127 / u64::from(ticks.max(1))).min(127) as i8,
+    ]
+}
+
+struct MetaLeague {
+    packs: Vec<Arc<Tuning>>,
+    learner: MetaPolicy,
+    opponent: Option<MetaPolicy>,
+    exploration: i32,
+    opponent_exploration: i32,
+    seed: u64,
+    save_trace: bool,
+    rules_opening_ticks: u32,
+}
+
+impl MetaLeague {
+    fn fight(&self, arena: &SkirmishArena, allied: bool, index: usize) -> (MatchOutcome, String) {
+        let rules = &self.packs[0];
+        let range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
+        let mut rng = Rng::new(self.seed, index as u64);
+        let mut samples = Vec::new();
+        let mut next_observation = range.tick;
+        let opening_contact = if self.rules_opening_ticks > 0 {
+            let observation = range.enemy_ai_observation().expect("opening observation");
+            [
+                opening_weapon_contact(&observation, allied),
+                opening_weapon_contact(&observation, !allied),
+            ]
+        } else {
+            [false; 2]
+        };
+        let rules_until = range.tick.saturating_add(self.rules_opening_ticks);
+        let mut update = |range: &mut BlastRange| {
+            if range.tick < next_observation {
+                return;
+            }
+            let Some(observation) = range.enemy_ai_observation() else {
+                return;
+            };
+            if observation.observed_tick != observation.decision_tick {
+                next_observation = observation.decision_tick;
+                return;
+            }
+            next_observation = observation.decision_tick.saturating_add(range.enemy_ai_tuning().decision_ticks);
+            let features = meta_features(range, &observation, allied, arena.ticks);
+            let opening = observation.decision_tick < rules_until;
+            let action = if opening && opening_contact[0] {
+                0
+            } else {
+                self.learner.choose(&features, &mut rng, self.exploration)
+            };
+            let opponent_action = self.opponent.as_ref().map_or(0, |opponent| {
+                if opening && opening_contact[1] {
+                    return 0;
+                }
+                let features = meta_features(range, &observation, !allied, arena.ticks);
+                opponent.choose(&features, &mut rng, self.opponent_exploration)
+            });
+            let (allies, enemies) = if allied { (action, opponent_action) } else { (opponent_action, action) };
+            range.set_battle_ai_ml_overrides(
+                Some(Arc::clone(&self.packs[allies])), Some(Arc::clone(&self.packs[enemies])),
+            );
+            if self.save_trace {
+                samples.push((observation.decision_tick, action, features));
+            }
+        };
+        let outcome = simulate_controlled_match(range, arena.ticks, allied, None, Some(&mut update), None);
+        let mut trace = String::new();
+        let side = if allied { "Allied" } else { "Enemy" };
+        for (tick, action, features) in samples {
+            writeln!(trace, "{}\t{side}\t{tick}\t{action}\t{}\t{features:?}", arena.name, outcome.win).unwrap();
+        }
+        (outcome, trace)
+    }
+}
+
+fn rollout_meta(args: &[String]) {
+    let learner_path = args.get(2).expect("learner policy");
+    let opponent_path = args.get(3).expect("opponent policy or rules");
+    let trace_path = args.get(4).expect("trajectory path or -");
+    let report_path = args.get(5).expect("match report CSV path");
+    let (seed, variants) = procedural_budget(args, 6);
+    let exploration = args.get(8).expect("exploration per thousand").parse().expect("integer exploration");
+    assert!((0..=1000).contains(&exploration));
+    let mut packs = vec![Arc::new(Tuning::disabled_zero())];
+    let mut mixed_armies = false;
+    let mut rules_opening_ticks = 0;
+    let mut baseline_path = None;
+    for path in &args[9..] {
+        if path == "--mixed-armies" {
+            mixed_armies = true;
+            continue;
+        }
+        if let Some(ticks) = path.strip_prefix("--rules-opening-ticks=") {
+            rules_opening_ticks = ticks.parse().expect("unsigned opening tick count");
+            continue;
+        }
+        if let Some(path) = path.strip_prefix("--baseline-out=") {
+            baseline_path = Some(path);
+            continue;
+        }
+        let pack = Tuning::from_ron(&fs::read_to_string(path).expect("read action pack"))
+            .expect("parse action pack");
+        assert!(pack.is_active(), "action pack must be an active ML model");
+        packs.push(Arc::new(pack));
+    }
+    assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
+    let learner = MetaPolicy::read(learner_path, packs.len());
+    let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, packs.len()));
+    let opponent_exploration = if baseline_path.is_some() { 0 } else { exploration / 2 };
+    let league = MetaLeague {
+        packs, learner, opponent, exploration, opponent_exploration, seed,
+        save_trace: trace_path != "-", rules_opening_ticks,
+    };
+    let split = if league.opponent.is_some() { Split::Train } else { Split::Holdout };
+    assert!(baseline_path.is_none() || league.opponent.is_some(), "baseline requires a frozen opponent policy");
+    let mut arenas = procedural_arenas_with_rosters(seed, variants, split, Deployment::Close, None, mixed_armies);
+    arenas.extend(procedural_arenas_with_rosters(seed, variants, split, Deployment::Approach, None, mixed_armies));
+    let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    let results: Vec<_> = jobs
+        .par_iter()
+        .enumerate()
+        .map(|(index, (arena, allied))| league.fight(arena, *allied, index))
+        .collect();
+    let mut report = String::from(BATTLE_RESULT_HEADER);
+    let mut trace = String::from("arena\tside\ttick\taction\treward\tfeatures\n");
+    for ((arena, allied), (outcome, actions)) in jobs.iter().zip(results) {
+        let side = if *allied { "Allied" } else { "Enemy" };
+        let split_name = if split == Split::Train { "TRAIN" } else { "HOLDOUT" };
+        append_match_result(&mut report, &arena.name, split_name, side, &outcome);
+        trace.push_str(&actions);
+    }
+    fs::write(report_path, report).expect("write self-play matches");
+    if league.save_trace {
+        fs::write(trace_path, trace).expect("write self-play trajectory");
+    }
+    if let Some(path) = baseline_path {
+        let opponent = league.opponent.as_ref().expect("frozen baseline policy");
+        let baseline = MetaLeague {
+            packs: league.packs.clone(),
+            learner: opponent.clone(),
+            opponent: Some(opponent.clone()),
+            seed,
+            exploration: 0,
+            opponent_exploration: 0,
+            save_trace: false,
+            rules_opening_ticks,
+        };
+        let outcomes: Vec<_> = arenas
+            .par_iter()
+            .enumerate()
+            .map(|(index, arena)| baseline.fight(arena, true, index).0)
+            .collect();
+        let mut csv = String::from("arena,side,win,score\n");
+        // Both sides use one deterministic policy, so the opposite view is the inverse result.
+        for (arena, outcome) in arenas.iter().zip(outcomes) {
+            writeln!(csv, "{},Allied,{},{:.2}\n{},Enemy,{},{:.2}",
+                arena.name, outcome.win, outcome.score, arena.name, -outcome.win, -outcome.score).unwrap();
+        }
+        fs::write(path, csv).expect("write self-play baseline outcomes");
+    }
+    println!("Completed {} mirrored matches", jobs.len());
+}
+
 fn main() {
+    let workers = std::env::var("RTS_ML_THREADS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(4)
+        .clamp(1, 4);
+    // Terrain simulation on some layouts needs more stack than the default Rayon worker.
+    let stack_bytes = std::env::var("RUST_MIN_STACK")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0)
+        .max(8 * 1024 * 1024);
     rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
+        .num_threads(workers)
+        .stack_size(stack_bytes)
         .build_global()
-        .ok();
+        .expect("initialize skirmish training workers");
 
     let args: Vec<String> = std::env::args().collect();
-    let arenas = build_arenas();
-
-    if args.get(1).map(String::as_str) == Some("--benchmark") {
-        let ml_path = args.get(2).expect("ml ron path");
-        let csv_path = args.get(3).expect("csv path");
-        run_benchmark(&arenas, ml_path, csv_path);
+    let mode = args.get(1).map(String::as_str);
+    if mode == Some("--inspect-match") {
+        inspect_match(&args);
         return;
     }
+    if mode == Some("--probe-fire-cadence") {
+        probe_fire_cadence(&args);
+        return;
+    }
+    if mode == Some("--export-target-pairs") {
+        export_target_pairs(&args);
+        return;
+    }
+    if mode == Some("--export-target-counterfactuals") {
+        export_target_counterfactuals(&args);
+        return;
+    }
+    if mode == Some("--replay-opening-ranks") {
+        replay_opening_ranks(&args);
+        return;
+    }
+    if mode == Some("--probe-squad-targets") {
+        probe_squad_targets(&args);
+        return;
+    }
+    if mode == Some("--export-maneuver-trials") {
+        export_maneuver_trials(&args);
+        return;
+    }
+    if mode == Some("--probe-contact-waypoints") {
+        probe_contact_waypoints(&args);
+        return;
+    }
+    if mode == Some("--probe-target-replay") {
+        probe_target_replay(&args);
+        return;
+    }
+    if mode == Some("--probe-joint-actions") {
+        joint_actions::probe(&args);
+        return;
+    }
+    if mode == Some("--benchmark-joint-actions") {
+        joint_actions::benchmark(&args);
+        return;
+    }
+    if mode == Some("--probe-formation") {
+        formation::probe(&args);
+        return;
+    }
+    if mode == Some("--benchmark-formation") {
+        formation::benchmark(&args);
+        return;
+    }
+    if mode == Some("--probe-plan-search") {
+        formation::probe_search(&args);
+        return;
+    }
+    if mode == Some("--probe-replan") {
+        formation::probe_replan(&args);
+        return;
+    }
+    if mode == Some("--benchmark-plan-search") {
+        formation::benchmark_search(&args);
+        return;
+    }
+    if mode == Some("--benchmark-contact-policy") {
+        benchmark_contact_policy(&args);
+        return;
+    }
+    if mode == Some("--rollout-meta") {
+        rollout_meta(&args);
+        return;
+    }
+    if matches!(
+        mode,
+        Some("--benchmark-laboratory" | "--benchmark-siege-extra" | "--benchmark-arc-extra")
+    ) {
+        let model = args.get(2).expect("ml ron path");
+        let report = args.get(3).expect("csv path");
+        let arenas = match mode {
+            Some("--benchmark-siege-extra") => {
+                let (seed, variants) = procedural_budget(&args, 4);
+                siege_variants(seed, variants)
+            }
+            Some("--benchmark-arc-extra") => {
+                let (seed, variants) = procedural_budget(&args, 4);
+                arc_variants(seed, variants)
+            }
+            _ => laboratory_arenas(None),
+        };
+        assert!(!arenas.is_empty(), "no authored AI comparison scenarios");
+        run_benchmark(&arenas, model, report, false);
+        return;
+    }
+    if matches!(
+        mode,
+        Some("--benchmark" | "--benchmark-extra" | "--benchmark-mixed" | "--benchmark-approach" | "--benchmark-joint" | "--benchmark-family")
+    ) {
+        let ml_path = args.get(2).expect("ml ron path");
+        let csv_path = args.get(3).expect("csv path");
+        let mut arenas = if matches!(mode, Some("--benchmark" | "--benchmark-mixed" | "--benchmark-joint")) {
+            build_arenas()
+        } else {
+            Vec::new()
+        };
+        if mode != Some("--benchmark") {
+            let (seed, variants) = procedural_budget(&args, 4);
+            let family = (mode == Some("--benchmark-family"))
+                .then(|| args.get(6).expect("benchmark family").as_str());
+            let deployment = match mode {
+                Some("--benchmark-approach") => Deployment::Approach,
+                Some("--benchmark-family") => match args.get(7).map(String::as_str) {
+                    Some("close") => Deployment::Close,
+                    Some("approach") => Deployment::Approach,
+                    _ => panic!("family benchmark deployment must be close or approach"),
+                },
+                _ => Deployment::Close,
+            };
+            arenas.extend(procedural_arenas_for(seed, variants, Split::Holdout, deployment, family));
+            assert!(!arenas.is_empty(), "unknown procedural family");
+        }
+        if mode == Some("--benchmark-joint") {
+            let (seed, variants) = procedural_budget(&args, 6);
+            arenas.extend(procedural_arenas(seed, variants, Split::Holdout, Deployment::Approach));
+        }
+        run_benchmark(&arenas, ml_path, csv_path, args.last().is_some_and(|flag| flag == "--opening-gate"));
+        return;
+    }
+
+    let weights_only = mode == Some("--serve-weights");
+    let mut arenas = if weights_only || mode == Some("--serve-family") {
+        Vec::new()
+    } else {
+        build_arenas()
+    };
+    if matches!(mode, Some("--serve-diverse" | "--serve-approach" | "--serve-both" | "--serve-family")) {
+        let (seed, variants) = procedural_budget(&args, 2);
+        let family = (mode == Some("--serve-family"))
+            .then(|| args.get(4).expect("procedural family").as_str());
+        let deployment = match mode {
+            Some("--serve-family") => args.get(5).expect("family deployment").as_str(),
+            Some("--serve-approach") => "approach",
+            Some("--serve-both") => "both",
+            _ => "close",
+        };
+        let deployments: &[Deployment] = match deployment {
+            "close" => &[Deployment::Close],
+            "approach" => &[Deployment::Approach],
+            "both" => &[Deployment::Close, Deployment::Approach],
+            _ => panic!("unknown deployment {deployment}"),
+        };
+        for &deployment in deployments {
+            arenas.extend(procedural_arenas_for(seed, variants, Split::Train, deployment, family));
+        }
+        assert!(!arenas.is_empty(), "unknown procedural family");
+    }
+    let version = std::env::var("RTS_ML_BATTLE_POLICY_VERSION")
+        .map_or(1, |value| value.parse::<u32>().expect("policy version"));
+    assert!(
+        matches!(
+            version,
+            1 | FIRE_PRIORITY_VERSION | LEARNED_FLANK_VERSION | DISTRIBUTED_FOCUS_VERSION
+                | APPROACH_FLANK_VERSION | GATED_APPROACH_VERSION | FIRE_PRIORITY_APPROACH_VERSION
+                | PRE_CONTACT_APPROACH_VERSION
+                | SNAPSHOT_FOCUS_APPROACH_VERSION
+                | CONTACT_ORDER_APPROACH_VERSION
+                | RULES_MOVEMENT_VERSION
+                | ARTILLERY_SHIELD_EXIT_VERSION
+                | ARTILLERY_STANDOFF_EXIT_VERSION
+                | FIRE_THEN_MOVE_VERSION
+                | SIEGE_FIRE_THEN_MOVE_VERSION
+                | AIM_WAIT_VERSION
+                | STRONG_AIM_WAIT_VERSION
+        ),
+        "unsupported policy version"
+    );
 
     // Persistent `--serve` mode for PyTorch QAT + League Self-Play `sep-CMA-ES`
     let mut opponents: Vec<Arc<Tuning>> = vec![Arc::new(Tuning::disabled_zero())];
@@ -589,9 +3147,10 @@ fn main() {
     let mut out = BufWriter::new(stdout.lock());
     writeln!(
         out,
-        "READY arenas={} param_dim={}",
+        "READY arenas={} param_dim={} match_trace={}",
         arenas.len(),
-        PARAM_DIM
+        PARAM_DIM,
+        u8::from(!weights_only),
     )
     .unwrap();
     out.flush().unwrap();
@@ -604,22 +3163,42 @@ fn main() {
         }
         if let Some(rest) = line.strip_prefix("ADD_HOF ") {
             let vals = parse_vec(rest);
-            opponents.push(Arc::new(tuning_from_vec(&vals)));
+            opponents.push(Arc::new(tuning_from_vec(&vals, version)));
             // Keep opponent pool bounded: [Rules, most recent 2 HOF checkpoints]
             if opponents.len() > 3 {
                 opponents.remove(1);
             }
             writeln!(out, "OK pool={}", opponents.len()).unwrap();
             out.flush().unwrap();
-        } else if let Some(rest) = line.strip_prefix("EVAL_BATCH ") {
+        } else if let Some((rest, trace)) = line.strip_prefix("EVAL_BATCH_TRACE ").map(|rest| (rest, true))
+            .or_else(|| line.strip_prefix("EVAL_BATCH ").map(|rest| (rest, false))) {
+            if weights_only {
+                writeln!(out, "ERROR weight worker has no arenas").unwrap();
+                out.flush().unwrap();
+                continue;
+            }
             let cands: Vec<Arc<Tuning>> = rest
                 .split(';')
                 .filter(|s| !s.is_empty())
-                .map(|s| Arc::new(tuning_from_vec(&parse_vec(s))))
+                .map(|s| Arc::new(tuning_from_vec(&parse_vec(s), version)))
                 .collect();
             let scores: Vec<(f64, f64)> = cands
                 .iter()
-                .map(|c| eval_candidate_train(&arenas, c.clone(), &opponents))
+                .enumerate()
+                .map(|(i, c)| {
+                    let score = eval_candidate_train(&arenas, c.clone(), &opponents, |arena, opponent, allied, result| {
+                        if !trace { return; }
+                        let [alive, armed, damage, outcome] = result.score_parts;
+                        writeln!(out, "MATCH\t{i}\t{opponent}\t{arena}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{alive:.3}\t{armed:.3}\t{damage:.3}\t{outcome:.3}\t{}",
+                            if allied { "Allied" } else { "Enemy" }, result.win, result.score,
+                            result.own_alive, result.opp_alive, result.own_armed, result.opp_armed,
+                            result.own_dmg_pct, result.opp_dmg_pct, u8::from(result.failed)).unwrap();
+                    });
+                    if trace {
+                        out.flush().unwrap();
+                    }
+                    score
+                })
                 .collect();
             write!(out, "SCORES ").unwrap();
             for (i, (sc, wr)) in scores.iter().enumerate() {
@@ -630,11 +3209,29 @@ fn main() {
             }
             writeln!(out).unwrap();
             out.flush().unwrap();
+        } else if let Some(path) = line.strip_prefix("LOAD ") {
+            let result = fs::read_to_string(path)
+                .map_err(|error| error.to_string())
+                .and_then(|contents| Tuning::from_ron(&contents))
+                .and_then(|tuning| {
+                    if tuning.effective_mode() == BattleAiMode::Hybrid && tuning.version == version {
+                        Ok(tuning_vector(&tuning))
+                    } else {
+                        Err(format!("expected an enabled Hybrid checkpoint of version {version}"))
+                    }
+                });
+            match result {
+                Ok(values) => {
+                    let values: Vec<_> = values.into_iter().map(|v| v.to_string()).collect();
+                    writeln!(out, "LOADED {}", values.join(",")).unwrap();
+                }
+                Err(error) => writeln!(out, "ERROR {error}").unwrap(),
+            }
+            out.flush().unwrap();
         } else if let Some(rest) = line.strip_prefix("SAVE ") {
-            let mut parts = rest.splitn(2, ' ');
-            let path = parts.next().expect("save path");
-            let vals = parse_vec(parts.next().expect("save vec"));
-            let tuning = tuning_from_vec(&vals);
+            let (path, payload) = rest.rsplit_once(' ').expect("save path and vector");
+            let vals = parse_vec(payload);
+            let tuning = tuning_from_vec(&vals, version);
             let ron = tuning.to_ron_string().expect("serialize battle-ai-ml ron");
             if let Some(p) = std::path::Path::new(path).parent() {
                 let _ = fs::create_dir_all(p);

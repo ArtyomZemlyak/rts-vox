@@ -14,6 +14,13 @@ pub(crate) struct AiStep {
     pub replay: bool,
     pub input: Option<Inputs>,
     pub output: Option<Inputs>,
+    pub tactical: Option<TacticalOrders>,
+}
+
+pub(crate) struct TacticalOrders {
+    pub allied: bool,
+    pub proposals: Vec<Decision>,
+    pub accepted: Vec<Decision>,
 }
 
 /// Rules inputs actually computed at AfterMotion, including enemy fallbacks
@@ -121,6 +128,7 @@ impl CommandRuntime {
             replay: false,
             input: None,
             output: None,
+            tactical: None,
         }));
         self.step()?;
         let (enemy, allied) = self.world.battle.ai_step.take().unwrap().output.unwrap();
@@ -156,6 +164,7 @@ impl CommandRuntime {
                 replay: true,
                 input: Some((frame.enemy, frame.allied)),
                 output: None,
+                tactical: None,
             }));
             self.step()?;
             let step = self.world.battle.ai_step.take().unwrap();
@@ -166,6 +175,41 @@ impl CommandRuntime {
         }
         Ok(())
     }
+
+    /// Apply experimental tactical proposals at the ordinary AI deadline.
+    /// Untouched or rejected actors continue with their normal decisions.
+    pub fn step_with_tactical_orders(
+        &mut self,
+        allied: bool,
+        mut proposals: Vec<Decision>,
+    ) -> Result<Vec<Decision>, &'static str> {
+        if self.retained() != 0 || self.world.battle.ai_step.is_some() {
+            return Err("tactical step requires empty command ingress");
+        }
+        let autonomous = self.ai_due().ok_or("tactical step requires an AI deadline")?;
+        if allied && !autonomous {
+            return Err("allied tactical step requires autonomy");
+        }
+        if proposals.len() > self.world.units.len() || proposals.iter().any(|proposal| {
+            proposal.actor >= self.world.units.len()
+                || self.world.allied(proposal.actor) != allied
+                || !matches!(proposal.order, AiOrder::Attack(_) | AiOrder::Move(_))
+        }) {
+            return Err("invalid tactical proposals");
+        }
+        proposals.sort_unstable_by_key(|proposal| proposal.actor);
+        if proposals.windows(2).any(|pair| pair[0].actor == pair[1].actor) {
+            return Err("duplicate tactical actor");
+        }
+        self.world.battle.ai_step = Some(Box::new(AiStep {
+            replay: false, input: None, output: None,
+            tactical: Some(TacticalOrders { allied, proposals, accepted: Vec::new() }),
+        }));
+        let result = self.step();
+        let tactical = self.world.battle.ai_step.take().unwrap().tactical.unwrap();
+        result?;
+        Ok(tactical.accepted)
+    }
 }
 
 impl AiFrame {
@@ -174,6 +218,36 @@ impl AiFrame {
     }
     pub fn decisions(&self) -> usize {
         self.enemy.len() + self.allied.as_ref().map_or(0, Vec::len)
+    }
+    /// Change one recorded attack for a paired simulation from the same
+    /// checkpoint. Replay still checks the phase, state hash and actor side.
+    pub fn substitute_attack(
+        &mut self,
+        allied: bool,
+        actor: usize,
+        target: usize,
+        replacement: AiOrder,
+    ) -> bool {
+        let expected = AiOrder::Attack(target);
+        if !matches!(replacement, AiOrder::Move(_) | AiOrder::Attack(_)) || replacement == expected {
+            return false;
+        }
+        let plan = if allied {
+            let Some(plan) = &mut self.allied else {
+                return false;
+            };
+            plan
+        } else {
+            &mut self.enemy
+        };
+        let Ok(index) = plan.binary_search_by_key(&actor, |decision| decision.actor) else {
+            return false;
+        };
+        if plan[index].order != expected {
+            return false;
+        }
+        plan[index].order = replacement;
+        true
     }
     fn valid_for(&self, world: &BlastRange) -> bool {
         let valid = |decisions: &[Decision], allied: bool| {

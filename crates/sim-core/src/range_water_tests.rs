@@ -848,3 +848,323 @@ fn molten_steel_and_droplets_quench_against_water_and_heat_terrain() {
     assert_eq!(sim.water.stats().units, initial_water);
     assert!(sim.matter.economy.ledger.balanced());
 }
+
+#[test]
+fn open_steel_frame_sinks_while_sealed_hull_floats_until_breached_and_survives_save() {
+    let mats =
+        modding::data::materials_from_ron(include_str!("../../../data/range-materials.ron"))
+            .unwrap();
+    let mut w = world();
+    let f = liquid(&w, [6, 4, 6], [56, 22, 56]);
+
+    // 1) Review #21 exact pair: 34-voxel steel rod (34x1x1) vs 34-voxel 12x12x12
+    //    open 3-edge steel frame (density 785 vs water 100) — BOTH must sink!
+    let mut rod_cells = Vec::new();
+    for x in 10..44 {
+        put(&mut w, [x, 8, 12], [x + 1, 9, 13], 3);
+        rod_cells.push((x, 8, 12));
+    }
+    let mut frame_cells = Vec::new();
+    for i in 0..12u32 {
+        frame_cells.push((14 + i, 8, 20));
+    }
+    for j in 1..12u32 {
+        frame_cells.push((25, 8, 20 + j));
+    }
+    for k in 1..12u32 {
+        frame_cells.push((25, 8 + k, 31));
+    }
+    assert_eq!(rod_cells.len(), 34);
+    assert_eq!(frame_cells.len(), 34);
+    for &(x, y, z) in &frame_cells {
+        put(&mut w, [x, y, z], [x + 1, y + 1, z + 1], 3);
+    }
+
+    // 2) Sealed 9x6x9 vitrified-sand pontoon (mat=12, density=160): 290 solid shell
+    //    cells + 196 enclosed air cavity = 486 displaced cells -> effective density 96 < 100!
+    let mut sealed_cells = Vec::new();
+    for x in 10..19 {
+        for y in 8..14 {
+            for z in 36..45 {
+                let on_shell =
+                    x == 10 || x == 18 || y == 8 || y == 13 || z == 36 || z == 44;
+                if on_shell {
+                    put(&mut w, [x, y, z], [x + 1, y + 1, z + 1], 12);
+                    sealed_cells.push((x, y, z));
+                }
+            }
+        }
+    }
+    // 3) Identical 9x6x9 pontoon with a single 1-voxel breach in its side wall:
+    //    interior cavity connects to exterior -> floods -> effective density 160 >= 100 -> sinks!
+    let mut breached_cells = Vec::new();
+    for x in 32..41 {
+        for y in 8..14 {
+            for z in 36..45 {
+                let on_shell =
+                    x == 32 || x == 40 || y == 8 || y == 13 || z == 36 || z == 44;
+                let breach = (x, y, z) == (32, 10, 40);
+                if on_shell && !breach {
+                    put(&mut w, [x, y, z], [x + 1, y + 1, z + 1], 12);
+                    breached_cells.push((x, y, z));
+                }
+            }
+        }
+    }
+    // 4) Partial immersion check: 4x4x4 solid wood block (density=70 -> needs >=3 layers
+    //    submerged out of 4; at y=20 where only 2 water layers 20..22 touch it, must NOT
+    //    support; at y=19 where 3 layers 19..22 touch it, MUST support without rising!).
+    let mut wood_cube = Vec::new();
+    for x in 44..48 {
+        for y in 20..24 {
+            for z in 14..18 {
+                put(&mut w, [x, y, z], [x + 1, y + 1, z + 1], 5);
+                wood_cube.push((x, y, z));
+            }
+        }
+    }
+
+    let mut bodies = voxel::bodies::Bodies::new(16, Fx::from_ratio(1, 2));
+    assert!(bodies.detach(&mut w, &rod_cells));
+    assert!(bodies.detach(&mut w, &frame_cells));
+    assert!(bodies.detach(&mut w, &sealed_cells));
+    assert!(bodies.detach(&mut w, &breached_cells));
+    assert!(bodies.detach(&mut w, &wood_cube));
+    w.flush_transfers();
+
+    let mut snap = fx::blob::Blob::new();
+    bodies.save(&mut snap);
+    let mut restored = voxel::bodies::Bodies::new(16, Fx::from_ratio(1, 2));
+    assert!(restored.load(&mut fx::blob::Scan::new(&snap.v)));
+
+    for set in [&mut bodies, &mut restored] {
+        let oy_frame_before = set.list[1].oy;
+        assert!(!f.support_body(&mut set.list[0], &w, &mats), "steel rod must sink");
+        assert!(
+            !f.support_body(&mut set.list[1], &w, &mats),
+            "12x12x12 open steel frame must sink, not float on empty AABB air"
+        );
+        assert_eq!(set.list[1].oy, oy_frame_before, "open steel frame must not rise");
+        assert!(
+            f.support_body(&mut set.list[2], &w, &mats),
+            "sealed hollow pontoon must float via enclosed cavity displacement"
+        );
+        assert!(
+            !f.support_body(&mut set.list[3], &w, &mats),
+            "breached hollow pontoon must flood its cavity and sink"
+        );
+        assert!(
+            !f.support_body(&mut set.list[4], &w, &mats),
+            "4x4x4 wood block with only 2/4 layers submerged (50% < 70%) must sink further"
+        );
+        set.list[4].oy = 19; // 3/4 layers submerged (75% >= 70%)
+        assert!(
+            f.support_body(&mut set.list[4], &w, &mats),
+            "4x4x4 wood block with 3/4 layers submerged must float"
+        );
+        assert_eq!(
+            set.list[4].oy, 19,
+            "draft-equilibrium wood block must rest at y=19 without bobbing up to y=20"
+        );
+    }
+}
+
+#[test]
+fn occluded_cell_displaces_at_exact_max_cells_and_brick_cap_while_rejecting_partial_split() {
+    // 1) Review #22 exact reproducer: 63 sealed 1-cell pockets + 1 occluded cell
+    //    at [24, 7, 24] (also crossing the 8x8x8 brick boundary y=7 -> y=8!) with
+    //    `max_cells = 64` and thermal remainder carried along.
+    let mut w = world();
+    let mut f = Water::new();
+    f.tuning.max_cells = 64;
+    for idx in 0..63u32 {
+        let px = 4 + (idx % 9) * 5;
+        let pz = 4 + (idx / 9) * 5;
+        let py = 5;
+        for dx in -1i32..=1 {
+            for dy in -1i32..=1 {
+                for dz in -1i32..=1 {
+                    if dx == 0 && dy == 0 && dz == 0 {
+                        continue;
+                    }
+                    put(
+                        &mut w,
+                        [(px as i32 + dx) as u32, (py as i32 + dy) as u32, (pz as i32 + dz) as u32],
+                        [
+                            (px as i32 + dx + 1) as u32,
+                            (py as i32 + dy + 1) as u32,
+                            (pz as i32 + dz + 1) as u32,
+                        ],
+                        6,
+                    );
+                }
+            }
+        }
+        assert!(f.edit_volume([px, py, pz], true));
+    }
+    let src = [52u32, 7, 52]; // y=7 (`by=0`), air above at [52, 8, 52] (`by=1`, crosses 8^3 brick!)
+    for dx in -1i32..=1 {
+        for dz in -1i32..=1 {
+            put(
+                &mut w,
+                [(src[0] as i32 + dx) as u32, 6, (src[2] as i32 + dz) as u32],
+                [
+                    (src[0] as i32 + dx + 1) as u32,
+                    7,
+                    (src[2] as i32 + dz + 1) as u32,
+                ],
+                6,
+            );
+            if dx != 0 || dz != 0 {
+                put(
+                    &mut w,
+                    [(src[0] as i32 + dx) as u32, 7, (src[2] as i32 + dz) as u32],
+                    [
+                        (src[0] as i32 + dx + 1) as u32,
+                        9,
+                        (src[2] as i32 + dz + 1) as u32,
+                    ],
+                    6,
+                );
+            }
+        }
+    }
+    assert!(f.edit_volume(src, true));
+    assert_eq!(f.stats().cells, 64);
+    assert_eq!(f.stats().units, 64 * 4096);
+    assert_eq!(f.absorb_heat(src, 5, [64; 3]), 5);
+
+    // Partial split (`request < src`) into an empty cell at `max_cells == 64` MUST be refused!
+    assert_eq!(f.transfer(src, [52, 8, 52], 2048, [64; 3]), 0);
+    assert_eq!(f.amount(src), 4096);
+    assert_eq!(f.amount([52, 8, 52]), 0);
+
+    // Now occlude `src` with solid stone: full evacuation across y=7 -> y=8 MUST succeed!
+    put(&mut w, src, [src[0] + 1, src[1] + 1, src[2] + 1], 6);
+    f.observe(&[Edit::put(src[0], src[1], src[2], 6)], [64; 3]);
+    for _ in 0..20 {
+        f.step(&w, &[]);
+    }
+    assert_eq!(f.amount(src), 0, "no water may remain trapped inside solid stone at max_cells=64");
+    assert_eq!(f.amount([52, 8, 52]), 4096, "full displaced volume must arrive above");
+    assert_eq!(f.stats().cells, 64);
+    assert_eq!(f.stats().units, 262_144);
+
+    // Verify thermal remainder moved with the displaced cell and survives save/load!
+    let mut b = fx::blob::Blob::new();
+    f.save(&mut b);
+    let mut copy = Water::new();
+    copy.tuning = f.tuning.clone();
+    copy.load(&mut fx::blob::Scan::new(&b.v), [64; 3]).unwrap();
+    let rem_needed = f.tuning.evaporation_heat - 5;
+    assert_eq!(copy.absorb_heat([52, 8, 52], rem_needed, [64; 3]), rem_needed);
+    assert_eq!(copy.stats().vapor_units, 1);
+}
+
+#[test]
+fn body_impact_carries_distinct_pore_moisture_along_grain_chain_and_survives_save() {
+    // Review #23: three identical sand grains (mat=10) at [20,4,20], [21,4,20], [22,4,20]
+    // with distinct pore moistures (120, 340, 620) in a sealed stone channel open at +X ([23,4,20]).
+    let run_case = |budget: u32, body_width: u32| {
+        let cfg =
+            ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let mut sim = BlastRange::new(cfg);
+        sim.control();
+        sim.water.tuning.drying_units = 0;
+        sim.water.tuning.capillary_units = 0;
+        sim.granular.tuning.contact_moves_per_tick = budget;
+        // Build stone floor y=3 and channel side walls z=19, z=21, back wall x=19.
+        for x in 18..=26 {
+            for z in 18..=22 {
+                sim.world.queue_transfer(Edit::put(x, 3, z, 6));
+                for y in 4..=10 {
+                    let wall = z == 19 || z == 21 || x == 19;
+                    sim.world
+                        .queue_transfer(Edit::put(x, y, z, if wall && y == 4 { 6 } else { 0 }));
+                }
+            }
+        }
+        for x in [20u32, 21, 22] {
+            sim.world.queue_transfer(Edit::put(x, 4, 20, 10));
+        }
+        sim.world.flush_transfers();
+        // Seed exact distinct pore moistures (120, 340, 620) in isolated wells at y=5
+        // (temporary stone dividers prevent liquid from spreading across x=19..23 before soaking).
+        for x in [20u32, 21, 22] {
+            sim.world.queue_transfer(Edit::put(x - 1, 5, 20, 6));
+            sim.world.queue_transfer(Edit::put(x + 1, 5, 20, 6));
+            sim.world.queue_transfer(Edit::put(x, 5, 19, 6));
+            sim.world.queue_transfer(Edit::put(x, 5, 21, 6));
+            sim.world.flush_transfers();
+            let target_m = match x {
+                20 => 120u32,
+                21 => 340,
+                _ => 620,
+            };
+            assert!(sim.water.edit_volume([x, 5, 20], true));
+            let excess = 4096 - target_m;
+            assert_eq!(sim.water.absorb_heat([x, 5, 20], excess * 8, sim.size), excess * 8);
+            assert_eq!(sim.water.amount([x, 5, 20]), target_m);
+            while sim.water.amount([x, 5, 20]) > 0 {
+                sim.water.step(&sim.world, &[]);
+            }
+            assert_eq!(sim.water.moisture([x, 4, 20]), target_m);
+            sim.world.queue_transfer(Edit::put(x - 1, 5, 20, 0));
+            sim.world.queue_transfer(Edit::put(x + 1, 5, 20, 0));
+            sim.world.queue_transfer(Edit::put(x, 5, 19, 0));
+            sim.world.queue_transfer(Edit::put(x, 5, 21, 0));
+            sim.world.flush_transfers();
+        }
+        // Detach a heavy falling stone body right above `[20..20+body_width, 5, 20]`.
+        let mut body_cells = Vec::new();
+        for x in 20..(20 + body_width) {
+            for y in 6..9 {
+                sim.world.queue_transfer(Edit::put(x, y, 20, 6));
+                body_cells.push((x, y, 20));
+            }
+        }
+        sim.world.flush_transfers();
+        assert!(sim.bodies.detach(&mut sim.world, &body_cells));
+        sim.world.flush_transfers();
+        sim.bodies.list[0].fresh = false;
+        sim.bodies.list[0].fallen = 4;
+        sim.bodies.list[0].oy = 5;
+        sim.bodies.list[0].vy = Fx::ONE;
+
+        sim.step();
+        let snap = sim.snapshot();
+        let mut restored = BlastRange::restore(sim.config, &snap).unwrap();
+        restored.water.tuning.drying_units = 0;
+        restored.water.tuning.capillary_units = 0;
+        restored.granular.tuning.contact_moves_per_tick = budget;
+        assert_eq!(sim.state_hash(), restored.state_hash());
+        (sim, restored)
+    };
+
+    // Case A: budget=3, 1-wide body at x=20 pushes all three grains +X:
+    // [20]->[21] (120), [21]->[22] (340), [22]->[23] (620), leaving [20] vacated (0).
+    let (mut sim_a, mut res_a) = run_case(3, 1);
+    for s in [&sim_a, &res_a] {
+        assert_eq!(s.water.moisture([20, 4, 20]), 0);
+        assert_eq!(s.water.moisture([21, 4, 20]), 120);
+        assert_eq!(s.water.moisture([22, 4, 20]), 340);
+        assert_eq!(s.water.moisture([23, 4, 20]), 620);
+    }
+    sim_a.step();
+    res_a.step();
+    assert_eq!(sim_a.state_hash(), res_a.state_hash());
+
+    // Case B: tighter budget=2 with 2-wide body covering x=20..22:
+    // x=20 needs 3 moves (>2, skipped), x=21 needs 2 moves (<=2, shifts [21]->[22] (340)
+    // and [22]->[23] (620), while [20] keeps its sand & 120 moisture!).
+    let (sim_b, res_b) = run_case(2, 2);
+    for s in [&sim_b, &res_b] {
+        assert_eq!(s.world.material(20, 4, 20), 10);
+        assert_eq!(s.water.moisture([20, 4, 20]), 120);
+        assert_eq!(s.water.moisture([21, 4, 20]), 0);
+        assert_eq!(s.world.material(22, 4, 20), 10);
+        assert_eq!(s.water.moisture([22, 4, 20]), 340);
+        assert_eq!(s.world.material(23, 4, 20), 10);
+        assert_eq!(s.water.moisture([23, 4, 20]), 620);
+    }
+}

@@ -49,6 +49,7 @@ fn rolling_tracks_keep_clear_translation_when_the_turn_clips_a_wall() {
                     .sub(Fx::from_int(3)),
             ],
             half: [Fx::from_int(50), Fx::from_int(30)],
+            ..Obstacle::default()
         };
         m.queue_move(&w, [1200, 680]);
         m.drive.vel = Fx::from_int(m.speed / 2);
@@ -123,6 +124,7 @@ fn grazing_contacts_work_on_both_sides_and_rotated_walls() {
                         m.pos[2].add(normal[1].mul(offset)),
                     ],
                     half: [Fx::from_int(50), Fx::from_int(30)],
+                    ..Obstacle::default()
                 };
                 let goal = [0, 1].map(|a| {
                     Fx::from_int(600)
@@ -176,6 +178,7 @@ fn bipeds_finish_a_grazing_wall_order_and_resume_a_saved_tangent() {
                     .sub(Fx::from_int(3)),
             ],
             half: [Fx::from_int(50), Fx::from_int(30)],
+            ..Obstacle::default()
         };
         m.queue_move(&w, [1050, 690]);
         let mut replay = None;
@@ -232,6 +235,7 @@ fn a_contact_tangent_keeps_live_neighbours_and_new_terrain_solid() {
                 .sub(Fx::from_int(3)),
         ],
         half: [Fx::from_int(50), Fx::from_int(30)],
+        ..Obstacle::default()
     };
     m.queue_move(&w, [1200, 680]);
     m.drive.vel = Fx::from_int(m.speed / 2);

@@ -25,21 +25,24 @@ fn equal(front: &Front, reference: &BTreeSet<Pair>) {
         front
             .words
             .values()
-            .map(|(m, _)| m.count_ones() as usize)
+            .map(|(m, _, _)| m.count_ones() as usize)
             .sum::<usize>()
             + front
                 .nearby
                 .values()
-                .map(|&(word, _)| (0..8).filter(|&i| Front::lane(word, i) != 0).count())
+                .map(|&(word, _, _)| (0..8).filter(|&i| Front::lane(word, i) != 0).count())
                 .sum::<usize>()
             + front.branches.len(),
         front.len()
     );
-    for &(mask, verified) in front.words.values() {
+    for &(mask, verified, epoch) in front.words.values() {
         assert_ne!(mask, 0);
         assert_eq!(verified & !mask, 0, "verified contact bit outlived present bit");
+        if verified != 0 {
+            assert_ne!(epoch, 0, "verified contact bits require nonzero epoch tag");
+        }
     }
-    for &(word, verified) in front.nearby.values() {
+    for &(word, epoch, verified) in front.nearby.values() {
         assert_ne!(word, 0);
         let lanes: Vec<_> = (0..8)
             .map(|i| Front::lane(word, i))
@@ -48,6 +51,9 @@ fn equal(front: &Front, reference: &BTreeSet<Pair>) {
         assert!(lanes.windows(2).all(|pair| pair[0] < pair[1]));
         let valid_v = ((1u16 << lanes.len()) - 1) as u8;
         assert_eq!(verified & !valid_v, 0, "verified nearby lane outlived active lanes");
+        if verified != 0 {
+            assert_ne!(epoch, 0, "verified nearby lanes require nonzero chunk epoch");
+        }
         if lanes.len() < 8 {
             assert_eq!(word >> (lanes.len() * 16), 0);
         }
@@ -332,7 +338,7 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     let base = [16, 8, 64];
     for dz in 0..20 {
         let p = key([base[0], base[1], base[2] + dz]);
-        assert!(front.insert_contact(p, dz < 14).0);
+        assert!(front.insert_contact(p, (dz < 14).then_some(7)).0);
         assert!(reference.insert((p, p)));
     }
     // Insert nearby lanes out of order and mark middle lanes verified; verify shifts keep verified flags aligned.
@@ -341,12 +347,13 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     let s0 = key([20, 8, 62]);
     let s1 = key([20, 8, 65]);
     let s3 = key([20, 8, 68]);
+    let mut dummy = Cursor::default();
     assert!(front.insert((p_near, s2)) && reference.insert((p_near, s2)));
-    front.mark_verified(&(p_near, s2));
+    front.mark_verified(&(p_near, s2), 11, &mut dummy);
     assert!(front.insert((p_near, s0)) && reference.insert((p_near, s0)));
     assert!(front.insert((p_near, s3)) && reference.insert((p_near, s3)));
     assert!(front.insert((p_near, s1)) && reference.insert((p_near, s1)));
-    front.mark_verified(&(p_near, s1));
+    front.mark_verified(&(p_near, s1), 11, &mut dummy);
     equal(&front, &reference);
 
     // Check run batching stops at max_take=6 and stops before unverified dz=14..20.
@@ -355,18 +362,20 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     assert_eq!(run1.3, 6);
     assert_eq!(run1.1, key([base[0], base[1], base[2]]));
     assert_eq!(run1.2, key([base[0], base[1], base[2] + 5]));
-    front.advance_contact_word(run1.0, run1.4, run1.5, &mut cursor);
+    assert_eq!(run1.6, 7);
+    front.advance_contact_word(run1.0, run1.4, run1.5, run1.6, &mut cursor);
     let after1 = Some((run1.2, run1.2));
 
     let run2 = front.peek_verified_contact_run(after1, 64, &mut cursor).unwrap();
     assert_eq!(run2.3, 8, "run must stop at first unverified bit dz=14");
     assert_eq!(run2.2, key([base[0], base[1], base[2] + 13]));
-    front.advance_contact_word(run2.0, run2.4, run2.5, &mut cursor);
+    front.advance_contact_word(run2.0, run2.4, run2.5, run2.6, &mut cursor);
     let mut at = Some((run2.2, run2.2));
 
     let mut verified_seen = Vec::new();
     while let Some((pair, v)) = front.next_verified(at, &mut cursor) {
-        if pair.0 == p_near && v {
+        if pair.0 == p_near && v != 0 {
+            assert_eq!(v, 11);
             verified_seen.push(pair.1);
         }
         at = Some(pair);
@@ -380,7 +389,7 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     let mut verified_after_remove = Vec::new();
     let mut at2 = None;
     while let Some((pair, v)) = front.next_verified(at2, &mut cursor) {
-        if pair.0 == p_near && v {
+        if pair.0 == p_near && v != 0 {
             verified_after_remove.push(pair.1);
         }
         at2 = Some(pair);
@@ -393,7 +402,7 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     cursor.invalidate();
     let mut at3 = None;
     while let Some((pair, v)) = front.next_verified(at3, &mut cursor) {
-        assert!(!v, "changed material profile must clear verified flag on {pair:?}");
+        assert_eq!(v, 0, "changed material profile must clear verified flag on {pair:?}");
         at3 = Some(pair);
     }
 }
@@ -403,24 +412,29 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
 fn verified_full_words_lanes_and_context_match_scalar_order() {
     let key=super::super::fell_key;let dims=[256,64,256];
     let mut front=Front::default();let mut reference=BTreeSet::new();front.sync_profile(dims,&[5,4]);
-    for z in 64..128 {let p=key([20,8,z]);front.insert_contact(p,true);reference.insert((p,p));}
+    for z in 64..128 {let p=key([20,8,z]);front.insert_contact(p,Some(5));reference.insert((p,p));}
     let mut cursor=Cursor::default();let run=front.peek_verified_contact_run(None,64,&mut cursor).unwrap();
     assert_eq!(run.3,64);assert_eq!(run.1,key([20,8,64]));assert_eq!(run.2,key([20,8,127]));
     let owner=key([20,8,96]);let mut marked=BTreeSet::new();
+    let mut dummy=Cursor::default();
     for dz in [4,-3,2,-1,1,-2,3,-4,5] {
         let pair=(owner,key([20,8,96+dz]));assert!(front.insert(pair));reference.insert(pair);
-        if dz!=5 && dz%2!=0 {front.mark_verified(&pair);marked.insert(pair);}
+        if dz!=5 && dz%2!=0 {front.mark_verified(&pair,9,&mut dummy);marked.insert(pair);}
     }
     equal(&front,&reference);
     for budget in [0,1,2,7,8,63,64,65,u32::MAX] {
         let mut cursor=Cursor::default();let mut after=None;let mut got=Vec::new();
         loop {
-            if let Some((word,first,last,n,remaining,verified))=front.peek_verified_contact_run(after,budget,&mut cursor) {
+            if let Some((word,first,last,n,remaining,verified,ep))=front.peek_verified_contact_run(after,budget,&mut cursor) {
                 let batch:Vec<_>=reference.iter().copied().filter(|p| after.is_none_or(|a|*p>a) && *p<=(last,last)).collect();
                 assert_eq!(batch.len(),n as usize);assert_eq!(batch.first().copied(),Some((first,first)));assert!(batch.iter().all(|p|p.0==p.1));
-                got.extend(batch);front.advance_contact_word(word,remaining,verified,&mut cursor);after=Some((last,last));
+                got.extend(batch);front.advance_contact_word(word,remaining,verified,ep,&mut cursor);after=Some((last,last));
+            } else if let Some((last_pair,n))=front.peek_verified_nearby_run(after,budget,&mut cursor,dims,|_,ep|(ep==9,ep!=9,true)) {
+                let batch:Vec<_>=reference.iter().copied().filter(|p| after.is_none_or(|a|*p>a) && *p<=last_pair).collect();
+                assert_eq!(batch.len(),n as usize);assert_eq!(batch.last().copied(),Some(last_pair));assert!(batch.iter().all(|p|marked.contains(p)));
+                got.extend(batch);after=Some(last_pair);
             } else if let Some((pair,verified))=front.next_verified(after,&mut cursor) {
-                assert_eq!(verified,pair.0==pair.1 || marked.contains(&pair));got.push(pair);after=Some(pair);
+                assert_eq!(verified!=0,pair.0==pair.1 || marked.contains(&pair));got.push(pair);after=Some(pair);
             } else {break;}
         }
         assert_eq!(got,reference.iter().copied().collect::<Vec<_>>(),"budget={budget}");
@@ -430,12 +444,144 @@ fn verified_full_words_lanes_and_context_match_scalar_order() {
     }
     // Reordering the same material set keeps proof bits. Dimensions/material
     // changes, unsupported long profiles, and clear invalidate all hints.
-    front.sync_profile(dims,&[4,5]);let mut c=Cursor::default();assert!(front.next_verified(None,&mut c).unwrap().1);
+    front.sync_profile(dims,&[4,5]);let mut c=Cursor::default();assert_ne!(front.next_verified(None,&mut c).unwrap().1,0);
     for (next_dims,next_materials) in [(dims,vec![4]),([256,65,256],vec![4]),(dims,vec![1,2,3,4,5])] {
         front.sync_profile(next_dims,&next_materials);let mut c=Cursor::default();let mut after=None;
-        while let Some((pair,verified))=front.next_verified(after,&mut c) {assert!(!verified);after=Some(pair);}
+        while let Some((pair,verified))=front.next_verified(after,&mut c) {assert_eq!(verified,0);after=Some(pair);}
         equal(&front,&reference);
     }
     while let Some(pair)=reference.pop_first() {assert_eq!(front.pop_first(),Some(pair));equal(&front,&reference);}
-    front.sync_profile(dims,&[4]);front.insert_contact(key([20,8,64]),true);front.clear();assert_eq!(front.len(),0);assert!(front.verified_profile.is_none());
+    front.sync_profile(dims,&[4]);front.insert_contact(key([20,8,64]),Some(3));front.clear();assert_eq!(front.len(),0);assert!(front.verified_profile.is_none());
+}
+
+#[test]
+fn peek_verified_nearby_run_respects_interleaved_words_branches_chunk_edges_and_epoch_bumps() {
+    let key = super::super::fell_key;
+    let dims = [128, 64, 128];
+    let mut front = Front::default();
+    let mut reference = BTreeSet::new();
+    front.sync_profile(dims, &[4, 5]);
+    let mut dummy = Cursor::default();
+
+    // Populate consecutive single-seed and multi-seed nearby entries across chunk boundary z=31 -> 32,
+    // interleaved with a contact at z=24, a far branch at z=28 (dz=-17), and a 9th-seed overflow branch at z=30.
+    for z in 18..40 {
+        let cell = [20, 12, z];
+        let p = key(cell);
+        if z == 24 {
+            assert!(front.insert_contact(p, Some(5)).0);
+            reference.insert((p, p));
+        }
+        if z == 28 {
+            let far = (p, key([20, 12, z - 17]));
+            assert!(front.insert(far));
+            reference.insert(far);
+        }
+        let seeds: &[i32] = if z == 30 {
+            &[-4, -3, -2, -1, 1, 2, 3, 4, 5]
+        } else if z % 3 == 0 {
+            &[-2, 1, 3]
+        } else {
+            &[-1]
+        };
+        for &dz in seeds {
+            let pair = (p, key([20, 12, z + dz]));
+            assert!(front.insert(pair));
+            reference.insert(pair);
+            let ep = if z < 32 { 10 } else { 20 };
+            if !(z == 26 && dz == -1) {
+                front.mark_verified(&pair, ep, &mut dummy);
+            }
+        }
+    }
+    equal(&front, &reference);
+
+    // Walk under various budgets and claim-free settings; every step must match `reference` order 1:1.
+    for chunk_claim_free in [true, false] {
+        for budget in [1, 2, 3, 5, 9, 17, 64, u32::MAX] {
+            let mut cursor = Cursor::default();
+            let mut after = None;
+            let mut got = Vec::new();
+            let mut nearby_batches = 0usize;
+            loop {
+                let mut left = budget;
+                while left > 0 {
+                    if let Some((w, first, last, n, rem, ver, ep)) =
+                        front.peek_verified_contact_run(after, left, &mut cursor)
+                    {
+                        let batch: Vec<_> = reference
+                            .iter()
+                            .copied()
+                            .filter(|p| after.is_none_or(|a| *p > a) && *p <= (last, last))
+                            .collect();
+                        assert_eq!(batch.len(), n as usize);
+                        assert_eq!(batch[0], (first, first));
+                        front.advance_contact_word(w, rem, ver, ep, &mut cursor);
+                        left -= n;
+                        got.extend(batch);
+                        after = Some((last, last));
+                        continue;
+                    }
+                    if let Some((last_pair, n)) = front.peek_verified_nearby_run(
+                        after,
+                        left,
+                        &mut cursor,
+                        dims,
+                        |cell0, ep0| {
+                            let want_ep = if cell0[2] < 32 { 10 } else { 20 };
+                            (ep0 == want_ep, ep0 != want_ep, chunk_claim_free)
+                        },
+                    ) {
+                        nearby_batches += 1;
+                        let batch: Vec<_> = reference
+                            .iter()
+                            .copied()
+                            .filter(|p| after.is_none_or(|a| *p > a) && *p <= last_pair)
+                            .collect();
+                        assert_eq!(
+                            batch.len(),
+                            n as usize,
+                            "chunk_claim_free={chunk_claim_free} budget={budget} after={after:?}"
+                        );
+                        assert_eq!(batch.last().copied(), Some(last_pair));
+                        left -= n;
+                        got.extend(batch);
+                        after = Some(last_pair);
+                        continue;
+                    }
+                    let Some((pair, _)) = front.next_verified(after, &mut cursor) else {
+                        break;
+                    };
+                    left -= 1;
+                    got.push(pair);
+                    after = Some(pair);
+                }
+                if reference
+                    .iter()
+                    .copied()
+                    .all(|p| after.is_some_and(|a| p <= a))
+                {
+                    break;
+                }
+            }
+            assert!(nearby_batches > 0);
+            assert_eq!(got, reference.iter().copied().collect::<Vec<_>>());
+        }
+    }
+
+    // Marking one lane of z=30 with a bumped epoch=11 must clear stale epoch=10 flags on the other lanes of z=30!
+    let p30 = key([20, 12, 30]);
+    front.mark_verified(&(p30, key([20, 12, 31])), 11, &mut dummy);
+    equal(&front, &reference);
+    let mut cursor = Cursor::default();
+    let mut after = None;
+    let mut z30_epochs = Vec::new();
+    while let Some((pair, ep)) = front.next_verified(after, &mut cursor) {
+        if pair.0 == p30 {
+            z30_epochs.push((pair.1 == key([20, 12, 31]), ep));
+        }
+        after = Some(pair);
+    }
+    assert_eq!(z30_epochs.iter().filter(|&&(_, ep)| ep != 0).count(), 1);
+    assert!(z30_epochs.contains(&(true, 11)));
 }

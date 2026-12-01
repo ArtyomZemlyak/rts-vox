@@ -92,18 +92,21 @@ def digest(path):
 
 
 def source_hash():
-    """Include compile inputs, including include_str RON and untracked Rust files."""
+    """Include compile inputs, including include_str/include_bytes assets and untracked Rust/WGSL files."""
     paths = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", ROOT / "scripts/cargo-local.ps1"]
     paths += [ROOT / name for name in ("rust-toolchain", "rust-toolchain.toml") if (ROOT / name).exists()]
-    for folder, extensions in [("crates", {".rs", ".toml"}),
-                               ("data", {".ron"}), (".cargo", {".toml"})]:
+    data_exts = {".ron", ".rgba", ".png", ".svg", ".ttf", ".bin", ".txt"}
+    for folder, extensions in [("crates", {".rs", ".toml", ".wgsl"}),
+                               ("data", data_exts), (".cargo", {".toml"})]:
         base = ROOT / folder
+        if not base.exists():
+            continue
         for directory, dirs, files in os.walk(base):
             dirs[:] = sorted(d for d in dirs if d not in {"target", ".git"})
-            paths.extend(Path(directory) / f for f in files if Path(f).suffix in extensions)
-    # Compile-time inputs may be outside Rust/RON (e.g. the economy canon or
-    # WGSL). Include literal include_str/include_bytes inputs as well. Cargo
-    # remains authoritative for dynamic macros and external toolchain inputs.
+            paths.extend(Path(directory) / f for f in files if Path(f).suffix.lower() in extensions)
+    # Compile-time inputs may also sit outside crates/data (e.g. docs/ canon).
+    # Include literal include_str/include_bytes inputs as well. Cargo remains
+    # authoritative for dynamic macros and external toolchain inputs.
     for path in list(paths):
         if path.suffix == ".rs":
             for relative in re.findall(r'include_(?:str|bytes)!\s*\(\s*"([^"\\]+)"\s*\)',

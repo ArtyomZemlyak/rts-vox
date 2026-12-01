@@ -591,6 +591,65 @@ class ArtPipelineTests(unittest.TestCase):
         finally:
             blender_rts_export.bpy = old_bpy
 
+    def test_nonuniform_scale_and_reflection_preserve_exact_splat_covariance(self):
+        # 1. Review 717 #13 case: unit sphere rotated 45 deg around Z under object scale (2, 1, 1)
+        # must yield principal radii (2, 1, 1), independent of any local sphere rotation.
+        m_scale_211 = (
+            (2.0, 0.0, 0.0, 3.0),
+            (0.0, 1.0, 0.0, -2.0),
+            (0.0, 0.0, 1.0, 5.0),
+            (0.0, 0.0, 0.0, 1.0),
+        )
+        for deg in (0.0, 22.5, 45.0, 73.0, 135.0):
+            half = math.radians(deg) * 0.5
+            q_z = (math.cos(half), 0.0, 0.0, math.sin(half))
+            wpos, radii, q_world = blender_rts_export._transform_splat_world(
+                m_scale_211, (1.0, 2.0, 3.0), (1.0, 1.0, 1.0), q_z
+            )
+            self.assertEqual(wpos, (5.0, 0.0, 8.0))
+            self.assertAlmostEqual(radii[0], 2.0, places=6)
+            self.assertAlmostEqual(radii[1], 1.0, places=6)
+            self.assertAlmostEqual(radii[2], 1.0, places=6)
+
+        # 2. General anisotropic splat under rotation + non-uniform scale + negative-scale reflection:
+        # verify R_world @ diag(radii^2) @ R_world^T == A @ A^T and det(R_world) == +1.
+        for sx in (2.5, -2.5):
+            ang = 0.61
+            ca, sa = math.cos(ang), math.sin(ang)
+            m4 = (
+                (ca * sx, -sa * 0.7, 0.0, 0.0),
+                (sa * sx, ca * 0.7, 0.0, 0.0),
+                (0.2 * sx, 0.0, 1.8, 0.0),
+                (0.0, 0.0, 0.0, 1.0),
+            )
+            sigma = (0.4, 1.3, 2.1)
+            qn = math.sqrt(0.7 * 0.7 + 0.3 * 0.3 + 0.5 * 0.5 + 0.4 * 0.4)
+            q_loc = (0.7 / qn, 0.3 / qn, -0.5 / qn, 0.4 / qn)
+            _, radii, q_w = blender_rts_export._transform_splat_world(m4, (0.0, 0.0, 0.0), sigma, q_loc)
+            r_loc = blender_rts_export._quat_to_mat3(q_loc)
+            r_w = blender_rts_export._quat_to_mat3(q_w)
+            det_rw = (
+                r_w[0][0] * (r_w[1][1] * r_w[2][2] - r_w[1][2] * r_w[2][1])
+                - r_w[0][1] * (r_w[1][0] * r_w[2][2] - r_w[1][2] * r_w[2][0])
+                + r_w[0][2] * (r_w[1][0] * r_w[2][1] - r_w[1][1] * r_w[2][0])
+            )
+            self.assertAlmostEqual(det_rw, 1.0, places=5)
+
+            # Target covariance A @ A^T
+            cols = []
+            for k in range(3):
+                lx, ly, lz = r_loc[0][k] * sigma[k], r_loc[1][k] * sigma[k], r_loc[2][k] * sigma[k]
+                cols.append([
+                    m4[0][0] * lx + m4[0][1] * ly + m4[0][2] * lz,
+                    m4[1][0] * lx + m4[1][1] * ly + m4[1][2] * lz,
+                    m4[2][0] * lx + m4[2][1] * ly + m4[2][2] * lz,
+                ])
+            for r in range(3):
+                for c in range(3):
+                    expected = sum(cols[k][r] * cols[k][c] for k in range(3))
+                    got = sum(r_w[r][k] * (radii[k] ** 2) * r_w[c][k] for k in range(3))
+                    self.assertAlmostEqual(got, expected, places=5)
+
 
 if __name__ == '__main__':
     unittest.main()

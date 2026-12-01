@@ -132,14 +132,14 @@ fn animate(mut commands:Commands,time:Res<Time>,mut materials:ResMut<Assets<Opti
     }
     for (i,mut light,mut shadow,style) in &mut buttons {
         let gain=match style.copied() {
-            Some(panel::theme::Style::Optical)=>0.24,
-            Some(panel::theme::Style::Pixel)=>0.16,
+            Some(panel::theme::Style::Optical)=>0.12,
+            Some(panel::theme::Style::Pixel)=>0.08,
             _=>continue,
         };
         let target=match i{Interaction::None=>0.,Interaction::Hovered=>1.,Interaction::Pressed=>0.68};
         light.0+=(target-light.0)*(dt/if *i==Interaction::Pressed{panel::theme::PRESS_SECONDS}else{panel::theme::HOVER_SECONDS}).min(1.);
         if light.0<0.002 && target==0. {light.0=0.;}
-        let next=BoxShadow::new(panel::theme::CYAN.with_alpha(light.0*gain*strength),px(0),px(0),px(1),px(8));
+        let next=BoxShadow::new(panel::theme::CYAN.with_alpha(light.0*gain*strength),px(0),px(0),px(0),px(4));
         if *shadow!=next{*shadow=next;}
     }
 }

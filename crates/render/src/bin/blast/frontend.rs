@@ -202,7 +202,7 @@ pub fn in_session(menu: Option<Res<Menu>>) -> bool {
     menu.is_none_or(|m| !m.shown())
 }
 pub fn can_scroll(menu: Option<Res<Menu>>) -> bool {
-    menu.is_none_or(|m| !m.shown() || m.settings())
+    menu.is_none_or(|m| !m.shown() || matches!(m.page, Page::Settings | Page::Help | Page::BattleRoom))
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -212,6 +212,7 @@ pub enum Action {
     Start(Destination),
     StartPreparedBattle,
     RoomPosition,
+    RoomBack(u8),
     RoomPlayerStock,
     RoomEnemyStock,
     RoomSpectator,
@@ -238,6 +239,8 @@ pub(super) struct Resume;
 pub(super) struct Notice;
 #[derive(Component)]
 pub(super) struct RoomValue(u8);
+#[derive(Component)]
+pub(super) enum ResponsivePage { Radar, RadarFace, Side, OptionRow, Columns, HelpColumns }
 #[derive(Component)]
 pub(super) struct RoomSpawnDot(bool);
 #[derive(Component)]
@@ -371,6 +374,12 @@ pub fn input(
                 });
                 menu.notice.clear();
             }
+            Action::RoomBack(field) => match field {
+                0 => menu.battle_setup.player_southeast = !menu.battle_setup.player_southeast,
+                1 => menu.battle_setup.player_stock = step_stock(menu.battle_setup.player_stock, false),
+                2 => menu.battle_setup.enemy_stock = step_stock(menu.battle_setup.enemy_stock, false),
+                _ => menu.battle_setup.spectator = !menu.battle_setup.spectator,
+            },
             Action::RoomPosition => {
                 menu.battle_setup.player_southeast = !menu.battle_setup.player_southeast;
             }
@@ -523,11 +532,7 @@ pub fn entry_styled(p: &mut ChildSpawnerCommands, font: &TextFont, style: panel:
         padding: UiRect::axes(px(if is_service { 10.0 } else { 9.0 }), px(4.0)),
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
-        border: if is_service {
-            UiRect::all(px(1.0))
-        } else {
-            UiRect::bottom(px(2.0))
-        },
+        border: UiRect::bottom(px(2.0)),
         ..default()
     });
 }
@@ -616,7 +621,7 @@ fn start_battle_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Te
         panel::theme::Style::Pixel,
         ui_motion::Target::panel(ui_motion::Role::Button),
         Node {
-            width: px(240),
+            min_width: px(300),
             min_height: px(48),
             padding: UiRect::axes(px(18), px(9)),
             column_gap: px(12),
@@ -633,6 +638,7 @@ fn start_battle_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Te
         p.spawn((
             skin::ReadableInk(16.),
             Text::new("НАЧАТЬ БОЙ"),
+            TextLayout::no_wrap(),
             TextFont {
                 font_size: FontSize::Px(16.0),
                 weight: FontWeight::NORMAL,
@@ -647,87 +653,28 @@ fn start_battle_button(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Te
 }
 
 fn room_option_row(
-    p: &mut ChildSpawnerCommands,
-    font: &TextFont,
-    pixel: &TextFont,
-    kicker: &str,
-    initial: &str,
-    action: Action,
-    field: u8,
+    p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont,
+    kicker: &str, initial: &str, action: Action, field: u8,
 ) {
-    let palette = panel::theme::Style::Pixel.palette();
-    p.spawn((
-        Button,
-        action,
-        panel::theme::Style::Pixel,
-        ui_motion::Target::panel(ui_motion::Role::Button),
-        Node {
-            width: percent(100),
-            min_height: px(44),
-            padding: UiRect::axes(px(14), px(8)),
-            column_gap: px(10),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            border: UiRect::left(px(2)),
-            ..default()
-        },
-        BackgroundColor(palette.button),
-        BorderColor::all(panel::theme::CYAN.with_alpha(0.34)),
-    ))
+    p.spawn((ResponsivePage::OptionRow,Node { width:percent(100),min_height:px(48),column_gap:px(8),align_items:AlignItems::Center,
+        justify_content:JustifyContent::SpaceBetween,padding:UiRect::vertical(px(6)),border:UiRect::bottom(px(1)),..default() },
+        BorderColor::all(theme::FRAME),BackgroundColor(Color::NONE)))
     .with_children(|p| {
-        p.spawn((
-            skin::ReadableInk(13.),
-            Text::new(kicker),
-            TextFont {
-                font_size: FontSize::Px(13.0),
-                ..font.clone()
-            },
-            bevy::text::LetterSpacing::Px(1.6),
-            TextColor(panel::theme::MUTED),
-            Pickable::IGNORE,
-        ));
-        p.spawn((
-            Node {
-                align_items: AlignItems::Center,
-                column_gap: px(10),
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .with_children(|p| {
-            p.spawn((
-                skin::ReadableInk(16.),
-                Text::new("‹"),
-                TextFont {
-                    font_size: FontSize::Px(16.0),
-                    ..pixel.clone()
-                },
-                TextColor(panel::theme::CYAN.with_alpha(0.78)),
-                Pickable::IGNORE,
-            ));
-            p.spawn((
-                RoomValue(field),
-                skin::ReadableInk(16.),
-                Text::new(initial),
-                TextFont {
-                    font_size: FontSize::Px(16.0),
-                    weight: FontWeight::NORMAL,
-                    ..font.clone()
-                },
-                bevy::text::LetterSpacing::Px(1.0),
-                TextColor(panel::theme::TEXT),
-                Pickable::IGNORE,
-            ));
-            p.spawn((
-                skin::ReadableInk(16.),
-                Text::new("›"),
-                TextFont {
-                    font_size: FontSize::Px(16.0),
-                    ..pixel.clone()
-                },
-                TextColor(panel::theme::CYAN.with_alpha(0.78)),
-                Pickable::IGNORE,
-            ));
+        text_normal(p,font,kicker,13.,theme::MUTED);
+        p.spawn(Node { align_items:AlignItems::Center,column_gap:px(8),..default() }).with_children(|p| {
+            for previous in [true,false] {
+                if !previous {
+                    p.spawn((RoomValue(field),skin::ReadableInk(16.),Text::new(initial),
+                        TextFont{font_size:FontSize::Px(16.),..font.clone()},TextColor(theme::TEXT),
+                        Node{min_width:px(100),justify_content:JustifyContent::Center,..default()},TextLayout::no_wrap(),Pickable::IGNORE));
+                }
+                p.spawn((Button,if previous {Action::RoomBack(field)}else{action},panel::theme::Style::Pixel,
+                    ui_motion::Target::panel(ui_motion::Role::Button),
+                    Node{width:px(32),height:px(32),align_items:AlignItems::Center,justify_content:JustifyContent::Center,
+                        border:UiRect::bottom(px(2)),..default()},
+                    BackgroundColor(theme::BUTTON),BorderColor::all(Color::NONE)))
+                .with_children(|p|text(p,pixel,if previous {"‹"}else{"›"},20.,theme::TEXT));
+            }
         });
     });
 }
@@ -800,6 +747,7 @@ fn page_title(
 
 fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, enemy: bool) {
     p.spawn((
+        ResponsivePage::Side,
         Node {
             flex_grow: 1.,
             flex_basis: px(0),
@@ -851,8 +799,9 @@ fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, en
                     width: percent(100),
                     min_height: px(44),
                     padding: UiRect::axes(px(14), px(8)),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::SpaceBetween,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Start,
+                    row_gap: px(3),
                     border: UiRect::left(px(2)),
                     ..default()
                 },
@@ -910,6 +859,7 @@ fn side_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont, en
 
 fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &TextFont) {
     p.spawn((
+        ResponsivePage::Radar,
         Node {
             width: px(268),
             flex_shrink: 0.,
@@ -956,6 +906,7 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
             ));
         });
         p.spawn((
+            ResponsivePage::RadarFace,
             Node {
                 width: px(220),
                 height: px(220),
@@ -973,8 +924,8 @@ fn sector_radar_card(p: &mut ChildSpawnerCommands, font: &TextFont, pixel: &Text
                 p.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        width: px(size),
-                        height: px(size),
+                        width: percent(size / 220. * 100.),
+                        height: percent(size / 220. * 100.),
                         border: UiRect::all(px(1)),
                         border_radius: BorderRadius::MAX,
                         ..default()
@@ -1097,16 +1048,15 @@ fn help_section_card(
         Node {
             width: percent(100),
             padding: UiRect::all(px(16)),
-            row_gap: px(8),
+            row_gap: px(12),
             flex_direction: FlexDirection::Column,
-            border: UiRect::left(px(2)),
+            border: UiRect::top(px(1)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.020, 0.042, 0.064, 0.46)),
-        BorderColor::all(accent.with_alpha(0.78)),
+        BackgroundColor(Color::NONE),
+        BorderColor::all(accent.with_alpha(0.30)),
     ))
     .with_children(|p| {
-        panel::theme::corners_card(p);
         p.spawn((
             Node {
                 justify_content: JustifyContent::SpaceBetween,
@@ -1136,7 +1086,7 @@ fn help_section_card(
                     width: percent(100),
                     column_gap: px(14),
                     align_items: AlignItems::Center,
-                    min_height: px(26),
+                    min_height: px(32),
                     ..default()
                 },
                 Pickable::IGNORE,
@@ -1166,7 +1116,7 @@ fn help_section_card(
                             ..pixel.clone()
                         },
                         bevy::text::LetterSpacing::Px(0.8),
-                        TextColor(theme::CYAN),
+                        TextColor(theme::INSTRUMENT),
                         Pickable::IGNORE,
                     ));
                 });
@@ -1218,6 +1168,7 @@ pub fn build(
             // Page 02: Battle Room
             root.spawn((
                 Part(Page::BattleRoom),
+                panel::ScrollPanel,ScrollPosition::default(),bevy::ui::RelativeCursorPosition::default(),
                 ui_motion::Target::panel(ui_motion::Role::Panel),
                 panel::theme::Style::Pixel,
                 content(),
@@ -1232,12 +1183,12 @@ pub fn build(
                     "НАСТРОЙКА СРАЖЕНИЯ",
                     panel::theme::Style::Pixel,
                 );
-                p.spawn(Node {
+                p.spawn((ResponsivePage::Columns,Node {
                     width: percent(100),
                     column_gap: px(18),
                     align_items: AlignItems::Stretch,
                     ..default()
-                })
+                }))
                 .with_children(|p| {
                     side_card(p, font, &assets.pixel, false);
                     sector_radar_card(p, font, &assets.pixel);
@@ -1246,7 +1197,7 @@ pub fn build(
                 text(
                     p,
                     font,
-                    "ЛКМ меняет параметр вперёд, ПКМ или Shift+ЛКМ — назад. На старте у каждой стороны один командир.",
+                    "Стрелки ‹ › меняют параметр. Shift+ЛКМ или ПКМ — шаг назад. На старте у каждой стороны один командир.",
                     14.0,
                     panel::theme::MUTED,
                 );
@@ -1268,9 +1219,10 @@ pub fn build(
             // Page 03: Help (Structured two-column keycap reference)
             root.spawn((
                 Part(Page::Help),
+                panel::ScrollPanel,ScrollPosition::default(),bevy::ui::RelativeCursorPosition::default(),
                 ui_motion::Target::panel(ui_motion::Role::Panel),
                 panel::theme::Style::Pixel,
-                content(),
+                Node { max_width: px(1640), row_gap: px(12), ..content() },
                 BackgroundColor(theme::PANEL_MODAL),
                 BorderColor::all(theme::FRAME),
             ))
@@ -1282,12 +1234,18 @@ pub fn build(
                     "КАК ИГРАТЬ",
                     panel::theme::Style::Pixel,
                 );
-                p.spawn(Node {
+                p.spawn(Node{width:percent(100),column_gap:px(12),flex_wrap:FlexWrap::Wrap,row_gap:px(8),..default()}).with_children(|p| {
+                    for (number,title,description) in [("01","ВЫБРАТЬ","ЛКМ по машине · рамка для отряда"),("02","ПРИКАЗАТЬ","ПКМ по земле · Shift для очереди"),("03","ПОСТРОИТЬ","Выберите завод и нажмите карточку")] {
+                        p.spawn((Node{flex_grow:1.,flex_basis:px(220),padding:UiRect::all(px(12)),row_gap:px(4),flex_direction:FlexDirection::Column,border:UiRect::left(px(2)),..default()},BackgroundColor(theme::BUTTON),BorderColor::all(theme::CYAN.with_alpha(0.5))))
+                            .with_children(|p|{text_normal(p,font,&format!("{number} / {title}"),18.,theme::TEXT);text_normal(p,font,description,14.,theme::MUTED);});
+                    }
+                });
+                p.spawn((ResponsivePage::HelpColumns,Node {
                     width: percent(100),
                     column_gap: px(20),
                     align_items: AlignItems::Stretch,
                     ..default()
-                })
+                }))
                 .with_children(|p| {
                     p.spawn(Node {
                         flex_grow: 1.,
@@ -1305,12 +1263,12 @@ pub fn build(
                             "01 / ТАКТИКА",
                             "КОМАНДОВАНИЕ",
                             &[
-                                ("ЛКМ / РАМКА", "Выбор юнита, постройки или отряда рамкой"),
-                                ("ПКМ", "Движение в точку, сбор ресурса или атака цели"),
+                                ("ЛКМ / РАМКА", "Выберите машину кликом или обведите отряд"),
+                                ("ПКМ", "Нажмите на землю, чтобы отправить туда отряд"),
                                 ("SHIFT + ПКМ", "Очередь маршрута и последовательных приказов"),
                                 ("CTRL+1..9 / 1..9", "Сохранить выделение в группу и вызвать отряд"),
-                                ("M / T / S / P", "Двигаться, атака цели, стоп, патрулирование"),
-                                ("D / I", "Режим автоогня и панель дополнительных команд"),
+                                ("M / F / S / P", "M — ход · F — атака · S — стоп · P — патруль"),
+                                ("D / I", "D — автоогонь · I — сводка при закрытом каталоге"),
                             ],
                         );
                     });
@@ -1330,7 +1288,7 @@ pub fn build(
                             "02 / ЭКОНОМИКА",
                             "ПРОИЗВОДСТВО И БАЗА",
                             &[
-                                ("Q .. O", "Быстрый заказ слота техники или постройки в доке"),
+                                ("КАРТОЧКА", "Выберите завод и нажмите клавишу на карточке"),
                                 ("SHIFT + КЛИК", "Пакетное добавление ×5 единиц в очередь сборки"),
                                 ("T1 – T4", "Фильтр технологических уровней и апгрейд завода"),
                             ],
@@ -1361,13 +1319,6 @@ pub fn build(
                 .insert(BorderColor::all(theme::FRAME))
                 .with_children(|p| {
                     back_button(p, font, &assets.badge);
-                    text(
-                        p,
-                        font,
-                        "Все приказы и очереди также управляются мышью в стационарных островах HUD.",
-                        13.5,
-                        theme::MUTED,
-                    );
                 });
             });
 
@@ -1413,7 +1364,7 @@ pub fn build(
                     text(
                         p,
                         font,
-                        "Профили сохраняются в out/ui-motion.txt и out/range-tuning.txt",
+                        "Настройки игры · параметры испытательного стенда",
                         13.0,
                         panel::theme::MUTED,
                     );
@@ -1522,7 +1473,7 @@ pub fn sync(
         scale.0 = (size.x / 1920.0).min(size.y / 1080.0).clamp(0.45, 2.0);
         // Dense editable rows keep their native text and input sizes. The
         // settings panel scrolls inside the viewport instead of halving labels.
-        if menu.settings() {
+        if matches!(menu.page, Page::Settings | Page::Help | Page::BattleRoom) {
             scale.0 = scale.0.max(1.0);
         }
         for mut cursor in &mut cursors {
@@ -1573,9 +1524,11 @@ pub fn sync(
         } else {
             Display::None
         };
-        if part.0 == Page::Settings {
+        if matches!(part.0, Page::Settings | Page::Help | Page::BattleRoom) {
             n.padding = UiRect::all(px(if compact { 16.0 } else { 28.0 }));
-            n.max_height = px(if compact { 426.0 } else { 768.0 });
+            n.max_height = px(if compact { (viewport.y - 114.).max(280.) } else { 768.0 });
+            n.overflow = Overflow::scroll_y();
+            n.row_gap=px(if compact {8.}else{16.});
         }
     }
     for mut n in &mut resume {
@@ -1931,6 +1884,10 @@ mod tests {
         assert_ne!(chosen.enemy_stock, BattleSetup::default().enemy_stock);
 
         // Shift+LMB and RMB cycle backward through stock options.
+        click(&mut app, Action::RoomBack(1));
+        assert_eq!(step_stock(app.world().resource::<Menu>().battle_setup().player_stock, true), chosen.player_stock);
+        assert!(app.world().resource::<Workshop>().pending.is_none());
+        click(&mut app, Action::RoomPlayerStock);
         let after_two = chosen.enemy_stock;
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -2088,10 +2045,11 @@ mod tests {
         assert!(labels.iter().any(|t| t == "ЛАБОРАТОРИЯ"));
         assert!(labels
             .iter()
-            .any(|t| t.contains("ЛИМИТ 200 FPS") && t.contains("30 ГЦ")));
+            .any(|t| t.contains("СТРЕЛКИ — ВЫБОР") && t.contains("ENTER — ОТКРЫТЬ")));
+        assert!(!labels.iter().any(|t| t.contains("ФИКСИРОВАННЫЙ ШАГ 30 ГЦ")));
         assert!(!labels.iter().any(|t| t.contains("КАЛИБРОВКА КАНАЛОВ")));
         assert_eq!(images.len(), 3);
-        assert_eq!(fonts.len(), 2); // Embedded narrow + raster families; no runtime download.
+        assert_eq!(fonts.len(), 3); // Embedded display, instrument and raster families; no runtime download.
 
         let lab = world
             .query::<(Entity, &Action)>()

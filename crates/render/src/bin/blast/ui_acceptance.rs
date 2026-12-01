@@ -10,6 +10,9 @@ enum Mode {
     Nav,
     Layout,
     NavLayout,
+    LabLayout,
+    MenuLayout,
+    PilotLayout,
     Battle,
 }
 #[derive(Resource)]
@@ -48,6 +51,9 @@ impl Acceptance {
             Some("nav") => Mode::Nav,
             Some("layout") => Mode::Layout,
             Some("nav-layout") => Mode::NavLayout,
+            Some("lab-layout") => Mode::LabLayout,
+            Some("menu-layout") => Mode::MenuLayout,
+            Some("pilot-layout") => Mode::PilotLayout,
             Some("battle") => Mode::Battle,
             _ => panic!("invalid --ui-acceptance"),
         };
@@ -86,7 +92,7 @@ impl Acceptance {
         self.ready = true;
     }
     fn nav(&self) -> bool {
-        matches!(self.mode, Mode::Nav | Mode::NavLayout)
+        matches!(self.mode, Mode::Nav | Mode::NavLayout | Mode::LabLayout | Mode::MenuLayout)
     }
 }
 pub(super) struct AcceptancePlugin;
@@ -130,6 +136,7 @@ fn restore_cursor(mut a: ResMut<Acceptance>, mut windows: Query<&mut Window>) {
 enum Aim {
     Recipe(usize),
     Tier(u8),
+    Catalog(construction::Action),
     Front(frontend::Action),
     Lab(laboratory::LabAction),
     Part(spatial_ui::Part),
@@ -141,6 +148,8 @@ enum Aim {
     Deck,
     MenuWorld,
     LibraryScroll,
+    HelpScroll,
+    Key(KeyCode),
 }
 fn drive(
     mut a: ResMut<Acceptance>,
@@ -242,7 +251,11 @@ fn drive(
             3.7,
             Aim::Front(frontend::Action::Start(frontend::Destination::Laboratory)),
         ),
+        (4.45, Aim::Lab(laboratory::LabAction::ToolbarPage(1))),
+        (4.85, Aim::Lab(laboratory::LabAction::ToolbarPage(-1))),
         (5.2, Aim::Lab(laboratory::LabAction::Tab(1))),
+        (5.45, Aim::Lab(laboratory::LabAction::Page(1))),
+        (5.75, Aim::Lab(laboratory::LabAction::Page(-1))),
         (6., Aim::Lab(laboratory::LabAction::Category(1))),
         (6.2, Aim::LibraryScroll),
         (6.5, Aim::Lab(laboratory::LabAction::Category(8))),
@@ -263,11 +276,44 @@ fn drive(
         (5.4, Aim::Part(spatial_ui::Part::Command(panel::Action::Ranges))),
         (6.0, Aim::Part(spatial_ui::Part::Command(panel::Action::Ranges))),
         (6.9, Aim::Cancel),
+        (7.25, Aim::Tier(1)),
+        (7.65, Aim::Catalog(construction::Action::Category(2))),
+        (8.35, Aim::Catalog(construction::Action::Category(0))),
         (8.8, Aim::Front(frontend::Action::Menu)),
         (9.2, Aim::MenuWorld),
         (9.8, Aim::Front(frontend::Action::Resume)),
     ];
-    let event = if a.nav() {
+    let lab_nav = [
+        (0.5,Aim::Front(frontend::Action::Start(frontend::Destination::Laboratory))),
+        (1.4,Aim::Lab(laboratory::LabAction::Tab(1))),
+        (2.2,Aim::Lab(laboratory::LabAction::Tab(9))),
+        (3.0,Aim::Lab(laboratory::LabAction::Tab(24))),
+        (3.8,Aim::Lab(laboratory::LabAction::Tab(16))),
+        (4.6,Aim::Lab(laboratory::LabAction::Tab(14))),
+        (5.4,Aim::Lab(laboratory::LabAction::Tab(3))),
+        (6.2,Aim::Lab(laboratory::LabAction::Tab(31))),
+        (7.0,Aim::Lab(laboratory::LabAction::Tab(0))),
+        (7.8,Aim::Lab(laboratory::LabAction::ToolbarPage(1))),
+        (8.6,Aim::Lab(laboratory::LabAction::Tool(0))),
+        (9.4,Aim::Front(frontend::Action::Menu)),
+        (10.2,Aim::Front(frontend::Action::Resume)),
+    ];
+    let menu_nav=[
+        (0.5,Aim::Front(frontend::Action::Help)),
+        (1.8,Aim::HelpScroll),(2.6,Aim::Key(KeyCode::Escape)),
+        (3.4,Aim::Front(frontend::Action::Start(frontend::Destination::Battle))),
+        (4.2,Aim::Front(frontend::Action::RoomPlayerStock)),
+        (5.0,Aim::Front(frontend::Action::RoomBack(1))),
+        (5.8,Aim::Front(frontend::Action::Back)),
+        (6.6,Aim::Front(frontend::Action::Settings)),
+        (7.4,Aim::Key(KeyCode::Escape)),
+        (8.2,Aim::Front(frontend::Action::Help)),
+        (9.0,Aim::HelpScroll),(10.0,Aim::Key(KeyCode::Escape)),
+    ];
+    let pilot_nav=[(0.5,Aim::Key(KeyCode::KeyV)),(2.0,Aim::Key(KeyCode::Escape)),
+        (3.0,Aim::Front(frontend::Action::Menu)),(4.0,Aim::Front(frontend::Action::Resume)),
+        (5.0,Aim::Key(KeyCode::KeyV)),(7.0,Aim::Key(KeyCode::KeyV))];
+    let event = if a.mode == Mode::PilotLayout { pilot_nav.get(a.event) } else if a.mode == Mode::MenuLayout { menu_nav.get(a.event) } else if a.mode == Mode::LabLayout { lab_nav.get(a.event) } else if a.nav() {
         nav.get(a.event)
     } else {
         motion.get(a.event)
@@ -286,7 +332,14 @@ fn drive(
     } else {
         return;
     };
+    // Some custom producers have a real T1 building. Exercise empty-result recovery
+    // when offered, otherwise return to the unfiltered category through its normal tab.
+    let aim = if matches!(aim, Aim::Catalog(construction::Action::Category(0))) && nodes.iter().any(
+        |(_,_,_,_,n,_,_,parent,action)| action == Some(&construction::Action::ResetFilters)
+            && geometry::visible(n,parent,&ancestors)
+    ) { Aim::Catalog(construction::Action::ResetFilters) } else { aim };
     let point=match &aim {
+        Aim::HelpScroll | Aim::Key(_)=>Some(windows.single().unwrap().size()/scale.0*Vec2::new(0.50,0.65)),
         Aim::LibraryScroll=>headers.iter().next().and_then(|(c,g)|geometry::rect(c,g)).map(|(p,s)|p+s*0.5),
         Aim::World(id) => {
             let unit = scene.sim.units.get(*id);
@@ -319,7 +372,7 @@ fn drive(
         Aim::MenuWorld=>Some(windows.single().unwrap().size()/scale.0*Vec2::new(0.72,0.40)),
         Aim::Deck=>parts.iter().find(|(p,..)|matches!(p,spatial_ui::Part::Deck)).and_then(|(_,n,g)|geometry::rect(n,g)).map(|(p,s)|p+Vec2::new(s.x*0.5,12.)),
         _=>nodes.iter().find_map(|(f,l,part,q,n,c,g,parent,ctor)| {
-            let matches=match &aim{Aim::Recipe(slot)=>ctor==Some(&construction::Action::Choose(*slot)),Aim::Tier(t)=>ctor==Some(&construction::Action::Tier(*t)),Aim::Front(x)=>f==Some(x),Aim::Lab(x)=>l==Some(x),Aim::Part(x)=>part==Some(x),Aim::Cancel=>ctor==Some(&construction::Action::Cancel),Aim::Queue=>matches!(q,Some(construction::production_hud::Control::Toggle)),Aim::Producer(slot)=>matches!(q,Some(construction::production_hud::Control::Select(i)) if i==slot),_=>false};
+            let matches=match &aim{Aim::Catalog(action)=>ctor==Some(action),Aim::Recipe(slot)=>ctor==Some(&construction::Action::Choose(*slot)),Aim::Tier(t)=>ctor==Some(&construction::Action::Tier(*t)),Aim::Front(x)=>f==Some(x),Aim::Lab(x)=>l==Some(x),Aim::Part(x)=>part==Some(x),Aim::Cancel=>ctor==Some(&construction::Action::Cancel),Aim::Queue=>matches!(q,Some(construction::production_hud::Control::Toggle)),Aim::Producer(slot)=>matches!(q,Some(construction::production_hud::Control::Select(i)) if i==slot),_=>false};
             (matches&&geometry::visible(n,parent,&ancestors)).then(||geometry::rect(c,g).map(|(p,s)|p+s*0.5)).flatten()
         })
     };
@@ -333,17 +386,20 @@ fn drive(
             a.inputs.push(format!("HOVER\trecipe\t{clock:.5}\t{:.2}\t{:.2}",point.x*scale.0,point.y*scale.0));
         }
         if click {
-            if matches!(aim, Aim::LibraryScroll) {
+            if matches!(aim, Aim::LibraryScroll | Aim::HelpScroll) {
                 wheel.write(bevy::input::mouse::MouseWheel {
                     unit: bevy::input::mouse::MouseScrollUnit::Line,
                     x: 0.,
-                    y: -2.,
+                    y: if matches!(aim,Aim::HelpScroll){-14.}else{-2.},
                     window: window_ids.single().unwrap(),
                     phase: bevy::input::touch::TouchPhase::Moved,
                 });
-                a.inputs.push("library-wheel".into());
+                a.inputs.push(if matches!(aim,Aim::HelpScroll){"help-wheel"}else{"library-wheel"}.into());
                 a.event += 1;
                 return;
+            }
+            if let Aim::Key(code)=aim {
+                keys.press(code);a.inputs.push(format!("key:{code:?}"));a.pressed=true;a.event+=1;return;
             }
             let right = matches!(aim, Aim::Gap | Aim::Deck | Aim::MenuWorld);
             mouse.press(if right {
@@ -361,6 +417,9 @@ fn drive(
                 .to_string()
             } else {
                 match aim {
+                    Aim::Catalog(construction::Action::ResetFilters) => "reset-recipe-filters".into(),
+                    Aim::Lab(laboratory::LabAction::Page(delta)) => format!("lab-page:{}", usize::from(delta > 0)),
+                    Aim::Lab(laboratory::LabAction::ToolbarPage(delta)) => format!("lab-toolbar:{}", i64::from(delta > 0)),
                     Aim::Lab(laboratory::LabAction::Tab(id)) => format!("lab-tab:{id}"),
                     Aim::Lab(laboratory::LabAction::Category(id)) => format!("lab-category:{id}"),
                     _ => format!("control-{}", a.event),
@@ -404,10 +463,11 @@ fn capture(
     motion: Res<ui_motion::Registry>,
     mut commands: Commands,
     mut exit: MessageWriter<AppExit>,
-    (profiler, materials, lab): (
+    (profiler, materials, lab, catalog): (
         Res<profile::Profile>,
         Res<optical_ui::Audit>,
         Res<laboratory::Laboratory>,
+        Res<construction::Catalog>,
     ),
 ) {
     if a.mode == Mode::Battle {
@@ -460,9 +520,14 @@ fn capture(
             "fan-rally" | "gap-rally" => after != before && !panel.blocked,
             "deck-block" => after == before && panel.blocked,
             "menu-block" => after == before && menu.shown(),
+            "reset-recipe-filters" => !catalog.filtered(),
             _ => {
                 if let Some(id) = name.strip_prefix("lab-tab:") {
                     lab.audit_ui().0 == id.parse::<u8>().unwrap()
+                } else if let Some(page) = name.strip_prefix("lab-page:") {
+                    lab.audit_ui().3 == page.parse::<usize>().unwrap()
+                } else if let Some(page) = name.strip_prefix("lab-toolbar:") {
+                    lab.audit_ui().2 == page.parse::<i64>().unwrap()
                 } else if let Some(id) = name.strip_prefix("lab-category:") {
                     lab.audit_ui().1 == id.parse::<u8>().unwrap()
                 } else {
@@ -485,11 +550,17 @@ fn capture(
             a.errors.push(error);
         }
         a.rows.push(record.0);
-        let times = if a.nav() {
+        let times = if a.mode == Mode::PilotLayout {
+            vec![0.2,0.9,2.4,3.4,4.4,5.6,7.6]
+        } else if a.mode == Mode::MenuLayout {
+            vec![0.2,1.2,2.2,3.0,3.8,4.6,5.4,6.2,7.0,7.8,8.6,9.4,10.8]
+        } else if a.mode == Mode::LabLayout {
+            vec![0.2,1.8,2.6,3.4,4.2,5.0,5.8,6.6,7.4,8.2,9.0,9.8,10.6]
+        } else if a.nav() {
             vec![0.2, 0.85, 1.65, 2.55, 3.4, 4.6, 5.6, 6.4, 7.2, 8., 8.9, 9.5]
         } else {
             vec![
-                0.5, 1.2, 1.8, 2.2, 2.6, 3.3, 4.1, 4.6, 5.4, 6., 6.45, 8.8, 10.4,
+                0.5, 1.2, 1.8, 2.2, 2.6, 3.3, 4.1, 4.6, 5.4, 6., 6.45, 8.05, 8.65, 8.8, 10.4,
             ]
         };
         if times.get(a.shots).is_some_and(|t| a.clock >= *t) {

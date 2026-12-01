@@ -27,7 +27,7 @@ fn line(x:f32,width:f32)->f32 {return 1.-smoothstep(width,width+1.,abs(x));}
     let rim=1.-smoothstep(0.5,1.5,d);let rim_zone=1.-smoothstep(3.,9.,d);
     let corners=(1.-smoothstep(5.,7.,edge.x))*(1.-smoothstep(5.,7.,edge.y));
     let flash=signal.z;let selected=signal.x;let hover=signal.y;
-    let amber=vec3<f32>(1.,0.76,0.26);let cyan=vec3<f32>(0.33,0.86,1.0);let lavender=vec3<f32>(0.74,0.68,0.96);
+    let amber=vec3<f32>(1.,0.70,0.40);let cyan=vec3<f32>(0.48,0.83,0.90);let lavender=vec3<f32>(0.70,0.75,0.84);
     // A sync fault shifts only a narrow decorative rim band. Text never enters here.
     let sync_band=1.-smoothstep(2.,5.,abs(p.y-(0.15+0.70*fract(detail.w*0.618))*in.size.y));
     let sync_mask=sync_band*select(rim_zone,1.,phase.z>2.5);
@@ -49,9 +49,13 @@ fn line(x:f32,width:f32)->f32 {return 1.-smoothstep(width,width+1.,abs(x));}
         let l_tick=rim*corner_span*(1.-is_filter);
         let underline=line(in.size.y-p.y-1.0,1.2)*max(selected,hover*0.55);
         let inner_glow=exp(-d*0.20)*(selected*0.05+hover*0.035)*(1.-is_filter);
-        let idle_tick=select(0.0,0.32,is_card>0.5);
+        let idle_tick=0.0;
         alpha=motif+noise*0.003+l_tick*(idle_tick*(1.-max(selected,hover))+selected*0.86+hover*0.56)
             +underline*0.85+inner_glow+flash*(rim_zone*0.16+l_tick*0.32);
+        // A static, bounded light behind an active recipe silhouette. No icon/text sampling.
+        let focus_uv=(in.uv-vec2<f32>(0.5,0.38))*vec2<f32>(2.2,2.8);
+        let focus_light=exp(-dot(focus_uv,focus_uv)*2.4)*is_card;
+        alpha+=focus_light*(selected*0.10+hover*0.045);
         let work_accent=select(0.,1.,phase.w>3.5 && phase.w<4.5);
         let tier_accent=select(0.,1.,phase.w>=8.5);
         let cool_active=mix(cyan,vec3<f32>(0.78,0.96,1.0),selected*0.36);

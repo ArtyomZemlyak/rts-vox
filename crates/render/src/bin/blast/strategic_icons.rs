@@ -36,6 +36,10 @@ fn opacity(world_per_pixel: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn badge_name(kind: RangeUnitKind, selected: bool) -> &'static str {
+    if selected { super::unit_names::names(kind).full } else { designation(kind) }
+}
+
 fn designation(kind: RangeUnitKind) -> &'static str {
     crate::unit_names::names(kind).code
 }
@@ -90,7 +94,7 @@ fn spawn_icon(commands: &mut Commands, camera: Entity, font: &TextFont) -> IconE
                 padding: UiRect::horizontal(px(4)),
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                border: UiRect::all(px(1)),
+                border: UiRect::bottom(px(1)),
                 border_radius: BorderRadius::ZERO,
                 display: Display::None,
                 ..default()
@@ -221,6 +225,7 @@ pub fn update(
     lab: Option<Res<laboratory::Laboratory>>,
     mut icons: Option<ResMut<Icons>>,
     scale: Option<Res<UiScale>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     camera: Query<(&Camera, &Transform, &Projection), With<EditorCamera>>,
     mut nodes: Query<
         (
@@ -441,8 +446,10 @@ pub fn update(
             };
             let selected = edit.selected_units.contains(&id)
                 || (edit.selected_units.is_empty() && edit.controlled == Some(id));
-            let base_code = designation(kind);
-            let single_w = estimate_badge_width(base_code);
+            let base_code = badge_name(kind, selected);
+            let id_digits = (id + 1).ilog10().max(1) + 1;
+            let single_w = estimate_badge_width(base_code)
+                + if selected { (1 + id_digits) as f32 * 6.8 } else { 0.0 };
             let cand_rect = [
                 pixel.x - single_w * 0.5,
                 pixel.y - 20.0,
@@ -456,15 +463,17 @@ pub fn update(
                 continue;
             }
             if let Some(lead) = clusters.iter_mut().find(|cl| {
-                if cl.kind != kind || cl.allied != allied {
+                if cl.kind != kind || cl.allied != allied || cl.selected != selected {
                     return false;
                 }
-                let cl_shown = if cl.count > 1 {
-                    format!("{} ×{}", designation(cl.kind), cl.count)
+                let cl_w = if cl.count == 1 {
+                    single_w
                 } else {
-                    designation(cl.kind).to_owned()
+                    // Same kind and selection as the candidate. Count the space,
+                    // multiplication sign and digits without allocating a label.
+                    let chars = base_code.chars().count() + 3 + cl.count.ilog10() as usize;
+                    (chars as f32 * 6.8 + 10.).max(30.)
                 };
-                let cl_w = estimate_badge_width(&cl_shown);
                 let cl_rect = [
                     cl.pixel.x - cl_w * 0.5,
                     cl.pixel.y - 20.0,
@@ -496,11 +505,23 @@ pub fn update(
             )
         });
 
+        let has_selection = edit.controlled.is_some() || !edit.selected_units.is_empty();
+        let cursor = windows.single().ok().and_then(Window::cursor_position).map(|p| p / ui_scale);
         let mut placed: Vec<[f32; 4]> = Vec::with_capacity(clusters.len());
+        let dense = clusters.len() > 8;
+        let mut named = [[false; RangeUnitKind::ALL.len()]; 2];
         for cl in clusters {
-            let base_name = designation(cl.kind);
-            let shown = if cl.count > 1 {
+            let base_name = badge_name(cl.kind, cl.selected);
+            let key = (usize::from(cl.allied), cl.kind.index());
+            let near_marker = cursor.is_some_and(|p|
+                (p.x - cl.pixel.x).abs() <= 18. && (cl.pixel.y - p.y - 8.).abs() <= 16.);
+            let abbreviated = dense && cl.count > 1 && named[key.0][key.1] && !cl.selected && !near_marker;
+            let shown = if abbreviated {
+                format!("×{}", cl.count)
+            } else if cl.count > 1 {
                 format!("{base_name} ×{}", cl.count)
+            } else if cl.selected {
+                format!("{base_name} {:02}", cl.id + 1)
             } else {
                 base_name.to_owned()
             };
@@ -515,19 +536,23 @@ pub fn update(
                 cl.pixel.x + width * 0.5,
                 cl.pixel.y - 20.0 + BADGE_HEIGHT,
             ];
-            if hud_rects
-                .iter()
-                .any(|&h| rects_overlap_with_gap(rect, h, 0.0))
+            if view.as_ref().is_some_and(|(_, _, viewport, _)| rect[0] < 0. || rect[1] < 0. || rect[2] > viewport.x || rect[3] > viewport.y)
+                || hud_rects.iter().any(|&h| rects_overlap_with_gap(rect, h, 0.0))
             {
                 continue;
             }
             let overlaps = placed
                 .iter()
                 .any(|&other| rects_overlap_with_gap(rect, other, DECONFLICT_GAP));
-            let mode = if overlaps {
+            let hovered = cursor.is_some_and(|p|
+                p.x >= rect[0] - 3. && p.x <= rect[2] + 3.
+                    && p.y >= rect[1] - 3. && p.y <= cl.pixel.y + 5.);
+            let quiet = has_selection && !cl.selected && cl.allied && cl.count == 1 && !hovered;
+            let mode = if overlaps || quiet {
                 BadgeMode::Pip
             } else {
                 placed.push(rect);
+                if !abbreviated { named[key.0][key.1] = true; }
                 BadgeMode::Full { shown, width }
             };
             resolved[cl.id] = Some(ResolvedBadge {
@@ -588,11 +613,11 @@ pub fn update(
                 }
 
                 let bg_alpha = if badge.selected {
-                    0.84
+                    0.62
                 } else if !badge.allied {
-                    0.68
+                    0.78
                 } else {
-                    0.60
+                    0.48
                 };
                 let bg = Color::srgba(0.020, 0.044, 0.070, bg_alpha * badge.alpha);
                 if background.0 != bg {
@@ -601,7 +626,7 @@ pub fn update(
                 let frame_ink = if badge.selected {
                     panel::theme::CYAN.with_alpha(0.95 * badge.alpha)
                 } else if badge.allied {
-                    panel::theme::CYAN.with_alpha(0.42 * badge.alpha)
+                    panel::theme::INSTRUMENT.with_alpha(0.26 * badge.alpha)
                 } else {
                     panel::theme::DANGER.with_alpha(0.60 * badge.alpha)
                 };
@@ -628,7 +653,7 @@ pub fn update(
                     } else if badge.allied {
                         panel::theme::CYAN.with_alpha(0.90 * badge.alpha)
                     } else {
-                        panel::theme::DANGER.with_alpha(0.92 * badge.alpha)
+                        panel::theme::DANGER_TEXT.with_alpha(badge.alpha)
                     };
                     if colour.0 != ink {
                         colour.0 = ink;
@@ -984,7 +1009,7 @@ mod tests {
         assert_eq!(tank_node.width, Val::Auto);
         assert_eq!(
             app.world().get::<Text>(icons.entries[2].label).unwrap().0,
-            designation(RangeUnitKind::Commander)
+            format!("{} 03", super::super::unit_names::names(RangeUnitKind::Commander).full)
         );
         // Unit 0 (drone cluster overlapping Tank) collapses to 6x6 pip with empty text.
         let drone_node = app.world().get::<Node>(icons.entries[0].root).unwrap();

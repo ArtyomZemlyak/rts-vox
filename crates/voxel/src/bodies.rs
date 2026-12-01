@@ -55,6 +55,9 @@ pub struct Body {
     roof: Vec<u16>,
     /// Derived per-material voxel counts, sorted by material ID.
     material_counts: Vec<(Mat, u32)>,
+    /// Derived per-layer displaced cells (`solid + enclosed 6-connected cavities`), never on wire.
+    displaced_by_y: Vec<u32>,
+    displaced_cells: u64,
     /// Сколько вокселей тело уже пролетело. Из этого считается урон
     /// при приземлении (ADR-036).
     pub fallen: u32,
@@ -101,6 +104,108 @@ fn count_materials(voxels: &[BodyVoxel]) -> Vec<(Mat, u32)> {
     counts
 }
 
+/// Computes exact per-vertical-slice displaced volume (`solid voxels + enclosed
+/// 6-connected interior cavities`) for Archimedes buoyancy without counting open
+/// exterior air inside sparse wireframes or masted rafts.
+fn compute_displaced_by_y(
+    voxels: &[BodyVoxel],
+    sx: u16,
+    sz: u16,
+    height: u16,
+) -> (Vec<u32>, u64) {
+    let (nx, ny, nz) = (usize::from(sx), usize::from(height), usize::from(sz));
+    if nx == 0 || ny == 0 || nz == 0 || voxels.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let mut by_y = vec![0u32; ny];
+    let box_vol = nx.saturating_mul(ny).saturating_mul(nz);
+    // An enclosed 6-connected cavity requires at least 3 cells per axis and >= 6 solid walls.
+    if nx >= 3 && ny >= 3 && nz >= 3 && voxels.len() >= 6 && box_vol <= 262_144 {
+        let words = box_vol.div_ceil(64);
+        let mut solid = vec![0u64; words];
+        let idx = |x: usize, y: usize, z: usize| (y * nz + z) * nx + x;
+        for v in voxels {
+            let (x, y, z) = (usize::from(v.x), usize::from(v.y), usize::from(v.z));
+            if x < nx && y < ny && z < nz {
+                let i = idx(x, y, z);
+                let mask = 1u64 << (i & 63);
+                if (solid[i >> 6] & mask) == 0 {
+                    solid[i >> 6] |= mask;
+                    by_y[y] += 1;
+                }
+            }
+        }
+        let mut ext = vec![0u64; words];
+        let mut stack = Vec::with_capacity(nx * nz * 2 + ny * (nx + nz) * 2);
+        let mut try_seed = |x: usize, y: usize, z: usize| {
+            let i = idx(x, y, z);
+            let w = i >> 6;
+            let mask = 1u64 << (i & 63);
+            if ((solid[w] | ext[w]) & mask) == 0 {
+                ext[w] |= mask;
+                stack.push([x as u16, y as u16, z as u16]);
+            }
+        };
+        for z in 0..nz {
+            for x in 0..nx {
+                try_seed(x, 0, z);
+                try_seed(x, ny - 1, z);
+            }
+        }
+        for y in 1..ny - 1 {
+            for x in 0..nx {
+                try_seed(x, y, 0);
+                try_seed(x, y, nz - 1);
+            }
+            for z in 1..nz - 1 {
+                try_seed(0, y, z);
+                try_seed(nx - 1, y, z);
+            }
+        }
+        while let Some([cx, cy, cz]) = stack.pop() {
+            let (x, y, z) = (usize::from(cx), usize::from(cy), usize::from(cz));
+            let neighbors = [
+                x.checked_sub(1).map(|nx0| (nx0, y, z)),
+                (x + 1 < nx).then_some((x + 1, y, z)),
+                y.checked_sub(1).map(|ny0| (x, ny0, z)),
+                (y + 1 < ny).then_some((x, y + 1, z)),
+                z.checked_sub(1).map(|nz0| (x, y, nz0)),
+                (z + 1 < nz).then_some((x, y, z + 1)),
+            ];
+            for (qx, qy, qz) in neighbors.into_iter().flatten() {
+                let i = idx(qx, qy, qz);
+                let w = i >> 6;
+                let mask = 1u64 << (i & 63);
+                if ((solid[w] | ext[w]) & mask) == 0 {
+                    ext[w] |= mask;
+                    stack.push([qx as u16, qy as u16, qz as u16]);
+                }
+            }
+        }
+        for y in 1..ny - 1 {
+            for z in 1..nz - 1 {
+                for x in 1..nx - 1 {
+                    let i = idx(x, y, z);
+                    let w = i >> 6;
+                    let mask = 1u64 << (i & 63);
+                    if ((solid[w] | ext[w]) & mask) == 0 {
+                        by_y[y] += 1;
+                    }
+                }
+            }
+        }
+    } else {
+        for v in voxels {
+            let y = usize::from(v.y);
+            if y < ny {
+                by_y[y] += 1;
+            }
+        }
+    }
+    let total = by_y.iter().map(|&n| u64::from(n)).sum();
+    (by_y, total)
+}
+
 impl Body {
     /// Derived per-material voxel counts, exact and O(1) to query per tick.
     pub fn material_counts(&self) -> &[(Mat, u32)] {
@@ -110,6 +215,21 @@ impl Body {
             "Body::material_counts out of sync with Body::voxels"
         );
         &self.material_counts
+    }
+    /// Total displaced cells (`solid voxels + enclosed 6-connected cavities`), O(1) per tick.
+    #[inline]
+    pub fn displaced_cells(&self) -> u64 {
+        debug_assert_eq!(
+            (self.displaced_by_y.clone(), self.displaced_cells),
+            compute_displaced_by_y(&self.voxels, self.sx, self.sz, self.height),
+            "Body::displaced_by_y out of sync with Body::voxels"
+        );
+        self.displaced_cells
+    }
+    /// Displaced cells (`solid + enclosed cavity`) at local layer `y` (`0..height`), O(1).
+    #[inline]
+    pub fn displaced_at_y(&self, y: u32) -> u32 {
+        self.displaced_by_y.get(y as usize).copied().unwrap_or(0)
     }
     /// Собрать тело из мировых вокселей. Сами воксели из мира
     /// **не снимаются** — это делает вызывающий, вместе с правками.
@@ -149,6 +269,8 @@ impl Body {
         // который детерминирован. Сортировать не нужно и нельзя:
         // сортировка скрыла бы недетерминированный вход, а не починила.
         let material_counts = count_materials(&voxels);
+        let (displaced_by_y, displaced_cells) =
+            compute_displaced_by_y(&voxels, sx, sz, height);
         Some(Body {
             // Номер выдаёт Bodies::detach: тело само его не знает.
             id: 0,
@@ -163,6 +285,8 @@ impl Body {
             height,
             roof,
             material_counts,
+            displaced_by_y,
+            displaced_cells,
             fallen: 0,
             vy: Fx::ZERO,
             fy: Fx::ZERO,
@@ -286,6 +410,74 @@ impl Body {
                 && z < i64::from(w.nz)
                 && !w.solid(x as u32, (y + 1) as u32, z as u32)
         })
+    }
+
+    /// Stable content and pose hashes for derived walker foot-support caching.
+    pub fn support_fingerprints(&self) -> (u64, u64) {
+        let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x100000001b3);
+        let mut content = mix(0xcbf29ce484222325, self.voxels.len() as u64);
+        content = mix(content, u64::from(self.sx) | (u64::from(self.sz) << 16) | (u64::from(self.height) << 32));
+        for &(mat, count) in &self.material_counts {
+            content = mix(content, u64::from(mat) | (u64::from(count) << 16));
+        }
+        let mut pose = mix(0xcbf29ce484222325, self.ox as u64);
+        pose = mix(pose, self.oy as u64);
+        pose = mix(pose, self.oz as u64);
+        pose = mix(pose, self.fy.raw() as u64);
+        pose = mix(pose, u64::from(self.tilt_axis));
+        pose = mix(pose, self.tilt_angle as u64);
+        pose = mix(pose, u64::from(self.pivot_x) | (u64::from(self.pivot_z) << 16));
+        (content, pose)
+    }
+
+    /// Visits occupied world `(x, z)` spans `[low_y, top_y]` (`top_y` exclusive) in world units.
+    pub fn visit_world_columns(&self, mut f: impl FnMut(i32, i32, u16, u16)) {
+        if self.voxels.is_empty() {
+            return;
+        }
+        if self.tilt_axis == 0 || self.tilt_angle == 0 {
+            let sx = usize::from(self.sx);
+            for lz in 0..usize::from(self.sz) {
+                for lx in 0..sx {
+                    let idx = lz * sx + lx;
+                    let lo_local = self.floor[idx];
+                    let hi_local = self.roof[idx];
+                    if lo_local == u16::MAX || hi_local == 0 {
+                        continue;
+                    }
+                    let wx = self.ox + lx as i64;
+                    let wz = self.oz + lz as i64;
+                    let wy0 = self.oy + i64::from(lo_local);
+                    let wy1 = self.oy + i64::from(hi_local);
+                    if wy1 <= 0
+                        || wx < i64::from(i32::MIN)
+                        || wx > i64::from(i32::MAX)
+                        || wz < i64::from(i32::MIN)
+                        || wz > i64::from(i32::MAX)
+                    {
+                        continue;
+                    }
+                    let y0 = wy0.clamp(0, i64::from(u16::MAX - 1)) as u16;
+                    let y1 = wy1.clamp(i64::from(y0) + 1, i64::from(u16::MAX)) as u16;
+                    f(wx as i32, wz as i32, y0, y1);
+                }
+            }
+            return;
+        }
+        for &v in &self.voxels {
+            let (wx, wy, wz) = self.world_of(v);
+            if wy < 0
+                || wx < i64::from(i32::MIN)
+                || wx > i64::from(i32::MAX)
+                || wz < i64::from(i32::MIN)
+                || wz > i64::from(i32::MAX)
+            {
+                continue;
+            }
+            let y0 = wy.clamp(0, i64::from(u16::MAX - 1)) as u16;
+            let y1 = y0.saturating_add(1);
+            f(wx as i32, wz as i32, y0, y1);
+        }
     }
 
     /// Contact point of one footprint column, in stable linear order.
@@ -885,10 +1077,14 @@ impl Bodies {
                 }
             }
             let material_counts = count_materials(&voxels);
+            let (displaced_by_y, displaced_cells) =
+                compute_displaced_by_y(&voxels, sx, sz, height);
             self.list.push(Body {
                 roof,
                 height,
                 material_counts,
+                displaced_by_y,
+                displaced_cells,
                 id,
                 ox,
                 oy,

@@ -258,6 +258,7 @@ fn local_passing_cannot_enter_a_wall_or_use_an_elevated_neighbour() {
         head: 0,
         pos: [Fx::from_int(760), Fx::from_int(16), Fx::from_int(655)],
         half: [Fx::from_int(400), Fx::from_int(20)],
+        ..Obstacle::default()
     };
     for tick in 0..160 {
         pair_step(&w, &mut pair, tick, &[wall]);

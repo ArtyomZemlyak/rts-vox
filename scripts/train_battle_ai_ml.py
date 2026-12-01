@@ -10,52 +10,46 @@ for the deterministic `INT8 SCReLU` Tactical Battle AI (`TargetHead: 24 -> 20 ->
 from __future__ import annotations
 
 import argparse
+import csv
+import json
+import math
+import os
+import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
-import cma
-import numpy as np
-import torch
-import torch.nn as nn
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import ml_lab_events as lab
+from score_battle_ai_ml import PROCEDURAL_FAMILIES, summarize
 
 TGT_IN, TGT_HID, TGT_OUT = 24, 20, 4
+LAYER_SIZES = (TGT_HID * TGT_IN, TGT_HID, TGT_OUT * TGT_HID, TGT_OUT)
+PARAMETER_COUNT = sum(LAYER_SIZES) + 8
 
 
-class QuantSCReLU(nn.Module):
-    """Exact Straight-Through Estimator (STE) matching Rust INT8 SCReLU & WGSL dot4I8Packed."""
-
-    def __init__(self, in_dim: int, hid_dim: int, out_dim: int) -> None:
-        super().__init__()
-        self.w1 = nn.Parameter(torch.randn(hid_dim, in_dim) * 16.0)
-        self.b1 = nn.Parameter(torch.zeros(hid_dim))
-        self.w2 = nn.Parameter(torch.randn(out_dim, hid_dim) * 16.0)
-        self.b2 = nn.Parameter(torch.zeros(out_dim))
-
-    @staticmethod
-    def q_weight(w: torch.Tensor) -> torch.Tensor:
-        qc = w.clamp(-127.0, 127.0)
-        return qc + (qc.round() - qc).detach()
-
-    @staticmethod
-    def q_bias(b: torch.Tensor) -> torch.Tensor:
-        qc = b.clamp(-4096.0, 4096.0)
-        return qc + (qc.round() - qc).detach()
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w1 = self.q_weight(self.w1)
-        b1 = self.q_bias(self.b1)
-        w2 = self.q_weight(self.w2)
-        b2 = self.q_bias(self.b2)
-        acc1 = x @ w1.t() + b1 * 64.0
-        z = (acc1 / 64.0).clamp(0.0, 127.0)
-        h = (z * z) / 128.0
-        acc2 = h @ w2.t() + b2 * 64.0
-        return (acc2 / 64.0).clamp(-127.0, 127.0)
+def evolution_positions(head):
+    if head == "all":
+        return list(range(PARAMETER_COUNT))
+    if head == "tactics":
+        return list(range(sum(LAYER_SIZES), PARAMETER_COUNT))
+    first_output_weight = sum(LAYER_SIZES[:2])
+    first_output_bias = sum(LAYER_SIZES[:3])
+    first_threshold = sum(LAYER_SIZES) + 4
+    if head == "target":
+        return [*range(first_output_weight, first_output_weight + TGT_HID),
+                first_output_bias, *range(first_threshold - 4, first_threshold)]
+    return [*range(first_output_weight + TGT_HID, first_output_bias),
+            *range(first_output_bias + 1, first_threshold - 4),
+            *range(first_threshold, PARAMETER_COUNT)]
 
 
-def build_tactical_oracle_dataset(n_samples: int = 20000, seed: int = 20261123) -> tuple[torch.Tensor, torch.Tensor]:
+def build_tactical_oracle_dataset(n_samples: int = 20000, seed: int = 20261123):
     """Synthetic tactical oracle dataset spanning focus-fire, terrain LOS/flank, kiting, and shield cover."""
+    import numpy as np
+    import torch
+
     rng = np.random.default_rng(seed)
     xs = np.zeros((n_samples, TGT_IN), dtype=np.float32)
     ys = np.zeros((n_samples, TGT_OUT), dtype=np.float32)
@@ -168,82 +162,504 @@ def build_tactical_oracle_dataset(n_samples: int = 20000, seed: int = 20261123) 
 
         ys[i] = np.clip([attack_u, kite_u, flank_u, cover_u], -127.0, 127.0)
 
+    xs = np.round(np.clip(xs, -127.0, 127.0)).astype(np.float32)
     return torch.from_numpy(xs), torch.from_numpy(ys)
 
 
-def train_qat_warmstart() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    torch.manual_seed(20261123)
-    x, y = build_tactical_oracle_dataset()
-    model = QuantSCReLU(TGT_IN, TGT_HID, TGT_OUT)
-    opt = torch.optim.AdamW(model.parameters(), lr=0.45, weight_decay=1e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=280)
+def train_qat_warmstart(
+    epochs=280,
+    device="cpu",
+    n_samples=20000,
+    seed=20261123,
+    learning_rate=0.45,
+    weight_decay=1e-4,
+):
+    import numpy as np
+    import torch
+    import torch.nn as nn
+    from quant_screlu import QuantSCReLU
+
+    if device == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA QAT was requested, but PyTorch cannot use CUDA")
+    torch.manual_seed(seed)
+    torch.set_num_threads(max(1, min(4, int(os.environ.get("RTS_ML_THREADS", "2")))))
+    # QAT uses integer-valued float32 accumulators. Reduced-precision matmul can
+    # change the bits selected by the subsequent arithmetic shift.
+    torch.set_float32_matmul_precision("highest")
+    lab.stage("oracle", "Генерация примеров выбора цели и тактики")
+    x, y = build_tactical_oracle_dataset(n_samples=n_samples, seed=seed)
+    lab.stage("qat", "TargetHead учится на примерах правил", epochs)
+    x, y = x.to(device), y.to(device)
+    model = QuantSCReLU(TGT_IN, TGT_HID, TGT_OUT, init_scale=16.0).to(device)
+    opt = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
     loss_fn = nn.SmoothL1Loss(beta=8.0)
 
-    for _ in range(280):
+    metrics_enabled = lab.run_directory() is not None
+    losses = []
+    started = time.perf_counter()
+    for epoch in range(1, epochs + 1):
         opt.zero_grad()
         pred = model(x)
         loss = loss_fn(pred, y)
         loss.backward()
         opt.step()
         sched.step()
+        if metrics_enabled:
+            losses.append(loss.detach())
+            if len(losses) == 16 or epoch == epochs:
+                first_epoch = epoch - len(losses) + 1
+                for step, value in enumerate(torch.stack(losses).tolist(), first_epoch):
+                    lab.metrics("qat", step, loss=value)
+                losses.clear()
 
     with torch.no_grad():
         final_loss = float(loss_fn(model(x), y).item())
-    print(f"[QAT warm-start] TargetHead (24->20->4) SmoothL1 loss = {final_loss:.3f}", flush=True)
-    w1 = model.w1.detach().clamp(-127, 127).round().numpy().astype(np.int32).reshape(-1)
-    b1 = model.b1.detach().clamp(-4096, 4096).round().numpy().astype(np.int32).reshape(-1)
-    w2 = model.w2.detach().clamp(-127, 127).round().numpy().astype(np.int32).reshape(-1)
-    b2 = model.b2.detach().clamp(-4096, 4096).round().numpy().astype(np.int32).reshape(-1)
+    print(f"[QAT warm-start] {device} | {time.perf_counter() - started:.3f}s | "
+          f"TargetHead SmoothL1 loss = {final_loss:.3f}", flush=True)
+    w1 = model.w1.detach().clamp(-127, 127).round().cpu().numpy().astype(np.int32).reshape(-1)
+    b1 = model.b1.detach().clamp(-4096, 4096).round().cpu().numpy().astype(np.int32).reshape(-1)
+    w2 = model.w2.detach().clamp(-127, 127).round().cpu().numpy().astype(np.int32).reshape(-1)
+    b2 = model.b2.detach().clamp(-4096, 4096).round().cpu().numpy().astype(np.int32).reshape(-1)
     return w1, b1, w2, b2
+
+
+def fine_tune_target_pairs(
+    parameters, paths, epochs, device, distill_maneuvers=False, runtime_costs=False,
+):
+    """Learn target preferences from trials with comparable firing opportunities."""
+    import numpy as np
+    import torch
+    from torch import nn
+    from torch.nn import functional
+    from quant_screlu import QuantSCReLU, ste_clamp_leaky, ste_round_clamp, ste_rshift
+
+    groups = {}
+    cost_columns = ("chosen_base_cost", "alternative_base_cost")
+    for path in paths:
+        with path.open(encoding="utf-8", newline="") as stream:
+            reader = csv.DictReader(stream, delimiter="\t")
+            if runtime_costs and not set(cost_columns).issubset(reader.fieldnames or ()):
+                raise ValueError(f"{path} requires --replay-opening-ranks before cost-aware training")
+            for row in reader:
+                features = tuple(tuple(json.loads(row[f"{kind}_features"])) for kind in ("chosen", "alternative"))
+                for values in features:
+                    if len(values) != TGT_IN or any(type(value) is not int or abs(value) > 127 for value in values):
+                        raise ValueError(f"Invalid TargetHead features in {path}")
+                if features[0] != features[1]:
+                    group = groups.setdefault((row["arena"], row["side"]), {})
+                    costs = tuple(int(row[column]) for column in cost_columns) if runtime_costs else (0, 0)
+                    group[features, costs] = None
+    if not groups:
+        raise ValueError("Training traces contain no distinct target alternatives")
+
+    preferred, alternatives, weights = [], [], []
+    preferred_costs, alternative_costs = [], []
+    for group in groups.values():
+        for (choice, alternative), (chosen_cost, alternative_cost) in group:
+            preferred.append(choice)
+            alternatives.append(alternative)
+            preferred_costs.append(chosen_cost)
+            alternative_costs.append(alternative_cost)
+            weights.append(1 / (len(groups) * len(group)))
+    count = len(preferred)
+    set_threads = max(1, min(4, int(os.environ.get("RTS_ML_THREADS", "2"))))
+    torch.set_num_threads(set_threads)
+    torch.set_float32_matmul_precision("highest")
+    pairs = torch.tensor(preferred + alternatives, dtype=torch.float32, device=device)
+    weights = torch.tensor(weights, dtype=torch.float32, device=device)
+    if runtime_costs:
+        target_weight_milli = int(parameters[-8])
+        if target_weight_milli <= 0:
+            raise ValueError("Cost-aware training requires a nonzero model target weight")
+        base_costs = torch.tensor(preferred_costs + alternative_costs, dtype=torch.float32, device=device)
+        temperature = 16.0 * target_weight_milli * 16.0 / 1270.0
+    else:
+        temperature = 16.0
+    output_offset = sum(LAYER_SIZES[:2])
+    bias_offset = sum(LAYER_SIZES[:3])
+    start = torch.as_tensor(parameters, dtype=torch.float32, device=device)
+    network = QuantSCReLU(TGT_IN, TGT_HID, TGT_OUT).to(device)
+    network.requires_grad_(False)
+    hidden_anchor = start[:LAYER_SIZES[0]].reshape(TGT_HID, TGT_IN)
+    hidden_bias_anchor = start[LAYER_SIZES[0]:output_offset]
+    with torch.no_grad():
+        network.w1.copy_(hidden_anchor)
+        network.b1.copy_(hidden_bias_anchor)
+        embedding, _ = network.forward_with_hidden(pairs)
+    weight_anchor = start[output_offset:output_offset + TGT_HID]
+    bias_anchor = start[bias_offset:bias_offset + 1]
+    target_weight = nn.Parameter(weight_anchor.clone())
+    target_bias = nn.Parameter(bias_anchor.clone())
+    trainable = [target_weight, target_bias]
+    if distill_maneuvers:
+        with torch.no_grad():
+            network.w2.copy_(start[output_offset:bias_offset].reshape(TGT_OUT, TGT_HID))
+            network.b2.copy_(start[bias_offset:bias_offset + TGT_OUT])
+            oracle, _ = build_tactical_oracle_dataset(1024)
+            calibration = torch.cat((oracle.to(device), pairs))
+            motion_anchor = network(calibration)[:, 1:]
+        trainable.extend((network.w1.requires_grad_(), network.b1.requires_grad_()))
+
+    def ranking_loss():
+        hidden = network.forward_with_hidden(pairs)[0] if distill_maneuvers else embedding
+        w = ste_round_clamp(target_weight, -127.0, 127.0)
+        b = ste_round_clamp(target_bias, -4096.0, 4096.0)
+        pred = ste_clamp_leaky(ste_rshift(hidden @ w + b * 64.0, 6), -127.0, 127.0)
+        if runtime_costs:
+            bonus = pred * target_weight_milli * 16.0 / 1270.0
+            pred = bonus + (bonus.trunc() - bonus).detach() - base_costs
+        return (functional.softplus((pred[count:] - pred[:count]) / temperature) * weights).sum()
+
+    optimizer = torch.optim.AdamW(trainable, lr=0.16, weight_decay=0)
+    lab.stage("target_pairs", "Обучение выбора цели по парным решениям из симуляции", epochs)
+    started = time.perf_counter()
+    with torch.no_grad():
+        initial_loss = ranking_loss().item()
+    for epoch in range(1, epochs + 1):
+        optimizer.zero_grad()
+        loss = ranking_loss()
+        drift = (target_weight - weight_anchor).square().mean() + (target_bias - bias_anchor).square().mean()
+        objective = loss + 0.002 * drift
+        if distill_maneuvers:
+            motion_error = ((network(calibration)[:, 1:] - motion_anchor) / 16).square().mean()
+            hidden_drift = (network.w1 - hidden_anchor).square().mean()
+            hidden_drift += (network.b1 - hidden_bias_anchor).square().mean()
+            objective = objective + 0.25 * motion_error + 0.002 * hidden_drift
+        objective.backward()
+        optimizer.step()
+        if lab.run_directory() is not None and (epoch == 1 or epoch % 16 == 0 or epoch == epochs):
+            lab.metrics("target_pairs", epoch, loss=loss.item())
+
+    result = parameters.copy()
+    if distill_maneuvers:
+        result[:LAYER_SIZES[0]] = network.w1.detach().clamp(-127, 127).round().cpu().numpy().reshape(-1).astype(np.int32)
+        result[LAYER_SIZES[0]:output_offset] = network.b1.detach().clamp(-4096, 4096).round().cpu().numpy().astype(np.int32)
+    result[output_offset:output_offset + TGT_HID] = target_weight.detach().clamp(-127, 127).round().cpu().numpy().astype(np.int32)
+    result[bias_offset] = int(target_bias.detach().clamp(-4096, 4096).round().item())
+    with torch.no_grad():
+        final_loss = ranking_loss().item()
+    print(f"[target pairs] {device} | {time.perf_counter() - started:.3f}s | "
+          f"{count} choices in {len(groups)} arena/side groups | "
+          f"ranking loss {initial_loss:.4f} -> {final_loss:.4f}", flush=True)
+    return result
+
+
+def fine_tune_maneuver_trials(parameters, paths, epochs, device, policy_version):
+    """Train the movement gates on accepted move/attack comparisons."""
+    import numpy as np
+    import torch
+    from torch import nn
+    from torch.nn import functional
+    from quant_screlu import QuantSCReLU, ste_clamp_leaky, ste_round_clamp, ste_rshift
+
+    groups = {}
+    for path in paths:
+        with path.open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                if row.get("shield_exit") == "1":
+                    continue
+                channel = int(row["channel"])
+                features = tuple(json.loads(row["features"]))
+                if channel not in (1, 2, 3) or len(features) != TGT_IN or any(
+                    type(value) is not int or abs(value) > 127 for value in features
+                ):
+                    raise ValueError(f"Invalid maneuver input in {path}")
+                # The open-lane spread can move regardless of the terrain flank output.
+                if channel == 2 and features[3] > 0:
+                    continue
+                early_flank = channel == 2 and features[1] < 0
+                if early_flank and policy_version == 5:
+                    continue
+                move_win, attack_win = int(row["move_win"]), int(row["attack_win"])
+                score_delta = float(row["move_score"]) - float(row["attack_score"])
+                if (
+                    move_win not in (-1, 0, 1)
+                    or attack_win not in (-1, 0, 1)
+                    or not math.isfinite(score_delta)
+                ):
+                    raise ValueError(f"Invalid maneuver outcome in {path}")
+                if move_win != attack_win:
+                    label, weight = float(move_win > attack_win), 1.0
+                elif abs(score_delta) >= 25:
+                    label, weight = float(score_delta > 0), 0.35
+                else:
+                    continue
+                threshold = 1 if early_flank else int(parameters[channel - 5])
+                groups.setdefault((row["arena"], channel), []).append(
+                    (features, channel - 1, threshold, label, weight)
+                )
+    if not groups:
+        raise ValueError("No informative maneuver trials")
+
+    trials = [
+        (features, channel, threshold, label, weight / len(group))
+        for group in groups.values()
+        for features, channel, threshold, label, weight in group
+    ]
+    features, channels, thresholds, labels, weights = zip(*trials, strict=True)
+    torch.set_num_threads(max(1, min(4, int(os.environ.get("RTS_ML_THREADS", "2")))))
+    torch.set_float32_matmul_precision("highest")
+    x = torch.tensor(features, dtype=torch.float32, device=device)
+    indices = torch.tensor(channels, dtype=torch.long, device=device)
+    thresholds = torch.tensor(thresholds, dtype=torch.float32, device=device)
+    labels = torch.tensor(labels, dtype=torch.float32, device=device)
+    weights = torch.tensor(weights, dtype=torch.float32, device=device)
+    weights /= weights.sum()
+    start = torch.as_tensor(parameters, dtype=torch.float32, device=device)
+    output_offset = sum(LAYER_SIZES[:2])
+    bias_offset = sum(LAYER_SIZES[:3])
+    network = QuantSCReLU(TGT_IN, TGT_HID, TGT_OUT).to(device)
+    with torch.no_grad():
+        network.w1.copy_(start[:LAYER_SIZES[0]].reshape(TGT_HID, TGT_IN))
+        network.b1.copy_(start[LAYER_SIZES[0]:output_offset])
+        hidden = network.forward_with_hidden(x)[0]
+    move_weights_start = start[output_offset + TGT_HID:bias_offset].reshape(3, TGT_HID)
+    move_bias_start = start[bias_offset + 1:bias_offset + TGT_OUT]
+    move_weights = nn.Parameter(move_weights_start.clone())
+    move_bias = nn.Parameter(move_bias_start.clone())
+    optimizer = torch.optim.AdamW((move_weights, move_bias), lr=0.16, weight_decay=0)
+
+    def movement_loss():
+        w = ste_round_clamp(move_weights, -127.0, 127.0)
+        b = ste_round_clamp(move_bias, -4096.0, 4096.0)
+        raw = ste_clamp_leaky(ste_rshift(hidden @ w.T + b * 64.0, 6), -127.0, 127.0)
+        logits = (raw.gather(1, indices[:, None]).squeeze(1) - thresholds) / 16.0
+        return functional.binary_cross_entropy_with_logits(logits, labels, weight=weights, reduction="sum")
+
+    lab.stage("maneuver_trials", "Обучение манёвров по парным исходам", epochs)
+    started = time.perf_counter()
+    with torch.no_grad():
+        initial_loss = movement_loss().item()
+    for epoch in range(1, epochs + 1):
+        optimizer.zero_grad()
+        loss = movement_loss()
+        drift = (move_weights - move_weights_start).square().mean()
+        drift += (move_bias - move_bias_start).square().mean()
+        (loss + 0.002 * drift).backward()
+        optimizer.step()
+        if lab.run_directory() is not None and (epoch == 1 or epoch % 16 == 0 or epoch == epochs):
+            lab.metrics("maneuver_trials", epoch, loss=loss.item())
+
+    result = parameters.copy()
+    result[output_offset + TGT_HID:bias_offset] = move_weights.detach().clamp(-127, 127).round().cpu().numpy().reshape(-1).astype(np.int32)
+    result[bias_offset + 1:bias_offset + TGT_OUT] = move_bias.detach().clamp(-4096, 4096).round().cpu().numpy().astype(np.int32)
+    with torch.no_grad():
+        final_loss = movement_loss().item()
+    print(f"[maneuver trials] {device} | {time.perf_counter() - started:.3f}s | "
+          f"{len(trials)} actions | movement loss {initial_loss:.4f} -> {final_loss:.4f}", flush=True)
+    return result
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out-ron", type=Path, default=Path("data/battle-ai-ml.ron"))
-    parser.add_argument("--gens", type=int, default=16)
+    parser.add_argument("--gens", type=int)
+    parser.add_argument("--fit-only", action="store_true", help="Export fitted weights without a league benchmark")
     parser.add_argument("--popsize", type=int, default=12)
+    parser.add_argument("--warmstart-epochs", type=int, default=280)
+    parser.add_argument("--seed", type=int, default=20261123)
+    parser.add_argument("--learning-rate", type=float, default=0.45)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
+    parser.add_argument("--dataset-samples", type=int, default=20000)
+    parser.add_argument("--qat-device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--start-ron", type=Path, help="Evolve an existing Hybrid model without imitation pretraining")
+    parser.add_argument("--search-seed", type=int, default=20261123)
+    parser.add_argument("--search-sigma", type=float, default=1.0, help="Initial CMA-ES step in normalized parameter units")
+    parser.add_argument("--target-pairs", type=Path, action="append", default=[])
+    parser.add_argument("--maneuver-trials", type=Path, action="append", default=[])
+    parser.add_argument("--maneuver-epochs", type=int, default=32)
+    parser.add_argument("--pair-epochs", type=int, default=80)
+    parser.add_argument("--pair-distill-maneuvers", action="store_true")
+    parser.add_argument("--pair-runtime-costs", action="store_true")
+    parser.add_argument("--evolve", choices=("all", "target", "maneuvers", "tactics"), default="all")
+    parser.add_argument("--policy-version", type=int, choices=range(1, 18), default=1)
+    parser.add_argument(
+        "--selection",
+        choices=("weakest-arena", "lower-tail", "worst-family", "mean-score"),
+        default="weakest-arena",
+    )
+    parser.add_argument("--arena-seed", type=int)
+    parser.add_argument("--arena-family", choices=PROCEDURAL_FAMILIES)
+    parser.add_argument("--deployment", choices=("close", "approach", "both"), default="close")
+    parser.add_argument("--variants-per-family", type=int, choices=range(1, 9), default=1)
+    parser.add_argument("--rust-bin", type=Path)
     args = parser.parse_args()
+    if args.fit_only and args.gens not in (None, 0):
+        parser.error("--fit-only does not run evolution")
+    if args.gens is None:
+        args.gens = 0 if args.fit_only else 16
+    if not math.isfinite(args.search_sigma) or args.search_sigma <= 0:
+        parser.error("--search-sigma must be finite and positive")
+    if args.target_pairs and (args.start_ron is None or args.pair_epochs <= 0):
+        parser.error("--target-pairs requires --start-ron and positive --pair-epochs")
+    if args.maneuver_trials and (args.start_ron is None or args.maneuver_epochs <= 0):
+        parser.error("--maneuver-trials requires --start-ron and positive --maneuver-epochs")
+    if (args.pair_distill_maneuvers or args.pair_runtime_costs) and not args.target_pairs:
+        parser.error("Pair training options require --target-pairs")
+    if args.arena_seed is None and (
+        args.deployment != "close" or args.selection == "worst-family" or args.arena_family is not None
+    ):
+        parser.error("A seeded arena suite is required for this deployment or selection")
 
     repo = Path(__file__).resolve().parent.parent
-    worker_exe = repo / "target" / "sim-test" / "train_battle_ai_ml.exe"
+    worker_name = "train_battle_ai_ml.exe" if os.name == "nt" else "train_battle_ai_ml"
+    worker_exe = args.rust_bin.resolve() if args.rust_bin else repo / "target" / "sim-test" / worker_name
     if not worker_exe.exists():
         raise SystemExit(f"Build {worker_exe} first!")
 
-    w1, b1, w2, b2 = train_qat_warmstart()
+    import numpy as np
+
     # [target_weight_milli, los_block_penalty, focus_bonus, wounded_finish_bonus,
     #  kite_threshold, flank_threshold, cover_threshold, kite_step]
-    hp_lo = np.array([150, 380, 550, 350, 36, 56, 22, 120], dtype=np.float64)
-    hp_hi = np.array([360, 780, 1150, 900, 84, 92, 42, 220], dtype=np.float64)
+    hp_lo = np.array([0, 0, 0, 0, 0, 0, 0, 40], dtype=np.float64)
+    hp_hi = np.array([1000, 4000, 2000, 2000, 127, 127, 127, 600], dtype=np.float64)
     hp0 = np.array([220, 520, 820, 520, 58, 74, 32, 170], dtype=np.int32)
-    x0_int = np.concatenate([w1, b1, w2, b2, hp0])
-    dim = len(x0_int)
+    if args.start_ron is None:
+        layers = train_qat_warmstart(
+            epochs=args.warmstart_epochs,
+            device=args.qat_device,
+            n_samples=args.dataset_samples,
+            seed=args.seed,
+            learning_rate=args.learning_rate,
+            weight_decay=args.weight_decay,
+        )
+        x0_int = np.concatenate([*layers, hp0])
 
+    if args.fit_only:
+        lab.stage("checkpoint", "Rust загружает и сохраняет тактические веса")
+        serve_command = [str(worker_exe), "--serve-weights"]
+    else:
+        lab.stage("arena", "Rust подготавливает арены и начальную проверку")
+        serve_command = [str(worker_exe), "--serve"]
+    if args.arena_seed is not None and not args.fit_only:
+        mode = {"close": "--serve-diverse", "approach": "--serve-approach", "both": "--serve-both"}[args.deployment]
+        serve_command[1:] = [mode, str(args.arena_seed), str(args.variants_per_family)]
+        if args.arena_family is not None:
+            serve_command[1] = "--serve-family"
+            serve_command.extend((args.arena_family, args.deployment))
     proc = subprocess.Popen(
-        [str(worker_exe), "--serve"],
+        serve_command,
         cwd=str(repo),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
         bufsize=1,
+        env={**os.environ, "RTS_ML_BATTLE_POLICY_VERSION": str(args.policy_version)},
     )
     assert proc.stdin is not None and proc.stdout is not None
-    print(f"[worker] {proc.stdout.readline().strip()}", flush=True)
+    ready = proc.stdout.readline().strip()
+    if not ready.startswith("READY "):
+        raise RuntimeError(f"Battle evaluator failed to start: {ready}")
+    print(f"[worker] {ready}", flush=True)
+    if args.start_ron is not None:
+        proc.stdin.write(f"LOAD {args.start_ron.resolve()}\n")
+        proc.stdin.flush()
+        reply = proc.stdout.readline().strip()
+        if not reply.startswith("LOADED "):
+            proc.stdin.close()
+            proc.wait()
+            raise RuntimeError(f"Battle checkpoint could not be loaded: {reply}")
+        x0_int = np.array([int(value) for value in reply.removeprefix("LOADED ").split(",")])
+    if len(x0_int) != PARAMETER_COUNT:
+        raise RuntimeError(f"Expected {PARAMETER_COUNT} checkpoint parameters, received {len(x0_int)}")
+    if args.target_pairs:
+        x0_int = fine_tune_target_pairs(
+            x0_int, args.target_pairs, args.pair_epochs, args.qat_device,
+            args.pair_distill_maneuvers, args.pair_runtime_costs,
+        )
+    if args.maneuver_trials:
+        x0_int = fine_tune_maneuver_trials(
+            x0_int, args.maneuver_trials, args.maneuver_epochs, args.qat_device, args.policy_version,
+        )
+    out_path = repo / args.out_ron
+    targets = [out_path]
+    if lab.run_directory() is None and out_path == repo / "data/battle-ai-ml.ron":
+        targets.append(repo / "out" / "battle-ai-ml" / "battle-ai-ml.ron")
 
-    def eval_batch(vecs: list[np.ndarray]) -> list[tuple[float, float]]:
+    def save_checkpoint(vec: np.ndarray, generation: int, stage="league") -> None:
+        payload = ",".join(str(int(round(v))) for v in vec)
+        for target in targets:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            proc.stdin.write(f"SAVE {target} {payload}\n")
+            proc.stdin.flush()
+            reply = proc.stdout.readline().strip()
+            if not reply.startswith("SAVED "):
+                raise RuntimeError(f"Battle checkpoint failed: {reply}")
+        if lab.run_directory() is not None:
+            checkpoint = out_path.with_name(f"checkpoint-{generation:04d}.ron")
+            shutil.copyfile(out_path, checkpoint)
+            lab.artifact(checkpoint, "Веса лидера", stage, generation, "checkpoint")
+
+    if args.fit_only:
+        try:
+            save_checkpoint(x0_int, 0, stage="checkpoint")
+        finally:
+            proc.stdin.close()
+            proc.wait()
+        return
+
+    import cma
+
+    selection_key = {
+        "weakest-arena": "robust_score",
+        "lower-tail": "lower_tail_score",
+        "worst-family": "family_floor_score",
+    }.get(args.selection)
+    trace = "match_trace=1" in ready and (selection_key is not None or lab.run_directory() is not None)
+    if selection_key is not None and not trace:
+        proc.stdin.close()
+        proc.wait()
+        raise RuntimeError("Paired-arena selection requires a worker providing match traces")
+    opponents = ["Rules"]
+
+    def eval_batch(vecs: list[np.ndarray], generation=0, candidate=None, phase="league") -> list[tuple[float, float, float]]:
         payload = ";".join(",".join(str(int(round(v))) for v in vec) for vec in vecs)
-        proc.stdin.write(f"EVAL_BATCH {payload}\n")
+        command = "EVAL_BATCH_TRACE" if trace else "EVAL_BATCH"
+        proc.stdin.write(f"{command} {payload}\n")
         proc.stdin.flush()
         resp = proc.stdout.readline().strip()
+        rules_matches = [[] for _ in vecs]
+        while resp.startswith("MATCH\t"):
+            _, index, opponent, arena, side, outcome, score, *detail = resp.split("\t")
+            details = None
+            if detail:
+                a_alive, b_alive, a_armed, b_armed, a_damage, b_damage, alive_pts, armed_pts, damage_pts, outcome_pts, failed = detail
+                details = {"alive": [int(a_alive), int(b_alive)], "armed": [int(a_armed), int(b_armed)],
+                           "damage": [float(a_damage), float(b_damage)],
+                           "score_parts": [float(v) for v in (alive_pts, armed_pts, damage_pts, outcome_pts)],
+                           "failed": failed == "1"}
+            lab.emit("match", stage=phase, step=generation, arena=arena, side=side,
+                     id=candidate or f"g{generation:04d}-{int(index) + 1:04d}",
+                     opponent=opponents[int(opponent)], outcome=int(outcome), score=float(score), details=details)
+            if details is not None and details["failed"]:
+                raise RuntimeError(f"Battle rollout failed for {arena}/{side} against {opponents[int(opponent)]}")
+            if selection_key is not None and opponent == "0":
+                rules_matches[int(index)].append({"split": "TRAIN", "arena": arena, "side": side, "win": outcome, "score": score})
+            resp = proc.stdout.readline().strip()
         assert resp.startswith("SCORES "), f"unexpected reply: {resp[:120]}"
         out = []
-        for item in resp[len("SCORES ") :].split(";"):
+        for i, item in enumerate(resp[len("SCORES ") :].split(";")):
             s, w = item.split(":")
-            out.append((float(s), float(w)))
+            score, match_points = float(s), float(w)
+            if selection_key is not None:
+                summary = summarize(rules_matches[i])
+                selection = summary[selection_key]
+                if selection is None:
+                    raise RuntimeError("Arena worker returned no seeded families")
+                # Preserve the Rules objective when new Hall-of-Fame opponents enter.
+                selection += 0.001 * math.tanh(score / 400)
+                out.append((selection, summary["mean_match_points"], score))
+            else:
+                out.append((score, match_points, score))
         return out
 
-    init_sc, init_wr = eval_batch([x0_int.astype(np.float64)])[0]
+    initial_name = "Чекпоинт" if args.start_ron is not None else "QAT"
+    init_sc, init_wr, init_league = eval_batch([x0_int.astype(np.float64)], candidate=initial_name, phase="arena")[0]
+    lab.metrics("arena", 0, score=init_league, selection_score=init_sc, win_rate=100 * init_wr)
     print(
-        f"[init] QAT warm-start vs Rules: score={init_sc:+.2f} win_rate={init_wr*100:.1f}%",
+        f"[init] {initial_name} vs Rules: score={init_league:+.2f} selection={init_sc:+.4f} match_points={init_wr*100:.1f}%",
         flush=True,
     )
 
@@ -251,47 +667,38 @@ def main() -> None:
     best_score = init_sc
     best_wr = init_wr
 
-    idx_hp = len(w1) + len(b1) + len(w2) + len(b2)
-    scales = np.ones(dim, dtype=np.float64)
-    scales[: len(w1)] = 5.0
-    scales[len(w1) : len(w1) + len(b1)] = 10.0
-    scales[len(w1) + len(b1) : idx_hp - TGT_OUT] = 5.0
-    scales[idx_hp - TGT_OUT : idx_hp] = 10.0
-    scales[idx_hp : idx_hp + 8] = [55.0, 100.0, 130.0, 120.0, 10.0, 10.0, 6.0, 25.0]
+    idx_hp = sum(LAYER_SIZES)
+    scales = np.concatenate([np.repeat([5.0, 10.0, 5.0, 10.0], LAYER_SIZES),
+                             [55.0, 100.0, 130.0, 120.0, 10.0, 10.0, 6.0, 25.0]])
+    positions = evolution_positions(args.evolve)
+    search_scales = scales[positions]
+    print(f"[CMA-ES] {args.evolve}: {len(positions)} of {PARAMETER_COUNT} parameters", flush=True)
 
     es = cma.CMAEvolutionStrategy(
-        x0_int.astype(np.float64) / scales,
-        1.0,
+        x0_int[positions].astype(np.float64) / search_scales,
+        args.search_sigma,
         {
             "CMA_diagonal": True,
             "popsize": args.popsize,
-            "seed": 20261123,
+            "seed": args.search_seed,
             "verbose": -9,
         },
     )
 
-    out_path = repo / args.out_ron
-    backup_path = repo / "out" / "battle-ai-ml" / "battle-ai-ml.ron"
-    backup_path.parent.mkdir(parents=True, exist_ok=True)
-
-    def save_checkpoint(vec: np.ndarray) -> None:
-        payload = ",".join(str(int(round(v))) for v in vec)
-        for target in (out_path, backup_path):
-            proc.stdin.write(f"SAVE {target} {payload}\n")
-            proc.stdin.flush()
-            _ = proc.stdout.readline().strip()
-
-    save_checkpoint(best_vec)
+    lab.stage("league", "Лига CMA-ES: варианты весов и тактики играют на одинаковых аренах", args.gens)
+    save_checkpoint(best_vec, 0)
 
     t0 = time.perf_counter()
     for gen in range(1, args.gens + 1):
         xs_norm = es.ask()
         cands = []
         for x in xs_norm:
-            v = x * scales
+            v = x0_int.astype(np.float64)
+            v[positions] = x * search_scales
             v[idx_hp : idx_hp + 8] = np.clip(v[idx_hp : idx_hp + 8], hp_lo, hp_hi)
             cands.append(v)
-        res = eval_batch(cands)
+        lab.begin_generation("league", gen, len(cands), "score")
+        res = eval_batch(cands, gen)
         scores = [r[0] for r in res]
         wrs = [r[1] for r in res]
         es.tell(xs_norm, [-s for s in scores])
@@ -301,7 +708,10 @@ def main() -> None:
             best_score = scores[bi]
             best_wr = wrs[bi]
             best_vec = cands[bi].copy()
-            save_checkpoint(best_vec)
+            save_checkpoint(best_vec, gen)
+
+        lab.population("league", gen, scores, win_rate=[100 * w for w in wrs], league_score=[r[2] for r in res])
+        lab.metrics("league", gen, champion=best_score, win_rate=100 * best_wr)
 
         # League self-play: after initial Rules mastery, add champion to HOF opponent pool!
         if gen in (6, 12) and gen < args.gens:
@@ -309,31 +719,52 @@ def main() -> None:
             proc.stdin.write(f"ADD_HOF {hof_payload}\n")
             proc.stdin.flush()
             hof_reply = proc.stdout.readline().strip()
+            if not hof_reply.startswith("OK pool="):
+                raise RuntimeError(f"Could not update opponent pool: {hof_reply}")
+            opponents = ["Rules", *(opponents[1:] + [f"Чемпион G{gen}"])[-2:]]
+            lab.emit("league", stage="league", step=gen, opponents=opponents)
             # Re-score best_vec on the updated league pool so global best tracking stays calibrated!
-            best_score, best_wr = eval_batch([best_vec])[0]
+            best_score, best_wr, league_score = eval_batch([best_vec], gen, "Чемпион", "calibration")[0]
+            lab.metrics("calibration", gen, score=league_score, selection_score=best_score, win_rate=100 * best_wr)
             print(
-                f"  [League HOF] gen {gen:02d}: added champion ({hof_reply}), calibrated score={best_score:+.2f} wr={best_wr*100:.1f}%",
+                f"  [League HOF] gen {gen:02d}: added champion ({hof_reply}), calibrated league score={league_score:+.2f} selection={best_score:+.4f}",
                 flush=True,
             )
 
         elapsed = time.perf_counter() - t0
         hp = [int(round(best_vec[idx_hp + k])) for k in range(8)]
         print(
-            f"  gen {gen:02d}/{args.gens} | gen_best={scores[bi]:+.1f} (wr={wrs[bi]*100:.0f}%) | "
-            f"overall={best_score:+.1f} (wr={best_wr*100:.0f}%) | "
+            f"  gen {gen:02d}/{args.gens} | gen_best={scores[bi]:+.4f} (match_pts={wrs[bi]*100:.0f}%) | "
+            f"overall={best_score:+.4f} (match_pts={best_wr*100:.0f}%) | "
             f"hp={hp} | {elapsed:.1f}s",
             flush=True,
         )
 
-    payload = ",".join(str(int(round(v))) for v in best_vec)
-    for target in (out_path, backup_path):
-        proc.stdin.write(f"SAVE {target} {payload}\n")
-        proc.stdin.flush()
-        print(f"[worker] {proc.stdout.readline().strip()}", flush=True)
-
     proc.stdin.write("QUIT\n")
     proc.stdin.flush()
-    proc.wait()
+    if proc.wait() != 0:
+        raise RuntimeError("Battle evaluator failed")
+    if lab.run_directory() is not None:
+        lab.artifact(out_path, "Итоговые веса", kind="checkpoint")
+        lab.stage("verify", "Отдельная проверка против правил, включая незнакомые арены", 2)
+        report = out_path.with_name("benchmark-comparison.csv")
+        subprocess.run([str(worker_exe), "--benchmark", str(out_path), str(report)], cwd=repo, check=True)
+        with report.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.DictReader(stream))
+        for step, split in enumerate(("TRAIN", "HOLDOUT"), 1):
+            subset = [row for row in rows if row["split"] == split]
+            lab.metrics("verify", step, **{f"{split.lower()}_score": sum(float(r["score"]) for r in subset) / len(subset),
+                        f"{split.lower()}_win_rate": 100 * sum((int(r["win"]) + 1) / 2 for r in subset) / len(subset)})
+            for row in subset:
+                details = {"alive": [int(row["ml_alive"]), int(row["rules_alive"])],
+                           "damage": [float(row["ml_dmg_pct"]), float(row["rules_dmg_pct"])]}
+                if "score_alive" in row:
+                    details["armed"] = [int(row["ml_armed"]), int(row["rules_armed"])]
+                    details["score_parts"] = [float(row[f"score_{name}"]) for name in ("alive", "armed", "damage", "outcome")]
+                lab.emit("match", stage="verify", step=step, id="Итоговая модель", opponent="Rules",
+                         arena=row["arena"], side=row["side"], outcome=int(row["win"]), score=float(row["score"]),
+                         split=split, details=details)
+        lab.artifact(report, "Проверка по аренам: обучение и holdout", "verify")
 
 
 if __name__ == "__main__":

@@ -288,6 +288,7 @@ pub struct Battle {
     pub autonomous: bool,
     // Derived diagnostics: absent in hashes/snapshots, never read by combat.
     fire_trace: Option<Vec<FireGate>>,
+    ai_trace: Option<Box<crate::battle_ai_ml::trace::DecisionFrame>>,
     command_capture: Option<Box<commands::Capture>>,
     // Transient phase handoff; the command owner retains the authoritative
     // receipt and re-arms this buffer when restoring its pending checkpoint.
@@ -296,6 +297,8 @@ pub struct Battle {
     /// Waves the last tick's ceilings held back: capturing, advancing
     /// (ADR-681). A diagnostic, absent in hashes and snapshots.
     pub wave_held: [usize; 2],
+    /// Derived cross-tick cache of target core aim cells; absent in hashes and snapshots.
+    cached_target_aims: Vec<Option<CachedTargetAim>>,
 }
 pub(super) fn attack_range(
     tuning: &Tuning,
@@ -470,6 +473,10 @@ impl Actor {
 }
 
 impl Battle {
+    pub(crate) fn reload_until(&self, id: usize) -> Option<u32> {
+        self.actors.get(id).map(|actor| actor.next)
+    }
+
     /// A blast wave of the shell at `at` over the present roster. Tests
     /// of a roster growing under a live wave (ADR-675).
     #[cfg(test)]
@@ -494,6 +501,7 @@ impl Battle {
     /// Append a produced unit's actor, and its fire trace when tracing.
     pub(super) fn push_actor(&mut self, u: &RangeUnit) {
         self.actors.push(Actor::of(u));
+        self.cached_target_aims.push(None);
         if let Some(trace) = self.fire_trace.as_mut() {
             trace.push(FireGate::NoTarget);
         }
@@ -551,11 +559,13 @@ impl Battle {
             anni_config,
             ai: ai::Controller::new(),
             autonomous: false,
+            ai_trace: None,
             fire_trace: None,
             command_capture: None,
             plan_execution: None,
             ai_step: None,
             wave_held: [0; 2],
+            cached_target_aims: Vec::new(),
         }
     }
     pub fn trace_fire(&mut self, enabled: bool) {
@@ -844,6 +854,7 @@ impl Battle {
         limits: crate::turret::Limits,
         migration: (u32, u32, &[bool], usize),
     ) -> Option<()> {
+        self.cached_target_aims.clear();
         let (version, tick, allied, authored) = migration;
         self.phase = match s.u8() {
             0 => Phase::Setup,
@@ -1151,10 +1162,12 @@ fn laser_requires_flank(
     blocked
 }
 
-fn verified_world_pos(u: &RangeUnit, p: [usize; 3]) -> (bool, [i32; 3]) {
-    let v = u
-        .root_frame(p[1])
-        .world(p.map(|c| Fx::from_int(c as i32).add(Fx::from_ratio(1, 2))));
+fn verified_world_pos_with_frame(
+    u: &RangeUnit,
+    frame: &crate::damage::Frame,
+    p: [usize; 3],
+) -> (bool, [i32; 3]) {
+    let v = frame.world(p.map(|c| Fx::from_int(c as i32).add(Fx::from_ratio(1, 2))));
     let vw = [v.x, v.y, v.z];
     let wp = vw.map(Fx::to_int_trunc);
     if u.solid(wp) {
@@ -1195,6 +1208,11 @@ fn verified_world_pos(u: &RangeUnit, p: [usize; 3]) -> (bool, [i32; 3]) {
     }
 }
 
+fn verified_world_pos(u: &RangeUnit, p: [usize; 3]) -> (bool, [i32; 3]) {
+    let frame = u.root_frame(p[1]);
+    verified_world_pos_with_frame(u, &frame, p)
+}
+
 fn core_neighbours(body: &voxel::UnitBody, p: [usize; 3], origin: [usize; 3], size: usize) -> u32 {
     let dims = [body.vol.nx, body.vol.ny, body.vol.nz].map(usize::from);
     let mut count = 0u32;
@@ -1232,8 +1250,16 @@ fn core_neighbours(body: &voxel::UnitBody, p: [usize; 3], origin: [usize; 3], si
     count
 }
 
-fn armour_cover_along_ray(body: &voxel::UnitBody, p: [usize; 3], shooter_local: [Fx; 3]) -> i32 {
-    let dims = [body.vol.nx, body.vol.ny, body.vol.nz].map(|d| i32::from(d));
+fn armour_cover_along_ray_bounded(
+    body: &voxel::UnitBody,
+    p: [usize; 3],
+    shooter_local: [Fx; 3],
+    cutoff: i32,
+) -> i32 {
+    if cutoff <= 0 {
+        return 0;
+    }
+    let dims = [body.vol.nx, body.vol.ny, body.vol.nz].map(i32::from);
     let start: [Fx; 3] =
         std::array::from_fn(|a| Fx::from_int(p[a] as i32).add(Fx::from_ratio(1, 2)));
     let delta: [Fx; 3] = std::array::from_fn(|a| shooter_local[a].sub(start[a]));
@@ -1242,14 +1268,16 @@ fn armour_cover_along_ray(body: &voxel::UnitBody, p: [usize; 3], shooter_local: 
         return 0;
     }
     let len = len_sq.sqrt();
-    let step = delta.map(|v| v.div(len));
+    let step_raw = delta.map(|v| v.div(len).raw());
     let max_steps = len.to_int_trunc().min(48);
     let mut cover = 0i32;
     let mut prev = [p[0] as i32, p[1] as i32, p[2] as i32];
-    for t in 1..=max_steps {
-        let step_fx = Fx::from_int(t);
-        let q: [i32; 3] =
-            std::array::from_fn(|a| (start[a].add(step[a].mul(step_fx)).raw() >> 32) as i32);
+    let mut cur_raw = start.map(Fx::raw);
+    for _ in 1..=max_steps {
+        for a in 0..3 {
+            cur_raw[a] = cur_raw[a].wrapping_add(step_raw[a]);
+        }
+        let q: [i32; 3] = std::array::from_fn(|a| (cur_raw[a] >> 32) as i32);
         if q == prev {
             continue;
         }
@@ -1260,9 +1288,267 @@ fn armour_cover_along_ray(body: &voxel::UnitBody, p: [usize; 3], shooter_local: 
         let (ux, uy, uz) = (q[0] as usize, q[1] as usize, q[2] as usize);
         if body.vol.get(ux, uy, uz) && body.part_at(ux, uy, uz) != voxel::Part::Core {
             cover += 1;
+            if cover >= cutoff {
+                return cover;
+            }
         }
     }
     cover
+}
+
+#[derive(Clone, Copy)]
+struct AimCellEntry {
+    unverified: bool,
+    neg_density: i32,
+    d_live: i32,
+    d_orig: i32,
+    lin: usize,
+    p: [u16; 3],
+    q: [i32; 3],
+}
+
+#[derive(Clone)]
+struct CachedTargetAim {
+    kind: RangeUnitKind,
+    skoba_form: u8,
+    removed_len: usize,
+    seg_removed_len: usize,
+    revision: u64,
+    pose_base: phys::V3,
+    pose_x: phys::V3,
+    pose_y: phys::V3,
+    pose_z: phys::V3,
+    turret_delta: i32,
+    turret_pitch: i32,
+    fast_q: Option<[i32; 3]>,
+    fallback_q: [i32; 3],
+    entries: Vec<AimCellEntry>,
+}
+
+impl CachedTargetAim {
+    #[inline]
+    fn matches(&self, u: &RangeUnit) -> bool {
+        self.kind == u.kind
+            && self.skoba_form == u.skoba_form
+            && self.removed_len == u.removed.len()
+            && self.seg_removed_len == u.seg_removed.len()
+            && self.revision == u.revision
+            && self.pose_base == u.pose.base
+            && self.pose_x == u.pose.x
+            && self.pose_y == u.pose.y
+            && self.pose_z == u.pose.z
+            && self.turret_delta == u.turret_delta
+            && self.turret_pitch == u.turret_pitch
+    }
+
+    fn build(u: &RangeUnit) -> Self {
+        let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
+        let size = usize::from(u.body.core_size);
+        let dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz].map(usize::from);
+        if u.removed.is_empty()
+            && u.seg_removed.is_empty()
+            && size > 0
+            && (0..3).all(|a| origin[a] + size <= dims[a])
+        {
+            let p = std::array::from_fn(|a| origin[a] + (size - 1) / 2);
+            if u.body.vol.get(p[0], p[1], p[2]) {
+                let (verified, q) = verified_world_pos(u, p);
+                if verified {
+                    return Self {
+                        kind: u.kind,
+                        skoba_form: u.skoba_form,
+                        removed_len: u.removed.len(),
+                        seg_removed_len: u.seg_removed.len(),
+                        revision: u.revision,
+                        pose_base: u.pose.base,
+                        pose_x: u.pose.x,
+                        pose_y: u.pose.y,
+                        pose_z: u.pose.z,
+                        turret_delta: u.turret_delta,
+                        turret_pitch: u.turret_pitch,
+                        fast_q: Some(q),
+                        fallback_q: q,
+                        entries: Vec::new(),
+                    };
+                }
+            }
+        }
+        let mut cells = Vec::new();
+        for z in origin[2]..(origin[2] + size).min(dims[2]) {
+            for y in origin[1]..(origin[1] + size).min(dims[1]) {
+                for x in origin[0]..(origin[0] + size).min(dims[0]) {
+                    if u.body.vol.get(x, y, z) {
+                        cells.push([x, y, z]);
+                    }
+                }
+            }
+        }
+        if cells.is_empty() {
+            for z in 0..dims[2] {
+                for y in 0..dims[1] {
+                    for x in 0..dims[0] {
+                        if u.body.vol.get(x, y, z)
+                            && u.body.part_at(x, y, z) == voxel::Part::Core
+                        {
+                            cells.push([x, y, z]);
+                        }
+                    }
+                }
+            }
+        }
+        let fallback_q = verified_world_pos(u, origin).1;
+        if cells.is_empty() {
+            return Self {
+                kind: u.kind,
+                skoba_form: u.skoba_form,
+                removed_len: u.removed.len(),
+                seg_removed_len: u.seg_removed.len(),
+                revision: u.revision,
+                pose_base: u.pose.base,
+                pose_x: u.pose.x,
+                pose_y: u.pose.y,
+                pose_z: u.pose.z,
+                turret_delta: u.turret_delta,
+                turret_pitch: u.turret_pitch,
+                fast_q: None,
+                fallback_q,
+                entries: Vec::new(),
+            };
+        }
+        let mut sum2 = [0i64; 3];
+        for p in &cells {
+            for a in 0..3 {
+                sum2[a] += 2 * (p[a] as i64);
+            }
+        }
+        let count = cells.len() as i64;
+        let centroid2 = sum2.map(|s| (s / count) as i32);
+        let turret_y = usize::from(u.body.turret_y);
+        let hull_frame = u.pose;
+        let turret_frame = u.root_frame(turret_y);
+        let orig2 = [
+            (2 * origin[0] + size - 1) as i32,
+            (2 * origin[1] + size - 1) as i32,
+            (2 * origin[2] + size - 1) as i32,
+        ];
+        let mut entries = Vec::with_capacity(cells.len());
+        for p in cells {
+            let frame = if p[1] >= turret_y {
+                &turret_frame
+            } else {
+                &hull_frame
+            };
+            let (verified, q) = verified_world_pos_with_frame(u, frame, p);
+            let density = core_neighbours(&u.body, p, origin, size);
+            let d_live = (0..3)
+                .map(|a| (2 * p[a] as i32 - centroid2[a]).pow(2))
+                .sum::<i32>();
+            let d_orig = (0..3)
+                .map(|a| ((2 * p[a]) as i32 - orig2[a]).pow(2))
+                .sum::<i32>();
+            let lin = p[0] + dims[0] * (p[1] + dims[1] * p[2]);
+            entries.push(AimCellEntry {
+                unverified: !verified,
+                neg_density: -(density as i32),
+                d_live,
+                d_orig,
+                lin,
+                p: [p[0] as u16, p[1] as u16, p[2] as u16],
+                q,
+            });
+        }
+        entries.sort_unstable_by_key(|e| (e.unverified, e.neg_density, e.d_live, e.d_orig, e.lin));
+        Self {
+            kind: u.kind,
+            skoba_form: u.skoba_form,
+            removed_len: u.removed.len(),
+            seg_removed_len: u.seg_removed.len(),
+            revision: u.revision,
+            pose_base: u.pose.base,
+            pose_x: u.pose.x,
+            pose_y: u.pose.y,
+            pose_z: u.pose.z,
+            turret_delta: u.turret_delta,
+            turret_pitch: u.turret_pitch,
+            fast_q: None,
+            fallback_q,
+            entries,
+        }
+    }
+
+    fn eval(&self, u: &RangeUnit, from: Option<[Fx; 3]>) -> [i32; 3] {
+        if let Some(q) = self.fast_q {
+            return q;
+        }
+        if self.entries.is_empty() {
+            return self.fallback_q;
+        }
+        let Some(eye) = from else {
+            return self.entries[0].q;
+        };
+        let turret_y = usize::from(u.body.turret_y);
+        let hull_frame = u.pose;
+        let turret_frame = u.root_frame(turret_y);
+        let mut local_cache = [(0i64, false, [Fx::ZERO; 3]); 16];
+        let mut local_len = 0usize;
+        let mut best: Option<((bool, i32, i32, i32, i32, usize), [i32; 3])> = None;
+        for e in &self.entries {
+            let cutoff = if let Some(((best_unv, best_band, _, _, _, _), _)) = best {
+                if e.unverified > best_unv {
+                    break;
+                }
+                if best_band <= 0 {
+                    break;
+                }
+                best_band * 2
+            } else {
+                i32::MAX
+            };
+            let p = e.p.map(usize::from);
+            let is_turret = p[1] >= turret_y;
+            let arrival_y = eye[1].max(Fx::from_int(e.q[1]));
+            let s_local = if let Some(&(_, _, cached)) = local_cache[..local_len]
+                .iter()
+                .find(|&&(ry, tr, _)| ry == arrival_y.raw() && tr == is_turret)
+            {
+                cached
+            } else {
+                let frame = if is_turret {
+                    &turret_frame
+                } else {
+                    &hull_frame
+                };
+                let loc = frame.local(phys::V3::new(eye[0], arrival_y, eye[2]));
+                if local_len < local_cache.len() {
+                    local_cache[local_len] = (arrival_y.raw(), is_turret, loc);
+                    local_len += 1;
+                }
+                loc
+            };
+            let cover_band = armour_cover_along_ray_bounded(&u.body, p, s_local, cutoff) / 2;
+            let key = (e.unverified, cover_band, e.neg_density, e.d_live, e.d_orig, e.lin);
+            if best.is_none_or(|(old, _)| key < old) {
+                best = Some((key, e.q));
+            }
+        }
+        best.map_or(self.fallback_q, |(_, q)| q)
+    }
+}
+
+fn aim_point_cached(
+    units: &[RangeUnit],
+    cache: &mut [Option<CachedTargetAim>],
+    target_id: usize,
+    from: Option<[Fx; 3]>,
+) -> [i32; 3] {
+    let u = &units[target_id];
+    let needs_build = cache[target_id]
+        .as_ref()
+        .is_none_or(|entry| !entry.matches(u));
+    if needs_build {
+        cache[target_id] = Some(CachedTargetAim::build(u));
+    }
+    cache[target_id].as_ref().unwrap().eval(u, from)
 }
 
 pub(super) fn aim_point(u: &RangeUnit) -> [i32; 3] {
@@ -1270,83 +1556,92 @@ pub(super) fn aim_point(u: &RangeUnit) -> [i32; 3] {
 }
 
 pub(super) fn aim_point_from(u: &RangeUnit, from: Option<[Fx; 3]>) -> [i32; 3] {
-    let origin = [u.body.core.0, u.body.core.1, u.body.core.2].map(usize::from);
-    let size = usize::from(u.body.core_size);
-    let dims = [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz].map(usize::from);
-    if u.removed.is_empty()
-        && u.seg_removed.is_empty()
-        && size > 0
-        && (0..3).all(|a| origin[a] + size <= dims[a])
-    {
-        let p = std::array::from_fn(|a| origin[a] + (size - 1) / 2);
-        if u.body.vol.get(p[0], p[1], p[2]) {
-            let (verified, q) = verified_world_pos(u, p);
-            if verified {
-                return q;
-            }
-        }
-    }
-    let mut cells = Vec::new();
-    for z in origin[2]..(origin[2] + size).min(dims[2]) {
-        for y in origin[1]..(origin[1] + size).min(dims[1]) {
-            for x in origin[0]..(origin[0] + size).min(dims[0]) {
-                if u.body.vol.get(x, y, z) {
-                    cells.push([x, y, z]);
-                }
-            }
-        }
-    }
-    if cells.is_empty() {
-        for z in 0..dims[2] {
-            for y in 0..dims[1] {
-                for x in 0..dims[0] {
-                    if u.body.vol.get(x, y, z)
-                        && u.body.part_at(x, y, z) == voxel::Part::Core
-                    {
-                        cells.push([x, y, z]);
-                    }
-                }
-            }
-        }
-    }
-    if cells.is_empty() {
-        return verified_world_pos(u, origin).1;
-    }
-    let mut sum2 = [0i64; 3];
-    for p in &cells {
-        for a in 0..3 {
-            sum2[a] += 2 * (p[a] as i64);
-        }
-    }
-    let count = cells.len() as i64;
-    let centroid2 = sum2.map(|s| (s / count) as i32);
-    let mut best: Option<((bool, i32, i32, i32, i32, usize), [i32; 3])> = None;
-    for p in cells {
-        let (verified, q) = verified_world_pos(u, p);
-        let cover_band = from.map_or(0, |eye| {
-            // Ballistic direct-fire shells enter at or above target height rather
-            // than rising steeply from below through open walker legs/pelvis.
-            let arrival_eye = [eye[0], eye[1].max(Fx::from_int(q[1])), eye[2]];
-            let s_local = u
-                .root_frame(p[1])
-                .local(phys::V3::new(arrival_eye[0], arrival_eye[1], arrival_eye[2]));
-            armour_cover_along_ray(&u.body, p, s_local) / 2
-        });
-        let density = core_neighbours(&u.body, p, origin, size);
-        let d_live = (0..3)
-            .map(|a| (2 * p[a] as i32 - centroid2[a]).pow(2))
-            .sum::<i32>();
-        let d_orig = (0..3)
-            .map(|a| ((2 * p[a]) as i32 - (2 * origin[a] + size - 1) as i32).pow(2))
-            .sum::<i32>();
-        let lin = p[0] + dims[0] * (p[1] + dims[1] * p[2]);
-        let key = (!verified, cover_band, -(density as i32), d_live, d_orig, lin);
-        if best.is_none_or(|(old, _)| key < old) {
-            best = Some((key, q));
-        }
-    }
-    best.map_or_else(|| verified_world_pos(u, origin).1, |(_, q)| q)
+    CachedTargetAim::build(u).eval(u, from)
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UnitAimSnapshot {
+    kind: RangeUnitKind,
+    skoba_form: u8,
+    removed_len: usize,
+    seg_removed_len: usize,
+    revision: u64,
+    pose_base: phys::V3,
+    pose_x: phys::V3,
+    pose_y: phys::V3,
+    pose_z: phys::V3,
+    turret_delta: i32,
+    turret_pitch: i32,
+    arm_targets: Option<[[i32; 3]; 4]>,
+    velocity: phys::V3,
+}
+
+impl UnitAimSnapshot {
+    #[inline]
+    fn of(u: &RangeUnit) -> Self {
+        Self {
+            kind: u.kind,
+            skoba_form: u.skoba_form,
+            removed_len: u.removed.len(),
+            seg_removed_len: u.seg_removed.len(),
+            revision: u.revision,
+            pose_base: u.pose.base,
+            pose_x: u.pose.x,
+            pose_y: u.pose.y,
+            pose_z: u.pose.z,
+            turret_delta: u.turret_delta,
+            turret_pitch: u.turret_pitch,
+            arm_targets: u.arm_targets,
+            velocity: u.motion.velocity(),
+        }
+    }
+
+    #[inline]
+    fn matches(&self, u: &RangeUnit) -> bool {
+        self.kind == u.kind
+            && self.skoba_form == u.skoba_form
+            && self.removed_len == u.removed.len()
+            && self.seg_removed_len == u.seg_removed.len()
+            && self.revision == u.revision
+            && self.pose_base == u.pose.base
+            && self.pose_x == u.pose.x
+            && self.pose_y == u.pose.y
+            && self.pose_z == u.pose.z
+            && self.turret_delta == u.turret_delta
+            && self.turret_pitch == u.turret_pitch
+            && self.arm_targets == u.arm_targets
+            && self.velocity == u.motion.velocity()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OrdersPrepassAim {
+    turret_angle: i32,
+    actor_snap: UnitAimSnapshot,
+    target_snap: Option<(usize, UnitAimSnapshot)>,
+    p: [i32; 3],
+    artillery_aim: Option<artillery::Aim>,
+}
+
+#[derive(Clone, Copy)]
+struct OrdersPrepass {
+    actor_order: Order,
+    actor_weapon: Option<Weapon>,
+    target: Option<usize>,
+    target_distance: Option<Fx>,
+    aim: Option<OrdersPrepassAim>,
+}
+
+fn pack_alive_bits(units: &[RangeUnit]) -> Vec<u64> {
+    let mut words = vec![0u64; units.len().div_ceil(64)];
+    for (i, u) in units.iter().enumerate() {
+        if u.status.alive {
+            words[i >> 6] |= 1u64 << (i & 63);
+        }
+    }
+    words
+}
+
 impl BlastRange {
     /// Economy controller uses the same validation and movement executor as
     /// player orders, without changing the side's AI ownership.
@@ -1366,6 +1661,8 @@ impl BlastRange {
                     actors: &mut self.battle.actors,
                     world: &self.world,
                     rubble: &self.rubble,
+                    fragments: &self.matter.debris.fragments,
+                    bodies: &self.bodies.list,
                     tick: self.tick,
                 }.apply(request, orders::Replacement::Explicit);
                 if outcome.accepted() {
@@ -1378,8 +1675,15 @@ impl BlastRange {
     pub(crate) fn economy_ai_move(&mut self, id: usize, destination: [i32; 2], side: bool) -> bool {
         let request = orders::Request { actor: id, order: Order::Move, destination: Some(destination) };
         if !matches!(orders::validate(self, &self.battle.actors, request, side, orders::Replacement::Explicit), orders::Admission::Apply) { return false; }
-        orders::Executor { units: &mut self.units, actors: &mut self.battle.actors,
-            world: &self.world, rubble: &self.rubble, tick: self.tick }
+        orders::Executor {
+            units: &mut self.units,
+            actors: &mut self.battle.actors,
+            world: &self.world,
+            rubble: &self.rubble,
+            fragments: &self.matter.debris.fragments,
+            bodies: &self.bodies.list,
+            tick: self.tick,
+        }
             .apply(request, orders::Replacement::Explicit).accepted()
     }
     /// The reference scenario (ADR-662): the authored world battle on the
@@ -1434,7 +1738,30 @@ impl BlastRange {
         self.battle.actors.get(id)?.charge
     }
     pub fn battle_reload_until(&self, id: usize) -> Option<u32> {
-        self.battle.actors.get(id).map(|a| a.next)
+        self.battle.reload_until(id)
+    }
+    pub(crate) fn tactical_aim_wait(
+        &self,
+        battle: &Battle,
+        id: usize,
+        origin: [i32; 2],
+        target: [i32; 2],
+        tick: u32,
+    ) -> u32 {
+        let Some(actor) = battle.actors.get(id) else {
+            return 0;
+        };
+        let dx = i64::from(target[0]) - i64::from(origin[0]);
+        let dz = i64::from(target[1]) - i64::from(origin[1]);
+        if dx == 0 && dz == 0 {
+            return 0;
+        }
+        let yaw = fx::angle::atan2(dz, dx);
+        let remaining = fx::angle::diff(yaw, actor.turret.angle).abs() as u32;
+        let turn = remaining
+            .saturating_sub(self.turret_limits.tolerance as u32)
+            .div_ceil(self.turret_limits.speed as u32);
+        turn.saturating_sub(actor.next.saturating_sub(tick))
     }
     pub fn battle_muzzles(&self, id: usize) -> Vec<[Fx; 3]> {
         match (self.units.get(id), self.battle.actors.get(id)) {
@@ -1704,12 +2031,12 @@ impl BlastRange {
         self.battle.ai.pending = Some(plan);
         Ok(())
     }
-    /// Harness/benchmark override for per-side `INT8` tactical battle AI weights (used for
-    /// self-play training, A/B benchmarks, and `Rules` vs `ML` evaluation).
+    /// Sets per-side `INT8` tactical battle AI weights and mode (used by CLI
+    /// `--battle-ai-mode`, self-play training, and A/B benchmarks).
     ///
-    /// Not serialized into battle snapshots or hashed into `state_hash()`: `BlastRange::restore`
-    /// always reloads stock `data/battle-ai-ml.ron`, so mid-battle snapshot/restore parity only
-    /// applies to the stock pack configuration (or callers that re-apply overrides after restore).
+    /// Non-stock modes and custom weight packs are serialized in `BlastRange`
+    /// snapshots (envelope tag `88`) and hashed into `state_hash()` so saved
+    /// battles resume with identical tactical policy on both sides.
     pub fn set_battle_ai_ml_overrides(
         &mut self,
         allied: Option<std::sync::Arc<modding::battle_ai_ml::Tuning>>,
@@ -1728,6 +2055,22 @@ impl BlastRange {
         self.battle.ai.ml_allied = cfg.clone();
         self.battle.ai.ml_enemy = cfg;
     }
+
+    pub fn enable_battle_ai_trace(&mut self) {
+        self.battle.ai_trace = Some(Box::new(crate::battle_ai_ml::trace::DecisionFrame {
+            tick: u32::MAX,
+            ..Default::default()
+        }));
+    }
+
+    pub fn disable_battle_ai_trace(&mut self) {
+        self.battle.ai_trace = None;
+    }
+
+    pub fn battle_ai_trace(&self) -> Option<&crate::battle_ai_ml::trace::DecisionFrame> {
+        self.battle.ai_trace.as_deref().filter(|frame| frame.tick != u32::MAX)
+    }
+
     fn battle_ai_tick(&mut self, battle: &mut Battle) {
         if self.tick < battle.ai.next_tick {
             return;
@@ -1735,32 +2078,52 @@ impl BlastRange {
         // Replay supplies both sides from the SAME recorded AfterMotion phase.
         // It never falls back to policy, including rejected external plans.
         let replay = battle.ai_step.as_mut().and_then(|step| step.input.take());
+        let mut trace = battle.ai_trace.take();
+        if let Some(frame) = trace.as_deref_mut() {
+            *frame = crate::battle_ai_ml::trace::DecisionFrame {
+                tick: if replay.is_some() { u32::MAX } else { self.tick },
+                allied_autonomous: battle.autonomous,
+                ..Default::default()
+            };
+        }
         let (mut rules, allied_rules) = if let Some(input) = replay {
             input
         } else {
             assert!(!battle.ai_step.as_ref().is_some_and(|step| step.replay));
             let observation = self.enemy_ai_observation_for(battle);
-            let rules = crate::battle_ai_ml::decide_tactical_ml(
+            let (rules, enemy_work) = crate::battle_ai_ml::decide_tactical_ml_traced(
                 self,
+                battle,
                 &battle.ai.tuning,
                 &battle.ai.radii,
                 &observation,
                 false,
                 &battle.ai.ml_enemy,
+                trace.as_deref_mut().map(|f| &mut f.enemy),
             );
+            if let Some(frame) = trace.as_deref_mut() {
+                frame.enemy.telemetry = enemy_work;
+            }
             let allied = battle.autonomous.then(|| {
-                crate::battle_ai_ml::decide_tactical_ml(
+                let (orders, work) = crate::battle_ai_ml::decide_tactical_ml_traced(
                     self,
+                    battle,
                     &battle.ai.tuning,
                     &battle.ai.radii,
                     &observation,
                     true,
                     &battle.ai.ml_allied,
-                )
+                    trace.as_deref_mut().map(|f| &mut f.allied),
+                );
+                if let Some(frame) = trace.as_deref_mut() {
+                    frame.allied.telemetry = work;
+                }
+                orders
             });
             (rules, allied)
         };
         let supplied = battle.ai.pending.take();
+        let mut tactical = battle.ai_step.as_mut().and_then(|step| step.tactical.take());
         // Whole-plan admission covers every living enemy, whereas the combat
         // policy intentionally omits unarmed workers/disabled weapons. Include
         // those supplied actors without assigning them unsolicited combat work.
@@ -1778,6 +2141,11 @@ impl BlastRange {
             }
         }
         for fallback in rules.iter().copied() {
+            if supplied.is_none() && tactical.is_some() && self.apply_tactical_proposal(
+                battle, tactical.as_mut(), fallback, false, trace.as_deref_mut(),
+            ) {
+                continue;
+            }
             let chosen = supplied
                 .as_ref()
                 .and_then(|plan| plan.binary_search_by_key(&fallback.actor, |d| d.actor).ok().map(|i| &plan[i]))
@@ -1789,6 +2157,9 @@ impl BlastRange {
             };
             let outcome =
                 self.apply_ai_decision_from(battle, chosen.unwrap_or(fallback), false, producer);
+            if let Some(frame) = trace.as_deref_mut() {
+                frame.acknowledge(false, chosen.unwrap_or(fallback), producer, outcome);
+            }
             if let Some(decision) = chosen {
                 if let Some(execution) = &mut battle.plan_execution {
                     execution.attempts.push(commands::runtime::PlanAttempt {
@@ -1805,6 +2176,9 @@ impl BlastRange {
                     false,
                     commands::Producer::EnemyFallback,
                 );
+                if let Some(frame) = trace.as_deref_mut() {
+                    frame.acknowledge(false, fallback, commands::Producer::EnemyFallback, outcome);
+                }
                 if chosen.is_some() {
                     if let Some(execution) = &mut battle.plan_execution {
                         execution.attempts.push(commands::runtime::PlanAttempt {
@@ -1818,18 +2192,68 @@ impl BlastRange {
         }
         if let Some(rules) = &allied_rules {
             for decision in rules.iter().copied() {
-                self.apply_ai_decision_from(
+                if supplied.is_none() && tactical.is_some() && self.apply_tactical_proposal(
+                    battle, tactical.as_mut(), decision, true, trace.as_deref_mut(),
+                ) {
+                    continue;
+                }
+                let outcome = self.apply_ai_decision_from(
                     battle,
                     decision,
                     true,
                     commands::Producer::AlliedRules,
                 );
+                if let Some(frame) = trace.as_deref_mut() {
+                    frame.acknowledge(true, decision, commands::Producer::AlliedRules, outcome);
+                }
             }
         }
+        battle.ai_trace = trace;
         battle.ai.next_tick = self.tick.saturating_add(battle.ai.tuning.decision_ticks);
         if let Some(step) = &mut battle.ai_step {
             step.output = Some((rules, allied_rules));
+            step.tactical = tactical;
         }
+    }
+    fn apply_tactical_proposal(
+        &mut self,
+        battle: &mut Battle,
+        tactical: Option<&mut commands::runtime::TacticalOrders>,
+        fallback: ai::Decision,
+        allied: bool,
+        trace: Option<&mut crate::battle_ai_ml::trace::DecisionFrame>,
+    ) -> bool {
+        let Some(tactical) = tactical.filter(|plan| plan.allied == allied) else {
+            return false;
+        };
+        let Ok(index) = tactical.proposals.binary_search_by_key(&fallback.actor, |proposal| proposal.actor) else {
+            return false;
+        };
+        let proposal = tactical.proposals[index];
+        if proposal.order == fallback.order {
+            return false;
+        }
+        let producer = if allied { commands::Producer::AlliedRules } else { commands::Producer::EnemyRules };
+        // A failed search can clear the existing path before it reports failure.
+        // Preserve that path when the ordinary AI must supply the order instead.
+        let prior_motion = matches!(proposal.order, ai::AiOrder::Move(_))
+            .then(|| self.units[proposal.actor].motion.clone());
+        let outcome = self.apply_ai_decision_from(battle, proposal, allied, producer);
+        if !outcome.accepted() {
+            if let Some(motion) = prior_motion {
+                self.units[proposal.actor].motion = motion;
+            }
+            return false;
+        }
+        tactical.accepted.push(proposal);
+        if let Some(frame) = trace {
+            let side = if allied { &mut frame.allied } else { &mut frame.enemy };
+            if let Some(actor) = side.actors.iter_mut().find(|actor| actor.actor == proposal.actor) {
+                actor.order = proposal.order;
+            }
+            frame.acknowledge(allied, proposal, producer, outcome);
+        }
+        true
     }
     #[cfg(test)]
     fn apply_ai_decision(
@@ -1882,6 +2306,8 @@ impl BlastRange {
                 actors: &mut battle.actors,
                 world: &self.world,
                 rubble: &self.rubble,
+                fragments: &self.matter.debris.fragments,
+                bodies: &self.bodies.list,
                 tick: self.tick,
             }
             .apply(request, orders::Replacement::Maintain),
@@ -2223,6 +2649,8 @@ impl BlastRange {
                     actors: &mut self.battle.actors,
                     world: &self.world,
                     rubble: current.as_ref().unwrap_or(&self.rubble),
+                    fragments: &self.matter.debris.fragments,
+                    bodies: &self.bodies.list,
                     tick: self.tick,
                 };
                 if let Some(fallback) = fallback {
@@ -2537,10 +2965,12 @@ impl BlastRange {
             ai: self.battle.ai.clone(),
             autonomous: self.battle.autonomous,
             fire_trace: None,
+            ai_trace: None,
             command_capture: None,
             plan_execution: None,
             ai_step: None,
             wave_held: [0; 2],
+            cached_target_aims: Vec::new(),
         };
         let mut battle = std::mem::replace(&mut self.battle, empty);
         battle.impacts.clear();
@@ -2794,6 +3224,316 @@ impl BlastRange {
         }
         let mut bursts = Vec::new();
         let mut cached_laser_boxes: Option<(usize, Vec<([i32; 3], [i32; 3])>)> = None;
+        if b.cached_target_aims.len() > self.units.len() {
+            b.cached_target_aims.truncate(self.units.len());
+        } else if b.cached_target_aims.len() < self.units.len() {
+            b.cached_target_aims.resize_with(self.units.len(), || None);
+        }
+        let prepass_world_epoch = self.world.mutation_epoch();
+        let mut prepass_alive_bits = Vec::new();
+        let mut live_alive_bits = Vec::new();
+        let prepass: Option<Vec<Option<OrdersPrepass>>> =
+            if b.phase == Phase::Fighting && self.units.len() >= 16 && self.navigation_pool.is_some()
+            {
+                let unit_len = self.units.len();
+                let mut any_damaged_side = [false; 2];
+                for (tid, u) in self.units.iter().enumerate() {
+                    if u.status.alive && !u.removed.is_empty() {
+                        any_damaged_side[usize::from(self.allied(tid))] = true;
+                    }
+                }
+                let mut heavy_actors = 0usize;
+                if any_damaged_side[0] || any_damaged_side[1] {
+                    for id in 0..unit_len {
+                        let u_self = &self.units[id];
+                        if !u_self.status.alive || !u_self.status.weapon {
+                            continue;
+                        }
+                        let a = &b.actors[id];
+                        if matches!(
+                            a.order,
+                            Order::Support(_)
+                                | Order::Hold
+                                | Order::Rally(_)
+                                | Order::Dig(_)
+                                | Order::Reclaim(_)
+                                | Order::Build(_)
+                                | Order::Repair(_)
+                                | Order::Pilot { .. }
+                                | Order::Ground(_)
+                        ) || u_self.kind == RangeUnitKind::NuclearSilo
+                        {
+                            continue;
+                        }
+                        let own_side = self.allied(id);
+                        if !any_damaged_side[usize::from(!own_side)] {
+                            continue;
+                        }
+                        if self.factory_launch_for_order(id, a.order).is_some() {
+                            continue;
+                        }
+                        let hostile = |other: usize| {
+                            other != id
+                                && self.units[other].status.alive
+                                && self.allied(other) != own_side
+                        };
+                        let from = u_self.motion.pos;
+                        let target = if let Order::Attack(i) = a.order {
+                            if hostile(i) {
+                                Some(i)
+                            } else {
+                                (0..unit_len).filter(|&j| hostile(j)).min_by_key(|&j| {
+                                    let p = self.units[j].motion.pos;
+                                    let dx = p[0].sub(from[0]);
+                                    let dz = p[2].sub(from[2]);
+                                    (dx.mul(dx).add(dz.mul(dz)), j)
+                                })
+                            }
+                        } else {
+                            (0..unit_len).filter(|&j| hostile(j)).min_by_key(|&j| {
+                                let p = self.units[j].motion.pos;
+                                let dx = p[0].sub(from[0]);
+                                let dz = p[2].sub(from[2]);
+                                (dx.mul(dx).add(dz.mul(dz)), j)
+                            })
+                        };
+                        if target.is_some_and(|tid| !self.units[tid].removed.is_empty()) {
+                            heavy_actors += 1;
+                            if heavy_actors >= 4 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if heavy_actors < 4 {
+                    None
+                } else {
+                    use rayon::prelude::*;
+                    prepass_alive_bits = pack_alive_bits(&self.units);
+                    live_alive_bits.clone_from(&prepass_alive_bits);
+                    let allied_flags: Vec<bool> = (0..unit_len).map(|i| self.allied(i)).collect();
+                    let launching_flags: Vec<bool> = (0..unit_len)
+                        .map(|i| self.factory_launch_for_order(i, b.actors[i].order).is_some())
+                        .collect();
+                    let units = &self.units;
+                    let pool = self.navigation_pool.as_ref().unwrap();
+                    {
+                        let aims = &mut b.cached_target_aims[..unit_len];
+                        let stale_heavy_targets = aims
+                            .iter()
+                            .enumerate()
+                            .filter(|&(tid, slot)| {
+                                let u = &units[tid];
+                                u.status.alive
+                                    && (!u.removed.is_empty() || !u.seg_removed.is_empty())
+                                    && slot.as_ref().is_none_or(|entry| !entry.matches(u))
+                            })
+                            .count();
+                        if stale_heavy_targets >= 2 {
+                            pool.install(|| {
+                                aims.par_iter_mut().enumerate().for_each(|(tid, slot)| {
+                                    let u = &units[tid];
+                                    if u.status.alive
+                                        && slot.as_ref().is_none_or(|entry| !entry.matches(u))
+                                    {
+                                        *slot = Some(CachedTargetAim::build(u));
+                                    }
+                                });
+                            });
+                        } else {
+                            for (tid, slot) in aims.iter_mut().enumerate() {
+                                let u = &units[tid];
+                                if u.status.alive
+                                    && slot.as_ref().is_none_or(|entry| !entry.matches(u))
+                                {
+                                    *slot = Some(CachedTargetAim::build(u));
+                                }
+                            }
+                        }
+                    }
+                    let actors = &b.actors;
+                    let aims = &b.cached_target_aims[..unit_len];
+                    let tuning = &b.tuning;
+                    let autonomous = b.autonomous;
+                    let shell_config = &b.shell_config;
+                    let kinetic_config = &b.kinetic_config;
+                    let canister_config = &b.canister_config;
+                    let siege_config = &b.siege_config;
+                    let nuclear_config = &b.nuclear_config;
+                    let energy_config = &b.energy_config;
+                    let anni_config = &b.anni_config;
+                    let bullet_config = &b.bullet_config;
+                    let laser_config = &b.laser_config;
+                    Some(pool.install(|| {
+                        (0..unit_len)
+                            .into_par_iter()
+                            .map(|id| {
+                                let u_self = &units[id];
+                                if !u_self.status.alive
+                                    || !u_self.status.weapon
+                                    || launching_flags[id]
+                                {
+                                    return None;
+                                }
+                                let a = &actors[id];
+                                if matches!(a.order, Order::Support(_)) {
+                                    return None;
+                                }
+                                let kind = u_self.kind;
+                                if kind == RangeUnitKind::NuclearSilo && a.order.point().is_none() {
+                                    return None;
+                                }
+                                let own_side = allied_flags[id];
+                                let hostile = |other: usize| {
+                                    other != id
+                                        && units[other].status.alive
+                                        && allied_flags[other] != own_side
+                                };
+                                let eff_order =
+                                    if matches!(a.order, Order::Attack(i) if !hostile(i))
+                                        || (a.order == Order::Move
+                                            && u_self.motion.destination.is_none()
+                                            && !autonomous)
+                                    {
+                                        Order::Auto
+                                    } else {
+                                        a.order
+                                    };
+                                if matches!(
+                                    eff_order,
+                                    Order::Hold
+                                        | Order::Rally(_)
+                                        | Order::Dig(_)
+                                        | Order::Reclaim(_)
+                                        | Order::Build(_)
+                                        | Order::Repair(_)
+                                ) {
+                                    return None;
+                                }
+                                let from = u_self.motion.pos;
+                                let distance = |other: usize| {
+                                    let p = units[other].motion.pos;
+                                    let dx = p[0].sub(from[0]);
+                                    let dz = p[2].sub(from[2]);
+                                    dx.mul(dx).add(dz.mul(dz))
+                                };
+                                let target = if kind == RangeUnitKind::NuclearSilo
+                                    || matches!(eff_order, Order::Pilot { .. })
+                                {
+                                    None
+                                } else if let Order::Attack(i) = eff_order {
+                                    hostile(i).then_some(i)
+                                } else {
+                                    (0..unit_len)
+                                        .filter(|&i| hostile(i))
+                                        .min_by_key(|&i| (distance(i), i))
+                                };
+                                let target_distance = target.map(distance);
+                                let Some(weapon) = effective_weapon(
+                                    kind,
+                                    a.weapon,
+                                    eff_order.point().is_some(),
+                                    target.map(|tid| units[tid].kind),
+                                    tuning,
+                                ) else {
+                                    return Some(OrdersPrepass {
+                                        actor_order: eff_order,
+                                        actor_weapon: a.weapon,
+                                        target,
+                                        target_distance,
+                                        aim: None,
+                                    });
+                                };
+                                let config = match weapon {
+                                    Weapon::Blast => shell_config,
+                                    Weapon::Kinetic => kinetic_config,
+                                    Weapon::Canister => canister_config,
+                                    Weapon::Siege => siege_config,
+                                    Weapon::Nuclear => nuclear_config,
+                                    Weapon::Energy => energy_config,
+                                    Weapon::Annihilation => anni_config,
+                                    Weapon::MachineGun => bullet_config,
+                                    Weapon::Laser | Weapon::Lightning => laser_config,
+                                };
+                                let mut p = if let Some(pt) = eff_order.point() {
+                                    pt
+                                } else if let Some(other) = target {
+                                    let eye = (!units[other].removed.is_empty()).then(|| {
+                                        weapons::muzzles(u_self, a.turret.angle)
+                                            .first()
+                                            .copied()
+                                            .unwrap_or(from)
+                                    });
+                                    aims[other]
+                                        .as_ref()
+                                        .expect("alive target aim cached in phase 1")
+                                        .eval(&units[other], eye)
+                                } else {
+                                    return Some(OrdersPrepass {
+                                        actor_order: eff_order,
+                                        actor_weapon: a.weapon,
+                                        target,
+                                        target_distance,
+                                        aim: None,
+                                    });
+                                };
+                                let mut target_velocity = [Fx::ZERO; 3];
+                                if let Some(other) = target.filter(|_| {
+                                    !matches!(weapon, Weapon::Laser | Weapon::Lightning)
+                                        && eff_order.point().is_none()
+                                }) {
+                                    let velocity = units[other].motion.velocity();
+                                    target_velocity = [velocity.x, velocity.y, velocity.z];
+                                    if !kind.artillery() {
+                                        let time = target_distance
+                                            .unwrap()
+                                            .sqrt()
+                                            .div(Fx::from_int(config.shell_speed));
+                                        p[0] += velocity.x.mul(time).to_int_trunc();
+                                        p[2] += velocity.z.mul(time).to_int_trunc();
+                                    }
+                                }
+                                let artillery_aim = kind
+                                    .artillery()
+                                    .then(|| {
+                                        artillery::solve_moving(
+                                            u_self,
+                                            p,
+                                            target_velocity,
+                                            weapon,
+                                            config,
+                                            loft(tuning, weapon),
+                                        )
+                                    })
+                                    .flatten();
+                                if let Some(aim) = &artillery_aim {
+                                    p = aim.target;
+                                }
+                                let target_snap = if eff_order.point().is_some() {
+                                    None
+                                } else {
+                                    target.map(|other| (other, UnitAimSnapshot::of(&units[other])))
+                                };
+                                Some(OrdersPrepass {
+                                    actor_order: eff_order,
+                                    actor_weapon: a.weapon,
+                                    target,
+                                    target_distance,
+                                    aim: Some(OrdersPrepassAim {
+                                        turret_angle: a.turret.angle,
+                                        actor_snap: UnitAimSnapshot::of(u_self),
+                                        target_snap,
+                                        p,
+                                        artillery_aim,
+                                    }),
+                                })
+                            })
+                            .collect()
+                    }))
+                }
+            } else {
+                None
+            };
         for id in 0..self.units.len() {
             if b.phase == Phase::Setup
                 && !matches!(b.actors[id].order, Order::Pilot { .. } | Order::Support(_))
@@ -2865,10 +3605,14 @@ impl BlastRange {
                         let muzzle = weapons::muzzles(&self.units[id], b.actors[id].turret.angle)
                             .first()
                             .copied()
-                            .unwrap_or_else(|| aim_point(&self.units[id]).map(Fx::from_int));
+                            .unwrap_or_else(|| {
+                                aim_point_cached(&self.units, &mut b.cached_target_aims, id, None)
+                                    .map(Fx::from_int)
+                            });
                         b.lightning.push(weapons::Trace {
                             from: muzzle,
-                            to: aim_point(&self.units[target]).map(Fx::from_int),
+                            to: aim_point_cached(&self.units, &mut b.cached_target_aims, target, None)
+                                .map(Fx::from_int),
                             hit: true,
                             serial: self.tick.wrapping_mul(31).wrapping_add(id as u32),
                         });
@@ -2925,8 +3669,17 @@ impl BlastRange {
                 a.target = None;
                 continue;
             }
-            let target =
-                if kind == RangeUnitKind::NuclearSilo || matches!(a.order, Order::Pilot { .. }) {
+            let actor_prepass = prepass.as_ref().and_then(|list| list[id]).filter(|pre| {
+                self.world.mutation_epoch() == prepass_world_epoch
+                    && live_alive_bits == prepass_alive_bits
+                    && a.order == pre.actor_order
+            });
+            let (target, target_distance) = if let Some(pre) = actor_prepass {
+                (pre.target, pre.target_distance)
+            } else {
+                let target = if kind == RangeUnitKind::NuclearSilo
+                    || matches!(a.order, Order::Pilot { .. })
+                {
                     None // A manual point cannot inherit moving automatic targets.
                 } else if let Order::Attack(i) = a.order {
                     hostile(i).then_some(i)
@@ -2935,7 +3688,8 @@ impl BlastRange {
                         .filter(|&i| hostile(i))
                         .min_by_key(|&i| (distance(i), i))
                 };
-            let target_distance = target.map(distance);
+                (target, target.map(distance))
+            };
             let target_changed = a.target != target;
             if target_changed {
                 if kind != RangeUnitKind::Spider || a.burst == 0 {
@@ -2973,52 +3727,73 @@ impl BlastRange {
                 Weapon::MachineGun => &b.bullet_config,
                 Weapon::Laser | Weapon::Lightning => &b.laser_config,
             };
-            let mut p = if let Some(p) = a.order.point() {
-                p
-            } else if let Some(other) = target {
-                let eye = (!self.units[other].removed.is_empty()).then(|| {
-                    weapons::muzzles(&self.units[id], a.turret.angle)
-                        .first()
-                        .copied()
-                        .unwrap_or(from)
-                });
-                aim_point_from(&self.units[other], eye)
-            } else {
+            if a.order.point().is_none() && target.is_none() {
                 stop_active_beam(a, kind, self.tick);
                 idle_aim::follow(&mut self.units[id], a, self.turret_limits);
                 continue;
-            };
-            let mut target_velocity = [Fx::ZERO; 3];
-            if let Some(other) = target.filter(|_| {
-                !matches!(weapon, Weapon::Laser | Weapon::Lightning) && a.order.point().is_none()
-            }) {
-                let u = &self.units[other];
-                let velocity = u.motion.velocity();
-                target_velocity = [velocity.x, velocity.y, velocity.z];
-                if !kind.artillery() {
-                    let time = distance(other).sqrt().div(Fx::from_int(config.shell_speed));
-                    p[0] += velocity.x.mul(time).to_int_trunc();
-                    p[2] += velocity.z.mul(time).to_int_trunc();
+            }
+            let prepass_aim = actor_prepass
+                .filter(|pre| a.weapon == pre.actor_weapon)
+                .and_then(|pre| pre.aim)
+                .filter(|pre_aim| {
+                    a.turret.angle == pre_aim.turret_angle
+                        && pre_aim.actor_snap.matches(&self.units[id])
+                        && match pre_aim.target_snap {
+                            None => a.order.point().is_some(),
+                            Some((other, snap)) => {
+                                target == Some(other) && snap.matches(&self.units[other])
+                            }
+                        }
+                });
+            let (p, artillery_aim) = if let Some(pre_aim) = prepass_aim {
+                (pre_aim.p, pre_aim.artillery_aim)
+            } else {
+                let mut p = if let Some(p) = a.order.point() {
+                    p
+                } else {
+                    let other = target.expect("target checked above");
+                    let eye = (!self.units[other].removed.is_empty()).then(|| {
+                        weapons::muzzles(&self.units[id], a.turret.angle)
+                            .first()
+                            .copied()
+                            .unwrap_or(from)
+                    });
+                    aim_point_cached(&self.units, &mut b.cached_target_aims, other, eye)
+                };
+                let mut target_velocity = [Fx::ZERO; 3];
+                if let Some(other) = target.filter(|_| {
+                    !matches!(weapon, Weapon::Laser | Weapon::Lightning)
+                        && a.order.point().is_none()
+                }) {
+                    let u = &self.units[other];
+                    let velocity = u.motion.velocity();
+                    target_velocity = [velocity.x, velocity.y, velocity.z];
+                    if !kind.artillery() {
+                        let time = distance(other).sqrt().div(Fx::from_int(config.shell_speed));
+                        p[0] += velocity.x.mul(time).to_int_trunc();
+                        p[2] += velocity.z.mul(time).to_int_trunc();
+                    }
                 }
-            }
-            // Traverse independently of the hull and before entering range,
-            // so a moving unit does not wait to begin slewing its turret.
-            let artillery_aim = kind
-                .artillery()
-                .then(|| {
-                    artillery::solve_moving(
-                        &self.units[id],
-                        p,
-                        target_velocity,
-                        weapon,
-                        config,
-                        loft(&b.tuning, weapon),
-                    )
-                })
-                .flatten();
-            if let Some(aim) = &artillery_aim {
-                p = aim.target;
-            }
+                // Traverse independently of the hull and before entering range,
+                // so a moving unit does not wait to begin slewing its turret.
+                let artillery_aim = kind
+                    .artillery()
+                    .then(|| {
+                        artillery::solve_moving(
+                            &self.units[id],
+                            p,
+                            target_velocity,
+                            weapon,
+                            config,
+                            loft(&b.tuning, weapon),
+                        )
+                    })
+                    .flatten();
+                if let Some(aim) = &artillery_aim {
+                    p = aim.target;
+                }
+                (p, artillery_aim)
+            };
             let dx = Fx::from_int(p[0]).sub(from[0]);
             let dz = Fx::from_int(p[2]).sub(from[2]);
             let angle = artillery_aim
@@ -3079,12 +3854,16 @@ impl BlastRange {
                     // not only on the tick after the charge has completed.
                     let mut targets = [p; 4];
                     if !matches!(a.order, Order::Attack(_)) && a.order.point().is_none() {
-                        let alternatives: Vec<[i32; 3]> = self.units.iter().enumerate()
+                        let candidate_ids: Vec<usize> = self.units.iter().enumerate()
                             .filter(|(other, unit)| unit.status.alive && Some(*other) != target
                                 && self.allied(*other) != self.allied(id)
                                 && { let dx = unit.motion.pos[0].sub(from[0]); let dz = unit.motion.pos[2].sub(from[2]);
                                     dx.mul(dx).add(dz.mul(dz)) <= Fx::from_int(range).mul(Fx::from_int(range)) })
-                            .map(|(_, unit)| aim_point(unit)).collect();
+                            .map(|(other, _)| other).collect();
+                        let alternatives: Vec<[i32; 3]> = candidate_ids
+                            .into_iter()
+                            .map(|other| aim_point_cached(&self.units, &mut b.cached_target_aims, other, None))
+                            .collect();
                         for (arm, target) in targets.iter_mut().enumerate().skip(1) {
                             if !alternatives.is_empty() { *target = alternatives[(arm - 1) % alternatives.len()]; }
                         }
@@ -3329,12 +4108,15 @@ impl BlastRange {
                         let slice = self.navigation.search_nodes_per_tick;
                         let walk = self.fine_start_left >= slice;
                         let others: Vec<_> = if walk {
-                            self.units
+                            let mut others: Vec<_> = self
+                                .units
                                 .iter()
                                 .enumerate()
                                 .filter(|(i, _)| *i != id)
-                                .map(|(_, u)| motion::Obstacle::of(&u.motion, &u.body))
-                                .collect()
+                                .map(|(_, u)| motion::Obstacle::of_unit(u))
+                                .collect();
+                            self.append_large_debris_obstacles(&mut others);
+                            others
                         } else {
                             Vec::new()
                         };
@@ -3446,6 +4228,9 @@ impl BlastRange {
                         config,
                         (&mut completed, physics),
                     );
+                    if prepass.is_some() {
+                        live_alive_bits = pack_alive_bits(&self.units);
+                    }
                     b.lightning.push(trace);
                     // At most three secondary contacts, on four ticks per
                     // burst. Every arc uses ordinary occlusion and shields.
@@ -3472,27 +4257,28 @@ impl BlastRange {
                             };
                             visited.push(previous);
                             let origin = end.map(Fx::to_int_trunc);
-                            let next = self
-                                .units
-                                .iter()
-                                .enumerate()
-                                .filter(|(other, unit)| {
-                                    unit.status.alive
-                                        && !visited.contains(other)
-                                        && self.allied(*other) != self.allied(id)
-                                })
-                                .filter_map(|(other, unit)| {
-                                    let target = aim_point(unit);
-                                    let d = (0..3)
-                                        .map(|axis| {
-                                            let v = i64::from(target[axis] - origin[axis]);
-                                            v * v
-                                        })
-                                        .sum::<i64>();
-                                    (d <= i64::from(secondary.range).pow(2))
-                                        .then_some((d, other, target))
-                                })
-                                .min_by_key(|(distance, other, _)| (*distance, *other));
+                            let mut next: Option<(i64, usize, [i32; 3])> = None;
+                            for other in 0..self.units.len() {
+                                if !self.units[other].status.alive
+                                    || visited.contains(&other)
+                                    || self.allied(other) == self.allied(id)
+                                {
+                                    continue;
+                                }
+                                let target =
+                                    aim_point_cached(&self.units, &mut b.cached_target_aims, other, None);
+                                let d = (0..3)
+                                    .map(|axis| {
+                                        let v = i64::from(target[axis] - origin[axis]);
+                                        v * v
+                                    })
+                                    .sum::<i64>();
+                                if d <= i64::from(secondary.range).pow(2)
+                                    && next.is_none_or(|(bd, bo, _)| (d, other) < (bd, bo))
+                                {
+                                    next = Some((d, other, target));
+                                }
+                            }
                             let Some((_, _, target)) = next else {
                                 break;
                             };
@@ -3506,6 +4292,9 @@ impl BlastRange {
                                 config,
                                 (&mut completed, physics),
                             );
+                            if prepass.is_some() {
+                                live_alive_bits = pack_alive_bits(&self.units);
+                            }
                             end = arc.to;
                             b.lightning.push(arc);
                             if !arc.hit {
@@ -3625,6 +4414,9 @@ impl BlastRange {
                         config,
                         (&mut completed, physics),
                     );
+                    if prepass.is_some() {
+                        live_alive_bits = pack_alive_bits(&self.units);
+                    }
                     b.walker_lasers.push(trace);
                     fired = true;
                 }
@@ -3693,6 +4485,9 @@ impl BlastRange {
                             config,
                             (&mut completed, physics),
                         ));
+                    }
+                    if prepass.is_some() {
+                        live_alive_bits = pack_alive_bits(&self.units);
                     }
                     completed("orders_laser");
                     b.lasers.push(last.expect("at least one laser sample"));

@@ -645,51 +645,270 @@ pub fn nav_ml_active(ml: &Tuning) -> bool {
         && (ml.nav_b2.iter().any(|&b| b != 0) || ml.nav_w2.iter().any(|&w| w != 0))
 }
 
-/// Fast deterministic integer terrain height probe (`dh = surface_top - floor_y`) in a bounded
-/// vertical window `[floor_y - 8 ..= floor_y + 12]` (`<= 13` reads, zero floats/allocs).
-/// Follows ground continuity from `floor_y` (ignoring yielding vegetation in `yielding` that the
-/// hull fells instead of treating as a wall, matching `nav::vehicle::Probe`).
+/// Result of probing one terrain column for `NavHead` (`Review #17`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerrainProbe {
+    /// Height delta `surface_top - floor_y` (`< -max_drop` when `!bottom_found`).
+    pub dh: i32,
+    /// False iff no supporting ground was found within `max_drop` below `floor_y` (or out of map).
+    pub bottom_found: bool,
+    /// Exact number of voxel queries (`w.solid` / `w.material`) spent by this probe.
+    pub voxel_reads: u32,
+}
+
+/// Deterministic integer terrain height & drop-bottom probe (`dh = surface_top - floor_y`)
+/// scaled to the walker's step height (`max_drop`), spending **2 voxel reads** on flat ground
+/// (`0` extra reads vs legacy) while explicitly distinguishing a steppable drop (`bottom_found`
+/// and `-dh <= step_height`) from a deep cliff / void (`!bottom_found` or `-dh > step_height`).
 #[inline]
-fn sample_terrain_dh(
+pub fn sample_terrain_probe(
     w: &World,
     yielding: &[voxel::store::Mat],
     wx: i32,
     wz: i32,
     floor_y: i32,
-) -> i32 {
+    max_rise: i32,
+    max_drop: i32,
+) -> TerrainProbe {
     if wx < 0 || wz < 0 || wx >= w.nx as i32 || wz >= w.nz as i32 {
-        return 12;
+        return TerrainProbe {
+            dh: max_rise.max(12) + 1,
+            bottom_found: false,
+            voxel_reads: 0,
+        };
     }
     let ux = wx as u32;
     let uz = wz as u32;
-    let is_solid = |y: i32| -> bool {
-        if yielding.is_empty() {
+    let ceiling = w.column_ceiling(ux, uz);
+    let bare_col = match yielding {
+        [] => true,
+        [a, b] => w
+            .prepared_floor_tile_detail(ux / 8, uz / 8, [*a, *b])
+            .is_some_and(|(bounds, bare)| bare || u32::from(bounds[0]) == ceiling),
+        _ => false,
+    };
+    let mut mat_cursor = World::mat_cursor();
+    let mut reads = 0u32;
+    let mut is_solid = |y: i32| -> bool {
+        reads += 1;
+        if bare_col {
             w.solid(ux, y as u32, uz)
         } else {
-            let m = w.material(ux, y as u32, uz);
+            let m = w.material_cached(&mut mat_cursor, ux, y as u32, uz);
             m != voxel::store::AIR && !yielding.contains(&m)
         }
     };
     let max_y = w.ny as i32 - 1;
-    let hi = (floor_y + 12).clamp(0, max_y);
-    let lo = (floor_y - 8).clamp(0, hi);
+    let hi = (floor_y + max_rise.max(12)).clamp(0, max_y);
+    let lo = (floor_y - max_drop.max(8)).clamp(0, hi);
     let start_y = floor_y.clamp(lo, hi);
     if is_solid(start_y) {
         let mut y = start_y;
         while y < hi && is_solid(y + 1) {
             y += 1;
         }
-        (y + 1) - floor_y
+        TerrainProbe {
+            dh: (y + 1) - floor_y,
+            bottom_found: true,
+            voxel_reads: reads,
+        }
     } else {
         let mut y = start_y - 1;
         while y >= lo {
             if is_solid(y) {
-                return (y + 1) - floor_y;
+                return TerrainProbe {
+                    dh: (y + 1) - floor_y,
+                    bottom_found: true,
+                    voxel_reads: reads,
+                };
             }
             y -= 1;
         }
-        lo - floor_y
+        TerrainProbe {
+            dh: lo - floor_y - 1,
+            bottom_found: false,
+            voxel_reads: reads,
+        }
     }
+}
+
+/// Sample the exact `3x5` world probe coordinates `[wx, wz]`, height deltas `dh`,
+/// `bottom_found` flags, `floor_y`, total voxel reads, and terrain hazard trigger
+/// used by `NavHead` (`0` snapshot bytes, pure integer/`Fx`).
+///
+/// Reference heights chain forward along the centerline (`floor_y -> r0 -> r1 -> r2`)
+/// and outward laterally (`c=2 -> 1 -> 0`, `c=2 -> 3 -> 4`) so continuous walkable
+/// hills keep `|local_dh| <= step_cap` (`any_hazard = false`), while true cliffs and
+/// walls (`!bottom_found` or `|local_dh| > step_cap`) trigger immediately on all frames.
+pub fn inspect_nav_grid_detailed_with_local(
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    pos: [Fx; 3],
+    head: i32,
+    body_span: Fx,
+    step_height: i32,
+    solo_terrace_headroom: bool,
+) -> (
+    [[[i32; 2]; 5]; 3],
+    [[i32; 5]; 3],
+    [[i32; 5]; 3],
+    [[bool; 5]; 3],
+    i32,
+    bool,
+    u32,
+) {
+    let (hc, hs) = crate::ride::heading_of(head);
+    let floor_y = pos[1].to_int_trunc();
+    let span = body_span.max(Fx::from_int(8));
+    let fwd_mults = [
+        Fx::from_ratio(10, 10),
+        Fx::from_ratio(20, 10),
+        Fx::from_ratio(32, 10),
+    ];
+    let lat_mults = [
+        Fx::from_ratio(-16, 10),
+        Fx::from_ratio(-8, 10),
+        Fx::ZERO,
+        Fx::from_ratio(8, 10),
+        Fx::from_ratio(16, 10),
+    ];
+    let mut any_hazard = false;
+    let mut total_reads = 0u32;
+    let step_cap = step_height.max(2);
+    let span_i = span.to_int_trunc().max(8);
+    let wall_cap = if solo_terrace_headroom && span_i <= 16 {
+        step_cap + 3
+    } else {
+        step_cap.min(31)
+    };
+    let max_rise = if solo_terrace_headroom {
+        (wall_cap + 2).clamp(12, 34)
+    } else {
+        (step_cap + 4).clamp(12, 34)
+    };
+    let center_drop = (step_cap.max(8) + 2).min(30);
+    let side_drop = (step_cap.max(8) + 2).min(30);
+    let steep_jump = if solo_terrace_headroom {
+        (wall_cap + 1).max(span_i / 2 + 1)
+    } else {
+        (step_height.max(4) + 1).max(span_i / 2 + 1)
+    };
+    let mut prev_center_dh = 0i32;
+    let mut probe_xz = [[[0i32; 2]; 5]; 3];
+    let mut dh_grid = [[0i32; 5]; 3];
+    let mut local_grid = [[0i32; 5]; 3];
+    let mut bottom_grid = [[true; 5]; 3];
+    let col_order = [2usize, 1, 0, 3, 4];
+    for (r, &fm) in fwd_mults.iter().enumerate() {
+        let df = span.mul(fm);
+        for &c in &col_order {
+            let lm = lat_mults[c];
+            let dl = span.mul(lm);
+            let wx = pos[0].add(df.mul(hc)).sub(dl.mul(hs)).to_int_trunc();
+            let wz = pos[2].add(df.mul(hs)).add(dl.mul(hc)).to_int_trunc();
+            let ref_y = if c == 2 {
+                if r == 0 || !bottom_grid[r - 1][2] {
+                    floor_y
+                } else {
+                    floor_y + dh_grid[r - 1][2]
+                }
+            } else {
+                let inner = if c < 2 { c + 1 } else { c - 1 };
+                if bottom_grid[r][inner] {
+                    floor_y + dh_grid[r][inner]
+                } else {
+                    floor_y
+                }
+            };
+            let drop_budget = if c == 2 { center_drop } else { side_drop };
+            let sample =
+                sample_terrain_probe(w, yielding, wx, wz, ref_y, max_rise, drop_budget);
+            total_reads += sample.voxel_reads;
+            let abs_dh = (ref_y - floor_y) + sample.dh;
+            probe_xz[r][c] = [wx, wz];
+            dh_grid[r][c] = abs_dh;
+            local_grid[r][c] = sample.dh;
+            bottom_grid[r][c] = sample.bottom_found;
+            if !sample.bottom_found || sample.dh < -step_cap || sample.dh > wall_cap {
+                any_hazard = true;
+            }
+            if c == 2 {
+                if (abs_dh - prev_center_dh).abs() >= steep_jump {
+                    any_hazard = true;
+                }
+                prev_center_dh = abs_dh;
+            }
+        }
+    }
+    let bump_thresh = (span_i / 3).max(4);
+    for r in 0..2 {
+        let cur = dh_grid[r][2];
+        let d_left = cur - dh_grid[r][1];
+        let d_right = cur - dh_grid[r][3];
+        if d_left >= 2 && d_right >= 2 && d_left + d_right >= bump_thresh {
+            let dh_prev = if r == 0 { 0 } else { dh_grid[r - 1][2] };
+            let dh_next = dh_grid[r + 1][2];
+            let d_back = cur - dh_prev;
+            let d_fwd = cur - dh_next;
+            if d_back >= 2 && d_fwd >= 2 && d_back + d_fwd >= bump_thresh {
+                any_hazard = true;
+            }
+        }
+    }
+    (
+        probe_xz,
+        dh_grid,
+        local_grid,
+        bottom_grid,
+        floor_y,
+        any_hazard,
+        total_reads,
+    )
+}
+
+/// Sample the exact `3x5` world probe coordinates `[wx, wz]`, height deltas `dh`,
+/// `bottom_found` flags, `floor_y`, total voxel reads, and terrain hazard trigger
+/// used by `NavHead` (`0` snapshot bytes, pure integer/`Fx`).
+pub fn inspect_nav_grid_detailed(
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    pos: [Fx; 3],
+    head: i32,
+    body_span: Fx,
+    step_height: i32,
+) -> (
+    [[[i32; 2]; 5]; 3],
+    [[i32; 5]; 3],
+    [[bool; 5]; 3],
+    i32,
+    bool,
+    u32,
+) {
+    let (probe_xz, dh_grid, _, bottom_grid, floor_y, any_hazard, total_reads) =
+        inspect_nav_grid_detailed_with_local(w, yielding, pos, head, body_span, step_height, true);
+    (
+        probe_xz,
+        dh_grid,
+        bottom_grid,
+        floor_y,
+        any_hazard,
+        total_reads,
+    )
+}
+
+/// Sample the exact `3x5` world probe coordinates `[wx, wz]`, height deltas `dh`, `floor_y`,
+/// and terrain hazard trigger used by `NavHead` (`0` snapshot bytes, pure integer/`Fx`).
+pub fn inspect_nav_grid(
+    w: &World,
+    yielding: &[voxel::store::Mat],
+    pos: [Fx; 3],
+    head: i32,
+    body_span: Fx,
+    step_height: i32,
+) -> ([[[i32; 2]; 5]; 3], [[i32; 5]; 3], i32, bool) {
+    let (probe_xz, dh_grid, _, floor_y, any_hazard, _) =
+        inspect_nav_grid_detailed(w, yielding, pos, head, body_span, step_height);
+    (probe_xz, dh_grid, floor_y, any_hazard)
 }
 
 /// Extract the `32`-element `i8` exteroceptive + traffic feature vector for `NavHead`:
@@ -717,65 +936,44 @@ pub fn build_nav_features(
     blocked_ticks: u32,
 ) -> ([i8; NAV_IN], bool) {
     let mut x = [0i8; NAV_IN];
-    let (hc, hs) = crate::ride::heading_of(head);
-    // Right vector in world XZ (`heading = (hc, hs)`, right = (-hs, hc) matching `to_local`).
-    let floor_y = pos[1].to_int_trunc();
-    let span = body_span.max(Fx::from_int(8));
-    let dh_scale = step_height.max(2) * 2;
-    let fwd_mults = [
-        Fx::from_ratio(10, 10),
-        Fx::from_ratio(20, 10),
-        Fx::from_ratio(32, 10),
-    ];
-    let lat_mults = [
-        Fx::from_ratio(-16, 10),
-        Fx::from_ratio(-8, 10),
-        Fx::ZERO,
-        Fx::from_ratio(8, 10),
-        Fx::from_ratio(16, 10),
-    ];
-
-    let mut any_hazard = false;
-    // Detect genuine forward-corridor obstacles directly ahead (`c == 2`) while staying
-    // transparent on smooth dunes, hills, craters, stairs, and side trees/scarps:
-    // 1. Steep unclimbable wall/pillar (`> step_height` AND steeper than 1:2 across `span`)
-    //    directly ahead in the center lane (`c == 2`);
-    // 2. Protruding >= 2-voxel boulder directly ahead in center lane (`c == 2`, `r in 0..=1`):
-    //    strict positive 3D peak above BOTH lateral (`c = 1, 3`) and longitudinal (`r-1, r+1`)
-    //    neighbors (vanishes on smooth dunes, hills, stairs, craters, and parallel walls).
-    let span_i = span.to_int_trunc().max(8);
-    let steep_jump = (step_height.max(4) + 1).max(span_i / 2 + 1);
-    let mut prev_dh = [0i32; 5];
-    let mut dh_grid = [[0i32; 5]; 3];
-    for (r, &fm) in fwd_mults.iter().enumerate() {
-        let df = span.mul(fm);
-        for (c, &lm) in lat_mults.iter().enumerate() {
-            let dl = span.mul(lm);
-            let wx = pos[0].add(df.mul(hc)).sub(dl.mul(hs)).to_int_trunc();
-            let wz = pos[2].add(df.mul(hs)).add(dl.mul(hc)).to_int_trunc();
-            let dh = sample_terrain_dh(w, yielding, wx, wz, floor_y);
-            dh_grid[r][c] = dh;
-            if c == 2 && (dh - prev_dh[c]).abs() >= steep_jump {
-                any_hazard = true;
-            }
-            prev_dh[c] = dh;
-            let q = ((i64::from(dh) * 127) / i64::from(dh_scale.max(1))).clamp(-127, 127) as i8;
+    let has_nb = neighbors
+        .iter()
+        .any(|nb| nb.dx != 0 || nb.dz != 0 || nb.closing_vx != 0 || nb.cross_vz != 0);
+    let solo_terrace_headroom = !has_nb;
+    let step_cap = step_height.max(2);
+    let span_i = body_span.max(Fx::from_int(8)).to_int_trunc().max(8);
+    let wall_cap = if solo_terrace_headroom && span_i <= 16 {
+        step_cap + 3
+    } else {
+        step_cap.min(31)
+    };
+    let dh_scale = step_cap * 2;
+    let (_, dh_grid, local_grid, bottom_grid, _, mut any_hazard, _) =
+        inspect_nav_grid_detailed_with_local(
+            w,
+            yielding,
+            pos,
+            head,
+            body_span,
+            step_height,
+            solo_terrace_headroom,
+        );
+    for r in 0..3 {
+        for c in 0..5 {
+            let dh = dh_grid[r][c];
+            let local_dh = local_grid[r][c];
+            // Separate INT8 saturation from continuous walkable grade encoding:
+            // unfound bottom / unsteppable local cliff jumps (`< -step_cap`) saturate to `-127`,
+            // unsteppable local walls (`> wall_cap`) saturate to `+127`, while continuous walkable
+            // slopes (`-step_cap <= local_dh <= wall_cap`) map smoothly inside `[-120..=120]`.
+            let q = if !bottom_grid[r][c] || local_dh < -step_cap {
+                -127
+            } else if local_dh > wall_cap {
+                127
+            } else {
+                ((i64::from(dh) * 127) / i64::from(dh_scale.max(1))).clamp(-120, 120) as i8
+            };
             x[r * 5 + c] = q;
-        }
-    }
-    let bump_thresh = (span_i / 3).max(4);
-    for r in 0..2 {
-        let cur = dh_grid[r][2];
-        let d_left = cur - dh_grid[r][1];
-        let d_right = cur - dh_grid[r][3];
-        if d_left >= 2 && d_right >= 2 && d_left + d_right >= bump_thresh {
-            let dh_prev = if r == 0 { 0 } else { dh_grid[r - 1][2] };
-            let dh_next = dh_grid[r + 1][2];
-            let d_back = cur - dh_prev;
-            let d_fwd = cur - dh_next;
-            if d_back >= 2 && d_fwd >= 2 && d_back + d_fwd >= bump_thresh {
-                any_hazard = true;
-            }
         }
     }
 
@@ -905,10 +1103,11 @@ pub fn eval_nav_steering(
         Fx::ONE
     };
 
-    // Right-hand passing symmetry breaker: when two walkers approach dead-center head-on,
-    // exact C2 odd antisymmetry would yield `o1 == 0`; `o3 > 0` commits to a clean right-shoulder pass!
+    // Passing symmetry breaker: when two walkers approach dead-center head-on,
+    // exact C2 odd antisymmetry would yield `o1 == 0`; `-o3` commits to the exact
+    // same `-correction` shoulder as classical `traffic_hint` (`across == 0`)!
     let pass_break = if head_on_center && o3 > 0 {
-        (o3 / 2).clamp(0, 64)
+        -((o3 / 2).clamp(0, 64))
     } else {
         0
     };

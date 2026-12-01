@@ -321,6 +321,16 @@ pub struct World {
     /// Сколько чанков материализовано из генератора. Каждый стоит
     /// полного обхода чанка, и на первом касании это пик — см. D-7.
     pub materialized: u64,
+    /// Derived monotonic counter incremented whenever committed voxel occupancy/materials
+    /// change (`flush`/`flush_transfers` with `applied > 0`, `restore_pristine`,
+    /// `reset_generator_regions`, `load`). Never saved or hashed.
+    mutation_epoch: u64,
+    /// Derived monotonic counter incremented on every `flush`, `flush_transfers`, reset, or `load`
+    /// (tracks whether `edits()` was overwritten/appended across multiple calls). Never saved or hashed.
+    flush_epoch: u64,
+    /// Derived per-chunk monotonic counter incremented whenever committed voxel contents
+    /// in that chunk change (`apply`, reset, `load`). Never saved or hashed.
+    chunk_epoch: Vec<u64>,
 }
 
 /// Запомненный чанк для [`World::material_cached`].
@@ -570,6 +580,9 @@ impl World {
             completed: Vec::new(),
             defer_buf: Vec::new(),
             materialized: 0,
+            mutation_epoch: 1,
+            flush_epoch: 1,
+            chunk_epoch: vec![1; (cx * cy * cz) as usize],
         }
     }
 
@@ -1420,6 +1433,7 @@ impl World {
             let ci = self.chunk_index(x, y, z);
             self.chunks[ci] = None;
             self.touched_indices.remove(&(ci as u32));
+            self.chunk_epoch[ci] = self.chunk_epoch[ci].wrapping_add(1);
             let solid = self.gen.material(x, y, z) != AIR;
             let (word, mask) = self.bit_index(x, y, z);
             if solid {
@@ -1458,6 +1472,11 @@ impl World {
         self.materialized = 0;
         self.materialized_in_tick = 0;
         self.in_tick = false;
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        for e in &mut self.chunk_epoch {
+            *e = e.wrapping_add(1);
+        }
     }
 
     /// Материализовать чанк из генератора — цена первой правки в нём.
@@ -1707,6 +1726,10 @@ impl World {
         st.deferred = deferred.len();
         self.defer_buf = deferred;
         st.queued = self.queue.len();
+        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        if st.applied > 0 {
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        }
         st
     }
 
@@ -1718,6 +1741,10 @@ impl World {
         let mut st = FlushStats::default();
         self.drain_transfers(&mut st);
         st.queued = self.queue.len();
+        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        if st.applied > 0 {
+            self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        }
         st
     }
 
@@ -1783,6 +1810,7 @@ impl World {
                 e.mat,
             );
         }
+        self.chunk_epoch[ci] = self.chunk_epoch[ci].wrapping_add(1);
         let (w, m) = self.bit_index(e.x, e.y, e.z);
         if e.mat == AIR {
             self.bits[w] &= !m;
@@ -1849,6 +1877,24 @@ impl World {
     /// Сколько чанков материализовано. Это и есть размер слоя изменений.
     pub fn touched_chunks(&self) -> usize {
         self.touched_indices.len()
+    }
+
+    /// Derived monotonic counter incremented whenever committed voxel contents change.
+    #[inline]
+    pub fn mutation_epoch(&self) -> u64 {
+        self.mutation_epoch
+    }
+
+    /// Derived monotonic counter incremented on every `flush`, `flush_transfers`, reset, or `load`.
+    #[inline]
+    pub fn flush_epoch(&self) -> u64 {
+        self.flush_epoch
+    }
+
+    /// Derived per-chunk monotonic counter incremented whenever committed voxel contents in `ci` change.
+    #[inline]
+    pub fn chunk_epoch(&self, ci: usize) -> u64 {
+        self.chunk_epoch[ci]
     }
 
     /// Байты слоя изменений. Нетронутые чанки не стоят ничего.
@@ -1991,6 +2037,11 @@ impl World {
         // Снимок старше очереди передач её не несёт: пустая.
         self.transfers.clear();
         self.rebuild_pending_digs();
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        for e in &mut self.chunk_epoch {
+            *e = e.wrapping_add(1);
+        }
         s.ok()
     }
 
@@ -3160,5 +3211,56 @@ mod fill_tests {
         assert_eq!(w.solid_bits(0, ny, 0, 8), 0);
         assert_eq!(w.solid_bits(0, 0, nz, 8), 0);
         assert_eq!(w.solid_bits(0, 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn chunk_epoch_tracks_committed_mutations_resets_and_loads_without_wire_changes() {
+        let mut w = World::new(64, 64, 64, 64, Box::new(Holey));
+        let c0 = w.chunk_of(4, 4, 4).unwrap();
+        let c1 = w.chunk_of(40, 4, 40).unwrap();
+        assert_eq!(w.chunk_epoch(c0), 1);
+        assert_eq!(w.chunk_epoch(c1), 1);
+
+        // Pre-installing an exact generator chunk does not change voxel materials.
+        let built = w.build_chunk(c0);
+        w.install_chunk(c0, built);
+        assert_eq!(w.chunk_epoch(c0), 1);
+
+        // A no-op edit leaves chunk_epoch unchanged; a real edit bumps only that chunk.
+        let cur = w.material(4, 4, 4);
+        w.queue_edit(Edit::put(4, 4, 4, cur));
+        w.flush();
+        assert_eq!(w.chunk_epoch(c0), 1);
+
+        w.queue_edit(Edit::put(4, 4, 4, cur ^ 3));
+        w.flush();
+        let e0_after_edit = w.chunk_epoch(c0);
+        assert!(e0_after_edit > 1);
+        assert_eq!(w.chunk_epoch(c1), 1);
+
+        // Sparse restore_pristine bumps epochs cleanly.
+        let e1_before = w.chunk_epoch(c1);
+        w.restore_pristine();
+        assert!(w.chunk_epoch(c0) > e0_after_edit);
+        assert!(w.chunk_epoch(c1) > e1_before);
+
+        // Full-column reset_dirty=None path and load also bump epochs monotonically.
+        w.queue_edit(Edit::put(40, 4, 40, 7));
+        w.flush();
+        let mut blob = fx::blob::Blob::new();
+        w.save(&mut blob);
+        w.reset_dirty = None;
+        let before_full_reset = w.chunk_epoch(c1);
+        w.restore_pristine();
+        assert!(w.chunk_epoch(c1) > before_full_reset);
+
+        let before_load_0 = w.chunk_epoch(c0);
+        let before_load_1 = w.chunk_epoch(c1);
+        assert!(w.load(&mut fx::blob::Scan::new(&blob.v)));
+        assert!(w.chunk_epoch(c0) > before_load_0);
+        assert!(w.chunk_epoch(c1) > before_load_1);
+        let mut blob2 = fx::blob::Blob::new();
+        w.save(&mut blob2);
+        assert_eq!(blob.v, blob2.v);
     }
 }

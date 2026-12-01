@@ -100,7 +100,7 @@ fn assert_separate(s: &BlastRange) {
 fn assert_gate_clear(s: &BlastRange) {
     for (centre, half) in [(320,320),(1180,420)] {
         let wall = motion::Obstacle { moving:false, pos:[Fx::from_int(780),Fx::from_int(16),Fx::from_int(centre)],
-            height:Fx::from_int(48),head:0,half:[Fx::from_int(20),Fx::from_int(half)] };
+            height:Fx::from_int(48),head:0,half:[Fx::from_int(20),Fx::from_int(half)], ..Default::default() };
         for (id,u) in s.units.iter().enumerate() {
             assert!(motion::Obstacle::of(&u.motion,&u.body).penetration(&wall) <= Fx::from_int(4),
                 "actor {id} crossed a gate wall at {}",s.tick);

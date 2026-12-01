@@ -104,6 +104,7 @@ fn fine_fallback_requests_obstacles_once_and_matches_the_direct_fine_search() {
             pos: [Fx::from_int(315), Fx::ZERO, Fx::from_int(315)],
             head: 0,
             half: [Fx::from_int(8); 2],
+            ..Obstacle::default()
         };
         let mut expected = actual.clone();
         expected.coarse = None;
