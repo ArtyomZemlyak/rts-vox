@@ -168,17 +168,17 @@ python scripts/walking-lab.py --no-build --walkers strider --surfaces stairs --s
 
 Шестишаговый порядок верификации правок локомоции и подбора параметров:
 1. Одиночный целевой прогон (`walking-lab.py --no-build --walkers <w> --surfaces <s>`) и визуальная сверка `Ghost A/B` трассы (`--compare-trace` + `--html` / `--from-trace`).
-2. Рантайм-подбор скалярных порогов по `1..6` целям `.ron` через N-мерный `--sweep` или оценку готовых чекпоинтов через `--eval-candidates` в пакетном режиме `--batch` с экспортом `--write-best` и переносом проверенных чисел в `data/*.ron`.
+2. Подбор скалярных порогов по документированным целям `.ron` через `--sweep` или оценка готовых чекпоинтов через `--eval-candidates` в пакетном режиме `--batch` с экспортом `--write-best`. Перенос чисел в `data/*.ron` выполняется после отдельной проверки кандидата.
 3. Проверка группового трафика (`--scenario squad`, `--scenario crossing`) и живых перенацеливаний (`--scenario retarget`) со сверкой `--replay-check`.
 4. Проверка устойчивости к боевой потере конечности и боковому импульсу (`--sever-legs`, `--shove`) на рельефе и кратерах.
-5. Полная матрица `48` прогонов (`--preset all --jobs 4 --replay-check --diff-baseline <base.json> --gate`) с проверкой нулевых простоев, `all_hashes_same`, `all_replays_passed` и `all_matter_balanced`.
+5. Полная матрица `48` прогонов (`--preset all --jobs 4 --replay-check --diff-baseline <base.json> --gate`). Проверяются применимые пороги простоев, прибытие, баланс материи и replay. Сравнение хешей разных конфигураций имеет смысл только при совпадающем контракте входов.
 6. Единый приёмочный прогон `python scripts/test-fast.py --suite walking-gate --timeout 300` перед сборкой `release`.
 
-Актуальный результат и пределы приёмки отделены от исторических 48/48. В обзоре 736
-набор sim-core этого шлюза дал 92 passed / 2 failed: Commander не завершил маршрут на
-`DebrisRubbleHeaps` и превысил порог простоев на `CratersDynamic`. Поэтому текущий
-`walking-gate` не считается пройденным; подробности — SURF-01 в
-[736](analysis/736-motion-evolution-and-documentation-diff-review-20261130.md).
+Последняя исполненная сверка рабочего среза `e92269ec…` подтвердила 92 прошедших
+и два упавших теста `sim-core`. Commander не завершил маршрут на
+`DebrisRubbleHeaps` и превысил порог простоев на `CratersDynamic`. Раннер
+остановился после первого пакета. Исторические 48/48 относятся к своему срезу.
+[SURF-01 и повторный прогон](analysis/740-kimi-review-verification-20261130.md#734-и-736--движение-и-обучение).
 
 ## Походка: `motion-lab.py`, `gait_report.py` и границы диагностики
 
