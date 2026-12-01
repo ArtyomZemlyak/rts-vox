@@ -140,7 +140,7 @@ class HostScoreTests(unittest.TestCase):
             def fake_run(command, cwd, text, encoding, capture_output, check):
                 args.report.write_text(
                     "split,scenario,base_score,ml_score\n"
-                    "TRAIN,a,0,1000\nHOLDOUT,b,0,2\nHOLDOUT,c,0,4\n"
+                    "TRAIN,a,0,1000\nHOLDOUT_UNSEEN,b,0,2\nHOLDOUT_UNSEEN,c,0,4\n"
                 )
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 

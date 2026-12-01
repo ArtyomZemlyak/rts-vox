@@ -98,12 +98,12 @@ def score(args) -> dict:
     elif args.trainer == "battle":
         import score_battle_ai_ml
 
-        rows = [row for row in read_rows(report) if row["split"] == "HOLDOUT"]
+        rows = [row for row in read_rows(report) if row["split"] in {"HOLDOUT", "HOLDOUT_UNSEEN"}]
         measured = score_battle_ai_ml.summarize(rows)
         metric = measured["robust_score"]
         metric_name = "battle_holdout_robust"
     else:
-        rows = [row for row in read_rows(report) if row["split"] == "HOLDOUT"]
+        rows = [row for row in read_rows(report) if row["split"] in {"HOLDOUT", "HOLDOUT_UNSEEN"}]
         key = "ml_score" if args.trainer == "walking" else "v5_score"
         metric = finite_mean(rows, key)
         metric_name = f"{args.trainer}_holdout_score"
