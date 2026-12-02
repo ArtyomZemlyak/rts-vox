@@ -7,6 +7,7 @@ mod context;
 const PAIRS_PER_STATE: usize = 4;
 const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
 const CONTACT_ACTION_KINDS: usize = 3;
+const STANDARD_CONTACT_LIMIT: usize = 2;
 const CONTEXT_FEATURE_COUNT: usize = FEATURE_COUNT + context::COUNT;
 const INTERACTION_FEATURE_COUNT: usize = CONTEXT_FEATURE_COUNT + context::INTERACTION_COUNT;
 const SCORE_THRESHOLD: i64 = CONTACT_FEATURE_SCALE * 1000;
@@ -53,11 +54,19 @@ struct RecordedDecision {
     before: Vec<u8>,
     frame: AiFrame,
     moves: Vec<ContactWaypoint>,
+    evasive_start: Option<usize>,
     targets: Vec<Retarget>,
     own_armed: usize,
     other_armed: usize,
     end: u32,
     allied: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecisionMode {
+    Joint,
+    Contact,
+    ExpandedContact,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,7 +101,7 @@ impl RecordedDecision {
         tick: u32,
         end: u32,
         allied: bool,
-        adaptive: bool,
+        mode: DecisionMode,
     ) -> (Option<Self>, BlastRange) {
         assert!(tick >= range.tick && tick < end);
         while range.tick < tick && both_sides_armed(&range) {
@@ -116,12 +125,18 @@ impl RecordedDecision {
             allied,
             model,
         );
+        let adaptive = mode != DecisionMode::Joint;
         let mut moves = contact_waypoints(&range, &observation, &orders);
         if adaptive {
             moves.extend(contact_waypoints_on_axis(&range, &observation, &orders, true));
         } else if moves.is_empty() {
             return (None, range);
         }
+        let mut evasive = if mode == DecisionMode::ExpandedContact {
+            contact_waypoints_with_pattern(&range, &observation, &orders, WaypointPattern::Evade)
+        } else {
+            Vec::new()
+        };
         let count = |side| {
             observation
                 .units
@@ -174,12 +189,13 @@ impl RecordedDecision {
                 });
             }
         }
-        moves.retain(|option| {
+        let attack_accepted = |option: &ContactWaypoint| {
             trace.actors.iter().any(|actor| {
                 actor.actor == option.actor
                     && actor.accepted_order() == Some(AiOrder::Attack(option.target))
             })
-        });
+        };
+        moves.retain(attack_accepted);
         moves.sort_by_key(|option| {
             (
                 option.incoming_after,
@@ -189,10 +205,22 @@ impl RecordedDecision {
                 Reverse(option.step),
             )
         });
-        if adaptive {
+        let evasive_start = if adaptive {
             let mut distinct = BTreeSet::new();
             moves.retain(|option| distinct.insert((option.actor, option.point)));
-        }
+            if mode == DecisionMode::ExpandedContact {
+                let start = moves.len();
+                evasive.retain(attack_accepted);
+                evasive.sort_by_key(|option| (option.incoming_after, Reverse(option.incoming),
+                    option.auto_switch, option.step.unsigned_abs(), option.actor, option.point));
+                moves.extend(evasive.into_iter().filter(|option| distinct.insert((option.actor, option.point))));
+                Some(start)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         targets.sort_by_key(|option| (option.cost_delta, option.action.actor, option.destination));
         let mut distinct = BTreeSet::new();
         targets.retain(|option| distinct.insert((option.action.actor, option.destination)));
@@ -200,6 +228,7 @@ impl RecordedDecision {
             before,
             frame,
             moves,
+            evasive_start,
             targets,
             own_armed,
             other_armed,
@@ -313,10 +342,9 @@ impl RecordedDecision {
         pairs
     }
 
-    fn contact_options(&self) -> Vec<Plan> {
-        const LIMIT: usize = 2;
-        let targets = self.targets.len().min(LIMIT);
-        let moves = self.moves.len().min(LIMIT);
+    fn standard_contact_options(&self) -> Vec<Plan> {
+        let targets = self.targets.len().min(STANDARD_CONTACT_LIMIT);
+        let moves = self.evasive_start.unwrap_or(self.moves.len()).min(STANDARD_CONTACT_LIMIT);
         let mut choices: Vec<_> = (0..targets).map(Plan::Retarget)
             .chain((0..moves).map(Plan::Move)).collect();
         if let Some((target, route)) = self.pairs().into_iter()
@@ -324,6 +352,42 @@ impl RecordedDecision {
         {
             choices.push(Plan::Together(target, route));
         }
+        choices
+    }
+
+    fn contact_options(&self) -> Vec<Plan> {
+        let mut choices = self.standard_contact_options();
+        let Some(evasive_start) = self.evasive_start else { return choices; };
+        let base_routes = evasive_start.min(STANDARD_CONTACT_LIMIT);
+        let mut target_indices: Vec<_> = (0..self.targets.len().min(STANDARD_CONTACT_LIMIT)).collect();
+        let mut target_actors: BTreeSet<_> = target_indices.iter()
+            .map(|&index| self.targets[index].action.actor).collect();
+        for _ in 0..2 {
+            let Some(index) = (STANDARD_CONTACT_LIMIT..self.targets.len()).filter(|index| !target_indices.contains(index))
+                .min_by_key(|&index| (target_actors.contains(&self.targets[index].action.actor), index)) else { break; };
+            target_actors.insert(self.targets[index].action.actor);
+            target_indices.push(index);
+            choices.push(Plan::Retarget(index));
+        }
+
+        let mut route_indices: Vec<_> = (0..base_routes).collect();
+        let mut route_actors: BTreeSet<_> = route_indices.iter().map(|&index| self.moves[index].actor).collect();
+        for range in [base_routes..evasive_start, evasive_start..self.moves.len(), evasive_start..self.moves.len()] {
+            if let Some(index) = range.filter(|index| !route_indices.contains(index))
+                .min_by_key(|&index| (route_actors.contains(&self.moves[index].actor), index))
+            {
+                route_actors.insert(self.moves[index].actor);
+                route_indices.push(index);
+                choices.push(Plan::Move(index));
+            }
+        }
+        let expanded_pair = route_indices[base_routes..].iter().chain(&route_indices[..base_routes]).find_map(|&route| {
+            target_indices.iter().find(|&&target| {
+                (target >= STANDARD_CONTACT_LIMIT || route >= base_routes)
+                    && self.targets[target].action.actor != self.moves[route].actor
+            }).map(|&target| Plan::Together(target, route))
+        });
+        choices.extend(expanded_pair);
         choices
     }
 }
@@ -346,7 +410,7 @@ fn benchmark_match(
     let mut world = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
     let end = world.tick.saturating_add(arena.ticks);
     for &tick in ticks {
-        let (state, original) = RecordedDecision::record(world, model, tick, end, allied, false);
+        let (state, original) = RecordedDecision::record(world, model, tick, end, allied, DecisionMode::Joint);
         if let Some((world, plan)) =
             state.and_then(|state| select_plan(&state, weights, tick, singles_only))
         {
@@ -432,7 +496,7 @@ fn trials(
     let end = world.tick.saturating_add(arena.ticks);
     let mut baseline = None;
     for &tick in ticks {
-        let (state, original) = RecordedDecision::record(world, model, tick, end, allied, false);
+        let (state, original) = RecordedDecision::record(world, model, tick, end, allied, DecisionMode::Joint);
         if let Some(state) = state {
             write_trials(&mut output, &arena.name, &state, tick, || {
                 *baseline.get_or_insert_with(|| {
@@ -710,7 +774,7 @@ fn select_contact_preview(
     best.map(|(_, plan, world)| (plan, world))
 }
 
-type ContactChoice = ([usize; 3], [i64; FEATURE_COUNT], context::Inputs, BlastRange);
+type ContactChoice = ([usize; 3], [i64; FEATURE_COUNT], context::Inputs, bool, BlastRange);
 
 fn select_staged_contact(
     original: &BlastRange,
@@ -719,12 +783,13 @@ fn select_staged_contact(
     end: u32,
     allied: bool,
     weights: &[i32],
+    mode: DecisionMode,
 ) -> Option<ContactChoice> {
     if weights.iter().all(|&weight| weight == 0) {
         return None;
     }
     let tick = original.tick;
-    let state = RecordedDecision::record(origin(), model, tick, end, allied, true).0?;
+    let state = RecordedDecision::record(origin(), model, tick, end, allied, mode).0?;
     let contexts = context::context(original, &state);
     let mut ranked: Vec<_> = state.contact_options().into_iter().filter_map(|plan| {
         let key = contact_key(plan);
@@ -735,7 +800,10 @@ fn select_staged_contact(
     }).collect();
     ranked.sort_unstable();
     ranked.into_iter().find_map(|(_, key, plan, features, inputs)| {
-        apply_contact_plan(origin(), &state, plan).map(|world| (key, features, inputs, world))
+        apply_contact_plan(origin(), &state, plan).map(|world| {
+            let extra = mode == DecisionMode::ExpandedContact && !state.standard_contact_options().contains(&plan);
+            (key, features, inputs, extra, world)
+        })
     })
 }
 
@@ -746,6 +814,7 @@ fn staged_contact_trials(
     allied: bool,
     early_weights: &[i32],
     late_weights: &[i32],
+    mode: DecisionMode,
 ) -> String {
     const DELAY: u32 = 40;
     let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
@@ -753,20 +822,21 @@ fn staged_contact_trials(
     let end = original.tick.saturating_add(arena.ticks);
     let first = adaptive_contact(&mut original, end, allied, true, 0);
     let mut selected = first.and_then(|tick| {
-        select_staged_contact(&original, &origin, model, end, allied, early_weights).map(|choice| (tick, choice))
+        select_staged_contact(&original, &origin, model, end, allied, early_weights, mode).map(|choice| (tick, choice))
     });
     if selected.is_none() && first.is_some() && late_weights.iter().any(|&weight| weight != 0) {
         selected = adaptive_contact(&mut original, end, allied, true, DELAY).and_then(|tick| {
-            select_staged_contact(&original, &origin, model, end, allied, late_weights).map(|choice| (tick, choice))
+            select_staged_contact(&original, &origin, model, end, allied, late_weights, mode).map(|choice| (tick, choice))
         });
     }
-    let (tick, (key, features, inputs, world)) = match selected {
+    let (tick, (key, features, inputs, extra, world)) = match selected {
         Some((tick, choice)) => (i64::from(tick), choice),
-        None => (first.map_or(-1, i64::from), ([3, 0, 0], [0; FEATURE_COUNT], [0; context::COUNT], original)),
+        None => (first.map_or(-1, i64::from), ([3, 0, 0], [0; FEATURE_COUNT], [0; context::COUNT], false, original)),
     };
     let outcome = finish_trial(world, end, allied);
     let side = if allied { "Allied" } else { "Enemy" };
-    format!("{}\t{side}\t{tick}\t{key:?}\t{features:?}\t{}\t{:.6}\t{inputs:?}\n",
+    let menu = if mode == DecisionMode::ExpandedContact { if extra { "\texpanded" } else { "\tstandard" } } else { "" };
+    format!("{}\t{side}\t{tick}\t{key:?}\t{features:?}\t{}\t{:.6}\t{inputs:?}{menu}\n",
             arena.name, outcome.win, outcome.score)
 }
 
@@ -781,12 +851,13 @@ fn contact_trials(
     preview_ticks: Option<u32>,
     forecast_ticks: Option<u32>,
     include_context: bool,
+    mode: DecisionMode,
 ) -> String {
     let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let mut original = origin();
     let match_end = original.tick.saturating_add(arena.ticks);
     let recorded = adaptive_contact(&mut original, match_end, allied, after_shot, contact_delay).and_then(|tick| {
-        RecordedDecision::record(origin(), model, tick, match_end, allied, true).0
+        RecordedDecision::record(origin(), model, tick, match_end, allied, mode).0
     });
     let end = match (recorded.as_ref(), preview_ticks) {
         (Some(state), Some(ticks)) => state.frame.tick().saturating_add(ticks).min(match_end),
@@ -796,6 +867,8 @@ fn contact_trials(
     let contexts = recorded.as_ref().filter(|_| include_context)
         .map_or_else(BTreeMap::new, |state| context::context(&original, state));
     let inputs = |key| contexts.get(&key).unwrap_or(&[0; context::COUNT]);
+    let standard_keys: BTreeSet<_> = recorded.as_ref().filter(|_| mode == DecisionMode::ExpandedContact)
+        .into_iter().flat_map(|state| state.standard_contact_options().into_iter().map(contact_key)).collect();
     let side = if allied { "Allied" } else { "Enemy" };
     let mut text = String::new();
     let mut write_row = |policy: usize, key: [usize; 3], features: [i64; FEATURE_COUNT], outcome: MatchOutcome| {
@@ -806,6 +879,9 @@ fn contact_trials(
         }
         if include_context {
             write!(text, "\t{:?}", inputs(key)).unwrap();
+        }
+        if mode == DecisionMode::ExpandedContact {
+            text.push_str(if key == [3, 0, 0] || standard_keys.contains(&key) { "\tstandard" } else { "\texpanded" });
         }
         text.push('\n');
     };
@@ -867,6 +943,11 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let mode = if flags.clone().any(|arg| arg == "--expanded-menu") {
+        DecisionMode::ExpandedContact
+    } else {
+        DecisionMode::Contact
+    };
     let contact_delay = flags.clone().find_map(|arg| arg.strip_prefix("--contact-delay="))
         .map_or(0, |value| value.parse::<u32>().expect("unsigned contact delay"));
     let policies: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--weights="))
@@ -893,7 +974,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
                 "two contact stages need --after-first-shot and one initial and one late weight file");
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
-        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context")
+        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
             && !arg.starts_with("--late-weights=")
@@ -907,10 +988,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
     let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
         if let Some(late) = &late_weights {
-            return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late);
+            return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, forecast_ticks, include_context)
+                       &policies, preview_ticks, forecast_ticks, include_context, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");
@@ -919,6 +1000,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     if include_context {
         text.push_str("\tcontext");
+    }
+    if mode == DecisionMode::ExpandedContact {
+        text.push_str("\tmenu");
     }
     text.push('\n');
     for row in rows {
@@ -1026,7 +1110,7 @@ mod tests {
             let control = finish_trial(world, end, true);
             assert_eq!(control.score_parts, ordinary.score_parts);
             assert_eq!(control.win, ordinary.win);
-            let state = RecordedDecision::record(origin(), &model, tick, end, true, true).0.expect("contact decision");
+            let state = RecordedDecision::record(origin(), &model, tick, end, true, DecisionMode::Contact).0.expect("contact decision");
             let replay = finish_trial(apply_contact_orders(origin(), &state, &[]).expect("empty contact orders"), end, true);
             assert_eq!(replay.score_parts, ordinary.score_parts);
             assert_eq!(replay.win, ordinary.win);
