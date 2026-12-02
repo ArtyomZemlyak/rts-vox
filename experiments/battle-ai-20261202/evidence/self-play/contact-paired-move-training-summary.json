@@ -1,0 +1,2021 @@
+{
+  "source": {
+    "looplab_run": "rts-vox-contact-paired-move-corpus-v1",
+    "generation": "46db3eb5b396daf9ecf06566f1d5a8d15de3752f47d53c90e86ca567c30d5dbc",
+    "index_sha256": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "report_event_seq": 30
+  },
+  "corpus": {
+    "states": 80,
+    "points": {
+      "baseline": 0.51875,
+      "ordinary": 0.81875,
+      "combined": 0.8375
+    },
+    "pairs": 494,
+    "improved_states": 2,
+    "oracle_gain": 0.018750000000000044,
+    "cohort": "paired-move-corpus-v1",
+    "decision_stage": "first-sight",
+    "checkpoints": [
+      40,
+      80,
+      160,
+      320,
+      "terminal"
+    ],
+    "strata": {
+      "family": {
+        "crossing": {
+          "states": 16,
+          "points": {
+            "baseline": 0.5,
+            "ordinary": 0.9375,
+            "combined": 0.9375
+          },
+          "pairs": 102,
+          "improved_states": 0,
+          "oracle_gain": 0.0
+        },
+        "open": {
+          "states": 16,
+          "points": {
+            "baseline": 0.5,
+            "ordinary": 0.75,
+            "combined": 0.75
+          },
+          "pairs": 112,
+          "improved_states": 0,
+          "oracle_gain": 0.0
+        },
+        "ridge": {
+          "states": 16,
+          "points": {
+            "baseline": 0.5,
+            "ordinary": 0.84375,
+            "combined": 0.875
+          },
+          "pairs": 102,
+          "improved_states": 1,
+          "oracle_gain": 0.03125
+        },
+        "shield": {
+          "states": 16,
+          "points": {
+            "baseline": 0.5625,
+            "ordinary": 0.75,
+            "combined": 0.75
+          },
+          "pairs": 90,
+          "improved_states": 0,
+          "oracle_gain": 0.0
+        },
+        "spider": {
+          "states": 16,
+          "points": {
+            "baseline": 0.53125,
+            "ordinary": 0.8125,
+            "combined": 0.875
+          },
+          "pairs": 88,
+          "improved_states": 1,
+          "oracle_gain": 0.0625
+        }
+      },
+      "deployment": {
+        "approach": {
+          "states": 40,
+          "points": {
+            "baseline": 0.5375,
+            "ordinary": 0.8125,
+            "combined": 0.825
+          },
+          "pairs": 228,
+          "improved_states": 1,
+          "oracle_gain": 0.012499999999999956
+        },
+        "close": {
+          "states": 40,
+          "points": {
+            "baseline": 0.5,
+            "ordinary": 0.825,
+            "combined": 0.85
+          },
+          "pairs": 266,
+          "improved_states": 1,
+          "oracle_gain": 0.025000000000000022
+        }
+      },
+      "opponent": {
+        "rules": {
+          "states": 40,
+          "points": {
+            "baseline": 0.5375,
+            "ordinary": 0.85,
+            "combined": 0.85
+          },
+          "pairs": 247,
+          "improved_states": 0,
+          "oracle_gain": 0.0
+        },
+        "v18": {
+          "states": 40,
+          "points": {
+            "baseline": 0.5,
+            "ordinary": 0.7875,
+            "combined": 0.825
+          },
+          "pairs": 247,
+          "improved_states": 2,
+          "oracle_gain": 0.03749999999999998
+        }
+      }
+    }
+  },
+  "fit_sha256": "4a7865c9b03eb110809f9da0da230471b21d28842e8056cbfe6ea48a8708014b",
+  "fit": {
+    "states": 80,
+    "timing": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 7.857499993406236,
+        "cuda": 2.3496999929193407
+      },
+      "coefficient_parity": true,
+      "examples": 494,
+      "examples_changing_outcome": 35
+    },
+    "coefficients": [
+      -211,
+      15,
+      12,
+      12,
+      0,
+      -82,
+      0,
+      9,
+      146,
+      91,
+      301,
+      -338,
+      101,
+      -265,
+      286,
+      345,
+      18,
+      95,
+      -6,
+      -535,
+      5,
+      0,
+      -44,
+      0,
+      -23,
+      0,
+      -11,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -68,
+      0,
+      0,
+      0,
+      0,
+      -7,
+      0,
+      0,
+      165,
+      0,
+      5,
+      -36,
+      40,
+      -58,
+      1,
+      2,
+      12,
+      12,
+      4,
+      4,
+      0,
+      0,
+      15,
+      8,
+      1,
+      5,
+      -58,
+      -223,
+      165,
+      0,
+      32,
+      803,
+      209,
+      586,
+      115,
+      70,
+      -19,
+      -16,
+      139,
+      4,
+      0,
+      0,
+      0,
+      -10,
+      0,
+      51,
+      27,
+      2,
+      0,
+      0,
+      -15,
+      0,
+      0,
+      0,
+      56,
+      -51,
+      -16,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      45,
+      -555,
+      128,
+      173,
+      -468,
+      -60,
+      -134,
+      248,
+      -80,
+      161,
+      381,
+      214,
+      52,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -6,
+      209,
+      -185,
+      -238,
+      83,
+      -39,
+      274,
+      -61,
+      -4,
+      0,
+      0,
+      0,
+      10,
+      0,
+      67,
+      -1,
+      9,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      73,
+      -61
+    ],
+    "models": {
+      "family": {
+        "states": 80,
+        "oracle": 0.8375,
+        "slot_oracle": 0.80625,
+        "policies": {
+          "fixed-three": {
+            "points": 0.7,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 2,
+            "losses": 4
+          },
+          "ordinary-three": {
+            "points": 0.73125,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 0,
+            "losses": 0
+          },
+          "fixed-pair-slot": {
+            "points": 0.7,
+            "tried_pairs": 72,
+            "applied_pairs": 22,
+            "gains": 3,
+            "losses": 6
+          },
+          "learned-pair-slot": {
+            "points": 0.73125,
+            "tried_pairs": 57,
+            "applied_pairs": 18,
+            "gains": 1,
+            "losses": 1
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "states": 16,
+              "oracle": 0.9375,
+              "slot_oracle": 0.9375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.875,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "open": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 16,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 12,
+                  "applied_pairs": 1,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "ridge": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.5625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 7,
+                  "gains": 0,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.625,
+                  "tried_pairs": 13,
+                  "applied_pairs": 8,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "shield": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.65625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 2,
+                  "losses": 1
+                },
+                "learned-pair-slot": {
+                  "points": 0.625,
+                  "tried_pairs": 8,
+                  "applied_pairs": 1,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "spider": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.84375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.65625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 10,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.775,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 34,
+                  "applied_pairs": 6,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.725,
+                  "tried_pairs": 23,
+                  "applied_pairs": 6,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "close": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 38,
+                  "applied_pairs": 16,
+                  "gains": 3,
+                  "losses": 4
+                },
+                "learned-pair-slot": {
+                  "points": 0.7375,
+                  "tried_pairs": 34,
+                  "applied_pairs": 12,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8125,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7375,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7125,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.7375,
+                  "tried_pairs": 28,
+                  "applied_pairs": 7,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "v18": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.8,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.6875,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 2,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.725,
+                  "tried_pairs": 29,
+                  "applied_pairs": 11,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "deployment": {
+        "states": 80,
+        "oracle": 0.8375,
+        "slot_oracle": 0.80625,
+        "policies": {
+          "fixed-three": {
+            "points": 0.7,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 2,
+            "losses": 4
+          },
+          "ordinary-three": {
+            "points": 0.73125,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 0,
+            "losses": 0
+          },
+          "fixed-pair-slot": {
+            "points": 0.7,
+            "tried_pairs": 72,
+            "applied_pairs": 22,
+            "gains": 3,
+            "losses": 6
+          },
+          "learned-pair-slot": {
+            "points": 0.70625,
+            "tried_pairs": 43,
+            "applied_pairs": 5,
+            "gains": 0,
+            "losses": 2
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "states": 16,
+              "oracle": 0.9375,
+              "slot_oracle": 0.9375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.875,
+                  "tried_pairs": 10,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "open": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 16,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 10,
+                  "applied_pairs": 1,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "ridge": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.5625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 7,
+                  "gains": 0,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.625,
+                  "tried_pairs": 7,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "shield": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.65625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 2,
+                  "losses": 1
+                },
+                "learned-pair-slot": {
+                  "points": 0.5625,
+                  "tried_pairs": 8,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "spider": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.84375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.65625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.71875,
+                  "tried_pairs": 8,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.775,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 34,
+                  "applied_pairs": 6,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 31,
+                  "applied_pairs": 5,
+                  "gains": 0,
+                  "losses": 2
+                }
+              }
+            },
+            "close": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 38,
+                  "applied_pairs": 16,
+                  "gains": 3,
+                  "losses": 4
+                },
+                "learned-pair-slot": {
+                  "points": 0.7125,
+                  "tried_pairs": 12,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8125,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7375,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7125,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.7375,
+                  "tried_pairs": 21,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "v18": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.8,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.6875,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 2,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.675,
+                  "tried_pairs": 22,
+                  "applied_pairs": 2,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "opponent": {
+        "states": 80,
+        "oracle": 0.8375,
+        "slot_oracle": 0.80625,
+        "policies": {
+          "fixed-three": {
+            "points": 0.7,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 2,
+            "losses": 4
+          },
+          "ordinary-three": {
+            "points": 0.73125,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 0,
+            "losses": 0
+          },
+          "fixed-pair-slot": {
+            "points": 0.7,
+            "tried_pairs": 72,
+            "applied_pairs": 22,
+            "gains": 3,
+            "losses": 6
+          },
+          "learned-pair-slot": {
+            "points": 0.7375,
+            "tried_pairs": 49,
+            "applied_pairs": 14,
+            "gains": 2,
+            "losses": 1
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "states": 16,
+              "oracle": 0.9375,
+              "slot_oracle": 0.9375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.875,
+                  "tried_pairs": 8,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "open": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 16,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 12,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "ridge": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.5625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 7,
+                  "gains": 0,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.625,
+                  "tried_pairs": 8,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "shield": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.65625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 2,
+                  "losses": 1
+                },
+                "learned-pair-slot": {
+                  "points": 0.65625,
+                  "tried_pairs": 11,
+                  "applied_pairs": 1,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            },
+            "spider": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.84375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.65625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 10,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.775,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 34,
+                  "applied_pairs": 6,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.725,
+                  "tried_pairs": 18,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "close": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 38,
+                  "applied_pairs": 16,
+                  "gains": 3,
+                  "losses": 4
+                },
+                "learned-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 31,
+                  "applied_pairs": 10,
+                  "gains": 2,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8125,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7375,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7125,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 30,
+                  "applied_pairs": 8,
+                  "gains": 1,
+                  "losses": 1
+                }
+              }
+            },
+            "v18": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.8,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.6875,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 2,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.725,
+                  "tried_pairs": 19,
+                  "applied_pairs": 6,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          }
+        }
+      },
+      "seed-group": {
+        "states": 80,
+        "oracle": 0.8375,
+        "slot_oracle": 0.80625,
+        "policies": {
+          "fixed-three": {
+            "points": 0.7,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 2,
+            "losses": 4
+          },
+          "ordinary-three": {
+            "points": 0.73125,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 0,
+            "losses": 0
+          },
+          "fixed-pair-slot": {
+            "points": 0.7,
+            "tried_pairs": 72,
+            "applied_pairs": 22,
+            "gains": 3,
+            "losses": 6
+          },
+          "learned-pair-slot": {
+            "points": 0.73125,
+            "tried_pairs": 54,
+            "applied_pairs": 12,
+            "gains": 1,
+            "losses": 1
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "states": 16,
+              "oracle": 0.9375,
+              "slot_oracle": 0.9375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.875,
+                  "tried_pairs": 12,
+                  "applied_pairs": 4,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "open": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 16,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 8,
+                  "applied_pairs": 3,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "ridge": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.5625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 7,
+                  "gains": 0,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.6875,
+                  "tried_pairs": 8,
+                  "applied_pairs": 2,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "shield": {
+              "states": 16,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.65625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 2,
+                  "losses": 1
+                },
+                "learned-pair-slot": {
+                  "points": 0.5625,
+                  "tried_pairs": 14,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "spider": {
+              "states": 16,
+              "oracle": 0.875,
+              "slot_oracle": 0.84375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.65625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.71875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 14,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.78125,
+                  "tried_pairs": 12,
+                  "applied_pairs": 3,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.775,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6875,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "ordinary-three": {
+                  "points": 0.75,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 34,
+                  "applied_pairs": 6,
+                  "gains": 0,
+                  "losses": 2
+                },
+                "learned-pair-slot": {
+                  "points": 0.725,
+                  "tried_pairs": 20,
+                  "applied_pairs": 1,
+                  "gains": 0,
+                  "losses": 1
+                }
+              }
+            },
+            "close": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8375,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 1
+                },
+                "ordinary-three": {
+                  "points": 0.7125,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 38,
+                  "applied_pairs": 16,
+                  "gains": 3,
+                  "losses": 4
+                },
+                "learned-pair-slot": {
+                  "points": 0.7375,
+                  "tried_pairs": 34,
+                  "applied_pairs": 11,
+                  "gains": 1,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "states": 40,
+              "oracle": 0.85,
+              "slot_oracle": 0.8125,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.7375,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.7125,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 1,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.7625,
+                  "tried_pairs": 27,
+                  "applied_pairs": 5,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "v18": {
+              "states": 40,
+              "oracle": 0.825,
+              "slot_oracle": 0.8,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6625,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 1,
+                  "losses": 2
+                },
+                "ordinary-three": {
+                  "points": 0.7,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.6875,
+                  "tried_pairs": 36,
+                  "applied_pairs": 11,
+                  "gains": 2,
+                  "losses": 3
+                },
+                "learned-pair-slot": {
+                  "points": 0.7,
+                  "tried_pairs": 27,
+                  "applied_pairs": 7,
+                  "gains": 1,
+                  "losses": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "holdout": {
+        "states": 12,
+        "oracle": 0.75,
+        "slot_oracle": 0.75,
+        "policies": {
+          "fixed-three": {
+            "points": 0.5833333333333334,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 0,
+            "losses": 0
+          },
+          "ordinary-three": {
+            "points": 0.5833333333333334,
+            "tried_pairs": 0,
+            "applied_pairs": 0,
+            "gains": 0,
+            "losses": 0
+          },
+          "fixed-pair-slot": {
+            "points": 0.625,
+            "tried_pairs": 12,
+            "applied_pairs": 4,
+            "gains": 1,
+            "losses": 0
+          },
+          "learned-pair-slot": {
+            "points": 0.6666666666666666,
+            "tried_pairs": 10,
+            "applied_pairs": 5,
+            "gains": 2,
+            "losses": 0
+          }
+        },
+        "strata": {
+          "family": {
+            "open": {
+              "states": 6,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.6666666666666666,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.6666666666666666,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.75,
+                  "tried_pairs": 6,
+                  "applied_pairs": 3,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.6666666666666666,
+                  "tried_pairs": 5,
+                  "applied_pairs": 2,
+                  "gains": 0,
+                  "losses": 0
+                }
+              }
+            },
+            "shield": {
+              "states": 6,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.5,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.5,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.5,
+                  "tried_pairs": 6,
+                  "applied_pairs": 1,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.6666666666666666,
+                  "tried_pairs": 5,
+                  "applied_pairs": 3,
+                  "gains": 2,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "deployment": {
+            "close": {
+              "states": 12,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.5833333333333334,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.5833333333333334,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.625,
+                  "tried_pairs": 12,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.6666666666666666,
+                  "tried_pairs": 10,
+                  "applied_pairs": 5,
+                  "gains": 2,
+                  "losses": 0
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "states": 12,
+              "oracle": 0.75,
+              "slot_oracle": 0.75,
+              "policies": {
+                "fixed-three": {
+                  "points": 0.5833333333333334,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "ordinary-three": {
+                  "points": 0.5833333333333334,
+                  "tried_pairs": 0,
+                  "applied_pairs": 0,
+                  "gains": 0,
+                  "losses": 0
+                },
+                "fixed-pair-slot": {
+                  "points": 0.625,
+                  "tried_pairs": 12,
+                  "applied_pairs": 4,
+                  "gains": 1,
+                  "losses": 0
+                },
+                "learned-pair-slot": {
+                  "points": 0.6666666666666666,
+                  "tried_pairs": 10,
+                  "applied_pairs": 5,
+                  "gains": 2,
+                  "losses": 0
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "digests": {
+      "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-paired-move-corpus-v1\\nodes\\node_0\\paired-move-corpus-index.json": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+      "D:\\rts-vox-ml\\contact-paired-slot-smoke-v1\\pilot.json": "7967cad36702418faa5fd8350d14625d9ad1862e686897f007d47f6af742f12d",
+      "D:\\rts-vox-ml\\contact-paired-slot-v1\\paired-slot.txt": "83b016243df5a89d001c91c8c778e3b966eeb06d34c9197dea3adb11456214db"
+    }
+  },
+  "oracle_improvements": [
+    {
+      "family": "spider",
+      "seed": 20263565,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "tick": 0,
+      "baseline": -1,
+      "ordinary": -1,
+      "combined": 1,
+      "pairs": 7,
+      "improvements": [
+        {
+          "action": [
+            4,
+            0,
+            3
+          ],
+          "win": 1,
+          "individual": [
+            -1,
+            -1
+          ]
+        },
+        {
+          "action": [
+            4,
+            1,
+            3
+          ],
+          "win": 1,
+          "individual": [
+            -1,
+            -1
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263578,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "tick": 60,
+      "baseline": -1,
+      "ordinary": 0,
+      "combined": 1,
+      "pairs": 8,
+      "improvements": [
+        {
+          "action": [
+            4,
+            0,
+            6
+          ],
+          "win": 1,
+          "individual": [
+            -1,
+            -1
+          ]
+        }
+      ]
+    }
+  ]
+}
