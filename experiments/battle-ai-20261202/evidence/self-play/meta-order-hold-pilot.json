@@ -1,0 +1,79 @@
+{
+  "control_ceiling": 0.5,
+  "held_ceiling": 0.75,
+  "control_orders": {
+    "moves": 19,
+    "attacks": 11,
+    "reused": 9
+  },
+  "held_orders": {
+    "moves": 77,
+    "attacks": 36,
+    "reused": 4
+  },
+  "changes": [
+    {
+      "arena": "generated_spider_20262461_00",
+      "side": "Enemy",
+      "action": "left",
+      "before": -1,
+      "after": 1,
+      "one_tick": {
+        "score": -314.782606,
+        "moves": 1,
+        "attacks": 2
+      },
+      "held": {
+        "score": 713.221257,
+        "moves": 3,
+        "attacks": 5
+      }
+    },
+    {
+      "arena": "approach_spider_20262461_00",
+      "side": "Enemy",
+      "action": "left",
+      "before": -1,
+      "after": 1,
+      "one_tick": {
+        "score": -316.665669,
+        "moves": 1,
+        "attacks": 0
+      },
+      "held": {
+        "score": 509.998669,
+        "moves": 3,
+        "attacks": 0
+      }
+    },
+    {
+      "arena": "approach_spider_20262461_00",
+      "side": "Enemy",
+      "action": "cover",
+      "before": -1,
+      "after": 1,
+      "one_tick": {
+        "score": -316.666667,
+        "moves": 4,
+        "attacks": 0
+      },
+      "held": {
+        "score": 303.508512,
+        "moves": 18,
+        "attacks": 1
+      }
+    }
+  ],
+  "seed": 20262461,
+  "family": "spider",
+  "mixed": true,
+  "windows": [
+    1,
+    100
+  ],
+  "historical_one_tick_parity": true,
+  "sha256": {
+    "1": "a0a4e6e5fc9a0eca225f4f6e5aa989d2243e17f1820e1a99b72155c7f15f3294",
+    "100": "91bbbe3bc9183dd981d05fbd4c9a6b34928fd888eea4540f76bb2ee491ddd49a"
+  }
+}

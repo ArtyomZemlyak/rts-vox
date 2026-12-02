@@ -8,7 +8,7 @@ mod positions;
 #[path = "formation_plan_search.rs"]
 mod search;
 pub(super) use search::{benchmark_search, probe_replan, probe_search};
-pub(super) use search::{opening_order_proposals, META_ORDER_ACTIONS};
+pub(super) use search::{OpeningOrderPolicy, META_ORDER_ACTIONS};
 
 const INPUTS: usize = META_INPUTS + 6;
 const FEATURE_SCALE: i64 = 127;
@@ -68,7 +68,7 @@ impl Strategy {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Route {
     actor: usize,
     point: [i32; 2],
@@ -77,7 +77,7 @@ struct Route {
     shot: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Plan {
     strategy: Strategy,
     routes: Vec<Route>,

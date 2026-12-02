@@ -371,33 +371,74 @@ pub(in super::super) const META_ORDER_ACTIONS: [&str; 6] = [
     "focus", "left", "right", "pressure", "cover", "joint-salvo-live",
 ];
 
-pub(in super::super) fn opening_order_proposals(
-    world: &BlastRange,
-    observation: &Observation,
-    allied: bool,
-    ticks: u32,
-    action: usize,
-) -> Vec<Decision> {
-    let name = META_ORDER_ACTIONS[action];
-    if name == "joint-salvo-live" {
-        let mut proposals = Vec::new();
-        targeting::update_salvo(world, observation, allied, &mut proposals);
-        return proposals;
+#[derive(Clone, PartialEq, Eq)]
+pub(in super::super) struct OpeningOrderPolicy {
+    plan: Plan,
+    previous_target: Option<usize>,
+}
+
+impl OpeningOrderPolicy {
+    pub(in super::super) fn new(
+        world: &BlastRange,
+        observation: &Observation,
+        allied: bool,
+        ticks: u32,
+        action: usize,
+    ) -> Option<Self> {
+        let name = META_ORDER_ACTIONS[action];
+        let plan = if name == "joint-salvo-live" {
+            Plan {
+                strategy: Strategy::Focus,
+                routes: Vec::new(),
+                features: [0; super::INPUTS],
+                targeting: Targeting::CooperativeSalvo { initial: [None; 4] },
+                move_while_reloading: false,
+            }
+        } else {
+            branches(world, observation, allied, ticks)
+                .into_iter()
+                .find(|branch| branch.name == name)?
+                .plan
+        };
+        Some(Self { plan, previous_target: None })
     }
-    let Some(branch) = branches(world, observation, allied, ticks)
-        .into_iter()
-        .find(|branch| branch.name == name)
-    else {
-        return Vec::new();
-    };
-    proposed_orders(
-        world,
-        observation,
-        allied,
-        &branch.plan.routes,
-        &mut None,
-        branch.plan.targeting,
-    )
+
+    pub(in super::super) fn continue_orders(
+        &mut self,
+        world: &BlastRange,
+        observation: &Observation,
+        allied: bool,
+    ) -> Vec<Decision> {
+        if self.plan.strategy.assigns_positions() && !self.plan.routes.is_empty() {
+            let ready = positions::ready_shooters(world, observation, allied);
+            self.plan.routes.retain(|route| !ready.contains(&route.actor));
+        }
+        self.plan.routes.retain(|route| {
+            dist_euclid(observation.units[route.actor].position, route.point) > 40
+        });
+        self.first_orders(world, observation, allied)
+    }
+
+    pub(in super::super) fn first_orders(
+        &mut self,
+        world: &BlastRange,
+        observation: &Observation,
+        allied: bool,
+    ) -> Vec<Decision> {
+        if matches!(self.plan.targeting, Targeting::CooperativeSalvo { .. }) {
+            let mut proposals = Vec::new();
+            targeting::update_salvo(world, observation, allied, &mut proposals);
+            return proposals;
+        }
+        proposed_orders(
+            world,
+            observation,
+            allied,
+            &self.plan.routes,
+            &mut self.previous_target,
+            self.plan.targeting,
+        )
+    }
 }
 
 fn branches(

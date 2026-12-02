@@ -3036,6 +3036,7 @@ struct MetaLeague {
     rules_opening_ticks: u32,
     opening_only: bool,
     order_actions: bool,
+    order_ticks: u32,
 }
 
 struct MetaSample {
@@ -3050,6 +3051,7 @@ struct MetaSample {
 struct MetaOpeningOrders {
     packs: [usize; 2],
     proposals: Vec<Decision>,
+    continuation: Option<[Option<formation::OpeningOrderPolicy>; 2]>,
 }
 
 impl MetaLeague {
@@ -3147,7 +3149,7 @@ impl MetaLeague {
         forced_action: Option<usize>,
     ) -> (MatchOutcome, Vec<MetaSample>) {
         let (orders, mut sample) = self.prepare_opening_orders(&mut range, ticks, allied, rng, forced_action);
-        let outcome = finish_meta_opening_orders(range, ticks, allied, orders.proposals, &mut sample);
+        let outcome = finish_meta_opening_orders(range, ticks, self.order_ticks, allied, orders, &mut sample);
         let samples = if self.save_trace { vec![sample] } else { Vec::new() };
         (outcome, samples)
     }
@@ -3183,16 +3185,20 @@ impl MetaLeague {
             Some(Arc::clone(&self.packs[packs[1]])),
         );
 
-        let mut proposals = [(allied, action), (!allied, opponent_action)]
-            .into_iter()
-            .filter_map(|(side, action)| action.checked_sub(self.packs.len()).map(|order| (side, order)))
-            .flat_map(|(side, order)| {
-                formation::opening_order_proposals(range, &observation, side, ticks, order)
+        let mut policies = [(true, allies), (false, enemies)].map(|(side, action)| {
+            action.checked_sub(self.packs.len()).and_then(|order| {
+                formation::OpeningOrderPolicy::new(range, &observation, side, ticks, order)
             })
+        });
+        let mut proposals = [true, false].into_iter().zip(&mut policies)
+            .filter_map(|(side, policy)| policy.as_mut().map(|plan| plan.first_orders(range, &observation, side)))
+            .flatten()
             .collect::<Vec<_>>();
         proposals.sort_unstable_by_key(|decision| decision.actor);
+        let continuation = (ticks.min(self.order_ticks) > range.enemy_ai_tuning().decision_ticks
+            && policies.iter().any(Option::is_some)).then_some(policies);
         (
-            MetaOpeningOrders { packs, proposals },
+            MetaOpeningOrders { packs, proposals, continuation },
             MetaSample { tick, action, features, moves: 0, attacks: 0 },
         )
     }
@@ -3201,25 +3207,61 @@ impl MetaLeague {
 fn finish_meta_opening_orders(
     mut range: BlastRange,
     ticks: u32,
+    order_ticks: u32,
     allied: bool,
-    proposals: Vec<Decision>,
+    orders: MetaOpeningOrders,
     sample: &mut MetaSample,
 ) -> MatchOutcome {
-    if !proposals.is_empty() {
-        let mut runtime =
-            CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("paired opening runtime");
-        let accepted = runtime
-            .step_with_joint_tactical_orders(proposals)
-            .expect("paired opening orders");
-        for order in accepted {
-            if runtime.world().allied(order.actor) == allied {
-                sample.moves += usize::from(matches!(order.order, AiOrder::Move(_)));
-                sample.attacks += usize::from(matches!(order.order, AiOrder::Attack(_)));
-            }
-        }
-        range = contact_world(runtime);
+    let end = sample.tick.saturating_add(ticks);
+    if !orders.proposals.is_empty() {
+        range = apply_meta_orders(range, orders.proposals, allied, sample);
+    } else if orders.continuation.is_some() && both_sides_armed(&range) {
+        range.step();
     }
-    finish_contact_world(range, sample.tick.saturating_add(ticks), allied)
+    if let Some(mut policies) = orders.continuation {
+        let cutoff = end.min(sample.tick.saturating_add(order_ticks));
+        let interval = range.enemy_ai_tuning().decision_ticks;
+        let mut deadline = sample.tick.saturating_add(interval);
+        while deadline < cutoff {
+            while range.tick < deadline && both_sides_armed(&range) {
+                range.step();
+            }
+            if !both_sides_armed(&range) {
+                break;
+            }
+            let Some(observation) = range.enemy_ai_observation() else { break; };
+            assert_eq!(observation.decision_tick, deadline, "continued opening deadline");
+            let mut proposals: Vec<_> = [true, false].into_iter().zip(&mut policies)
+                .filter_map(|(side, policy)| policy.as_mut().map(|plan| plan.continue_orders(&range, &observation, side)))
+                .flatten()
+                .collect();
+            proposals.sort_unstable_by_key(|decision| decision.actor);
+            if proposals.is_empty() {
+                range.step();
+            } else {
+                range = apply_meta_orders(range, proposals, allied, sample);
+            }
+            deadline = deadline.saturating_add(interval);
+        }
+    }
+    finish_contact_world(range, end, allied)
+}
+
+fn apply_meta_orders(
+    range: BlastRange,
+    proposals: Vec<Decision>,
+    allied: bool,
+    sample: &mut MetaSample,
+) -> BlastRange {
+    let mut runtime = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("paired opening runtime");
+    let accepted = runtime.step_with_joint_tactical_orders(proposals).expect("paired opening orders");
+    for order in accepted {
+        if runtime.world().allied(order.actor) == allied {
+            sample.moves += usize::from(matches!(order.order, AiOrder::Move(_)));
+            sample.attacks += usize::from(matches!(order.order, AiOrder::Attack(_)));
+        }
+    }
+    contact_world(runtime)
 }
 
 fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
@@ -3256,7 +3298,7 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
                     (*outcome, true)
                 } else {
                     let outcome = finish_meta_opening_orders(
-                        world, arena.ticks, allied, orders.proposals.clone(), &mut sample,
+                        world, arena.ticks, league.order_ticks, allied, orders.clone(), &mut sample,
                     );
                     cache.push((orders, outcome, [sample.moves, sample.attacks]));
                     (outcome, false)
@@ -3305,6 +3347,7 @@ fn rollout_meta(args: &[String]) {
     let mut opening_only = false;
     let mut action_table = false;
     let mut order_actions = false;
+    let mut order_ticks = None;
     let mut family = None;
     for path in &args[9..] {
         if path == "--mixed-armies" {
@@ -3325,6 +3368,10 @@ fn rollout_meta(args: &[String]) {
             opening_only = true;
             continue;
         }
+        if let Some(ticks) = path.strip_prefix("--meta-order-ticks=") {
+            order_ticks = Some(ticks.parse::<u32>().expect("unsigned order tick count"));
+            continue;
+        }
         if let Some(name) = path.strip_prefix("--meta-family=") {
             family = Some(name);
             continue;
@@ -3343,6 +3390,9 @@ fn rollout_meta(args: &[String]) {
         packs.push(Arc::new(pack));
     }
     assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
+    assert!(order_ticks.is_none() || order_actions, "order ticks require --meta-order-actions");
+    let order_ticks = order_ticks.unwrap_or(1);
+    assert!(order_ticks > 0, "order ticks must be positive");
     assert!(!opening_only || rules_opening_ticks == 0, "a committed opening cannot use a timed Rules opening");
     assert!(!action_table || trace_path != "-", "the action table needs a TSV output path");
     let actions = packs.len() + usize::from(order_actions) * formation::META_ORDER_ACTIONS.len();
@@ -3351,7 +3401,7 @@ fn rollout_meta(args: &[String]) {
     let opponent_exploration = if baseline_path.is_some() || action_table { 0 } else { exploration / 2 };
     let league = MetaLeague {
         packs, learner, opponent, exploration, opponent_exploration, seed,
-        save_trace: trace_path != "-", rules_opening_ticks, opening_only, order_actions,
+        save_trace: trace_path != "-", rules_opening_ticks, opening_only, order_actions, order_ticks,
     };
     let split = if league.opponent.is_some() { Split::Train } else { Split::Holdout };
     assert!(baseline_path.is_none() || league.opponent.is_some(), "baseline requires a frozen opponent policy");
@@ -3403,6 +3453,7 @@ fn rollout_meta(args: &[String]) {
             rules_opening_ticks,
             opening_only,
             order_actions,
+            order_ticks,
         };
         let outcomes: Vec<_> = arenas
             .par_iter()
