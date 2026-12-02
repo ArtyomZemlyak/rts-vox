@@ -4,7 +4,7 @@ use super::{BattleLifecycle, Command, Outcome};
 use crate::blast::{
     ai::{AiOrder, Decision},
     battle::Phase,
-    BlastRange,
+    BlastRange, SnapshotDecodeError, SnapshotLimits,
 };
 use modding::explosion::ExplosionConfig;
 
@@ -155,6 +155,7 @@ struct Inbox {
 pub struct Checkpoint {
     world: Vec<u8>,
     inbox: Inbox,
+    snapshot_limits: SnapshotLimits,
 }
 
 pub struct CommandRuntime {
@@ -405,14 +406,25 @@ impl CommandRuntime {
         Checkpoint {
             world: self.world.snapshot(),
             inbox: self.inbox.clone(),
+            snapshot_limits: SnapshotLimits::DEFAULT,
         }
     }
     pub fn restore(config: ExplosionConfig, checkpoint: Checkpoint) -> Option<Self> {
-        let world = BlastRange::restore(config, &checkpoint.world)?;
-        checkpoint.inbox.valid_for(&world).then_some(())?;
+        Self::restore_checkpoint(config, checkpoint).ok()
+    }
+
+    pub fn restore_checkpoint(
+        config: ExplosionConfig,
+        checkpoint: Checkpoint,
+    ) -> Result<Self, SnapshotDecodeError> {
+        let world = BlastRange::restore_with_limits(config, &checkpoint.world, checkpoint.snapshot_limits)?;
+        Self::restore_inbox(world, checkpoint.inbox).ok_or(SnapshotDecodeError::InvalidCheckpoint)
+    }
+
+    fn restore_inbox(mut world: BlastRange, mut inbox: Inbox) -> Option<Self> {
+        inbox.valid_for(&world).then_some(())?;
         // Clone need not preserve spare Vec capacity. Reserve before use,
         // rather than allocating when a restored inbox accepts a command.
-        let mut inbox = checkpoint.inbox;
         inbox
             .entries
             .try_reserve_exact(inbox.limits.retained - inbox.entries.len())
@@ -421,7 +433,6 @@ impl CommandRuntime {
             .plans
             .try_reserve_exact(inbox.limits.retained - inbox.plans.len())
             .ok()?;
-        let mut world = world;
         if let Some(receipt) = inbox
             .plans
             .iter()

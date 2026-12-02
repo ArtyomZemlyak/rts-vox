@@ -14,7 +14,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use sim_core::blast::BlastRange;
+use sim_core::blast::{BlastRange, SnapshotLimits};
+
+#[path = "../../snapshot_file.rs"]
+mod snapshot_file;
 
 struct Args {
     ticks: u64,
@@ -136,11 +139,13 @@ fn run(a: &Args) -> Result<(), String> {
             sim
         }
         Some(p) => {
-            let buf = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let limits = SnapshotLimits::DEFAULT;
+            let buf = snapshot_file::read_file(p, limits.encoded_bytes)
+                .map_err(|e| format!("{}: {e}", p.display()))?;
             // Замер разбора отделён от чтения с диска: диск — не формат.
             let t0 = std::time::Instant::now();
-            let sim = BlastRange::restore(config, &buf)
-                .ok_or_else(|| format!("{}: снимок не принят", p.display()))?;
+            let sim = BlastRange::restore_with_limits(config, &buf, limits)
+                .map_err(|e| format!("{}: {e}", p.display()))?;
             if a.save_stats {
                 println!(
                     "загрузка: {} байт, разбор {} мкс, тик {}",

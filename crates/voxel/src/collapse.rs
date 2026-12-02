@@ -341,6 +341,21 @@ pub struct CollapseLayer {
 }
 
 impl CollapseLayer {
+    /// Dense chunk directories allocated with the pristine collapse layer.
+    pub fn base_allocation_bytes(size: [u32; 3]) -> Option<u64> {
+        use std::mem::size_of;
+        let [nx, ny, nz] = size.map(|n| u64::from(n).div_ceil(CS as u64));
+        let chunks = nx.checked_mul(ny)?.checked_mul(nz)?;
+        let chunk_bytes = size_of::<Option<Box<TopoChunk>>>()
+            + size_of::<Vec<(u8, u8, u8, bool)>>()
+            + size_of::<Option<Box<ChunkNodes>>>()
+            + 2 * size_of::<u32>()
+            + size_of::<bool>();
+        chunks.checked_mul(chunk_bytes as u64)?.checked_add(
+            chunks.div_ceil(64).checked_mul(size_of::<u64>() as u64)?,
+        )
+    }
+
     /// Run the full reference walk after every reuse and assert its frontier.
     /// Verification adds work only; it never changes authoritative state.
     pub fn verify_frontier_reuse(&mut self, enabled: bool) {

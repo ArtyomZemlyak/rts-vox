@@ -532,10 +532,7 @@ impl Replay {
         if self.recording {
             return Err("Сначала остановите запись".into());
         }
-        if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_FILE as u64 {
-            return Err("Файл записи слишком велик".into());
-        }
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let bytes = crate::snapshot_file::read_file(path, MAX_FILE).map_err(|e| e.to_string())?;
         let tape = Tape::decode(&bytes).ok_or("Файл записи повреждён или несовместим")?;
         self.cache_enabled = tape.snapshot.len() <= CACHE_BYTES;
         self.tape = Some(tape);

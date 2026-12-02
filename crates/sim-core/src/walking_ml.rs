@@ -926,7 +926,7 @@ pub fn build_nav_features(
     head: i32,
     body_span: Fx,
     step_height: i32,
-    neighbors: &[NeighborEye; 3],
+    neighbors: &[Option<NeighborEye>; 3],
     vel: Fx,
     max_speed: Fx,
     yaw_diff: i32,
@@ -936,9 +936,7 @@ pub fn build_nav_features(
     blocked_ticks: u32,
 ) -> ([i8; NAV_IN], bool) {
     let mut x = [0i8; NAV_IN];
-    let has_nb = neighbors
-        .iter()
-        .any(|nb| nb.dx != 0 || nb.dz != 0 || nb.closing_vx != 0 || nb.cross_vz != 0);
+    let has_nb = neighbors.iter().any(Option::is_some);
     let solo_terrace_headroom = !has_nb;
     let step_cap = step_height.max(2);
     let span_i = body_span.max(Fx::from_int(8)).to_int_trunc().max(8);
@@ -948,7 +946,7 @@ pub fn build_nav_features(
         step_cap.min(31)
     };
     let dh_scale = step_cap * 2;
-    let (_, dh_grid, local_grid, bottom_grid, _, mut any_hazard, _) =
+    let (_, dh_grid, local_grid, bottom_grid, _, any_hazard, _) =
         inspect_nav_grid_detailed_with_local(
             w,
             yielding,
@@ -978,14 +976,12 @@ pub fn build_nav_features(
     }
 
     for (k, nb) in neighbors.iter().enumerate() {
+        let Some(nb) = nb else { continue };
         let base = 15 + k * 4;
         x[base] = nb.dx;
         x[base + 1] = nb.dz;
         x[base + 2] = nb.closing_vx;
         x[base + 3] = nb.cross_vz;
-        if nb.dx != 0 || nb.dz != 0 || nb.closing_vx != 0 || nb.cross_vz != 0 {
-            any_hazard = true;
-        }
     }
 
     let spd_den = max_speed.max(Fx::ONE);
@@ -1002,7 +998,7 @@ pub fn build_nav_features(
     };
     x[31] = ((i64::from(blocked_ticks.min(30)) * 127) / 30).clamp(0, 127) as i8;
 
-    (x, any_hazard)
+    (x, any_hazard || has_nb)
 }
 
 /// Mirror a `NavHead` `32`-dim input under `z <-> -z` (`C2` bilateral reflection):
@@ -1037,7 +1033,7 @@ pub fn eval_nav_steering(
     head: i32,
     body_span: Fx,
     step_height: i32,
-    neighbors: &[NeighborEye; 3],
+    neighbors: &[Option<NeighborEye>; 3],
     vel: Fx,
     max_speed: Fx,
     yaw_diff: i32,
@@ -1082,15 +1078,12 @@ pub fn eval_nav_steering(
     let o2 = (i32::from(a[2]) - i32::from(b[2])) / 2;
     let o3 = (i32::from(a[3]) + i32::from(b[3])) / 2;
 
-    let has_neighbor = neighbors
-        .iter()
-        .any(|nb| nb.dx != 0 || nb.dz != 0 || nb.closing_vx != 0 || nb.cross_vz != 0);
+    let has_neighbor = neighbors.iter().any(Option::is_some);
     // Only apply the right-hand passing symmetry breaker when truly dead-center head-on
     // (`|dz| <= 4`); for any off-center neighbor (`|dz| > 4`), exact `C2` antisymmetric `o1`
     // steers away from `dz` without ever steering right into a neighbor already at `dz > 4`.
-    let head_on_center = neighbors[0].dx > 0
-        && neighbors[0].closing_vx > 8
-        && neighbors[0].dz.abs() <= 4;
+    let head_on_center = neighbors[0]
+        .is_some_and(|nb| nb.dx > 0 && nb.closing_vx > 8 && nb.dz.abs() <= 4);
 
     let weight = Fx::from_ratio(ml.nav_weight_milli, 1000);
     // Preserve 100% climbing pace on solo uneven terrain (steer around rocks instead of braking);

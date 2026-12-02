@@ -86,6 +86,10 @@ use voxel::topo::unit::CoreBufs;
 use voxel::unit::{Status, UnitBody};
 use voxel::{Generator, World};
 
+#[path = "range_snapshot_limits.rs"]
+mod snapshot_limits;
+pub use snapshot_limits::{SnapshotDecodeError, SnapshotLimits};
+
 #[cfg(test)]
 #[path = "range_contact_read_tests.rs"]
 mod contact_read_tests;
@@ -8496,7 +8500,15 @@ impl BlastRange {
     }
 
     pub fn restore(config: ExplosionConfig, bytes: &[u8]) -> Option<Self> {
-        Self::restore_observed(config, bytes, |_, _, _| {})
+        Self::restore_with_limits(config, bytes, SnapshotLimits::DEFAULT).ok()
+    }
+
+    pub fn restore_with_limits(
+        config: ExplosionConfig,
+        bytes: &[u8],
+        limits: SnapshotLimits,
+    ) -> Result<Self, SnapshotDecodeError> {
+        Self::restore_bounded_observed(config, bytes, limits, |_, _, _| {})
     }
     /// Pure decoder progress for diagnostics. Offset and optional unit index
     /// describe the last entered section if the snapshot is refused. Observing
@@ -8504,7 +8516,35 @@ impl BlastRange {
     pub fn restore_observed(
         config: ExplosionConfig,
         bytes: &[u8],
+        observe: impl FnMut(&'static str, usize, Option<usize>),
+    ) -> Option<Self> {
+        Self::restore_bounded_observed(config, bytes, SnapshotLimits::DEFAULT, observe).ok()
+    }
+
+    fn restore_bounded_observed(
+        config: ExplosionConfig,
+        bytes: &[u8],
+        limits: SnapshotLimits,
+        observe: impl FnMut(&'static str, usize, Option<usize>),
+    ) -> Result<Self, SnapshotDecodeError> {
+        if bytes.len() > limits.encoded_bytes {
+            return Err(SnapshotDecodeError::InputTooLarge {
+                bytes: bytes.len() as u64,
+                limit: limits.encoded_bytes as u64,
+            });
+        }
+        let mut error = SnapshotDecodeError::InvalidSnapshot;
+        Self::restore_inner(config, bytes, observe, |size| {
+            limits.check_world(size).map_err(|why| error = why).ok()
+        })
+        .ok_or(error)
+    }
+
+    fn restore_inner(
+        config: ExplosionConfig,
+        bytes: &[u8],
         mut observe: impl FnMut(&'static str, usize, Option<usize>),
+        check_world: impl FnOnce([u32; 3]) -> Option<()>,
     ) -> Option<Self> {
         observe("header", 0, None);
         let mut s = fx::blob::Scan::new(bytes);
@@ -8700,18 +8740,21 @@ impl BlastRange {
         } else {
             (config, None)
         };
-        let mut r = if s.bool() {
-            let data = s.u8s();
+        let layout = if s.bool() {
             // A valid full catalogue exceeds 64 KiB in canonical pretty RON.
             // This is a decoder ceiling, not a different snapshot wire format.
-            if data.len() > 256 * 1024 {
-                return None;
-            }
-            Self::with_saved_layout(
-                config,
-                RangeLayout::from_ron(std::str::from_utf8(&data).ok()?).ok()?,
-            )
-            .ok()?
+            let data = s.bounded_u8s(256 * 1024)?;
+            Some(RangeLayout::from_ron(std::str::from_utf8(data).ok()?).ok()?)
+        } else {
+            None
+        };
+        if !s.ok() || s.left() == 0 {
+            return None;
+        }
+        check_world(layout.as_ref().map_or(SIZE, |layout| layout.size))?;
+        observe("world_allocation", bytes.len() - s.left(), None);
+        let mut r = if let Some(layout) = layout {
+            Self::with_saved_layout(config, layout).ok()?
         } else {
             Self::build_scene(config, None, extended, witness)
         };

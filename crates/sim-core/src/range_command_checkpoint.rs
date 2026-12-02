@@ -5,10 +5,11 @@ const MAGIC: u64 = u64::from_le_bytes(*b"RTSCMD01");
 const VERSION: u32 = 1;
 
 /// Caller-owned ceilings for loading local checkpoints, not gameplay quotas.
-/// The embedded physical snapshot uses the existing trusted-save loader.
 #[derive(Clone, Copy, Debug)]
 pub struct DecodeLimits {
-    pub world_bytes: usize,
+    /// Full checkpoint, including the header, ingress and checksum.
+    pub file_bytes: usize,
+    pub snapshot: SnapshotLimits,
     pub runtime: Limits,
     pub plan_decisions: usize,
 }
@@ -49,17 +50,35 @@ impl Checkpoint {
     /// constructing a checkpoint. Restore also validates ingress against world.
     /// The checksum detects damage; it is not transport authentication.
     pub fn from_bytes(bytes: &[u8], limits: DecodeLimits) -> Option<Self> {
+        Self::decode(bytes, limits).ok()
+    }
+
+    pub fn decode(bytes: &[u8], limits: DecodeLimits) -> Result<Self, SnapshotDecodeError> {
+        if bytes.len() > limits.file_bytes {
+            return Err(SnapshotDecodeError::InputTooLarge {
+                bytes: bytes.len() as u64,
+                limit: limits.file_bytes as u64,
+            });
+        }
+        let mut header = Scan::new(bytes);
+        if header.u64() != MAGIC || header.u32() != VERSION {
+            return Err(SnapshotDecodeError::InvalidCheckpoint);
+        }
+        let length = header.u64();
+        if length > limits.snapshot.encoded_bytes as u64 {
+            return Err(SnapshotDecodeError::InputTooLarge {
+                bytes: length,
+                limit: limits.snapshot.encoded_bytes as u64,
+            });
+        }
+        Self::decode_payload(bytes, limits, length as usize)
+            .ok_or(SnapshotDecodeError::InvalidCheckpoint)
+    }
+
+    fn decode_payload(bytes: &[u8], limits: DecodeLimits, length: usize) -> Option<Self> {
         let end = bytes.len().checked_sub(8)?;
         let payload = &bytes[..end];
         if u64::from_le_bytes(bytes[end..].try_into().ok()?) != checksum(payload) {
-            return None;
-        }
-        let mut header = Reader(Scan::new(payload));
-        if header.0.u64() != MAGIC || header.0.u32() != VERSION {
-            return None;
-        }
-        let length = header.size()?;
-        if !header.0.ok() || length > limits.world_bytes {
             return None;
         }
         let world_end = 20usize.checked_add(length)?;
@@ -177,7 +196,7 @@ impl Checkpoint {
         let mut copy = Vec::new();
         copy.try_reserve_exact(world.len()).ok()?;
         copy.extend_from_slice(world);
-        Some(Self { world: copy, inbox })
+        Some(Self { world: copy, inbox, snapshot_limits: limits.snapshot })
     }
 }
 

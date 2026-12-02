@@ -53,6 +53,71 @@ fn tactical_orders_use_existing_admission_and_preserve_fallback() {
 }
 
 #[test]
+fn unload_crawler_on_ai_deadline_records_and_replays_autonomy() {
+    use modding::range::{RangeLayout, RangeUnitDef};
+    use modding::range_economy::RangeEconomy;
+
+    for (loaded, dock, accepted) in [
+        (true, Some(1), true),
+        (true, None, true),
+        (true, Some(2), false),
+        (false, None, false),
+    ] {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../data/fixture-drive.ron")).unwrap();
+        layout.size[1] = 512;
+        layout.battle = true;
+        layout.economy = Some(RangeEconomy::stock());
+        layout.units = [
+            (RangeUnitKind::Crawler, true, [200, 16, 400]),
+            (RangeUnitKind::GrebenStorage, true, [500, 16, 400]),
+            (RangeUnitKind::Tank, false, [520, 16, 620]),
+        ]
+        .map(|(kind, allied, at)| RangeUnitDef { kind, allied, at, weapon: None })
+        .to_vec();
+        let config = ExplosionConfig::from_ron(include_str!("../../../data/explosion.ron")).unwrap();
+        let mut world = BlastRange::with_layout(config, layout).unwrap();
+        world.set_physics_workers(1);
+        world.set_navigation_workers(1);
+        assert!(world.set_ai_vs_ai(true));
+        if loaded {
+            let tank = world.mining().unwrap().tank(0).unwrap();
+            let ground = world.matter.economy.ground;
+            world.matter.economy.ledger.reveal(ground, 100);
+            assert_eq!(world.matter.economy.ledger.transfer(ground, tank, 100), 100);
+        }
+        world.start_battle().unwrap();
+        let mut runtime = CommandRuntime::new(
+            world,
+            7,
+            Limits { retained: 2, producers: 1, per_tick: 1 },
+        )
+        .unwrap();
+        let receipt = runtime
+            .submit(Envelope {
+                epoch: 7,
+                producer: 0,
+                sequence: 0,
+                requested_tick: 0,
+                command: Command::UnloadCrawler { actor: 0, dock },
+            })
+            .unwrap();
+        let mut replay = replica(&runtime);
+        let frame = runtime.step_record_ai().unwrap().expect("first AI deadline");
+        assert_eq!(frame.allied.is_some(), !accepted);
+        let outcome = if accepted { Outcome::Applied } else { Outcome::Rejected };
+        assert_eq!(runtime.receipt(receipt.id).unwrap().outcome, Some(outcome));
+        assert_eq!(runtime.world.battle.autonomous, !accepted);
+        if accepted {
+            assert_eq!(runtime.world.crawler_unloading_bay(0).map(|(dock, _)| dock), Some(1));
+        }
+        replay.step_replay_ai(Some(frame)).unwrap();
+        assert_eq!(runtime.state_hash(), replay.state_hash());
+        same(runtime.world(), replay.world());
+    }
+}
+
+#[test]
 fn manual_handoff_on_ai_deadline_records_and_replays_without_allied_rules() {
     for command in [
         Command::Order {
@@ -386,7 +451,11 @@ fn replica(r: &CommandRuntime) -> CommandRuntime {
     let cp = Checkpoint::from_bytes(
         &r.checkpoint().to_bytes(),
         DecodeLimits {
-            world_bytes: 16 * 1024 * 1024,
+            file_bytes: 64 * 1024 * 1024,
+            snapshot: SnapshotLimits {
+                encoded_bytes: 16 * 1024 * 1024,
+                ..SnapshotLimits::DEFAULT
+            },
             runtime: r.inbox.limits,
             plan_decisions: 2,
         },

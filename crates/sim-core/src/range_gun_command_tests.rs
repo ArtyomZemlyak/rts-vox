@@ -274,7 +274,11 @@ fn replica(r: &CommandRuntime) -> CommandRuntime {
     let cp = Checkpoint::from_bytes(
         &bytes,
         DecodeLimits {
-            world_bytes: 32 * 1024 * 1024,
+            file_bytes: 64 * 1024 * 1024,
+            snapshot: SnapshotLimits {
+                encoded_bytes: 32 * 1024 * 1024,
+                ..SnapshotLimits::DEFAULT
+            },
             runtime: r.inbox.limits,
             plan_decisions: 2,
         },

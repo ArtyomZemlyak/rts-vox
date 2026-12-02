@@ -21,7 +21,9 @@ use render::model::weather;
 use render::occlusion::OcclusionPlugin;
 use render::recording::Recording;
 use render::{look, presentation};
-use sim_core::blast::{BlastRange, GUN};
+use sim_core::blast::{BlastRange, SnapshotLimits, GUN};
+#[path = "../../../snapshot_file.rs"]
+mod snapshot_file;
 #[path = "blast/bodies.rs"]
 mod bodies;
 #[cfg(test)]
@@ -260,8 +262,10 @@ fn read_layout(file: Option<&str>) -> Result<Option<RangeLayout>, String> {
 /// fixtures, ADR-671). The file is read here, in the render binary; the
 /// simulation decodes bytes with the window's weapon configuration.
 fn read_snapshot(file: &str, c: ExplosionConfig) -> Result<BlastRange, String> {
-    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    BlastRange::restore(c, &bytes).ok_or_else(|| format!("{file}: not a range snapshot"))
+    let limits = SnapshotLimits::DEFAULT;
+    let bytes = snapshot_file::read_file(std::path::Path::new(file), limits.encoded_bytes)
+        .map_err(|e| format!("{file}: {e}"))?;
+    BlastRange::restore_with_limits(c, &bytes, limits).map_err(|e| format!("{file}: {e}"))
 }
 /// The fixtures write with `explosion.ron` as it stands: the window's
 /// default weapon must be that preset, or `--load` would read their saves

@@ -355,32 +355,47 @@ struct Trip {
 }
 
 impl BlastRange {
-    /// Send a loaded crawler to a friendly dock, preserving its work order.
-    pub(crate) fn order_crawler_unload(&mut self, id: usize, requested_dock: Option<usize>) -> battle::commands::Outcome {
-        use battle::commands::Outcome;
+    /// Shared admission and dock selection for execution and AI replay preflight.
+    pub(in crate::blast) fn crawler_unload_dock(
+        &self,
+        phase: battle::Phase,
+        id: usize,
+        requested_dock: Option<usize>,
+    ) -> Option<u16> {
         use modding::range::RangeUnitKind;
-        let Some(unit) = self.units.get(id) else { return Outcome::Rejected; };
+        let unit = self.units.get(id)?;
         if !unit.status.alive || !unit.status.engine || unit.kind != RangeUnitKind::Crawler
-            || !self.allied(id) || !matches!(self.battle.phase, battle::Phase::Setup | battle::Phase::Fighting)
+            || !self.allied(id) || !matches!(phase, battle::Phase::Setup | battle::Phase::Fighting)
             || self.tank_fill(id).is_none_or(|(held, _)| held == 0) {
-            return Outcome::Rejected;
+            return None;
         }
-        let Some(m) = self.mining.as_ref() else { return Outcome::Rejected; };
-        let Some(h) = m.haul.as_ref() else { return Outcome::Rejected; };
-        if self.matter.economy.ledger.room(h.store_of(id)) == 0 { return Outcome::Rejected; }
-        if requested_dock.is_some_and(|d| !h.dock_ok(&m.data, &self.units, id, d)) { return Outcome::Rejected; }
+        let m = self.mining.as_ref()?;
+        let h = m.haul.as_ref()?;
+        if self.matter.economy.ledger.room(h.store_of(id)) == 0
+            || requested_dock.is_some_and(|d| !h.dock_ok(&m.data, &self.units, id, d))
+        {
+            return None;
+        }
         let dock = requested_dock.or_else(|| (0..self.units.len())
             .filter(|&d| self.units[d].kind == RangeUnitKind::GrebenStorage && h.dock_ok(&m.data, &self.units, id, d))
             .min_by_key(|&d| (distance2(&self.units[id], &self.units[d]), d))
             .or_else(|| h.nearest_dock(&m.data, &self.units, id)));
-        let Some(dock) = dock.and_then(|d| u16::try_from(d).ok()) else { return Outcome::Rejected; };
+        u16::try_from(dock?).ok()
+    }
+
+    /// Send a loaded crawler to a friendly dock, preserving its work order.
+    pub(crate) fn order_crawler_unload(&mut self, id: usize, requested_dock: Option<usize>) -> battle::commands::Outcome {
+        use battle::commands::Outcome;
+        let Some(dock) = self.crawler_unload_dock(self.battle.phase, id, requested_dock) else {
+            return Outcome::Rejected;
+        };
         if !matches!(self.battle.actors[id].order, battle::Order::Dig(_) | battle::Order::Reclaim(_)) {
             self.battle.actors[id].order = battle::Order::Hold;
         }
         self.units[id].motion.pilot = None;
         self.units[id].motion.stop();
         self.mining.as_mut().unwrap().haul.as_mut().unwrap().legs[id] = Leg::Hauling(Some(dock));
-        if self.battle.autonomous { self.battle.autonomous = false; }
+        self.battle.autonomous = false;
         Outcome::Applied
     }
 

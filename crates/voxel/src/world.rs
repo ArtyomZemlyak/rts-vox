@@ -475,6 +475,29 @@ fn fill_ceiling(nx: u32, ny: u32, nz: u32, wx: u32, bits: &[u64]) -> Vec<u16> {
 }
 
 impl World {
+    /// Size of the dense buffers allocated by world construction.
+    pub fn base_allocation_bytes([nx, ny, nz]: [u32; 3]) -> Option<u64> {
+        use std::{mem::size_of, sync::OnceLock};
+        let [nx, ny, nz] = [nx, ny, nz].map(u64::from);
+        let occupancy = nx.div_ceil(64).checked_mul(ny)?.checked_mul(nz)?;
+        let columns = nx.checked_mul(nz)?;
+        let [cx, cy, cz] = [nx, ny, nz].map(|n| n.div_ceil(CS as u64));
+        let chunks = cx.checked_mul(cy)?.checked_mul(cz)?;
+        let chunk_bytes = size_of::<Option<Arc<Paletted>>>()
+            + size_of::<Option<Box<[u32]>>>()
+            + size_of::<u32>()
+            + size_of::<u64>();
+        let floor_tiles = nx.div_ceil(8).checked_mul(nz.div_ceil(8))?;
+        let floor_blocks = nx.div_ceil(32).checked_mul(nz.div_ceil(32))?;
+        occupancy.checked_mul(size_of::<u64>() as u64)?
+            .checked_add(columns.checked_mul(size_of::<u16>() as u64)?)?
+            .checked_add(chunks.checked_mul(chunk_bytes as u64)?)?
+            .checked_add(floor_tiles.checked_mul(size_of::<OnceLock<FloorTile>>() as u64)?)?
+            .checked_add(
+                floor_blocks.checked_mul(size_of::<OnceLock<navigation_floor::Block>>() as u64)?,
+            )
+    }
+
     /// Создать мир и построить битовый объём из генератора.
     ///
     /// Построение — единственное место, где генератор обходится целиком;

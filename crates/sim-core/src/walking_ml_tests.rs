@@ -12,6 +12,39 @@ use voxel::{Generator, UnitBody, World};
 
 const FLOOR: i32 = 16;
 
+#[test]
+fn neighbor_eye_preserves_a_present_zero_sample() {
+    let world = World::new(
+        128,
+        32,
+        128,
+        100,
+        Box::new(TestTerrain { hills: false, craters: false }),
+    );
+    let sample = |neighbors| {
+        super::build_nav_features(
+            &world, &[], [64, FLOOR, 64].map(Fx::from_int), 0, Fx::from_int(12), 4,
+            neighbors, Fx::ZERO, Fx::ONE, 0, 0, 2000, 4, 0,
+        )
+    };
+    let absent = [None; 3];
+    let present = [Some(super::NeighborEye::default()), None, None];
+    let (empty_features, empty_hazard) = sample(&absent);
+    let (zero_features, zero_hazard) = sample(&present);
+    assert_eq!(empty_features, zero_features, "the stock INT8 input stays compatible");
+    assert!(!empty_hazard && zero_hazard);
+
+    let ml = motion::stock_walking_ml().with_mode(modding::walking_ml::LocomotionMode::Hybrid);
+    let steer = |neighbors| {
+        super::eval_nav_steering(
+            &ml, &world, &[], [64, FLOOR, 64].map(Fx::from_int), 0, Fx::from_int(12), 4,
+            neighbors, Fx::ZERO, Fx::ONE, 0, 0, 2000, 4, 0,
+        )
+    };
+    assert!(!steer(&absent).active);
+    assert!(steer(&present).active);
+}
+
 struct TestTerrain {
     hills: bool,
     craters: bool,
@@ -1087,7 +1120,7 @@ fn nav_head_se2_c2_symmetry_and_locomotion_modes() {
         Box::new(BoulderWorld { boulder: None }),
     );
     let pos = [Fx::from_int(256), Fx::from_int(FLOOR), Fx::from_int(256)];
-    let empty_nb = [super::NeighborEye::default(); 3];
+    let empty_nb = [None; 3];
 
     let hybrid_ml = ml.with_mode(modding::walking_ml::LocomotionMode::Hybrid);
     let full_ml = ml.with_mode(modding::walking_ml::LocomotionMode::Ml);
@@ -1179,34 +1212,34 @@ fn nav_head_se2_c2_symmetry_and_locomotion_modes() {
     let head_l = fx::angle::FULL / 6;
     let head_r = -head_l;
     let nb_l = [
-        super::NeighborEye {
+        Some(super::NeighborEye {
             dx: 40,
             dz: 24,
             closing_vx: 64,
             cross_vz: -18,
-        },
-        super::NeighborEye {
+        }),
+        Some(super::NeighborEye {
             dx: 72,
             dz: -16,
             closing_vx: 20,
             cross_vz: 12,
-        },
-        super::NeighborEye::default(),
+        }),
+        None,
     ];
     let nb_r = [
-        super::NeighborEye {
+        Some(super::NeighborEye {
             dx: 40,
             dz: -24,
             closing_vx: 64,
             cross_vz: 18,
-        },
-        super::NeighborEye {
+        }),
+        Some(super::NeighborEye {
             dx: 72,
             dz: 16,
             closing_vx: 20,
             cross_vz: -12,
-        },
-        super::NeighborEye::default(),
+        }),
+        None,
     ];
     let nav_l = super::eval_nav_steering(
         &hybrid_ml,
@@ -1317,7 +1350,7 @@ fn nav_probe_distinguishes_step_8_from_cliff_32_side_cliff_and_wall_across_all_4
 
     let ml = motion::stock_walking_ml();
     let pos = [Fx::from_int(48), Fx::from_int(48), Fx::from_int(128)];
-    let empty_nb = [super::NeighborEye::default(); 3];
+    let empty_nb = [None; 3];
 
     let frames: [(RangeUnitKind, UnitBody); 4] = [
         (RangeUnitKind::Commander, voxel::unit::commander()),

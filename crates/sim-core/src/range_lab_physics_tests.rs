@@ -1252,7 +1252,11 @@ fn lab_physics_pending_brush_command_survives_owner_wire_checkpoint() {
         .unwrap();
     let bytes = runtime.checkpoint().to_bytes();
     let bounds = DecodeLimits {
-        world_bytes: 16 << 20,
+        file_bytes: 64 * 1024 * 1024,
+        snapshot: SnapshotLimits {
+            encoded_bytes: 16 << 20,
+            ..SnapshotLimits::DEFAULT
+        },
         runtime: Limits {
             retained: 8,
             producers: 1,

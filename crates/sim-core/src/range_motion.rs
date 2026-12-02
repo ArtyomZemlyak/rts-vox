@@ -11536,7 +11536,7 @@ impl Motion {
                         }
                     }
                 }
-                let mut neighbors = [crate::walking_ml::NeighborEye::default(); 3];
+                let mut neighbors = [None; 3];
                 if merged[0].is_some() {
                     has_steering_neighbor = true;
                     // Anchor traffic neighbor lateral sign (`dz`) to route heading (`pre_nav_want`)
@@ -11565,12 +11565,12 @@ impl Motion {
                         let rel_vz = own_vz.sub(nb.vel[1]);
                         let closing = rel_vx.mul(nc).add(rel_vz.mul(ns));
                         let crossing = rel_vz.mul(nc).sub(rel_vx.mul(ns));
-                        neighbors[k] = crate::walking_ml::NeighborEye {
+                        neighbors[k] = Some(crate::walking_ml::NeighborEye {
                             dx: crate::walking_ml::fx_ratio_i8(dx_l, passing_reach),
                             dz: crate::walking_ml::fx_ratio_i8(dz_l, passing_reach),
                             closing_vx: crate::walking_ml::fx_ratio_i8(closing, spd_den),
                             cross_vz: crate::walking_ml::fx_ratio_i8(crossing, spd_den),
-                        };
+                        });
                     }
                 }
                 let out = if eval_nav {
@@ -11607,16 +11607,16 @@ impl Motion {
                         );
                     let mut nb_trace = [crate::gait::NeighborTrace::default(); 3];
                     for k in 0..3 {
-                        if merged[k].is_some() {
+                        if let Some(neighbor) = neighbors[k] {
                             any_hazard = true;
                             nb_trace[k] = crate::gait::NeighborTrace {
                                 valid: true,
                                 world_pos: merged[k].pos,
                                 world_vel: merged[k].vel,
-                                dx: neighbors[k].dx,
-                                dz: neighbors[k].dz,
-                                closing_vx: neighbors[k].closing_vx,
-                                cross_vz: neighbors[k].cross_vz,
+                                dx: neighbor.dx,
+                                dz: neighbor.dz,
+                                closing_vx: neighbor.closing_vx,
+                                cross_vz: neighbor.cross_vz,
                             };
                         }
                     }

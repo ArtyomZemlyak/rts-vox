@@ -202,8 +202,8 @@ impl<'a> Scan<'a> {
         self.bad = true;
     }
 
-    fn take(&mut self, n: usize) -> &[u8] {
-        if self.at + n > self.b.len() {
+    fn take(&mut self, n: usize) -> &'a [u8] {
+        if n > self.left() {
             self.bad = true;
             self.at = self.b.len();
             return &[];
@@ -296,6 +296,16 @@ impl<'a> Scan<'a> {
     pub fn u8s(&mut self) -> Vec<u8> {
         let n = self.count(1);
         self.take(n).to_vec()
+    }
+
+    /// Borrow a length-prefixed byte field within its caller's ceiling.
+    pub fn bounded_u8s(&mut self, max: usize) -> Option<&'a [u8]> {
+        let n = self.u32() as usize;
+        if !self.ok() || n > max || n > self.left() {
+            self.spoil();
+            return None;
+        }
+        Some(self.take(n))
     }
 
     pub fn bools(&mut self) -> Vec<bool> {

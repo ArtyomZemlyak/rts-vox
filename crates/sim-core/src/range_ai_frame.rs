@@ -69,6 +69,11 @@ impl CommandRuntime {
                 Command::QueueOrder{actor,order,destination} if self.world.queued_input_admitted(actor,order,destination)=>{autonomous=false;}
                 Command::CancelLastOrder{actor} if self.world.units.get(actor).is_some_and(|u|u.status.alive && self.world.allied(actor)) && !self.world.order_queue(actor).is_empty()=>{autonomous=false;}
                 Command::Order{actor,order:Order::Build(site),destination:None} if self.world.greben_build_admitted(actor,site)=>{autonomous=false;}
+                Command::UnloadCrawler { actor, dock }
+                    if autonomous && self.world.crawler_unload_dock(phase, actor, dock).is_some() =>
+                {
+                    autonomous = false;
+                }
                 Command::Order {
                     actor,
                     order,

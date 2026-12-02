@@ -11,9 +11,12 @@ use sim_core::blast::{
         },
         Order,
     },
-    BlastRange,
+    BlastRange, SnapshotLimits,
 };
 use std::{io::Write, time::Instant};
+
+#[path = "../../../snapshot_file.rs"]
+mod snapshot_file;
 
 enum Run {
     Direct(Box<BlastRange>),
@@ -100,7 +103,11 @@ fn main() {
     ))
     .unwrap();
     let decode_limits = DecodeLimits {
-        world_bytes: 256 * 1024 * 1024,
+        file_bytes: 320 * 1024 * 1024,
+        snapshot: SnapshotLimits {
+            encoded_bytes: 256 * 1024 * 1024,
+            ..SnapshotLimits::DEFAULT
+        },
         runtime: Limits {
             retained: pending.max(1024),
             producers: 1,
@@ -109,10 +116,11 @@ fn main() {
         plan_decisions: layout.units.len(),
     };
     if let Some(path) = value("--verify-checkpoint") {
-        let bytes = std::fs::read(path).unwrap();
-        let checkpoint = Checkpoint::from_bytes(&bytes, decode_limits).unwrap();
+        let bytes = snapshot_file::read_file(std::path::Path::new(path), decode_limits.file_bytes)
+            .expect("read checkpoint");
+        let checkpoint = Checkpoint::decode(&bytes, decode_limits).expect("decode checkpoint");
         assert_eq!(bytes, checkpoint.to_bytes());
-        let owner = CommandRuntime::restore(config, checkpoint).unwrap();
+        let owner = CommandRuntime::restore_checkpoint(config, checkpoint).expect("restore checkpoint");
         let canonical = owner.checkpoint().to_bytes();
         assert_eq!(bytes, canonical);
         if let Some(path) = value("--checkpoint-out") {

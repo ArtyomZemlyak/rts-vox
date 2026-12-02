@@ -632,7 +632,11 @@ fn plan(sequence: u64, tick: u32, order: AiOrder) -> PlanEnvelope {
 }
 fn bounds() -> DecodeLimits {
     DecodeLimits {
-        world_bytes: 32 * 1024 * 1024,
+        file_bytes: 64 * 1024 * 1024,
+        snapshot: SnapshotLimits {
+            encoded_bytes: 32 * 1024 * 1024,
+            ..SnapshotLimits::DEFAULT
+        },
         runtime: Limits {
             retained: 16,
             producers: 2,
@@ -652,9 +656,63 @@ fn restored(r: &CommandRuntime) -> CommandRuntime {
 }
 
 #[test]
+fn snapshot_decode_limits_reach_the_embedded_world_before_construction() {
+    let runtime = owner(RangeUnitKind::Tank);
+    let config = runtime.world().config;
+    let mut checkpoint = runtime.checkpoint();
+    let mut limits = bounds();
+    limits.snapshot.encoded_bytes = checkpoint.world.len();
+    let bytes = checkpoint.to_bytes();
+    limits.file_bytes = bytes.len();
+    let restored = CommandRuntime::restore_checkpoint(
+        config, Checkpoint::decode(&bytes, limits).unwrap(),
+    ).unwrap();
+    assert_eq!(restored.checkpoint().to_bytes(), bytes);
+    assert_eq!(restored.state_hash(), runtime.state_hash());
+    assert_eq!(
+        Checkpoint::decode(&bytes, DecodeLimits { file_bytes: bytes.len() - 1, ..limits }).err(),
+        Some(SnapshotDecodeError::InputTooLarge {
+            bytes: bytes.len() as u64,
+            limit: (bytes.len() - 1) as u64,
+        }),
+    );
+    limits.snapshot.world_allocation_bytes = 1;
+    assert!(matches!(
+        CommandRuntime::restore_checkpoint(config, Checkpoint::decode(&bytes, limits).unwrap()),
+        Err(SnapshotDecodeError::WorldTooLarge { limit: 1, .. })
+    ));
+
+    // This layout passes the dimension validator and its tiny wire header fits
+    // both encoded ceilings, but building the world would take over 500 GiB.
+    let mut layout = runtime.world().layout.clone().unwrap();
+    layout.size = [16_384; 3];
+    layout.validate().unwrap();
+    let mut physical = fx::blob::Blob::new();
+    physical.u32(67);
+    physical.u32(crate::TICKS_PER_SECOND as u32);
+    physical.u32(27);
+    physical.bool(true);
+    physical.bool(false);
+    physical.u32(0);
+    physical.bool(true);
+    physical.u8s(layout.to_ron().unwrap().as_bytes());
+    physical.u8(0);
+    checkpoint.world = physical.v;
+    let forged = checkpoint.to_bytes();
+    let limits = bounds();
+    assert!(matches!(
+        CommandRuntime::restore_checkpoint(
+            config, Checkpoint::decode(&forged, limits).unwrap(),
+        ),
+        Err(SnapshotDecodeError::WorldTooLarge { bytes, limit }) if bytes > limit
+    ));
+}
+
+#[test]
 fn portable_wire_v1_has_a_fixed_little_endian_conformance_vector() {
     let checkpoint = Checkpoint {
         world: vec![0xaa, 0xbb],
+        snapshot_limits: SnapshotLimits::DEFAULT,
         inbox: Inbox {
             epoch: 7,
             limits: Limits {
@@ -678,7 +736,11 @@ fn portable_wire_v1_has_a_fixed_little_endian_conformance_vector() {
     assert_eq!(bytes, expected);
     assert_eq!(bytes.len(), bytes.capacity());
     let limits = DecodeLimits {
-        world_bytes: 2,
+        file_bytes: expected.len(),
+        snapshot: SnapshotLimits {
+            encoded_bytes: 2,
+            ..SnapshotLimits::DEFAULT
+        },
         runtime: checkpoint.inbox.limits,
         plan_decisions: 0,
     };
@@ -902,7 +964,7 @@ fn portable_wire_applies_caller_bounds_before_payload_allocation() {
     r.submit_plan(plan(0, 0, AiOrder::Hold)).unwrap();
     let bytes = r.checkpoint().to_bytes();
     let mut limits = bounds();
-    limits.world_bytes = 1;
+    limits.snapshot.encoded_bytes = 1;
     assert!(Checkpoint::from_bytes(&bytes, limits).is_none());
     limits = bounds();
     limits.runtime.retained = 15;

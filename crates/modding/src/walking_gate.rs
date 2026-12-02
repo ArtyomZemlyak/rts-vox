@@ -122,8 +122,8 @@ mod tests {
         assert_eq!(t.commander.max_subtick_knee_rate_dps, 450);
         assert_eq!(t.walker04.min_swing_ticks, 10);
         assert_eq!(t.walker04.min_ds_ticks, 3);
-        assert_eq!(t.walker04.max_subtick_knee_rate_dps, 220);
-        assert_eq!(t.strider.min_swing_ticks, 3);
+        assert_eq!(t.walker04.max_subtick_knee_rate_dps, 340);
+        assert_eq!(t.strider.min_swing_ticks, 2);
         assert_eq!(t.spider.min_swing_ticks, 3);
         assert_eq!(t.for_kind(RangeUnitKind::Commander), t.commander);
         assert_eq!(t.for_kind(RangeUnitKind::Walker04), t.walker04);
