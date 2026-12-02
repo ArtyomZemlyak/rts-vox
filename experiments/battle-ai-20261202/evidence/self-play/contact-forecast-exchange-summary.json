@@ -1,0 +1,7132 @@
+{
+  "sources": {
+    "forecast-exchange-v1": {
+      "looplab_run": "rts-vox-contact-forecast-exchange-v1",
+      "generation": "a56368d57de95730db92f9589993f6b2d86455685eeb9506d0a7c56c885f0024",
+      "report_event_seq": 30,
+      "index_sha256": "884b4239302133f8a33e2c951527a2e96f4951a676ac6d0aab474bcf89270f65",
+      "cohort": "x",
+      "checkpoints": [
+        40,
+        80,
+        160
+      ],
+      "exchange_checkpoints": [
+        40,
+        80,
+        160,
+        180,
+        220,
+        260,
+        320,
+        "terminal"
+      ],
+      "states": 96,
+      "alternatives": 801,
+      "baseline": 0.5520833333333334,
+      "oracle": 0.7552083333333334,
+      "cpu_seconds": 2486.40625
+    },
+    "forecast-sight-labels-v1": {
+      "looplab_run": "rts-vox-contact-forecast-sight-labels-v1",
+      "generation": "04ccd2e37376432ae5b0d25439e057da6c5375736c64822ac900b1e9a54543fb",
+      "report_event_seq": 30,
+      "index_sha256": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+      "cohort": "z",
+      "checkpoints": [
+        40,
+        80,
+        160
+      ],
+      "exchange_checkpoints": [
+        40,
+        80,
+        160,
+        180,
+        220,
+        260,
+        320,
+        "terminal"
+      ],
+      "states": 96,
+      "alternatives": 736,
+      "baseline": 0.5520833333333334,
+      "oracle": 0.7864583333333334,
+      "decisions_at_start": 74,
+      "cpu_seconds": 2415.515625
+    }
+  },
+  "calibration": {
+    "exchange": {
+      "source_sha256": "1fb00b156ec1df8627e24fe4a25fa6a7e5487f03917c5ba4027558e880b1f9b1",
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 1.3067000109003857,
+          "cuda": 0.6916999991517514
+        },
+        "coefficient_parity": true,
+        "active_examples": 615
+      },
+      "exchange": true,
+      "paired": false,
+      "forecast_errors": {
+        "family": {
+          "states": 80,
+          "calibrated_mse": 0.6200356768471482,
+          "raw_mse": 0.6166666666666667
+        },
+        "deployment": {
+          "states": 80,
+          "calibrated_mse": 0.6421415018879415,
+          "raw_mse": 0.6166666666666667
+        },
+        "opponent": {
+          "states": 80,
+          "calibrated_mse": 0.5305866105130899,
+          "raw_mse": 0.6166666666666667
+        },
+        "seed-group": {
+          "states": 80,
+          "calibrated_mse": 0.6154344333405527,
+          "raw_mse": 0.6166666666666667
+        },
+        "diagnostic-exchange-regressions": {
+          "states": 6,
+          "calibrated_mse": 0.3968186586082225,
+          "raw_mse": 0.4166666666666667
+        }
+      },
+      "coefficients": [
+        -170,
+        2436,
+        -4222,
+        -3149,
+        3771,
+        -4927,
+        920,
+        -2936,
+        1130,
+        -230,
+        -1209,
+        1316,
+        -6252,
+        3216,
+        1029,
+        4377,
+        -296,
+        -1347,
+        579,
+        -5296,
+        6828,
+        2010,
+        -3676,
+        -251,
+        345,
+        162,
+        -598,
+        -427,
+        271,
+        -1065,
+        -1950,
+        1398,
+        0,
+        0,
+        -1621,
+        1609,
+        167,
+        1879,
+        2597,
+        1056,
+        -1098,
+        -1332,
+        1471,
+        -168,
+        0,
+        -131,
+        904,
+        886,
+        1493,
+        2332,
+        -3116,
+        757,
+        1004,
+        -2406,
+        -386,
+        2385,
+        0,
+        56
+      ],
+      "models": {
+        "heuristic": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-veto": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-choice": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 12,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 12
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 17,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 17
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 14,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 14
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 12,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 12
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        }
+      }
+    },
+    "ordinary": {
+      "source_sha256": "218454154b134821c0b4154b9f86716930954578b36e23b9e5354aacdbecc636",
+      "timing": {
+        "device": "cpu",
+        "warmed_median_ms": {
+          "cpu": 0.4436499875737354,
+          "cuda": 0.48979998973663896
+        },
+        "coefficient_parity": true,
+        "active_examples": 615
+      },
+      "exchange": false,
+      "paired": false,
+      "forecast_errors": {
+        "family": {
+          "states": 80,
+          "calibrated_mse": 0.6299116612524763,
+          "raw_mse": 0.6166666666666667
+        },
+        "deployment": {
+          "states": 80,
+          "calibrated_mse": 0.6425659177140973,
+          "raw_mse": 0.6166666666666667
+        },
+        "opponent": {
+          "states": 80,
+          "calibrated_mse": 0.5089682218963141,
+          "raw_mse": 0.6166666666666667
+        },
+        "seed-group": {
+          "states": 80,
+          "calibrated_mse": 0.6251736987574731,
+          "raw_mse": 0.6166666666666667
+        },
+        "diagnostic-exchange-regressions": {
+          "states": 6,
+          "calibrated_mse": 0.3997048573666257,
+          "raw_mse": 0.4166666666666667
+        }
+      },
+      "coefficients": [
+        2559,
+        2406,
+        -4664,
+        -4855,
+        2584,
+        -4120,
+        1199,
+        -3427,
+        1740,
+        -641,
+        -858,
+        855,
+        -6816,
+        2486,
+        1033,
+        3775,
+        -568,
+        -958,
+        503,
+        -5772,
+        6625,
+        1935
+      ],
+      "models": {
+        "heuristic": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-veto": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-choice": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 8,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 8
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 12,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 12
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 9,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 9
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 13,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 13
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        }
+      }
+    },
+    "paired": {
+      "source_sha256": "16424bb3b0bd7a8ad258e1ac2c1e56c0b43b053fa421031608ddd79a997f4b81",
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 2.1612000127788633,
+          "cuda": 1.0128999856533483
+        },
+        "coefficient_parity": true,
+        "training_pairs": 2931
+      },
+      "exchange": false,
+      "paired": true,
+      "forecast_errors": {
+        "family": {
+          "states": 80,
+          "calibrated_mse": 0.6142433373526034,
+          "raw_mse": 0.6166666666666667
+        },
+        "deployment": {
+          "states": 80,
+          "calibrated_mse": 0.643855292960258,
+          "raw_mse": 0.6166666666666667
+        },
+        "opponent": {
+          "states": 80,
+          "calibrated_mse": 0.609243600952403,
+          "raw_mse": 0.6166666666666667
+        },
+        "seed-group": {
+          "states": 80,
+          "calibrated_mse": 0.6210515984578693,
+          "raw_mse": 0.6166666666666667
+        },
+        "diagnostic-exchange-regressions": {
+          "states": 6,
+          "calibrated_mse": 0.402086228305149,
+          "raw_mse": 0.4166666666666667
+        }
+      },
+      "coefficients": [
+        1076,
+        1292,
+        377,
+        -1931,
+        -1248,
+        1628,
+        -799,
+        -208,
+        3163,
+        633,
+        -315,
+        756,
+        217,
+        -1581,
+        193,
+        6490,
+        -130,
+        -550,
+        628,
+        842,
+        1443,
+        544
+      ],
+      "models": {
+        "heuristic": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-veto": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-choice": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 17,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 17
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 18,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 18
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 16,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 16
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 16,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 16
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5833333333333334,
+            "changed": 1,
+            "gains": 1,
+            "losses": 1,
+            "changed_actual_orders": 1
+          }
+        }
+      }
+    },
+    "paired-exchange": {
+      "source_sha256": "130f29f76c6a03a4aa94d1a7cfcb525cf0e50a24ef4de9f5112415db2501424a",
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 5.324750003637746,
+          "cuda": 1.3224999856902286
+        },
+        "coefficient_parity": true,
+        "training_pairs": 2931
+      },
+      "exchange": true,
+      "paired": true,
+      "forecast_errors": {
+        "family": {
+          "states": 80,
+          "calibrated_mse": 0.5950078049818327,
+          "raw_mse": 0.6166666666666667
+        },
+        "deployment": {
+          "states": 80,
+          "calibrated_mse": 0.630583510655585,
+          "raw_mse": 0.6166666666666667
+        },
+        "opponent": {
+          "states": 80,
+          "calibrated_mse": 0.6180267962162188,
+          "raw_mse": 0.6166666666666667
+        },
+        "seed-group": {
+          "states": 80,
+          "calibrated_mse": 0.5976404821301293,
+          "raw_mse": 0.6166666666666667
+        },
+        "diagnostic-exchange-regressions": {
+          "states": 6,
+          "calibrated_mse": 0.4058546179125902,
+          "raw_mse": 0.4166666666666667
+        }
+      },
+      "coefficients": [
+        938,
+        1317,
+        833,
+        -1165,
+        -385,
+        783,
+        -1335,
+        99,
+        2662,
+        1822,
+        -793,
+        790,
+        192,
+        -839,
+        850,
+        6677,
+        383,
+        -372,
+        858,
+        763,
+        1719,
+        924,
+        -1708,
+        -304,
+        581,
+        -491,
+        958,
+        -1029,
+        -512,
+        -337,
+        -1939,
+        2205,
+        0,
+        0,
+        -1548,
+        2111,
+        2076,
+        3563,
+        552,
+        2172,
+        -1408,
+        -1805,
+        621,
+        -826,
+        0,
+        -195,
+        1294,
+        1977,
+        2958,
+        -19,
+        -2509,
+        -2562,
+        -610,
+        -901,
+        -142,
+        -566,
+        0,
+        227
+      ],
+      "models": {
+        "heuristic": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-veto": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 1,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 1
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 0,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 0
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5,
+            "changed": 0,
+            "gains": 1,
+            "losses": 2,
+            "changed_actual_orders": 0
+          }
+        },
+        "calibrated-choice": {
+          "family": {
+            "points": 0.6666666666666667,
+            "changed": 15,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 15
+          },
+          "deployment": {
+            "points": 0.6666666666666667,
+            "changed": 22,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 22
+          },
+          "opponent": {
+            "points": 0.6666666666666667,
+            "changed": 18,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 18
+          },
+          "seed-group": {
+            "points": 0.6666666666666667,
+            "changed": 17,
+            "gains": 15,
+            "losses": 1,
+            "changed_actual_orders": 17
+          },
+          "diagnostic-exchange-regressions": {
+            "points": 0.5833333333333334,
+            "changed": 1,
+            "gains": 1,
+            "losses": 1,
+            "changed_actual_orders": 1
+          }
+        }
+      }
+    }
+  },
+  "horizons": {
+    "exchange": {
+      "source_sha256": "1d0dadad166c1f22aaa3b26d6de6041c3aabadcd34a586a8a0539151858dbee9",
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 7.69094999122899,
+          "cuda": 3.354799991939217
+        },
+        "coefficient_parity": true,
+        "eligible": 24
+      },
+      "exchange": true,
+      "cost": 0.05,
+      "horizons": [
+        180,
+        220,
+        260
+      ],
+      "weights": [
+        [
+          34,
+          59,
+          64,
+          -24,
+          -83,
+          135,
+          97,
+          54,
+          102,
+          44,
+          -65,
+          -134,
+          175,
+          129,
+          48,
+          -121,
+          -7,
+          -203,
+          -173,
+          369,
+          214,
+          -65,
+          0,
+          0,
+          0,
+          51,
+          0,
+          -1,
+          6,
+          14,
+          152,
+          70,
+          106,
+          -10,
+          -32,
+          40,
+          102,
+          -415,
+          71,
+          187,
+          47,
+          -159,
+          -77,
+          51,
+          -115,
+          236,
+          48,
+          -7,
+          16,
+          311,
+          23,
+          7,
+          -305,
+          -479,
+          0,
+          0,
+          -296,
+          -380,
+          82,
+          47,
+          -216,
+          -122,
+          229,
+          92,
+          393,
+          304,
+          0,
+          0,
+          -31,
+          1,
+          56,
+          -37,
+          214,
+          -8,
+          51,
+          -25,
+          -339,
+          4,
+          0,
+          -282,
+          41,
+          12,
+          -20,
+          0,
+          300,
+          -17,
+          114,
+          -6,
+          -239,
+          -4,
+          0,
+          0,
+          123,
+          -56,
+          -40,
+          9,
+          -50,
+          -175,
+          -206,
+          -187,
+          -141,
+          127,
+          0,
+          0,
+          440,
+          43,
+          -113,
+          71,
+          102,
+          -16,
+          110,
+          30,
+          34,
+          -10,
+          0,
+          282
+        ],
+        [
+          123,
+          -114,
+          -25,
+          63,
+          98,
+          90,
+          94,
+          -38,
+          -98,
+          -6,
+          -170,
+          -131,
+          364,
+          373,
+          -24,
+          321,
+          -24,
+          -202,
+          -193,
+          430,
+          437,
+          37,
+          0,
+          0,
+          0,
+          42,
+          0,
+          -8,
+          5,
+          13,
+          363,
+          75,
+          106,
+          0,
+          -86,
+          5,
+          133,
+          -1600,
+          -150,
+          -102,
+          31,
+          222,
+          -22,
+          -379,
+          276,
+          153,
+          -27,
+          36,
+          13,
+          -6,
+          40,
+          47,
+          -327,
+          -755,
+          0,
+          0,
+          -853,
+          -370,
+          28,
+          -6,
+          -104,
+          -75,
+          206,
+          301,
+          29,
+          968,
+          0,
+          0,
+          -8,
+          -182,
+          298,
+          196,
+          63,
+          158,
+          48,
+          100,
+          476,
+          -48,
+          0,
+          -214,
+          -344,
+          -40,
+          102,
+          0,
+          138,
+          -84,
+          221,
+          20,
+          -320,
+          131,
+          0,
+          0,
+          87,
+          267,
+          -66,
+          -78,
+          -222,
+          220,
+          -166,
+          -125,
+          186,
+          -1115,
+          0,
+          0,
+          19,
+          10,
+          -271,
+          289,
+          -1007,
+          -227,
+          105,
+          -29,
+          62,
+          627,
+          0,
+          214
+        ],
+        [
+          -3,
+          51,
+          61,
+          -58,
+          -109,
+          141,
+          97,
+          48,
+          85,
+          37,
+          -86,
+          -146,
+          164,
+          109,
+          39,
+          -124,
+          -5,
+          -222,
+          -190,
+          358,
+          200,
+          -63,
+          0,
+          0,
+          0,
+          52,
+          0,
+          -1,
+          6,
+          14,
+          154,
+          70,
+          100,
+          -13,
+          -26,
+          44,
+          102,
+          -442,
+          58,
+          184,
+          57,
+          -155,
+          -90,
+          32,
+          -139,
+          218,
+          51,
+          -11,
+          24,
+          303,
+          17,
+          1,
+          -321,
+          -487,
+          0,
+          0,
+          -305,
+          -386,
+          96,
+          45,
+          -221,
+          -134,
+          225,
+          79,
+          392,
+          296,
+          0,
+          0,
+          -35,
+          -3,
+          67,
+          -59,
+          208,
+          -6,
+          43,
+          -29,
+          -332,
+          5,
+          0,
+          -282,
+          43,
+          16,
+          -27,
+          0,
+          281,
+          -17,
+          116,
+          -8,
+          -226,
+          -5,
+          0,
+          0,
+          119,
+          -62,
+          -47,
+          9,
+          -54,
+          -164,
+          -208,
+          -172,
+          -130,
+          129,
+          0,
+          0,
+          440,
+          52,
+          -132,
+          57,
+          104,
+          -12,
+          113,
+          24,
+          35,
+          -27,
+          0,
+          282
+        ]
+      ],
+      "models": {
+        "current": {
+          "family": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "deployment": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "opponent": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "seed-group": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          }
+        },
+        "small-180": {
+          "family": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          },
+          "deployment": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          },
+          "opponent": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          },
+          "seed-group": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          }
+        },
+        "active-180": {
+          "family": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          },
+          "deployment": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          },
+          "opponent": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          },
+          "seed-group": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          }
+        },
+        "learned": {
+          "family": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 500
+          },
+          "deployment": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "opponent": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 6,
+            "extra_requested_ticks": 380
+          },
+          "seed-group": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 4,
+            "extra_requested_ticks": 300
+          }
+        }
+      }
+    },
+    "ordinary": {
+      "source_sha256": "1093315adb427ec5f837d2a99201cdfcd35a66067139c803686143df9cb02a7f",
+      "timing": {
+        "device": "cpu",
+        "warmed_median_ms": {
+          "cpu": 0.3503499901853502,
+          "cuda": 1.3233999925432727
+        },
+        "coefficient_parity": true,
+        "eligible": 24
+      },
+      "exchange": false,
+      "cost": 0.05,
+      "horizons": [
+        180,
+        220,
+        260
+      ],
+      "weights": [
+        [
+          -119,
+          126,
+          37,
+          -98,
+          -133,
+          112,
+          95,
+          44,
+          377,
+          62,
+          -141,
+          -169,
+          108,
+          108,
+          91,
+          -375,
+          -101,
+          -291,
+          -202,
+          357,
+          124,
+          -154,
+          0,
+          0,
+          0,
+          40,
+          0,
+          -12,
+          11,
+          14,
+          224,
+          94,
+          62,
+          -70,
+          -2,
+          102,
+          136,
+          -311,
+          101,
+          129,
+          2,
+          -89,
+          21,
+          56
+        ],
+        [
+          105,
+          86,
+          26,
+          179,
+          125,
+          -92,
+          -49,
+          47,
+          -178,
+          -32,
+          -212,
+          -215,
+          478,
+          442,
+          -47,
+          174,
+          15,
+          -310,
+          -330,
+          562,
+          562,
+          21,
+          0,
+          0,
+          0,
+          -72,
+          0,
+          -41,
+          9,
+          -9,
+          910,
+          219,
+          17,
+          -158,
+          -190,
+          118,
+          343,
+          -1965,
+          -205,
+          -439,
+          -186,
+          396,
+          179,
+          -456
+        ],
+        [
+          -176,
+          133,
+          44,
+          -145,
+          -163,
+          113,
+          86,
+          43,
+          353,
+          62,
+          -169,
+          -185,
+          89,
+          81,
+          84,
+          -380,
+          -104,
+          -339,
+          -229,
+          363,
+          103,
+          -161,
+          0,
+          0,
+          0,
+          40,
+          0,
+          -12,
+          11,
+          14,
+          239,
+          97,
+          37,
+          -74,
+          17,
+          107,
+          132,
+          -336,
+          91,
+          128,
+          17,
+          -88,
+          8,
+          35
+        ]
+      ],
+      "models": {
+        "current": {
+          "family": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "deployment": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "opponent": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          },
+          "seed-group": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 0,
+            "extra_requested_ticks": 0
+          }
+        },
+        "small-180": {
+          "family": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          },
+          "deployment": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          },
+          "opponent": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          },
+          "seed-group": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 400
+          }
+        },
+        "active-180": {
+          "family": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          },
+          "deployment": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          },
+          "opponent": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          },
+          "seed-group": {
+            "points": 0.640625,
+            "gains": 0,
+            "losses": 1,
+            "advanced": 24,
+            "extra_requested_ticks": 1140
+          }
+        },
+        "learned": {
+          "family": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 4,
+            "extra_requested_ticks": 180
+          },
+          "deployment": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 3,
+            "extra_requested_ticks": 80
+          },
+          "opponent": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 780
+          },
+          "seed-group": {
+            "points": 0.6458333333333334,
+            "gains": 0,
+            "losses": 0,
+            "advanced": 8,
+            "extra_requested_ticks": 740
+          }
+        }
+      }
+    }
+  },
+  "decision_windows": {
+    "source_sha256": "5a48e23017a580b7c0f6c9b67f8033d9a5027016ad13d8196740a5a3ad81c517",
+    "summary": {
+      "states": 96,
+      "baseline": 0.5520833333333334,
+      "oracle_opening": 0.7864583333333334,
+      "oracle_contact": 0.7552083333333334,
+      "oracle_both": 0.796875,
+      "better_opening": 5,
+      "better_contact": 2,
+      "policies": {
+        "fixed": {
+          "opening": 0.65625,
+          "contact": 0.6354166666666666,
+          "opening_then_contact": 0.6770833333333334,
+          "retries": 44
+        },
+        "learned": {
+          "opening": 0.71875,
+          "contact": 0.6666666666666666,
+          "opening_then_contact": 0.71875,
+          "retries": 38
+        }
+      }
+    },
+    "strata": {
+      "family": {
+        "crossing": {
+          "states": 16,
+          "baseline": 0.53125,
+          "oracle_opening": 0.75,
+          "oracle_contact": 0.6875,
+          "oracle_both": 0.75,
+          "better_opening": 1,
+          "better_contact": 0,
+          "policies": {
+            "fixed": {
+              "opening": 0.59375,
+              "contact": 0.65625,
+              "opening_then_contact": 0.65625,
+              "retries": 11
+            },
+            "learned": {
+              "opening": 0.71875,
+              "contact": 0.6875,
+              "opening_then_contact": 0.71875,
+              "retries": 7
+            }
+          }
+        },
+        "open": {
+          "states": 24,
+          "baseline": 0.5416666666666666,
+          "oracle_opening": 0.75,
+          "oracle_contact": 0.75,
+          "oracle_both": 0.75,
+          "better_opening": 0,
+          "better_contact": 0,
+          "policies": {
+            "fixed": {
+              "opening": 0.625,
+              "contact": 0.5833333333333334,
+              "opening_then_contact": 0.6666666666666666,
+              "retries": 13
+            },
+            "learned": {
+              "opening": 0.75,
+              "contact": 0.6666666666666666,
+              "opening_then_contact": 0.75,
+              "retries": 9
+            }
+          }
+        },
+        "ridge": {
+          "states": 24,
+          "baseline": 0.5,
+          "oracle_opening": 0.8125,
+          "oracle_contact": 0.7708333333333334,
+          "oracle_both": 0.8125,
+          "better_opening": 1,
+          "better_contact": 0,
+          "policies": {
+            "fixed": {
+              "opening": 0.6458333333333334,
+              "contact": 0.6458333333333334,
+              "opening_then_contact": 0.6458333333333334,
+              "retries": 3
+            },
+            "learned": {
+              "opening": 0.6666666666666666,
+              "contact": 0.6458333333333334,
+              "opening_then_contact": 0.6666666666666666,
+              "retries": 9
+            }
+          }
+        },
+        "shield": {
+          "states": 16,
+          "baseline": 0.53125,
+          "oracle_opening": 0.78125,
+          "oracle_contact": 0.65625,
+          "oracle_both": 0.78125,
+          "better_opening": 3,
+          "better_contact": 0,
+          "policies": {
+            "fixed": {
+              "opening": 0.65625,
+              "contact": 0.46875,
+              "opening_then_contact": 0.65625,
+              "retries": 8
+            },
+            "learned": {
+              "opening": 0.71875,
+              "contact": 0.53125,
+              "opening_then_contact": 0.71875,
+              "retries": 6
+            }
+          }
+        },
+        "spider": {
+          "states": 16,
+          "baseline": 0.6875,
+          "oracle_opening": 0.84375,
+          "oracle_contact": 0.90625,
+          "oracle_both": 0.90625,
+          "better_opening": 0,
+          "better_contact": 2,
+          "policies": {
+            "fixed": {
+              "opening": 0.78125,
+              "contact": 0.84375,
+              "opening_then_contact": 0.78125,
+              "retries": 9
+            },
+            "learned": {
+              "opening": 0.75,
+              "contact": 0.8125,
+              "opening_then_contact": 0.75,
+              "retries": 7
+            }
+          }
+        }
+      },
+      "deployment": {
+        "approach": {
+          "states": 48,
+          "baseline": 0.5729166666666666,
+          "oracle_opening": 0.75,
+          "oracle_contact": 0.7395833333333334,
+          "oracle_both": 0.7708333333333334,
+          "better_opening": 2,
+          "better_contact": 2,
+          "policies": {
+            "fixed": {
+              "opening": 0.6666666666666666,
+              "contact": 0.65625,
+              "opening_then_contact": 0.6875,
+              "retries": 17
+            },
+            "learned": {
+              "opening": 0.65625,
+              "contact": 0.6458333333333334,
+              "opening_then_contact": 0.65625,
+              "retries": 19
+            }
+          }
+        },
+        "close": {
+          "states": 48,
+          "baseline": 0.53125,
+          "oracle_opening": 0.8229166666666666,
+          "oracle_contact": 0.7708333333333334,
+          "oracle_both": 0.8229166666666666,
+          "better_opening": 3,
+          "better_contact": 0,
+          "policies": {
+            "fixed": {
+              "opening": 0.6458333333333334,
+              "contact": 0.6145833333333334,
+              "opening_then_contact": 0.6666666666666666,
+              "retries": 27
+            },
+            "learned": {
+              "opening": 0.78125,
+              "contact": 0.6875,
+              "opening_then_contact": 0.78125,
+              "retries": 19
+            }
+          }
+        }
+      },
+      "opponent": {
+        "rules": {
+          "states": 48,
+          "baseline": 0.6041666666666666,
+          "oracle_opening": 0.7916666666666666,
+          "oracle_contact": 0.7708333333333334,
+          "oracle_both": 0.8020833333333334,
+          "better_opening": 2,
+          "better_contact": 1,
+          "policies": {
+            "fixed": {
+              "opening": 0.7083333333333334,
+              "contact": 0.6875,
+              "opening_then_contact": 0.71875,
+              "retries": 22
+            },
+            "learned": {
+              "opening": 0.71875,
+              "contact": 0.6979166666666666,
+              "opening_then_contact": 0.71875,
+              "retries": 21
+            }
+          }
+        },
+        "v18": {
+          "states": 48,
+          "baseline": 0.5,
+          "oracle_opening": 0.78125,
+          "oracle_contact": 0.7395833333333334,
+          "oracle_both": 0.7916666666666666,
+          "better_opening": 3,
+          "better_contact": 1,
+          "policies": {
+            "fixed": {
+              "opening": 0.6041666666666666,
+              "contact": 0.5833333333333334,
+              "opening_then_contact": 0.6354166666666666,
+              "retries": 22
+            },
+            "learned": {
+              "opening": 0.71875,
+              "contact": 0.6354166666666666,
+              "opening_then_contact": 0.71875,
+              "retries": 17
+            }
+          }
+        }
+      }
+    },
+    "pairs": [
+      {
+        "family": "crossing",
+        "seed": 20263322,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "45c7d470383b5726507b7e6e6566d077b15f59c89f39578128026b32c504b0c9",
+        "contact_sha256": "1f8665d5d4a18dc9865596193d4493125288b86fa85bc852d4aacc540876a47a",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "749.257629",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "749.257629",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-749.257629",
+              "oracle": -1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-749.257629",
+              "oracle": -1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263322,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "45c7d470383b5726507b7e6e6566d077b15f59c89f39578128026b32c504b0c9",
+        "contact_sha256": "1f8665d5d4a18dc9865596193d4493125288b86fa85bc852d4aacc540876a47a",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "749.257629",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "749.257629",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-749.257629",
+              "oracle": -1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-749.257629",
+              "oracle": -1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263327,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "9e660c1fe900292b3489b5ba7f8a9246952d66ef510bdb8563a33a3b624f1a24",
+        "contact_sha256": "9e660c1fe900292b3489b5ba7f8a9246952d66ef510bdb8563a33a3b624f1a24",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "167.860385",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "167.860385",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "527.754011",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "527.754011",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263327,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "f04e011cbe5e206ee763a1b2b178ec327263731fd1e560275dbf5c18ef44eabd",
+        "contact_sha256": "f04e011cbe5e206ee763a1b2b178ec327263731fd1e560275dbf5c18ef44eabd",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-526.632918",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-526.632918",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "526.632918",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "526.632918",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263332,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "ea2d2101f4781a1cfeb466d72bd766b945a29222f515e3cd18ada44861a2509d",
+        "contact_sha256": "4a8cd6849430b021ad5e989dfd424ec27e77e63ac0739578405e8c26b9c745bf",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-154.502838",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    4
+                  ],
+                  "win": 0
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-154.502838",
+              "oracle": -1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": 0
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 0,
+              "score": "-7.432541",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    6
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 0,
+              "score": "-7.432541",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263332,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "18ac43582485a2b5098a66fc316070e228ca2e05fb85e7f49b1c14cec4e0b2b6",
+        "contact_sha256": "89d53a242cb3d1bf27063d7921abfd8609cc34bcf09caaca3448cb02980ccee1",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 0,
+              "score": "7.374317",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 0,
+              "score": "7.374317",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    5
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 0,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 0,
+              "score": "-7.374317",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    6
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 0,
+              "score": "-7.374317",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263337,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "0dd8017c8c54591dcbc23e7d6651fcfbcfbf05998e5c7945242e84851073ebee",
+        "contact_sha256": "6bda773a2ce4aa4408e81661922300f009efa6fcbe332febc91e6269f1807eac",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 1,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 1,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20263337,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "619414efca8c5d271ca13083a05cf0fb2bb10afd11cdd1c5fe095b553e175f68",
+        "contact_sha256": "f28eadfa7a8d65a45603dc0ade8de6020c39962692c3ede2343827c90c9017c0",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 1,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 1,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263321,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "15d57e44e213d013b4cece2799b4b2ff67c938f2d7031b9b3a173d28d138d08c",
+        "contact_sha256": "5dcc541235b95b60a7b21ddf8fd8121650e5479f8ffe4d3766e9284d2d214fa3",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263321,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "15d57e44e213d013b4cece2799b4b2ff67c938f2d7031b9b3a173d28d138d08c",
+        "contact_sha256": "5dcc541235b95b60a7b21ddf8fd8121650e5479f8ffe4d3766e9284d2d214fa3",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263326,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "63d2a44384b479f6e1ffb003abf0dac16d0db2f5e0031a0b62c0326a24973082",
+        "contact_sha256": "b12e2b5788a6c0a41b9a879cfc392d2d98ae0c4be476b4ee6bb445ad0e18955d",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "750.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "750.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-750.000000",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-750.000000",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    1,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263326,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "89eefd10cc3e38b6a8223dadde0017afd6a038a7b572dfa156a1e63752f2a30f",
+        "contact_sha256": "1049f514108492bcd9c0b964fa54c28bcc8af71ab19d4e5503830c4cc9fd1263",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "750.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "750.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-750.000000",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-750.000000",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    1,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263331,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "f814735b38e892510b8c9cc15214fcf3ccb00485d2cc8e63942267d420f8d09e",
+        "contact_sha256": "e885ab4b69e4869427b1b4bdb15ab57e0650ecba9a1b0667e0143cf7b63cf07a",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "748.392524",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "748.392524",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-748.392524",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-748.392524",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263331,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "f814735b38e892510b8c9cc15214fcf3ccb00485d2cc8e63942267d420f8d09e",
+        "contact_sha256": "e885ab4b69e4869427b1b4bdb15ab57e0650ecba9a1b0667e0143cf7b63cf07a",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "748.392524",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "748.392524",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-748.392524",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-748.392524",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263336,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "d8ffeba0319afe894a45e82abe029d857d945623e7283248601522b6e65cc9e6",
+        "contact_sha256": "2738abb784fbca34de24ea2ee86701f8696a2dae9f420f265b109b046420abd0",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "368.140489",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "368.140489",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "583.532340",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "583.532340",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263336,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "64326bf46c80db68ece6ab2bd576964a74b071ee980524e37a16c40581cab3a1",
+        "contact_sha256": "a0cceb8f37e050c07d53612e5b224f3cf35df342a328c70d5e7e817f64e4b67d",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-316.357738",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-316.357738",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "316.357738",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "316.357738",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263341,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "76991a45af2f4e9ffbf638372a9da6c3a4fb3a90f0b66541aee4b5c7159ee83e",
+        "contact_sha256": "1da4c77a16339556f8b29a2c5528cf7c301ba42d10a6098738444df4771c5ac4",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "919.954741",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "919.954741",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-919.954741",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-919.954741",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263341,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "98d158cd4e06514ab7e3a5c871759f0ffe8ac90685947ce02875a9044281ed6f",
+        "contact_sha256": "e558c80a8e91c50f2b631982406b2830e42ce274813c04dee9176d28b8fc7271",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "919.954741",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "919.954741",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-919.954741",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-919.954741",
+              "oracle": -1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263343,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "351561bffa95a9df8f7b7f7adf31d78fa705a2cd37e9bc40b2419f3d7256b11e",
+        "contact_sha256": "cfb7de0cae105a271c619183901d2f27768fe4c838531dda1f288e743703aa46",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20263343,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "351561bffa95a9df8f7b7f7adf31d78fa705a2cd37e9bc40b2419f3d7256b11e",
+        "contact_sha256": "cfb7de0cae105a271c619183901d2f27768fe4c838531dda1f288e743703aa46",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-315.172005",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263323,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "b8089c18f2894ae916de90950034325805c83f13e3082d62590389f79d7d3f34",
+        "contact_sha256": "9fc756bb419d4e4bdf0e2a255767dc1deca1c040196219aa0f79f91e3b7b8942",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "316.554850",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "316.554850",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-316.554850",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-316.554850",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    12
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 0,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263323,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "68dba58ad196ba6af4028e9747755c1f4fb35ce3ddef1a36335f79d3bf9421bd",
+        "contact_sha256": "035f90530ef409a552c1404c7d8a49abeda62026fce910463c59f0a78cfd3c60",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "316.554850",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "316.554850",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-316.554850",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-316.554850",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    12
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 0,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263328,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "862574f780e4db38e85fdcd6cde8e20ef080295db52d296986fa8a91177d5f9c",
+        "contact_sha256": "862574f780e4db38e85fdcd6cde8e20ef080295db52d296986fa8a91177d5f9c",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "728.117978",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "728.117978",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-868.044537",
+              "oracle": -1,
+              "alternatives": 4,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-868.044537",
+              "oracle": -1,
+              "alternatives": 4,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263328,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "0a818a0b008159d5349b7c5c30b5700c15eea8f9fe47cac64a00ecbc771911b0",
+        "contact_sha256": "0a818a0b008159d5349b7c5c30b5700c15eea8f9fe47cac64a00ecbc771911b0",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "919.833606",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "919.833606",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-919.833606",
+              "oracle": -1,
+              "alternatives": 4,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-919.833606",
+              "oracle": -1,
+              "alternatives": 4,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    3
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263333,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "eaaec7e1ba3e1685489d6d57b81d516baefe2499fdab41fb4e9806967a14322d",
+        "contact_sha256": "0df64e5aae5a7a5a950d82c660a8d60da1ca309c7aa5b26ebad27df75924fc38",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-316.666667",
+              "oracle": 0,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-316.666667",
+              "oracle": 0,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 0
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "533.278312",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "533.278312",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263333,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "4b5504675800a0128f7343a1080d9e753071cee9262eaf811a21243b9fae7ab4",
+        "contact_sha256": "ca8fb576c9b83a9f84c1bea41ea9403dabeb411a740ff7ba6cd602b650b938a3",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-533.278312",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-533.278312",
+              "oracle": -1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "533.278312",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "533.278312",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263338,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "f2ec4bf1b034df33db50642615f7177b0ee7ece3ba07458a3a5ac35a1b97c015",
+        "contact_sha256": "3284e825c88377bce88870a5974b435d20454883a4d045e06617f2d2d3774c9b",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 40,
+              "baseline": -1,
+              "score": "-749.009622",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-749.009622",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": 0
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 40,
+              "baseline": -1,
+              "score": "-533.036930",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    9
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-533.036930",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 0,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263338,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "98fc8886f5f332de3fc36aae8f8eea250c222082403abe87e580130a79964b8e",
+        "contact_sha256": "aa820d13309b042861a81c748671f4a02c4a9e7d7b1c60b7a280d17c6cd2e4d1",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 40,
+              "baseline": 1,
+              "score": "532.643234",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    6
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "532.643234",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    11
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 40,
+              "baseline": -1,
+              "score": "-532.643234",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-532.643234",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    0,
+                    1,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263342,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "16526a127c5225f4d068ac5c081e7ee3f71beed579ae5df11bf085c2bca19626",
+        "contact_sha256": "dc85fc14cfbce416a7271189a570456a5fbb5b84fbe947310b975ed0123bda12",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "316.515803",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": 1,
+              "score": "316.515803",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "316.379138",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": 1,
+              "score": "316.379138",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    3
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263342,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "25052b4b00ab59c7f9b9ec70581c841c30f24f9818581d15cbf2349c80194c14",
+        "contact_sha256": "1a18ebeac0277cf6fec9c0f1dd57dea8ac6bd44c839bb3baf7883a4bda71b309",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "533.077752",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": 1,
+              "score": "533.077752",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-533.077752",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    7
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": -1,
+              "score": "-533.077752",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    1,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263344,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "a84ae1f9f2b1a404624de184fe6a40cfa7d53e15ec8860e90b1660a29ab57c5f",
+        "contact_sha256": "1e1e3003cad5d21775c5bc67ab59079a1201f6366b34b1375a52aeb78b65a064",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-856.821162",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": -1,
+              "score": "-856.821162",
+              "oracle": -1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "509.086170",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": 1,
+              "score": "509.086170",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20263344,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "1881c018e4a5040e454c424184d8dc0b0181815907af3e7eb24e513cd44cd439",
+        "contact_sha256": "6843b69e41957b16bb7d02d2886d33c787a5de1100ee0ec286fc4da81d32a32f",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-856.771177",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": -1,
+              "score": "-856.771177",
+              "oracle": -1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "856.771177",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 80,
+              "baseline": 1,
+              "score": "856.771177",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263324,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "2e781692410e42869e7e692373971a87c716ed4dcb4ca2c808acabb213c32b20",
+        "contact_sha256": "e9ae6630a24edf9ac4f074df7454408a34f5cd203dde1aded4803dd5cf4476c9",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263324,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "f731f9d227ab03d1e99e454ce2e067d3c074875388faa947e8ba8e8b463f3cb3",
+        "contact_sha256": "eb84dcde61c42b82bceea157a02cfaaa145c69e605650ce13424a663f57a299c",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-533.333333",
+              "oracle": -1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "533.333333",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263329,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "4063d40ec6f159ed46d9c008fb03b8027c66c8cabff4e538f058c4ff2c0649d9",
+        "contact_sha256": "db58c28bc26c240d40edbd5eda854237cff13487f571d72b0a029f7806fdbcce",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "478.653000",
+              "oracle": 1,
+              "alternatives": 2,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "478.653000",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    18
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "480.130663",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "480.130663",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263329,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "7482c8c2e07a1bf91277228488c960f3acf92dee397b843e75f09571770014f4",
+        "contact_sha256": "86d85cdbbb589570e4f8f928bc7d6b323f31fe86329e26a048bb6badd6754a05",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-312.330879",
+              "oracle": 1,
+              "alternatives": 2,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": -1,
+              "score": "-312.330879",
+              "oracle": -1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "312.330879",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    4
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 60,
+              "baseline": 1,
+              "score": "312.330879",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263334,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "198a91f2f4fdf45f12d92c4d91e349a2fef34f0f18bb2372d7ff76d31982feb2",
+        "contact_sha256": "103e43d219174ef1b07030bd4cfe8e34af2909c0387b642a1e6d684a29229bec",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-316.666667",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-316.666667",
+              "oracle": 0,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "316.666667",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    15
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "316.666667",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    15
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263334,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "fc171a739c66039d30f723742e7bff39bd27bca8c613067b1418a819626d0891",
+        "contact_sha256": "a528bf259a970bd237f648ed35083d4d77a2f9ec5babd6c0b81c425440adf903",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 0,
+              "score": "0.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 0,
+              "score": "0.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": null,
+                  "win": 0
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 0,
+              "score": "0.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 0,
+              "score": "0.000000",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    15
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 0,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263339,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "2464ddca899e0393863a3e6701e3fad5affffb13b7698d0624d0ff0ef03f0bb3",
+        "contact_sha256": "403a84eef18e9a7470e8f69a8f26e79b102a2679292e2ee19870881879325842",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-579.895929",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    7
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-579.895929",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    7
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 0,
+              "score": "39.367968",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 0,
+              "score": "39.367968",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20263339,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "e95ff6bc6acbf3113a8f44f9d1065d5205f29887c8e8e7e058c93e7324471991",
+        "contact_sha256": "e8c2fa80b29f9f4cccabc074e36d670f380246cc0a3ca41a4d7c7ac97157fcc7",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-579.858466",
+              "oracle": 0,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    7
+                  ],
+                  "win": 0
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-579.858466",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": 0
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "579.858466",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "579.858466",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263325,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "667861afe9c18f7d0c0043ebc090b9488598c0ddc4351869ca5c2df54e0d7040",
+        "contact_sha256": "0da690e6d4397423f02d99115c6fb1e8116bfef8a55dbdc619229cddcaa1d054",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "530.369118",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "530.369118",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "748.342961",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "748.342961",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263325,
+        "deployment": "close",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "88077f3d58f1b667404031c3d6ed0c7bb7f1eb08e0d7100a90f17e852e165cda",
+        "contact_sha256": "274f6d847a3cc0af84e7544412e2ab68c895955f27098df9288f7e02a497a743",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-747.892363",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    8
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-747.892363",
+              "oracle": 1,
+              "alternatives": 8,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    0,
+                    5
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "747.892363",
+              "oracle": 1,
+              "alternatives": 11,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "747.892363",
+              "oracle": 1,
+              "alternatives": 10,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263330,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "ae94b136a02d80159424092cbebfe7dd7b79803af1988bd971d70e0bd18dd132",
+        "contact_sha256": "ce03c17bb7305fe6fad796bdc8677d5d01da3ab98b097607c8031ecc7fc2ccb7",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-529.678913",
+              "oracle": 0,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 0
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-529.678913",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    8
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 0,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "749.521546",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "749.521546",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263330,
+        "deployment": "approach",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "b5fc27a032a27ab5cc514684cf36090bff0731d4b86ef5d474c6461431d00998",
+        "contact_sha256": "8504a3fb5601fe30afa68c19a547de715757acdf30927a8c1c9e4ebc1b61a243",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-530.391046",
+              "oracle": -1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-530.391046",
+              "oracle": 0,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 0
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "530.391046",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    8
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "530.391046",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    9
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263335,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "rules",
+        "openings_sha256": "359fdc639143735bffdefe2200cd8d81c43083d15db429e2c250a5a4da70d35f",
+        "contact_sha256": "d8de0130c2cef0c46dd122c505d7c1387ad04415990c9b85b78e2868aed8326d",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "169.794090",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    8
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "169.794090",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    1,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "748.341509",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "748.341509",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263335,
+        "deployment": "close",
+        "mixed": true,
+        "opponent": "v18",
+        "openings_sha256": "11629235d18096e3ad7ca3562659c89e5aacbfc17de866216549fe593baaa651",
+        "contact_sha256": "ff2337d7d2a247cd2f7df7b320708de539684ecb1aa56a2bf8f63f5930aedebc",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "316.659433",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    8
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "316.659433",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    2,
+                    1,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-316.659433",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-316.659433",
+              "oracle": 1,
+              "alternatives": 9,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    2,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    0
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263340,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "rules",
+        "openings_sha256": "026a456f8bc87c5cdd1ff370dd03ae75c835319004baf0403326a87d9f2e927f",
+        "contact_sha256": "8768ec1ad71c2df25b3f61c2d523c30216dfd1e6ea565a41a833f818581480ca",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "748.902062",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "748.902062",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "529.202051",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "529.202051",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    2
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          }
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20263340,
+        "deployment": "approach",
+        "mixed": false,
+        "opponent": "v18",
+        "openings_sha256": "f23b48abb435f1a63f522328e74a328e544978be93e25bd97e509d4f94fc395a",
+        "contact_sha256": "0a55f4d621bd7b8ef4927036c5172b133f36516e9f1550ec676b8191b45a0608",
+        "states": [
+          {
+            "side": "Allied",
+            "opening": {
+              "tick": 0,
+              "baseline": 1,
+              "score": "530.947434",
+              "oracle": 1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": 1
+                },
+                "learned": {
+                  "action": null,
+                  "win": 1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": 1,
+              "score": "530.947434",
+              "oracle": 1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                },
+                "learned": {
+                  "action": [
+                    1,
+                    0,
+                    1
+                  ],
+                  "win": 1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": 1,
+              "learned": 1
+            }
+          },
+          {
+            "side": "Enemy",
+            "opening": {
+              "tick": 0,
+              "baseline": -1,
+              "score": "-530.947434",
+              "oracle": -1,
+              "alternatives": 7,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "contact": {
+              "tick": 20,
+              "baseline": -1,
+              "score": "-530.947434",
+              "oracle": -1,
+              "alternatives": 5,
+              "policies": {
+                "fixed": {
+                  "action": null,
+                  "win": -1
+                },
+                "learned": {
+                  "action": null,
+                  "win": -1
+                }
+              }
+            },
+            "fallback": {
+              "fixed": -1,
+              "learned": -1
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

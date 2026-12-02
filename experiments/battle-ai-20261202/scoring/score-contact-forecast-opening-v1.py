@@ -38,11 +38,12 @@ def later_only_if_opening_declines(opening, contact):
     return dict(contact, work=work, extended=opening["extended"] + contact["extended"])
 
 
-def evaluate(scope, zero):
+def evaluate(scope, zero, *, fixed_contact=False):
     reference = caps.early.compare.evaluate(*scope, zero, worker=WORKER, weights={"legacy": budget.LEGACY}, threads=2)
     cpu = {"control+legacy": reference.pop("cpu_seconds")}
     results = {}
-    for name, (flags, after_shot) in CASES.items():
+    cases = {**CASES, "fixed-contact": (FLAGS, True)} if fixed_contact else CASES
+    for name, (flags, after_shot) in cases.items():
         results[name], cpu[name] = budget.forecast(scope, name, flags, worker=WORKER, statistics=True,
                                                  threads=2, after_shot=after_shot)
     for row in reference["states"]:
@@ -55,6 +56,12 @@ def evaluate(scope, zero):
             if arm["action"] == BASE:
                 assert arm["outcome"] == row["outcomes"][0]
         arms = (fixed, opening, contact, later_only_if_opening_declines(opening, contact))
+        if fixed_contact:
+            fixed_late = results["fixed-contact"][row["side"]]
+            assert fixed_late["tick"] == contact["tick"] and fixed_late["work"][4] <= 3
+            if fixed_late["action"] == BASE:
+                assert fixed_late["outcome"] == row["outcomes"][0]
+            arms += (fixed_late, later_only_if_opening_declines(fixed, fixed_late))
         row["menus"] = ["standard", "standard", *(arm["menu"] for arm in arms)]
         row["work"] = [[0] * 5, [0] * 5, *(arm["work"] for arm in arms)]
         row["extended"] = [0, 0, *(arm["extended"] for arm in arms)]
