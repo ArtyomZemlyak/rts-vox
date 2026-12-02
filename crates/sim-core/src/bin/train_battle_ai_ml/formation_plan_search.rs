@@ -403,6 +403,28 @@ impl OpeningOrderPolicy {
         Some(Self { plan, previous_target: None })
     }
 
+    pub(in super::super) fn describe(&self, proposals: &[Decision]) -> [i32; 8] {
+        let routes = self.plan.routes.iter().filter(|route| {
+            proposals.iter().any(|proposal| proposal.actor == route.actor
+                && matches!(proposal.order, AiOrder::Move(_)))
+        });
+        let mut attacks = BTreeMap::new();
+        for proposal in proposals {
+            if let AiOrder::Attack(target) = proposal.order {
+                *attacks.entry(target).or_insert(0) += 1;
+            }
+        }
+        let mut result = [1, 0, 0, 0, 0, 0, attacks.len() as i32, attacks.values().copied().max().unwrap_or(0)];
+        for route in routes {
+            result[1] += 1;
+            result[2] += route.travel as i32;
+            result[3] += route.exposed as i32;
+            result[4] += i32::from(route.shot);
+        }
+        result[5] = attacks.values().sum();
+        result
+    }
+
     pub(in super::super) fn continue_orders(
         &mut self,
         world: &BlastRange,

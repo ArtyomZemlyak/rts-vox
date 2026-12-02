@@ -3264,6 +3264,35 @@ fn apply_meta_orders(
     contact_world(runtime)
 }
 
+fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
+    let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
+        let stock = &league.packs[1];
+        let world = restore_match(arena, Arc::clone(stock), Arc::clone(stock), allied);
+        let observation = world.enemy_ai_observation().expect("meta opening observation");
+        let side = if allied { "Allied" } else { "Enemy" };
+        let mut rows = String::new();
+        for action in 0..league.action_count() {
+            let candidates = if let Some(order) = action.checked_sub(league.packs.len()) {
+                formation::OpeningOrderPolicy::new(&world, &observation, allied, arena.ticks, order)
+                    .map_or([0; 8], |mut plan| {
+                        let proposed = plan.first_orders(&world, &observation, allied);
+                        plan.describe(&proposed)
+                    })
+            } else {
+                [1, 0, 0, 0, 0, 0, 0, 0]
+            };
+            writeln!(rows, "{}\t{side}\t{}\t{action}\t{candidates:?}", arena.name, observation.decision_tick).unwrap();
+        }
+        rows
+    }).collect();
+    let mut report = String::from("arena\tside\ttick\taction\tcandidate_features\n");
+    for row in rows {
+        report.push_str(&row);
+    }
+    fs::write(path, report).expect("write opening candidates");
+    println!("META_ORDER_FEATURES {} {}", jobs.len(), league.action_count());
+}
+
 fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
     let actions = league.action_count();
     let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused| {
@@ -3348,6 +3377,7 @@ fn rollout_meta(args: &[String]) {
     let mut action_table = false;
     let mut order_actions = false;
     let mut order_ticks = None;
+    let mut order_features = false;
     let mut family = None;
     for path in &args[9..] {
         if path == "--mixed-armies" {
@@ -3372,6 +3402,10 @@ fn rollout_meta(args: &[String]) {
             order_ticks = Some(ticks.parse::<u32>().expect("unsigned order tick count"));
             continue;
         }
+        if path == "--meta-order-features" {
+            order_features = true;
+            continue;
+        }
         if let Some(name) = path.strip_prefix("--meta-family=") {
             family = Some(name);
             continue;
@@ -3393,6 +3427,8 @@ fn rollout_meta(args: &[String]) {
     assert!(order_ticks.is_none() || order_actions, "order ticks require --meta-order-actions");
     let order_ticks = order_ticks.unwrap_or(1);
     assert!(order_ticks > 0, "order ticks must be positive");
+    assert!(!order_features || (order_actions && !action_table && trace_path != "-"),
+        "order features require --meta-order-actions and a dedicated TSV output path");
     assert!(!opening_only || rules_opening_ticks == 0, "a committed opening cannot use a timed Rules opening");
     assert!(!action_table || trace_path != "-", "the action table needs a TSV output path");
     let actions = packs.len() + usize::from(order_actions) * formation::META_ORDER_ACTIONS.len();
@@ -3412,6 +3448,10 @@ fn rollout_meta(args: &[String]) {
     ));
     assert!(!arenas.is_empty(), "unknown meta family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    if order_features {
+        write_meta_order_features(&league, &jobs, trace_path);
+        return;
+    }
     if action_table {
         write_meta_action_table(&league, &jobs, trace_path);
         return;

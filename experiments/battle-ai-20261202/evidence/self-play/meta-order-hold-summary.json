@@ -1,0 +1,260 @@
+{
+  "windows": [
+    1,
+    100
+  ],
+  "states": 20,
+  "label_count": 320,
+  "control_ceiling": 0.7,
+  "held_ceiling": 0.725,
+  "gains": 10,
+  "losses": 7,
+  "cases": [
+    {
+      "family": "spider",
+      "seed": 20262481,
+      "mixed": true,
+      "cpu_seconds": [
+        48.109375,
+        46.546875
+      ],
+      "control_ceiling": 0.5,
+      "held_ceiling": 0.5,
+      "control_orders": {
+        "moves": 11,
+        "attacks": 6,
+        "reused": 11
+      },
+      "held_orders": {
+        "moves": 40,
+        "attacks": 26,
+        "reused": 6
+      },
+      "changes": [
+        {
+          "arena": "approach_spider_20262481_00",
+          "side": "Enemy",
+          "action": "cover",
+          "before": 0,
+          "after": 1
+        }
+      ],
+      "combined_ceiling": 0.5
+    },
+    {
+      "family": "open",
+      "seed": 20262482,
+      "mixed": false,
+      "cpu_seconds": [
+        17.09375,
+        20.0625
+      ],
+      "control_ceiling": 0.75,
+      "held_ceiling": 1.0,
+      "control_orders": {
+        "moves": 14,
+        "attacks": 24,
+        "reused": 6
+      },
+      "held_orders": {
+        "moves": 38,
+        "attacks": 68,
+        "reused": 4
+      },
+      "changes": [
+        {
+          "arena": "generated_open_20262482_00",
+          "side": "Allied",
+          "action": "joint-salvo-live",
+          "before": 1,
+          "after": 0
+        },
+        {
+          "arena": "generated_open_20262482_00",
+          "side": "Enemy",
+          "action": "left",
+          "before": -1,
+          "after": 1
+        },
+        {
+          "arena": "approach_open_20262482_00",
+          "side": "Allied",
+          "action": "left",
+          "before": 1,
+          "after": -1
+        },
+        {
+          "arena": "approach_open_20262482_00",
+          "side": "Enemy",
+          "action": "right",
+          "before": -1,
+          "after": 1
+        },
+        {
+          "arena": "approach_open_20262482_00",
+          "side": "Enemy",
+          "action": "cover",
+          "before": 1,
+          "after": -1
+        }
+      ],
+      "combined_ceiling": 1.0
+    },
+    {
+      "family": "shield",
+      "seed": 20262483,
+      "mixed": true,
+      "cpu_seconds": [
+        107.6875,
+        109.4375
+      ],
+      "control_ceiling": 0.625,
+      "held_ceiling": 0.5,
+      "control_orders": {
+        "moves": 15,
+        "attacks": 19,
+        "reused": 8
+      },
+      "held_orders": {
+        "moves": 50,
+        "attacks": 92,
+        "reused": 4
+      },
+      "changes": [
+        {
+          "arena": "generated_shield_20262483_00",
+          "side": "Enemy",
+          "action": "left",
+          "before": 0,
+          "after": -1
+        }
+      ],
+      "combined_ceiling": 0.625
+    },
+    {
+      "family": "ridge",
+      "seed": 20262484,
+      "mixed": false,
+      "cpu_seconds": [
+        42.984375,
+        60.453125
+      ],
+      "control_ceiling": 0.75,
+      "held_ceiling": 0.75,
+      "control_orders": {
+        "moves": 20,
+        "attacks": 8,
+        "reused": 8
+      },
+      "held_orders": {
+        "moves": 52,
+        "attacks": 43,
+        "reused": 4
+      },
+      "changes": [
+        {
+          "arena": "generated_ridge_20262484_00",
+          "side": "Enemy",
+          "action": "right",
+          "before": -1,
+          "after": 1
+        },
+        {
+          "arena": "approach_ridge_20262484_00",
+          "side": "Allied",
+          "action": "focus",
+          "before": 0,
+          "after": 1
+        },
+        {
+          "arena": "approach_ridge_20262484_00",
+          "side": "Allied",
+          "action": "left",
+          "before": 1,
+          "after": -1
+        },
+        {
+          "arena": "approach_ridge_20262484_00",
+          "side": "Allied",
+          "action": "right",
+          "before": 1,
+          "after": -1
+        },
+        {
+          "arena": "approach_ridge_20262484_00",
+          "side": "Allied",
+          "action": "cover",
+          "before": -1,
+          "after": 1
+        }
+      ],
+      "combined_ceiling": 0.75
+    },
+    {
+      "family": "crossing",
+      "seed": 20262485,
+      "mixed": true,
+      "cpu_seconds": [
+        61.0625,
+        72.765625
+      ],
+      "control_ceiling": 0.875,
+      "held_ceiling": 0.875,
+      "control_orders": {
+        "moves": 21,
+        "attacks": 16,
+        "reused": 8
+      },
+      "held_orders": {
+        "moves": 88,
+        "attacks": 66,
+        "reused": 4
+      },
+      "changes": [
+        {
+          "arena": "generated_crossing_20262485_00",
+          "side": "Allied",
+          "action": "focus",
+          "before": -1,
+          "after": 1
+        },
+        {
+          "arena": "generated_crossing_20262485_00",
+          "side": "Allied",
+          "action": "right",
+          "before": -1,
+          "after": 0
+        },
+        {
+          "arena": "approach_crossing_20262485_00",
+          "side": "Allied",
+          "action": "pressure",
+          "before": -1,
+          "after": 1
+        },
+        {
+          "arena": "approach_crossing_20262485_00",
+          "side": "Enemy",
+          "action": "focus",
+          "before": -1,
+          "after": 0
+        },
+        {
+          "arena": "approach_crossing_20262485_00",
+          "side": "Enemy",
+          "action": "cover",
+          "before": 0,
+          "after": -1
+        }
+      ],
+      "combined_ceiling": 0.875
+    }
+  ],
+  "combined_ceiling": 0.75,
+  "cpu_seconds": [
+    276.9375,
+    309.2656
+  ],
+  "looplab_report": 30,
+  "looplab_run": "rts-vox-v18-meta-order-hold-v1"
+}

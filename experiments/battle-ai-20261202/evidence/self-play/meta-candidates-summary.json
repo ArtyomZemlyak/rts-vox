@@ -1,0 +1,126 @@
+{
+  "holdout_points": 0.45,
+  "old": {
+    "states": 40,
+    "result": {
+      "seed": {
+        "context": {
+          "points": 0.525,
+          "reference_points": 0.5,
+          "gains": 6,
+          "regressions": 5
+        },
+        "candidate": {
+          "points": 0.45,
+          "reference_points": 0.5,
+          "gains": 4,
+          "regressions": 7
+        }
+      },
+      "family": {
+        "context": {
+          "points": 0.4,
+          "reference_points": 0.5,
+          "gains": 4,
+          "regressions": 9
+        },
+        "candidate": {
+          "points": 0.425,
+          "reference_points": 0.5,
+          "gains": 4,
+          "regressions": 8
+        }
+      }
+    }
+  },
+  "short": {
+    "states": 60,
+    "result": {
+      "seed": {
+        "context": {
+          "points": 0.5166666666666667,
+          "reference_points": 0.5,
+          "gains": 5,
+          "regressions": 5
+        },
+        "candidate": {
+          "points": 0.48333333333333334,
+          "reference_points": 0.5,
+          "gains": 4,
+          "regressions": 6
+        }
+      },
+      "family": {
+        "context": {
+          "points": 0.4,
+          "reference_points": 0.5,
+          "gains": 5,
+          "regressions": 12
+        },
+        "candidate": {
+          "points": 0.39166666666666666,
+          "reference_points": 0.5,
+          "gains": 5,
+          "regressions": 12
+        }
+      },
+      "holdout": {
+        "context": {
+          "points": 0.45,
+          "reference_points": 0.5,
+          "gains": 1,
+          "regressions": 3
+        },
+        "candidate": {
+          "points": 0.45,
+          "reference_points": 0.5,
+          "gains": 1,
+          "regressions": 3
+        }
+      }
+    }
+  },
+  "held": {
+    "states": 20,
+    "result": {
+      "seed": {
+        "context": {
+          "points": 0.5,
+          "reference_points": 0.5,
+          "gains": 2,
+          "regressions": 1
+        },
+        "candidate": {
+          "points": 0.5,
+          "reference_points": 0.5,
+          "gains": 2,
+          "regressions": 1
+        }
+      },
+      "family": {
+        "context": {
+          "points": 0.5,
+          "reference_points": 0.5,
+          "gains": 2,
+          "regressions": 1
+        },
+        "candidate": {
+          "points": 0.5,
+          "reference_points": 0.5,
+          "gains": 2,
+          "regressions": 1
+        }
+      }
+    }
+  },
+  "looplab_run": "rts-vox-v18-meta-candidates-v1",
+  "looplab_report": 30,
+  "generation": "955f5cce525f9fb6ada841d20f2df9dbbfa19c515ba05e2ceb6f1ae3f630a7d5",
+  "holdout_seeds": [
+    20262481,
+    20262482,
+    20262483,
+    20262484,
+    20262485
+  ]
+}
