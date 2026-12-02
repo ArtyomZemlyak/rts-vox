@@ -1,0 +1,1970 @@
+{
+  "cohort": "b-delay",
+  "feature_count": 72,
+  "delay": 40,
+  "states": 40,
+  "points": {
+    "baseline": 0.5875,
+    "early": 0.85,
+    "late": 0.7625,
+    "model": 0.6125
+  },
+  "alternatives": 149,
+  "both_ceiling": 0.8625,
+  "improved_later": 1,
+  "cpu_seconds": 497.0,
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20262591,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delay-open-20262591-rules.tsv",
+      "sha256": "df79cfa78d42917ec0b6aca88ef0ef11124bb5378d49e2f702fe03f8e9500599",
+      "cpu_seconds": 3.84375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 0,
+          "model": -1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 0,
+          "model": -1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "b7388ee7885771858a9ab923bdceac9741b4316325e9f85ea3eac49ff9d4f173"
+    },
+    {
+      "family": "open",
+      "seed": 20262591,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delay-open-20262591-v18.tsv",
+      "sha256": "df79cfa78d42917ec0b6aca88ef0ef11124bb5378d49e2f702fe03f8e9500599",
+      "cpu_seconds": 3.75,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 0,
+          "model": -1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 0,
+          "model": -1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "b7388ee7885771858a9ab923bdceac9741b4316325e9f85ea3eac49ff9d4f173"
+    },
+    {
+      "family": "crossing",
+      "seed": 20262592,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delay-crossing-20262592-rules.tsv",
+      "sha256": "d00e3eab726008aee6dc3d0a6c9d021eb5e77ee43305865367165bc311dc0e27",
+      "cpu_seconds": 33.828125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            40,
+            80
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            40,
+            80
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "9b55996f51fcc814ec25bb93c15f8ae9a19d47ebf681e67f104a565ef1f47e15"
+    },
+    {
+      "family": "crossing",
+      "seed": 20262592,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delay-crossing-20262592-v18.tsv",
+      "sha256": "aabdbc4c7ed9fcb941c50e587e80c286e6f74391181a891cf780b2d18b5513a9",
+      "cpu_seconds": 28.453125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            40,
+            80
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": -1,
+          "model": -1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            40,
+            80
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "f1567425211e8f52d7bbed918636616cfc9f9091dad0b9e4f4f47782550c3d95"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262593,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delay-ridge-20262593-rules.tsv",
+      "sha256": "c0f4f0c733237ac95f6825248863cd683cfcab2551fa557728eb95fb12d21958",
+      "cpu_seconds": 10.03125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            3,
+            3
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "33e2e4d54d256703d0fdbae73ab9cf0e4395901f47cf6a2bfd3a756f16307092"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262593,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delay-ridge-20262593-v18.tsv",
+      "sha256": "b399d226f16f3f7a9518b677ea33a9df189ac65cf0c29b7f3f35664ed026fabc",
+      "cpu_seconds": 10.28125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            3,
+            3
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            2,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "33e2e4d54d256703d0fdbae73ab9cf0e4395901f47cf6a2bfd3a756f16307092"
+    },
+    {
+      "family": "shield",
+      "seed": 20262594,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delay-shield-20262594-rules.tsv",
+      "sha256": "0d944918eae89729814084735a1c6b4ab689a667770eb684917d0117f0f9193f",
+      "cpu_seconds": 19.25,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            4,
+            4
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 0,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            4,
+            4
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 0,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "acb0da252ff4c7e76e8103c52b32b993795647578063e4d6403111bc897e61f9"
+    },
+    {
+      "family": "shield",
+      "seed": 20262594,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delay-shield-20262594-v18.tsv",
+      "sha256": "18af028d7c4252970207ce6e574b08a6b0e4b5e788518f57a48c1b73c3ae5b84",
+      "cpu_seconds": 19.578125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            4,
+            4
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 0,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            4,
+            4
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 0,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "4d4784bebd6037e5ef3b4ee69616df212be0f13929b65b282ecb153666453fc2"
+    },
+    {
+      "family": "spider",
+      "seed": 20262595,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delay-spider-20262595-rules.tsv",
+      "sha256": "3cb60d154da725ce6cde8e15d36bc0f0e8cc1a1f1fe7d34c5ba4b76733bbd787",
+      "cpu_seconds": 44.140625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 0,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "e50f7bf5ee8ddc70a09a65d85f1c6457d087dcb43d665202f8ddc2aaa0de8b61"
+    },
+    {
+      "family": "spider",
+      "seed": 20262595,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delay-spider-20262595-v18.tsv",
+      "sha256": "57e62b30201d2b4fb5567fd6df54bd5026b48d777741e1c545de1aecb22c0d11",
+      "cpu_seconds": 34.609375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "early": 1,
+          "late": 0,
+          "model": -1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "26ed2b0c3a7ebc820037db277b47b72fbff57405f2df307180f5b9dc088d9b2e"
+    },
+    {
+      "family": "open",
+      "seed": 20262596,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delay-open-20262596-rules.tsv",
+      "sha256": "0468af42f217dc9b93440c7c058e5c83f3bc958b4a8e6e86d4bc5af97ced213b",
+      "cpu_seconds": 4.15625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": -1,
+          "late": -1,
+          "model": -1,
+          "model_action": [
+            1,
+            0,
+            1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            3,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "46e7e140515e0429cf984fa080f93e9fb9d5c7130f380470be91cc428af4784d"
+    },
+    {
+      "family": "open",
+      "seed": 20262596,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delay-open-20262596-v18.tsv",
+      "sha256": "e9ec9fb3147cc1c729d1e6374f2cbb95cb1a09cfeb856585351bcfbeb5394072",
+      "cpu_seconds": 4.15625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": -1,
+          "late": -1,
+          "model": -1,
+          "model_action": [
+            1,
+            0,
+            1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            3,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "407a49b55071af62ece016bee69a270cf58afbacd6cba155eaed284009f18e33"
+    },
+    {
+      "family": "crossing",
+      "seed": 20262597,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delay-crossing-20262597-rules.tsv",
+      "sha256": "44390436ba5bf65d6de304398c338902d6362dffe2eb80e7f1e34ab45c63bced",
+      "cpu_seconds": 17.03125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            4,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            3,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "709aff4eddd4c5fa9ac8d4f22f570d58c7af90e2eec82d1c4a681eac64c49bba"
+    },
+    {
+      "family": "crossing",
+      "seed": 20262597,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delay-crossing-20262597-v18.tsv",
+      "sha256": "9a1472c2f6533461133754a229bcc82f809f08482100c0dc87a292029497b07d",
+      "cpu_seconds": 18.15625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            2,
+            3
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            3,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": -1,
+          "model_action": [
+            1,
+            0,
+            1
+          ]
+        }
+      ],
+      "original_sha256": "81a2456520a4c9bd0be0376e8c9daf4239f16d9be9b054d6aa314320e5ff4b67"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262598,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delay-ridge-20262598-rules.tsv",
+      "sha256": "85724ecce579216124de78d3fe19be3a92ff59e69b532277b317a35d626fb7ed",
+      "cpu_seconds": 33.65625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            4
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": -1,
+          "late": -1,
+          "model": -1,
+          "model_action": [
+            1,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "8da7e244c27e47a72fc469963438dd7df990d6782a137ed2ab8c8cd396558ac1"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262598,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delay-ridge-20262598-v18.tsv",
+      "sha256": "b9d663509179e69a6e30ad5fb8cdad775edc01cd976ab99b0713f79ca67f6ee1",
+      "cpu_seconds": 33.9375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            4
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": -1,
+          "late": -1,
+          "model": -1,
+          "model_action": [
+            1,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "4e395f6c3cbbfd7e7a8922a2e988e654018fc02c03ed3f99c685edd2f8142e03"
+    },
+    {
+      "family": "shield",
+      "seed": 20262599,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delay-shield-20262599-rules.tsv",
+      "sha256": "dfcb50d6e66afaba6c849a87a6bf9d701e0eb9c1551c202f1c46fcc357a974dd",
+      "cpu_seconds": 38.515625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            4,
+            5
+          ],
+          "early": 1,
+          "late": 0,
+          "model": 0,
+          "model_action": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            3,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "40428ed0800b197c0f110c92c2489d9cadf86da07837f6cac90873aedd27d141"
+    },
+    {
+      "family": "shield",
+      "seed": 20262599,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delay-shield-20262599-v18.tsv",
+      "sha256": "8e18d54fc4978606fde029e821c75ec9b4cf78bf84c4b915706d41e6113f5b09",
+      "cpu_seconds": 32.234375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            4,
+            5
+          ],
+          "early": -1,
+          "late": -1,
+          "model": -1,
+          "model_action": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            60,
+            100
+          ],
+          "alternatives": [
+            4,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "3cc403a991ff356c3590dc3c77fae0eca8fc5b488bab9545e23f926a30cf79da"
+    },
+    {
+      "family": "spider",
+      "seed": 20262600,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delay-spider-20262600-rules.tsv",
+      "sha256": "c34a91a150d3965cf0f314592a94141b00cb713a170ab534e46dee6c85a440be",
+      "cpu_seconds": 56.234375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            5
+          ],
+          "early": 1,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            2,
+            1,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "64d97cf96e20a06bffbfcd9ea15889ceac5c7e921b5c7dfa66a5020d6c130e62"
+    },
+    {
+      "family": "spider",
+      "seed": 20262600,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delay-spider-20262600-v18.tsv",
+      "sha256": "3fc8b47703f9d60a1e6e0593b2c3288eb6a1d4a510aec050d209271ab568b610",
+      "cpu_seconds": 51.15625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "early": 0,
+          "late": 0,
+          "model": 0,
+          "model_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "ticks": [
+            20,
+            60
+          ],
+          "alternatives": [
+            2,
+            5
+          ],
+          "early": 0,
+          "late": 1,
+          "model": 1,
+          "model_action": [
+            2,
+            1,
+            0
+          ]
+        }
+      ],
+      "original_sha256": "126e54de1407b1c97844ec10f4faf8b7083023b84904762004717bfe627d3820"
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-delay-v1",
+    "report": 30,
+    "generation": "9769f8a6727abbc45b2b8d646405cbc139bfbdc0176b9ed3e12a11b0d40b9d8d"
+  },
+  "index_sha256": "05b60cf5c98a661d149a8e2f15c4d58a1ebdc7a500425df8eb9e591cdc0ca481",
+  "training": {
+    "states": 40,
+    "points": {
+      "baseline": 0.5875,
+      "early": 0.425,
+      "late": 0.5,
+      "retry": 0.4125,
+      "staged": 0.475
+    },
+    "timing": {
+      "device": "cpu",
+      "warmed_median_ms": {
+        "cpu": 11.731850005162414,
+        "cuda": 25.98500000749482
+      },
+      "coefficient_parity": true
+    },
+    "predictions": [
+      {
+        "family": "crossing",
+        "seed": 20262592,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 0.5,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          1,
+          0,
+          1
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20262592,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 0.5,
+        "late": 1.0,
+        "retry": 0.5,
+        "staged": 1.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20262592,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          0
+        ],
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20262592,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 0.0,
+        "late": 1.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          1,
+          0,
+          1
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "crossing",
+        "seed": 20262597,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": null
+      },
+      {
+        "family": "crossing",
+        "seed": 20262597,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": null
+      },
+      {
+        "family": "crossing",
+        "seed": 20262597,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": null
+      },
+      {
+        "family": "crossing",
+        "seed": 20262597,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": [
+          1,
+          0,
+          0
+        ],
+        "staged_action": null
+      },
+      {
+        "family": "open",
+        "seed": 20262591,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 0.5,
+        "early": 1.0,
+        "late": 0.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": [
+          2,
+          0,
+          0
+        ],
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20262591,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          0,
+          0,
+          0
+        ],
+        "delayed_action": [
+          2,
+          0,
+          0
+        ],
+        "staged_action": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20262591,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 0.5,
+        "early": 1.0,
+        "late": 0.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": [
+          2,
+          0,
+          0
+        ],
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20262591,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          0,
+          0,
+          0
+        ],
+        "delayed_action": [
+          2,
+          0,
+          0
+        ],
+        "staged_action": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20262596,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          1,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          0
+        ],
+        "staged_action": null
+      },
+      {
+        "family": "open",
+        "seed": 20262596,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          0,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "open",
+        "seed": 20262596,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          1,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          0
+        ],
+        "staged_action": null
+      },
+      {
+        "family": "open",
+        "seed": 20262596,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          0,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20262593,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          1,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20262593,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20262593,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          1,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          1,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20262593,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "ridge",
+        "seed": 20262598,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": null
+      },
+      {
+        "family": "ridge",
+        "seed": 20262598,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": null
+      },
+      {
+        "family": "ridge",
+        "seed": 20262598,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": null
+      },
+      {
+        "family": "ridge",
+        "seed": 20262598,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": null
+      },
+      {
+        "family": "shield",
+        "seed": 20262594,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 0.5,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262594,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 1.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262594,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 0.5,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262594,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 1.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          2,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          2,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262599,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          0,
+          1,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262599,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262599,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          0,
+          1,
+          0
+        ],
+        "delayed_action": null,
+        "staged_action": [
+          0,
+          1,
+          0
+        ]
+      },
+      {
+        "family": "shield",
+        "seed": 20262599,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": null,
+        "delayed_action": null,
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20262595,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 0.5,
+        "early": 0.5,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": null,
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": null
+      },
+      {
+        "family": "spider",
+        "seed": 20262595,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 0.0,
+        "late": 0.5,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          0,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20262595,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": null,
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": null
+      },
+      {
+        "family": "spider",
+        "seed": 20262595,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          0,
+          0,
+          0
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20262600,
+        "opponent": "rules",
+        "side": "Allied",
+        "baseline": 1.0,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          1,
+          0,
+          1
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20262600,
+        "opponent": "rules",
+        "side": "Enemy",
+        "baseline": 1.0,
+        "early": 1.0,
+        "late": 1.0,
+        "retry": 1.0,
+        "staged": 1.0,
+        "early_action": [
+          1,
+          0,
+          1
+        ],
+        "delayed_action": [
+          2,
+          1,
+          0
+        ],
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20262600,
+        "opponent": "v18",
+        "side": "Allied",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 0.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          1,
+          0,
+          1
+        ],
+        "delayed_action": [
+          1,
+          0,
+          1
+        ],
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      },
+      {
+        "family": "spider",
+        "seed": 20262600,
+        "opponent": "v18",
+        "side": "Enemy",
+        "baseline": 0.5,
+        "early": 0.0,
+        "late": 1.0,
+        "retry": 0.0,
+        "staged": 0.0,
+        "early_action": [
+          1,
+          0,
+          1
+        ],
+        "delayed_action": [
+          2,
+          1,
+          0
+        ],
+        "staged_action": [
+          1,
+          0,
+          1
+        ]
+      }
+    ],
+    "fit_sha256": "c9832fb7d2dd6e124b4cf3e3922a9d8368327a0b93a6da199a016d85d760fb10",
+    "weights_sha256": {
+      "early": "bccfd74654f1de231b900eb5c4cf33fa78eb7cad262995185c9596f067dac0b4",
+      "late": "02ca0e1da2e33e1a009169ff5fd6e090457ca589d8e336c347d6c6420a04e9a3",
+      "staged": "b2e9e5742bf3c922167019b6ee1f65df144680bdf0bbc74fc5eeb4e093707330"
+    }
+  }
+}
