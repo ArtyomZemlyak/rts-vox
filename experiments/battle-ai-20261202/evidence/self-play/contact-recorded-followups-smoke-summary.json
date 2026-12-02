@@ -1,0 +1,234 @@
+{
+  "worker_sha256": "0fbea460b74dbf30f34bb4d5c2216bf2fb1a67a2235960a1dcf98b0e433322ae",
+  "native_smoke_sha256": "b40fb217d519df1889abd0c6a1a2858dca446729d9899bc01ab2b4de79bc747f",
+  "cases": [
+    {
+      "cohort": "ordinary",
+      "family": "crossing",
+      "seed": 20263562,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "original_sha256": "f12563e16d8f06e9b83a4f94ca1ab8ffae1eb8dbb559ee3f8962674dcc37988e",
+      "replays": [
+        {
+          "slot": "forecast",
+          "table": "recorded-followup-crossing-20263562-rules-forecast.tsv",
+          "sha256": "1944274264d8e6917f51100266b29ac2d96545c2882740f708c4ec0020774207",
+          "cpu_seconds": 70.859375,
+          "states": [
+            {
+              "side": "Allied",
+              "first_tick": 0,
+              "first_action": [
+                1,
+                0,
+                2
+              ],
+              "tick": 40,
+              "continuation": 1,
+              "alternatives": 17,
+              "improved": 0,
+              "worsened": 0,
+              "oracle": 1
+            },
+            {
+              "side": "Enemy",
+              "first_tick": 0,
+              "first_action": [
+                1,
+                0,
+                1
+              ],
+              "tick": 40,
+              "continuation": 1,
+              "alternatives": 12,
+              "improved": 0,
+              "worsened": 4,
+              "oracle": 1
+            }
+          ]
+        },
+        {
+          "slot": "varied",
+          "table": "recorded-followup-crossing-20263562-rules-varied.tsv",
+          "sha256": "75cd1804386e7a2f9b9c619a1c23f86b5f84f06995652a3ce11faadd90842e16",
+          "cpu_seconds": 86.109375,
+          "states": [
+            {
+              "side": "Allied",
+              "first_tick": 0,
+              "first_action": [
+                2,
+                0,
+                2
+              ],
+              "tick": 40,
+              "continuation": 1,
+              "alternatives": 17,
+              "improved": 0,
+              "worsened": 3,
+              "oracle": 1
+            },
+            {
+              "side": "Enemy",
+              "first_tick": 0,
+              "first_action": [
+                2,
+                0,
+                2
+              ],
+              "tick": 40,
+              "continuation": -1,
+              "alternatives": 15,
+              "improved": 6,
+              "worsened": 0,
+              "oracle": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "cohort": "ordinary",
+      "family": "ridge",
+      "seed": 20263568,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "original_sha256": "9303a859790fa549130c0c799efdb4cc62d0a5cd78b436b4ca767587af53bf06",
+      "replays": [
+        {
+          "slot": "forecast",
+          "table": "recorded-followup-ridge-20263568-v18-forecast.tsv",
+          "sha256": "2e104305d9eb6b992a7fe31a151cb4df4de0bfb171d6c744a3375f3b1e5f66cc",
+          "cpu_seconds": 110.578125,
+          "states": [
+            {
+              "side": "Allied",
+              "first_tick": 60,
+              "first_action": [
+                1,
+                0,
+                0
+              ],
+              "tick": 100,
+              "continuation": -1,
+              "alternatives": 16,
+              "improved": 10,
+              "worsened": 0,
+              "oracle": 1
+            },
+            {
+              "side": "Enemy",
+              "first_tick": 60,
+              "first_action": [
+                1,
+                0,
+                3
+              ],
+              "tick": 100,
+              "continuation": 1,
+              "alternatives": 14,
+              "improved": 0,
+              "worsened": 11,
+              "oracle": 1
+            }
+          ]
+        },
+        {
+          "slot": "varied",
+          "table": "recorded-followup-ridge-20263568-v18-varied.tsv",
+          "sha256": "587da3a26ffca2243701c78426d323c266f7d3655175858d3aa437bd1e45b9bc",
+          "cpu_seconds": 102.796875,
+          "states": [
+            {
+              "side": "Allied",
+              "first_tick": 60,
+              "first_action": [
+                1,
+                0,
+                2
+              ],
+              "tick": 100,
+              "continuation": 1,
+              "alternatives": 14,
+              "improved": 0,
+              "worsened": 7,
+              "oracle": 1
+            },
+            {
+              "side": "Enemy",
+              "first_tick": 60,
+              "first_action": [
+                2,
+                0,
+                3
+              ],
+              "tick": 100,
+              "continuation": -1,
+              "alternatives": 14,
+              "improved": 8,
+              "worsened": 0,
+              "oracle": 1
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "configurations": 2,
+    "map_starts": 2,
+    "applied_first_orders": 8,
+    "labelled_contexts": 8,
+    "alternatives": 119,
+    "gains": 24,
+    "losses": 25,
+    "contexts_with_gain": 3,
+    "first_kinds": {
+      "target": 0,
+      "route": 5,
+      "joint": 3
+    },
+    "continuation_points": 0.625,
+    "oracle_points": 1.0
+  },
+  "retarget": {
+    "family": "spider",
+    "seed": 20263325,
+    "deployment": "close",
+    "opponent": "rules",
+    "cpu_seconds": 86.171875,
+    "sha256": "9ee7dd235f8f522b5dbb7b1360fb87b8c6d5bd604b31c829e7aa7b292b558f90",
+    "states": [
+      {
+        "side": "Allied",
+        "first_action": [
+          3,
+          0,
+          0
+        ],
+        "first_tick": 0,
+        "second_tick": -1,
+        "alternatives": 0,
+        "full_match_score": 530.369118,
+        "outcome": 1
+      },
+      {
+        "side": "Enemy",
+        "first_action": [
+          0,
+          3,
+          0
+        ],
+        "first_tick": 0,
+        "second_tick": 40,
+        "alternatives": 16,
+        "full_match_score": 748.496839,
+        "outcome": 1
+      }
+    ]
+  },
+  "forecast_tsv_parity_sha256": "e131c59391397966522225bdcb62efd2a32b82bfa43c3c60e5faeb4dd197c145"
+}
