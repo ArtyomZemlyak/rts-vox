@@ -23,11 +23,11 @@ def scopes():
         yield family, seed + 240, deployment, not mixed, opponent
 
 
-def evaluate(scope, zero, fitted=FITTED):
-    settings = dict(worker=WORKER, statistics=True, threads=2, after_shot=False)
+def evaluate(scope, zero, fitted=FITTED, *, worker=WORKER, extra_models=()):
+    settings = dict(worker=worker, statistics=True, threads=2, after_shot=False)
     control, control_cpu = budget.forecast(scope, "control", (*opening.FLAGS, f"--weights={zero}"), **settings)
     fixed, fixed_cpu = budget.forecast(scope, "fixed-three", opening.FLAGS, **settings)
-    slots = ("off", "fixed", fitted)
+    slots = ("off", "fixed", fitted, *extra_models)
     flags = (*opening.FLAGS, *(f"--forecast-paired-slot={slot}" for slot in slots))
     batch, batch_cpu = budget.forecast(scope, "paired-batch", flags, batch_weights=(PRIOR,) * len(slots), **settings)
     states = []
