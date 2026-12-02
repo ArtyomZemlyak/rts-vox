@@ -53,6 +53,28 @@ fn tactical_orders_use_existing_admission_and_preserve_fallback() {
 }
 
 #[test]
+fn joint_tactical_orders_admit_both_sides_at_one_deadline() {
+    let allied = Decision { actor: 0, order: AiOrder::Move([260, 360]) };
+    let enemy = Decision { actor: 1, order: AiOrder::Move([276, 360]) };
+    let mut runtime = owner(RangeUnitKind::Tank, true);
+    let start = runtime.state_hash();
+    assert!(runtime.step_with_joint_tactical_orders(vec![allied, allied]).is_err());
+    assert_eq!(runtime.state_hash(), start);
+    let mut accepted = runtime.step_with_joint_tactical_orders(vec![enemy, allied]).unwrap();
+    accepted.sort_unstable_by_key(|decision| decision.actor);
+    assert_eq!(accepted, [allied, enemy]);
+    assert_eq!(runtime.world.tick, 1);
+    assert_eq!(runtime.world.units[0].motion.destination, Some([260, 360]));
+    assert_eq!(runtime.world.units[1].motion.destination, Some([276, 360]));
+    assert!(runtime.world.battle.ai_step.is_none());
+
+    let mut manual = owner(RangeUnitKind::Tank, false);
+    let start = manual.state_hash();
+    assert!(manual.step_with_joint_tactical_orders(vec![enemy, allied]).is_err());
+    assert_eq!(manual.state_hash(), start);
+}
+
+#[test]
 fn unload_crawler_on_ai_deadline_records_and_replays_autonomy() {
     use modding::range::{RangeLayout, RangeUnitDef};
     use modding::range_economy::RangeEconomy;

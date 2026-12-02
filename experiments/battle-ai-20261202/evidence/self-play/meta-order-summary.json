@@ -1,0 +1,207 @@
+{
+  "meta-opening-table-v1": {
+    "action_names": [
+      "rules",
+      "model",
+      "targets",
+      "movement",
+      "standoff",
+      "aim_wait"
+    ],
+    "label_count": 240,
+    "states": 20,
+    "base_points": 0.525,
+    "ceiling": 0.5875,
+    "family_mean": 0.5,
+    "family_worst": 0.55,
+    "run": "rts-vox-v18-meta-opening-table-v1"
+  },
+  "meta-opening-selfplay-v1": {
+    "action_names": [
+      "rules",
+      "model",
+      "targets",
+      "movement",
+      "standoff",
+      "aim_wait"
+    ],
+    "label_count": 120,
+    "states": 20,
+    "base_points": 0.5,
+    "ceiling": 0.5,
+    "family_mean": 0.5,
+    "family_worst": 0.5,
+    "run": "rts-vox-v18-meta-opening-selfplay-v1"
+  },
+  "direct_order_smoke": {
+    "scope": "Two mirrored starts on one previously seen open seed against the fixed left-order policy.",
+    "seed": 20262460,
+    "action_names": [
+      "rules",
+      "v18",
+      "focus",
+      "left",
+      "right",
+      "pressure",
+      "cover",
+      "joint-salvo-live"
+    ],
+    "table_rows": 32,
+    "reused_rows_verified": 6,
+    "cases": [
+      {
+        "arena": "generated_open_20262460_00",
+        "side": "Allied",
+        "action": 3,
+        "win": 1,
+        "reference": -1,
+        "moves": 1,
+        "attacks": 0
+      },
+      {
+        "arena": "generated_open_20262460_00",
+        "side": "Enemy",
+        "action": 2,
+        "win": 1,
+        "reference": -1,
+        "moves": 0,
+        "attacks": 2
+      },
+      {
+        "arena": "approach_open_20262460_00",
+        "side": "Allied",
+        "action": 3,
+        "win": 1,
+        "reference": 1,
+        "moves": 1,
+        "attacks": 1
+      },
+      {
+        "arena": "approach_open_20262460_00",
+        "side": "Enemy",
+        "action": 2,
+        "win": -1,
+        "reference": -1,
+        "moves": 0,
+        "attacks": 1
+      }
+    ]
+  },
+  "direct_order_transfer": {
+    "run": "rts-vox-v18-meta-order-transfer-v1",
+    "matched_bouts": 8,
+    "points_delta": 0.125,
+    "p_adjusted": 0.31731050786291415,
+    "changed": [
+      "generated_open_20262466_00/Enemy"
+    ],
+    "control": {
+      "points": 0.5,
+      "ordered": 0,
+      "matches": [
+        {
+          "arena": "generated_open_20262465_00",
+          "side": "Allied",
+          "action": 1,
+          "win": 1
+        },
+        {
+          "arena": "generated_open_20262465_00",
+          "side": "Enemy",
+          "action": 1,
+          "win": -1
+        },
+        {
+          "arena": "approach_open_20262465_00",
+          "side": "Allied",
+          "action": 1,
+          "win": 1
+        },
+        {
+          "arena": "approach_open_20262465_00",
+          "side": "Enemy",
+          "action": 1,
+          "win": -1
+        },
+        {
+          "arena": "generated_open_20262466_00",
+          "side": "Allied",
+          "action": 1,
+          "win": 1
+        },
+        {
+          "arena": "generated_open_20262466_00",
+          "side": "Enemy",
+          "action": 1,
+          "win": -1
+        },
+        {
+          "arena": "approach_open_20262466_00",
+          "side": "Allied",
+          "action": 1,
+          "win": -1
+        },
+        {
+          "arena": "approach_open_20262466_00",
+          "side": "Enemy",
+          "action": 1,
+          "win": 1
+        }
+      ]
+    },
+    "model": {
+      "points": 0.625,
+      "ordered": 4,
+      "matches": [
+        {
+          "arena": "generated_open_20262465_00",
+          "side": "Allied",
+          "action": 3,
+          "win": 1
+        },
+        {
+          "arena": "generated_open_20262465_00",
+          "side": "Enemy",
+          "action": 3,
+          "win": -1
+        },
+        {
+          "arena": "approach_open_20262465_00",
+          "side": "Allied",
+          "action": 0,
+          "win": 1
+        },
+        {
+          "arena": "approach_open_20262465_00",
+          "side": "Enemy",
+          "action": 0,
+          "win": -1
+        },
+        {
+          "arena": "generated_open_20262466_00",
+          "side": "Allied",
+          "action": 3,
+          "win": 1
+        },
+        {
+          "arena": "generated_open_20262466_00",
+          "side": "Enemy",
+          "action": 3,
+          "win": 1
+        },
+        {
+          "arena": "approach_open_20262466_00",
+          "side": "Allied",
+          "action": 0,
+          "win": -1
+        },
+        {
+          "arena": "approach_open_20262466_00",
+          "side": "Enemy",
+          "action": 0,
+          "win": 1
+        }
+      ]
+    }
+  }
+}

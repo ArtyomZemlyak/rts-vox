@@ -18,7 +18,6 @@ pub(crate) struct AiStep {
 }
 
 pub(crate) struct TacticalOrders {
-    pub allied: bool,
     pub proposals: Vec<Decision>,
     pub accepted: Vec<Decision>,
 }
@@ -186,21 +185,41 @@ impl CommandRuntime {
     pub fn step_with_tactical_orders(
         &mut self,
         allied: bool,
+        proposals: Vec<Decision>,
+    ) -> Result<Vec<Decision>, &'static str> {
+        self.step_with_tactical_proposals(Some(allied), proposals)
+    }
+
+    /// Apply both sides' proposals at one deadline from a shared observation.
+    /// The ordinary per-actor admission and fallback still handle each order.
+    pub fn step_with_joint_tactical_orders(
+        &mut self,
+        proposals: Vec<Decision>,
+    ) -> Result<Vec<Decision>, &'static str> {
+        self.step_with_tactical_proposals(None, proposals)
+    }
+
+    fn step_with_tactical_proposals(
+        &mut self,
+        side: Option<bool>,
         mut proposals: Vec<Decision>,
     ) -> Result<Vec<Decision>, &'static str> {
         if self.retained() != 0 || self.world.battle.ai_step.is_some() {
             return Err("tactical step requires empty command ingress");
         }
         let autonomous = self.ai_due().ok_or("tactical step requires an AI deadline")?;
-        if allied && !autonomous {
+        if side == Some(true) && !autonomous {
             return Err("allied tactical step requires autonomy");
         }
         if proposals.len() > self.world.units.len() || proposals.iter().any(|proposal| {
             proposal.actor >= self.world.units.len()
-                || self.world.allied(proposal.actor) != allied
+                || side.is_some_and(|allied| self.world.allied(proposal.actor) != allied)
                 || !matches!(proposal.order, AiOrder::Attack(_) | AiOrder::Move(_))
         }) {
             return Err("invalid tactical proposals");
+        }
+        if !autonomous && proposals.iter().any(|proposal| self.world.allied(proposal.actor)) {
+            return Err("allied tactical step requires autonomy");
         }
         proposals.sort_unstable_by_key(|proposal| proposal.actor);
         if proposals.windows(2).any(|pair| pair[0].actor == pair[1].actor) {
@@ -208,7 +227,7 @@ impl CommandRuntime {
         }
         self.world.battle.ai_step = Some(Box::new(AiStep {
             replay: false, input: None, output: None,
-            tactical: Some(TacticalOrders { allied, proposals, accepted: Vec::new() }),
+            tactical: Some(TacticalOrders { proposals, accepted: Vec::new() }),
         }));
         let result = self.step();
         let tactical = self.world.battle.ai_step.take().unwrap().tactical.unwrap();

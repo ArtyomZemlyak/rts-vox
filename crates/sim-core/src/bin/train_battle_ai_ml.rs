@@ -3035,11 +3035,28 @@ struct MetaLeague {
     save_trace: bool,
     rules_opening_ticks: u32,
     opening_only: bool,
+    order_actions: bool,
 }
 
-type MetaSample = (u32, usize, [i8; META_OPENING_INPUTS]);
+struct MetaSample {
+    tick: u32,
+    action: usize,
+    features: [i8; META_OPENING_INPUTS],
+    moves: usize,
+    attacks: usize,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct MetaOpeningOrders {
+    packs: [usize; 2],
+    proposals: Vec<Decision>,
+}
 
 impl MetaLeague {
+    fn action_count(&self) -> usize {
+        self.packs.len() + usize::from(self.order_actions) * formation::META_ORDER_ACTIONS.len()
+    }
+
     fn fight(
         &self,
         arena: &SkirmishArena,
@@ -3050,6 +3067,9 @@ impl MetaLeague {
         let rules = &self.packs[0];
         let range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
         let mut rng = Rng::new(self.seed, index as u64);
+        if self.order_actions {
+            return self.fight_with_opening_orders(range, arena.ticks, allied, &mut rng, forced_action);
+        }
         let mut samples = Vec::new();
         let mut next_observation = range.tick;
         let mut committed = false;
@@ -3108,37 +3128,161 @@ impl MetaLeague {
                 Some(Arc::clone(&self.packs[allies])), Some(Arc::clone(&self.packs[enemies])),
             );
             if self.save_trace {
-                samples.push((observation.decision_tick, action, features));
+                samples.push(MetaSample {
+                    tick: observation.decision_tick, action, features, moves: 0, attacks: 0,
+                });
             }
             committed = self.opening_only;
         };
         let outcome = simulate_controlled_match(range, arena.ticks, allied, None, Some(&mut update), None);
         (outcome, samples)
     }
+
+    fn fight_with_opening_orders(
+        &self,
+        mut range: BlastRange,
+        ticks: u32,
+        allied: bool,
+        rng: &mut Rng,
+        forced_action: Option<usize>,
+    ) -> (MatchOutcome, Vec<MetaSample>) {
+        let (orders, mut sample) = self.prepare_opening_orders(&mut range, ticks, allied, rng, forced_action);
+        let outcome = finish_meta_opening_orders(range, ticks, allied, orders.proposals, &mut sample);
+        let samples = if self.save_trace { vec![sample] } else { Vec::new() };
+        (outcome, samples)
+    }
+
+    fn prepare_opening_orders(
+        &self,
+        range: &mut BlastRange,
+        ticks: u32,
+        allied: bool,
+        rng: &mut Rng,
+        forced_action: Option<usize>,
+    ) -> (MetaOpeningOrders, MetaSample) {
+        let observation = range.enemy_ai_observation().expect("meta opening observation");
+        let tick = observation.decision_tick;
+        assert_eq!(tick, range.tick, "meta opening deadline");
+        let features = meta_policy_features(
+            range, &observation, allied, ticks, self.learner.feature_count > META_INPUTS,
+        );
+        let action = forced_action.unwrap_or_else(|| {
+            self.learner.choose(&features, rng, self.exploration)
+        });
+        let opponent_action = self.opponent.as_ref().map_or(0, |policy| {
+            let features = meta_policy_features(
+                range, &observation, !allied, ticks, policy.feature_count > META_INPUTS,
+            );
+            policy.choose(&features, rng, self.opponent_exploration)
+        });
+        let pack_index = |action| if action < self.packs.len() { action } else { 1 };
+        let (allies, enemies) = if allied { (action, opponent_action) } else { (opponent_action, action) };
+        let packs = [pack_index(allies), pack_index(enemies)];
+        range.set_battle_ai_ml_overrides(
+            Some(Arc::clone(&self.packs[packs[0]])),
+            Some(Arc::clone(&self.packs[packs[1]])),
+        );
+
+        let mut proposals = [(allied, action), (!allied, opponent_action)]
+            .into_iter()
+            .filter_map(|(side, action)| action.checked_sub(self.packs.len()).map(|order| (side, order)))
+            .flat_map(|(side, order)| {
+                formation::opening_order_proposals(range, &observation, side, ticks, order)
+            })
+            .collect::<Vec<_>>();
+        proposals.sort_unstable_by_key(|decision| decision.actor);
+        (
+            MetaOpeningOrders { packs, proposals },
+            MetaSample { tick, action, features, moves: 0, attacks: 0 },
+        )
+    }
+}
+
+fn finish_meta_opening_orders(
+    mut range: BlastRange,
+    ticks: u32,
+    allied: bool,
+    proposals: Vec<Decision>,
+    sample: &mut MetaSample,
+) -> MatchOutcome {
+    if !proposals.is_empty() {
+        let mut runtime =
+            CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("paired opening runtime");
+        let accepted = runtime
+            .step_with_joint_tactical_orders(proposals)
+            .expect("paired opening orders");
+        for order in accepted {
+            if runtime.world().allied(order.actor) == allied {
+                sample.moves += usize::from(matches!(order.order, AiOrder::Move(_)));
+                sample.attacks += usize::from(matches!(order.order, AiOrder::Attack(_)));
+            }
+        }
+        range = contact_world(runtime);
+    }
+    finish_contact_world(range, sample.tick.saturating_add(ticks), allied)
 }
 
 fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
-    let actions = league.packs.len();
-    let results: Vec<_> = (0..jobs.len() * actions)
-        .into_par_iter()
-        .map(|row| {
+    let actions = league.action_count();
+    let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused| {
+        let side = if allied { "Allied" } else { "Enemy" };
+        let features = &sample.features[..league.learner.feature_count];
+        let mut row = format!(
+            "{}\t{side}\t{}\t{}\t{}\t{:.6}\t{features:?}",
+            arena.name, sample.tick, sample.action, outcome.win, outcome.score
+        );
+        if league.order_actions {
+            write!(row, "\t{}\t{}\t{}", sample.moves, sample.attacks, u8::from(reused)).unwrap();
+        }
+        row.push('\n');
+        row
+    };
+    let results: Vec<_> = if league.order_actions {
+        jobs.par_iter().enumerate().map(|(index, &(arena, allied))| {
+            let rules = &league.packs[0];
+            let mut cache: Vec<(MetaOpeningOrders, MatchOutcome, [usize; 2])> = Vec::new();
+            let mut rows = String::new();
+            for action in 0..actions {
+                let mut world = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
+                let mut rng = Rng::new(league.seed, index as u64);
+                let (orders, mut sample) = league.prepare_opening_orders(
+                    &mut world, arena.ticks, allied, &mut rng, Some(action),
+                );
+                let (outcome, reused) = if let Some((_, outcome, [moves, attacks])) =
+                    cache.iter().find(|(previous, _, _)| *previous == orders)
+                {
+                    sample.moves = *moves;
+                    sample.attacks = *attacks;
+                    (*outcome, true)
+                } else {
+                    let outcome = finish_meta_opening_orders(
+                        world, arena.ticks, allied, orders.proposals.clone(), &mut sample,
+                    );
+                    cache.push((orders, outcome, [sample.moves, sample.attacks]));
+                    (outcome, false)
+                };
+                rows.push_str(&row_text(arena, allied, outcome, &sample, reused));
+            }
+            rows
+        }).collect()
+    } else {
+        (0..jobs.len() * actions).into_par_iter().map(|row| {
             let index = row / actions;
             let action = row % actions;
             let (arena, allied) = jobs[index];
             let (outcome, samples) = league.fight(arena, allied, index, Some(action));
-            let [(tick, selected, features)] = samples.as_slice() else {
+            let [sample] = samples.as_slice() else {
                 panic!("each meta action must be selected once");
             };
-            assert_eq!(*selected, action);
-            let side = if allied { "Allied" } else { "Enemy" };
-            let features = &features[..league.learner.feature_count];
-            format!(
-                "{}\t{side}\t{tick}\t{action}\t{}\t{:.6}\t{features:?}\n",
-                arena.name, outcome.win, outcome.score
-            )
-        })
-        .collect();
-    let mut report = String::from("arena\tside\ttick\taction\twin\tscore\tfeatures\n");
+            assert_eq!(sample.action, action);
+            row_text(arena, allied, outcome, sample, false)
+        }).collect()
+    };
+    let mut report = String::from("arena\tside\ttick\taction\twin\tscore\tfeatures");
+    if league.order_actions {
+        report.push_str("\tmoves\tattacks\treused");
+    }
+    report.push('\n');
     for row in results {
         report.push_str(&row);
     }
@@ -3160,6 +3304,7 @@ fn rollout_meta(args: &[String]) {
     let mut baseline_path = None;
     let mut opening_only = false;
     let mut action_table = false;
+    let mut order_actions = false;
     let mut family = None;
     for path in &args[9..] {
         if path == "--mixed-armies" {
@@ -3172,6 +3317,11 @@ fn rollout_meta(args: &[String]) {
         }
         if path == "--meta-action-table" {
             action_table = true;
+            opening_only = true;
+            continue;
+        }
+        if path == "--meta-order-actions" {
+            order_actions = true;
             opening_only = true;
             continue;
         }
@@ -3195,12 +3345,13 @@ fn rollout_meta(args: &[String]) {
     assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
     assert!(!opening_only || rules_opening_ticks == 0, "a committed opening cannot use a timed Rules opening");
     assert!(!action_table || trace_path != "-", "the action table needs a TSV output path");
-    let learner = MetaPolicy::read(learner_path, packs.len());
-    let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, packs.len()));
+    let actions = packs.len() + usize::from(order_actions) * formation::META_ORDER_ACTIONS.len();
+    let learner = MetaPolicy::read(learner_path, actions);
+    let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, actions));
     let opponent_exploration = if baseline_path.is_some() || action_table { 0 } else { exploration / 2 };
     let league = MetaLeague {
         packs, learner, opponent, exploration, opponent_exploration, seed,
-        save_trace: trace_path != "-", rules_opening_ticks, opening_only,
+        save_trace: trace_path != "-", rules_opening_ticks, opening_only, order_actions,
     };
     let split = if league.opponent.is_some() { Split::Train } else { Split::Holdout };
     assert!(baseline_path.is_none() || league.opponent.is_some(), "baseline requires a frozen opponent policy");
@@ -3226,9 +3377,13 @@ fn rollout_meta(args: &[String]) {
         let side = if *allied { "Allied" } else { "Enemy" };
         let split_name = if split == Split::Train { "TRAIN" } else { "HOLDOUT" };
         append_match_result(&mut report, &arena.name, split_name, side, &outcome);
-        for (tick, action, features) in actions {
-            let features = &features[..league.learner.feature_count];
-            writeln!(trace, "{}\t{side}\t{tick}\t{action}\t{}\t{features:?}", arena.name, outcome.win).unwrap();
+        for sample in actions {
+            let features = &sample.features[..league.learner.feature_count];
+            writeln!(
+                trace,
+                "{}\t{side}\t{}\t{}\t{}\t{features:?}",
+                arena.name, sample.tick, sample.action, outcome.win
+            ).unwrap();
         }
     }
     fs::write(report_path, report).expect("write self-play matches");
@@ -3247,6 +3402,7 @@ fn rollout_meta(args: &[String]) {
             save_trace: false,
             rules_opening_ticks,
             opening_only,
+            order_actions,
         };
         let outcomes: Vec<_> = arenas
             .par_iter()

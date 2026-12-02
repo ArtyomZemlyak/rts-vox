@@ -2244,7 +2244,7 @@ impl BlastRange {
         allied: bool,
         trace: Option<&mut crate::battle_ai_ml::trace::DecisionFrame>,
     ) -> bool {
-        let Some(tactical) = tactical.filter(|plan| plan.allied == allied) else {
+        let Some(tactical) = tactical else {
             return false;
         };
         let Ok(index) = tactical.proposals.binary_search_by_key(&fallback.actor, |proposal| proposal.actor) else {

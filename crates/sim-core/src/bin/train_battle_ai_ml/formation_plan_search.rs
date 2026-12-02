@@ -367,6 +367,39 @@ const NAMES: [&str; 9] = [
     "base", "focus", "left", "right", "spread", "position", "quorum", "pressure", "cover",
 ];
 
+pub(in super::super) const META_ORDER_ACTIONS: [&str; 6] = [
+    "focus", "left", "right", "pressure", "cover", "joint-salvo-live",
+];
+
+pub(in super::super) fn opening_order_proposals(
+    world: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    ticks: u32,
+    action: usize,
+) -> Vec<Decision> {
+    let name = META_ORDER_ACTIONS[action];
+    if name == "joint-salvo-live" {
+        let mut proposals = Vec::new();
+        targeting::update_salvo(world, observation, allied, &mut proposals);
+        return proposals;
+    }
+    let Some(branch) = branches(world, observation, allied, ticks)
+        .into_iter()
+        .find(|branch| branch.name == name)
+    else {
+        return Vec::new();
+    };
+    proposed_orders(
+        world,
+        observation,
+        allied,
+        &branch.plan.routes,
+        &mut None,
+        branch.plan.targeting,
+    )
+}
+
 fn branches(
     world: &BlastRange,
     observation: &Observation,
