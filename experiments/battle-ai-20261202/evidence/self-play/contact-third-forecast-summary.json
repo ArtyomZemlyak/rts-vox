@@ -1,0 +1,179 @@
+{
+  "run": "rts-vox-contact-third-forecast-v1",
+  "report_version": 31,
+  "native_index_sha256": "905d9856fa0ff7bb76f63218a2f8163d910bf60e9819fba789aad13bd5d50789",
+  "held_out_battles": {
+    "family": 128,
+    "cohort": 128,
+    "deployment": 128,
+    "opponent": 128,
+    "seed-group": 128
+  },
+  "assets": {
+    "scorer": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "trainer": "6a062ffdfa14087b6e3be1d14ac0fd3389a67dfc759c5b2b8a43664b3a0ddf45",
+    "shared_trainer": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254"
+  },
+  "timing": {
+    "static_slot": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 129.39899999764748,
+        "cuda": 119.9985999846831
+      },
+      "coefficient_parity": true,
+      "examples": 1398,
+      "examples_changing_outcome": 82
+    },
+    "prefix_conditioned_slot": {
+      "device": "cpu",
+      "warmed_median_ms": {
+        "cpu": 116.88039998989552,
+        "cuda": 119.63319999631494
+      },
+      "coefficient_parity": true,
+      "examples": 1398,
+      "examples_changing_outcome": 82
+    }
+  },
+  "summary": {
+    "family": {
+      "ordinary_three": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "fixed_pair": {
+        "points": 0.6484375,
+        "improved": 3,
+        "regressed": 8
+      },
+      "pair_if_prefix_declines": {
+        "points": 0.66796875,
+        "improved": 2,
+        "regressed": 4
+      },
+      "static_slot": {
+        "points": 0.66796875,
+        "improved": 0,
+        "regressed": 2
+      },
+      "prefix_conditioned_slot": {
+        "points": 0.6640625,
+        "improved": 0,
+        "regressed": 2
+      }
+    },
+    "cohort": {
+      "ordinary_three": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "fixed_pair": {
+        "points": 0.6484375,
+        "improved": 3,
+        "regressed": 8
+      },
+      "pair_if_prefix_declines": {
+        "points": 0.66796875,
+        "improved": 2,
+        "regressed": 4
+      },
+      "static_slot": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "prefix_conditioned_slot": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      }
+    },
+    "deployment": {
+      "ordinary_three": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "fixed_pair": {
+        "points": 0.6484375,
+        "improved": 3,
+        "regressed": 8
+      },
+      "pair_if_prefix_declines": {
+        "points": 0.66796875,
+        "improved": 2,
+        "regressed": 4
+      },
+      "static_slot": {
+        "points": 0.66015625,
+        "improved": 1,
+        "regressed": 3
+      },
+      "prefix_conditioned_slot": {
+        "points": 0.66015625,
+        "improved": 1,
+        "regressed": 3
+      }
+    },
+    "opponent": {
+      "ordinary_three": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "fixed_pair": {
+        "points": 0.6484375,
+        "improved": 3,
+        "regressed": 8
+      },
+      "pair_if_prefix_declines": {
+        "points": 0.66796875,
+        "improved": 2,
+        "regressed": 4
+      },
+      "static_slot": {
+        "points": 0.671875,
+        "improved": 0,
+        "regressed": 1
+      },
+      "prefix_conditioned_slot": {
+        "points": 0.671875,
+        "improved": 0,
+        "regressed": 1
+      }
+    },
+    "seed-group": {
+      "ordinary_three": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "fixed_pair": {
+        "points": 0.6484375,
+        "improved": 3,
+        "regressed": 8
+      },
+      "pair_if_prefix_declines": {
+        "points": 0.66796875,
+        "improved": 2,
+        "regressed": 4
+      },
+      "static_slot": {
+        "points": 0.6796875,
+        "improved": 0,
+        "regressed": 0
+      },
+      "prefix_conditioned_slot": {
+        "points": 0.67578125,
+        "improved": 1,
+        "regressed": 1
+      }
+    }
+  }
+}
