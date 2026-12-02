@@ -58,7 +58,8 @@ def inputs(plan, row, base, *, initial_only=False, interactions=False):
                            *forecast, *tail))
 
 
-def fit_models(states, excluded, device, *, initial_only=False, interactions=False, terminal_only=False):
+def fit_models(states, excluded, device, *, initial_only=False, interactions=False, terminal_only=False,
+               late_forecast_only=False):
     keys, samples, target, influence = [], [], [], []
     for key, plans in states.items():
         base = plans["base"]
@@ -76,7 +77,7 @@ def fit_models(states, excluded, device, *, initial_only=False, interactions=Fal
                 target.append((row[-1] - reference) / 2)
             else:
                 late = np.tanh((row[3] - base[3]) / 400)
-                if initial_only:
+                if initial_only and not late_forecast_only:
                     early = np.tanh((row[2] - base[2]) / 400)
                     late = (early + late) / 2
                 target.append(late)
@@ -205,10 +206,11 @@ def fit_listwise(states, excluded, device, terminal_weight, *, initial_only=Fals
     return torch.cat(fitted).numpy()
 
 
-def write_model(path, model):
+def write_model(path, model, listed=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     parts = [",".join(map(str, model[len(NAMES):]))]
-    parts.extend(f"{name}={value}" for name, value in zip(NAMES, model[:len(NAMES)], strict=True))
+    parts.extend(f"{name}={value}" for name, value in zip(NAMES, model[:len(NAMES)], strict=True)
+                 if listed is None or name in listed)
     path.write_text("\n".join(parts) + "\n", encoding="ascii")
 
 
@@ -225,7 +227,8 @@ def duration_group(plan):
     return plan
 
 
-def compare(states, models, limit, *, initial_only=False, interactions=False, group_durations=False):
+def compare(states, models, limit, *, initial_only=False, interactions=False, group_durations=False,
+            contact_expand_below=None, listed_by_state=None):
     result = {}
     for key, plans in states.items():
         short = choose(plans, 2)
@@ -239,6 +242,17 @@ def compare(states, models, limit, *, initial_only=False, interactions=False, gr
             if initial_only:
                 return int(np.rint(vector * 127).astype(np.int64) @ model)
             return float(vector @ model)
+
+        if contact_expand_below is not None:
+            shortlisted = plans
+            if "stop-opening" in plans and base[3] > contact_expand_below:
+                listed = listed_by_state.get(key) if listed_by_state is not None else None
+                eligible = [name for name in plans if name not in ("base", "stop-opening")
+                            and (listed is None or name in listed)]
+                omitted = set(sorted(eligible, key=rank, reverse=True)[limit:])
+                shortlisted = {name: row for name, row in plans.items() if name not in omitted}
+            result[key] = choose(plans, 3), choose(shortlisted, 3), len(plans), len(shortlisted)
+            continue
 
         ranking = sorted((name for name in plans if name != "base"), key=rank, reverse=True)
         if group_durations:
@@ -281,6 +295,9 @@ def main():
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     parser.add_argument("--initial-only", action="store_true", help="fit a shortlist before the first physical forecast")
     parser.add_argument("--group-durations", action="store_true", help="keep at most one duration per tactic when scoring the shortlist")
+    parser.add_argument("--listed-only", action="store_true", help="export plan biases only for plans present in training")
+    parser.add_argument("--contact-expand-below", type=int,
+                        help="evaluate the contact shortlist and keep all plans below this continuation score")
     parser.add_argument("--interactions", action="store_true",
                         help="learn how firing readiness, army balance and distance change route priorities")
     target = parser.add_mutually_exclusive_group()
@@ -288,6 +305,8 @@ def main():
                         help="rank alternatives jointly and include complete match outcomes with this weight")
     target.add_argument("--terminal-only", action="store_true",
                         help="fit changes in match points from known outcomes for terminal retries")
+    target.add_argument("--late-forecast-only", action="store_true",
+                        help="train the initial shortlist from the later forecast")
     parser.add_argument("trials", nargs="+", type=Path)
     args = parser.parse_args()
     if args.listwise_terminal_weight is not None:
@@ -295,8 +314,12 @@ def main():
             parser.error("--listwise-terminal-weight must be a finite nonnegative number")
     if args.terminal_only and not args.initial_only:
         parser.error("--terminal-only requires --initial-only")
+    if args.late_forecast_only and not args.initial_only:
+        parser.error("--late-forecast-only requires --initial-only")
     if args.group_durations and not args.initial_only:
         parser.error("--group-durations requires --initial-only")
+    if args.contact_expand_below is not None and (not args.initial_only or args.group_durations):
+        parser.error("--contact-expand-below needs --initial-only and no duration grouping")
     states = load(args.trials, args.score_column)
     measured = {key: arms for key, arms in states.items() if all(row[-1] is not None for row in arms.values())}
     excluded = {("all", "all"): set()}
@@ -309,20 +332,32 @@ def main():
     started = perf_counter()
     if args.listwise_terminal_weight is None:
         fitted = fit_models(states, excluded.values(), args.device, initial_only=args.initial_only,
-                            interactions=args.interactions, terminal_only=args.terminal_only)
+                            interactions=args.interactions, terminal_only=args.terminal_only,
+                            late_forecast_only=args.late_forecast_only)
     else:
         fitted = fit_listwise(states, excluded.values(), args.device, args.listwise_terminal_weight,
                               initial_only=args.initial_only, interactions=args.interactions)
     elapsed = (perf_counter() - started) * 1000
-    write_model(args.weights, fitted[0])
+    def listed(held):
+        if not args.listed_only:
+            return None
+        return {name for key, plans in states.items() if key not in held for name in plans}
+
+    write_model(args.weights, fitted[0], listed(set()))
     by_scope = {}
+    listed_by_state = {}
     for ((split, held), keys), model in zip(excluded.items(), fitted, strict=True):
         if keys:
+            names = listed(keys)
             if args.fold_dir:
-                write_model(args.fold_dir / f"{split}-{held}.txt", model)
+                write_model(args.fold_dir / f"{split}-{held}.txt", model, names)
             by_scope.setdefault(split, {}).update((key, model) for key in keys)
+            if args.contact_expand_below is not None and names is not None:
+                listed_by_state.setdefault(split, {}).update((key, names) for key in keys)
     scopes = {split: compare(measured, models, args.limit, initial_only=args.initial_only,
-                             interactions=args.interactions, group_durations=args.group_durations)
+                             interactions=args.interactions, group_durations=args.group_durations,
+                             contact_expand_below=args.contact_expand_below,
+                             listed_by_state=listed_by_state.get(split))
               for split, models in by_scope.items()} if measured else {}
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps({"states": len(states), "branches": sum(map(len, states.values())),
@@ -331,6 +366,9 @@ def main():
                                        **({"group_durations": True} if args.group_durations else {}),
                                        **({"interactions": INTERACTIONS} if args.interactions else {}),
                                        **({"terminal_only": True} if args.terminal_only else {}),
+                                       **({"late_forecast_only": True} if args.late_forecast_only else {}),
+                                       **({"contact_expand_below": args.contact_expand_below}
+                                          if args.contact_expand_below is not None else {}),
                                        **({"listwise_terminal_weight": args.listwise_terminal_weight}
                                           if args.listwise_terminal_weight is not None else {}),
                                        "training": {"device": args.device, "milliseconds": elapsed, "models": len(fitted)},

@@ -1,0 +1,350 @@
+{
+  "states": 20,
+  "branches": 150,
+  "contact": 20,
+  "base_points": 0.675,
+  "physical_points": 0.7,
+  "ceiling": 0.7,
+  "cases": [
+    {
+      "case": [
+        20262381,
+        "open",
+        "approach",
+        "v18"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "salvo-sidestep",
+          "phase_tick": 40,
+          "contact": true,
+          "base": 0,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "cover",
+          "branches": 10
+        },
+        {
+          "side": "Enemy",
+          "opening": "base",
+          "phase_tick": 40,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "position",
+          "branches": 11
+        }
+      ],
+      "cpu_seconds": 26.8438,
+      "seconds": 21.8903
+    },
+    {
+      "case": [
+        20262382,
+        "crossing",
+        "close",
+        "rules"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "base",
+          "phase_tick": 20,
+          "contact": true,
+          "base": -1,
+          "physical": -1,
+          "best": -1,
+          "best_plan": "base",
+          "branches": 5
+        },
+        {
+          "side": "Enemy",
+          "opening": "left",
+          "phase_tick": 20,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "stop-opening",
+          "branches": 7
+        }
+      ],
+      "cpu_seconds": 23.875,
+      "seconds": 22.9562
+    },
+    {
+      "case": [
+        20262383,
+        "shield",
+        "approach",
+        "v18"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "left",
+          "phase_tick": 40,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "base",
+          "branches": 10
+        },
+        {
+          "side": "Enemy",
+          "opening": "base",
+          "phase_tick": 40,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "spread",
+          "branches": 10
+        }
+      ],
+      "cpu_seconds": 60.6094,
+      "seconds": 57.5225
+    },
+    {
+      "case": [
+        20262384,
+        "spider",
+        "close",
+        "v18"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "base",
+          "phase_tick": 20,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "focus",
+          "branches": 5
+        },
+        {
+          "side": "Enemy",
+          "opening": "base",
+          "phase_tick": 20,
+          "contact": true,
+          "base": -1,
+          "physical": -1,
+          "best": -1,
+          "best_plan": "base",
+          "branches": 8
+        }
+      ],
+      "cpu_seconds": 20.9531,
+      "seconds": 20.2433
+    },
+    {
+      "case": [
+        20262385,
+        "ridge",
+        "close",
+        "rules"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "opening-screen-pair",
+          "phase_tick": 20,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "paired-volley",
+          "branches": 5
+        },
+        {
+          "side": "Enemy",
+          "opening": "opening-screen-pair",
+          "phase_tick": 20,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "stop-opening",
+          "branches": 4
+        }
+      ],
+      "cpu_seconds": 20.0625,
+      "seconds": 19.3848
+    },
+    {
+      "case": [
+        20262386,
+        "open",
+        "close",
+        "rules"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "salvo-sidestep",
+          "phase_tick": 40,
+          "contact": true,
+          "base": -1,
+          "physical": -1,
+          "best": -1,
+          "best_plan": "spread",
+          "branches": 4
+        },
+        {
+          "side": "Enemy",
+          "opening": "opening-screen-pair",
+          "phase_tick": 20,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "focus",
+          "branches": 5
+        }
+      ],
+      "cpu_seconds": 3.5469,
+      "seconds": 1.8093
+    },
+    {
+      "case": [
+        20262387,
+        "crossing",
+        "approach",
+        "v18"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "base",
+          "phase_tick": 60,
+          "contact": true,
+          "base": -1,
+          "physical": -1,
+          "best": -1,
+          "best_plan": "pressure",
+          "branches": 10
+        },
+        {
+          "side": "Enemy",
+          "opening": "base",
+          "phase_tick": 60,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "pressure",
+          "branches": 10
+        }
+      ],
+      "cpu_seconds": 16.9688,
+      "seconds": 13.2994
+    },
+    {
+      "case": [
+        20262388,
+        "ridge",
+        "approach",
+        "v18"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "cover",
+          "phase_tick": 80,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "spread",
+          "branches": 7
+        },
+        {
+          "side": "Enemy",
+          "opening": "base",
+          "phase_tick": 60,
+          "contact": true,
+          "base": -1,
+          "physical": -1,
+          "best": -1,
+          "best_plan": "spread",
+          "branches": 10
+        }
+      ],
+      "cpu_seconds": 49.2656,
+      "seconds": 46.3415
+    },
+    {
+      "case": [
+        20262389,
+        "spider",
+        "approach",
+        "rules"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "base",
+          "phase_tick": 0,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "base",
+          "branches": 10
+        },
+        {
+          "side": "Enemy",
+          "opening": "left",
+          "phase_tick": 0,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "pressure",
+          "branches": 10
+        }
+      ],
+      "cpu_seconds": 152.8438,
+      "seconds": 155.3557
+    },
+    {
+      "case": [
+        20262390,
+        "shield",
+        "close",
+        "rules"
+      ],
+      "groups": [
+        {
+          "side": "Allied",
+          "opening": "salvo-sidestep",
+          "phase_tick": 40,
+          "contact": true,
+          "base": -1,
+          "physical": -1,
+          "best": -1,
+          "best_plan": "focus",
+          "branches": 5
+        },
+        {
+          "side": "Enemy",
+          "opening": "salvo-sidestep",
+          "phase_tick": 20,
+          "contact": true,
+          "base": 1,
+          "physical": 1,
+          "best": 1,
+          "best_plan": "stop-opening",
+          "branches": 4
+        }
+      ],
+      "cpu_seconds": 22.5156,
+      "seconds": 21.9039
+    }
+  ]
+}

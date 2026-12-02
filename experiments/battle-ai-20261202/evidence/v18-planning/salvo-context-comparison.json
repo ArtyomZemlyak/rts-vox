@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "run_id": "rts-vox-v18-salvo-context-v1",
+  "experiment": {
+    "alpha": 0.05,
+    "arms": {
+      "control": {
+        "description": "Резерв со стандартным описанием состояния",
+        "node_id": 0,
+        "run_id": null
+      },
+      "model": {
+        "description": "Резерв с явным описанием распределения огня",
+        "node_id": null,
+        "run_id": null
+      }
+    },
+    "bootstrap_replicates": 2000,
+    "ci": "normal",
+    "contrasts": [
+      {
+        "control": "control",
+        "family": "reserve-twenty-mirrored-matches",
+        "id": "model-control:match_points@all",
+        "metric": "match_points",
+        "test": "all",
+        "treatment": "model"
+      }
+    ],
+    "correction": "holm",
+    "experiment_id": "reserve",
+    "hypothesis": "Тип назначенной цели, щит и число назначенных стрелков помогают отличить пересекающиеся варианты.",
+    "metrics": [
+      {
+        "description": "Доля матчевых очков",
+        "direction": "max",
+        "kind": "mean",
+        "name": "match_points"
+      }
+    ],
+    "notes": null,
+    "primary_metric": "match_points",
+    "question": "Помогают ли сведения о назначении целей выбрать один запасной стартовый приказ?",
+    "question_card_id": "opening-reserve-with-salvo-assignments",
+    "relationships": [
+      {
+        "artifact_sha256": null,
+        "explanation": null,
+        "kind": "scientific_control",
+        "node_generation": 0,
+        "node_id": 0,
+        "run_id": null,
+        "subject_arm": "model"
+      }
+    ],
+    "supersedes": null,
+    "tests": [
+      {
+        "description": "Двадцать боёв на десяти новых картах",
+        "label": "all",
+        "test_id": null
+      }
+    ],
+    "title": "Резерв с явным описанием распределения огня",
+    "registration": {
+      "amendment_id": "am1-e60888c683",
+      "version": 1,
+      "recorded_at": 1796221231.2237232,
+      "at_event_seq": 22,
+      "at_node_count": 1,
+      "author": {
+        "credential": "agent_token",
+        "kind": "agent"
+      },
+      "generation": "d03103ef35c508fe260547e9379b7cef09c4f3bef4be3db6a05aea385fe76fa0",
+      "reason": "pre-registered with the experiment's first candidate"
+    },
+    "superseded": false
+  },
+  "contrasts": [
+    {
+      "control": "control",
+      "family": "reserve-twenty-mirrored-matches",
+      "id": "model-control:match_points@all",
+      "metric": "match_points",
+      "test": "all",
+      "treatment": "model",
+      "direction": "max",
+      "status": "computed",
+      "test_id": "qs1-b6ad512bd3aa99cbdb94b85bb10515ff",
+      "delta": 0.0,
+      "se": 0.0,
+      "ci95_low": 0.0,
+      "ci95_high": 0.0,
+      "p_two_sided": 1.0,
+      "n": 20,
+      "clusters": 10,
+      "treatment_value": 0.675,
+      "control_value": 0.675,
+      "treatment_source": {
+        "run_id": "rts-vox-v18-salvo-context-v1",
+        "node_id": 1,
+        "node_generation": 0,
+        "upload_id": "pq2-5b0ee47a9e",
+        "source_sha256": "85f28a43a51eb846833ed340617d327dabba2b8246d23645bc68cd432bc8699a",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796222930.6913624,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "all"
+      },
+      "control_source": {
+        "run_id": "rts-vox-v18-salvo-context-v1",
+        "node_id": 0,
+        "node_generation": 0,
+        "upload_id": "pq1-9640800cc2",
+        "source_sha256": "85f28a43a51eb846833ed340617d327dabba2b8246d23645bc68cd432bc8699a",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796222930.6053622,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "all"
+      },
+      "registered_before_result": true,
+      "treatment_protocol_version": 1,
+      "control_protocol_version": null,
+      "same_protocol": null,
+      "p_adjusted": 1.0,
+      "family_size": 1,
+      "family_computed": 1,
+      "significant": false
+    }
+  ],
+  "computed_by": {
+    "engine": "looplab",
+    "method": "looplab-paired-v1",
+    "ci": "normal approximation, user-clustered (G/(G-1))",
+    "correction": "holm",
+    "alpha": 0.05,
+    "bootstrap_replicates": null,
+    "seed": 0,
+    "computed_at": 1796222930.7453623
+  },
+  "caveats": [
+    "intervals are per contrast (not simultaneous); clusters are users, so training-seed variance is not included"
+  ]
+}

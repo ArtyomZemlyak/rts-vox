@@ -329,6 +329,26 @@ impl OpeningScout {
         score + self.interaction_score(features) + bias * 127
     }
 
+    pub(super) fn retain_contact(
+        &self,
+        choices: &mut Vec<Branch>,
+        context: &Features<'_>,
+        first: &Branch,
+    ) -> usize {
+        let baseline = self.features(context, first);
+        let scored = choices
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, branch)| self.has_explicit_plan(branch.name))
+            .map(|(index, branch)| {
+                let features = self.features(context, branch);
+                (Reverse(self.initial_score(branch.name, &features, &baseline)), index)
+            })
+            .collect();
+        retain_contact_ranked(choices, scored, self.limit)
+    }
+
     fn context_inputs<'a>(
         context: &'a [i8; INPUTS],
         base_context: &'a [i8; INPUTS],
@@ -427,28 +447,36 @@ impl Priority {
         if control_score <= f64::from(self.expand_below) {
             return (0, true);
         }
-        let mut scored: Vec<_> = choices
+        let scored = choices
             .iter()
             .enumerate()
             .filter_map(|(index, branch)| {
                 self.weights
                     .weight(branch.name)
-                    .map(|weight| (Reverse(weight), index))
+                    .map(|weight| (Reverse(i64::from(weight)), index))
             })
             .collect();
-        scored.sort_unstable();
-        let count = scored.len().saturating_sub(self.limit);
-        let mut index = 0;
-        choices.retain(|_| {
-            let keep = !scored
-                .iter()
-                .skip(self.limit)
-                .any(|&(_, rejected)| rejected == index);
-            index += 1;
-            keep
-        });
-        (count, false)
+        (retain_contact_ranked(choices, scored, self.limit), false)
     }
+}
+
+fn retain_contact_ranked(
+    choices: &mut Vec<Branch>,
+    mut scored: Vec<(Reverse<i64>, usize)>,
+    limit: usize,
+) -> usize {
+    let count = scored.len().saturating_sub(limit);
+    if count == 0 {
+        return 0;
+    }
+    scored.sort_unstable();
+    let mut index = 0;
+    choices.retain(|_| {
+        let keep = !scored[limit..].iter().any(|&(_, rejected)| rejected == index);
+        index += 1;
+        keep
+    });
+    count
 }
 
 #[cfg(test)]
@@ -863,19 +891,15 @@ struct ReplayDecision {
 fn replay_decision(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
-    rules: &Arc<Tuning>,
+    opponent: &Arc<Tuning>,
     allied: bool,
-    options: ContactOptions,
+    (options, alternatives): (ContactOptions, OpeningAlternatives),
     anchor: &Anchor<'_>,
 ) -> ReplayDecision {
-    let start = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let start = restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let initial = start.enemy_ai_observation().expect("opening observation");
     let contact = scope_contact(options, &start, &initial, allied);
-    let mut openings = branches(&start, &initial, allied, arena.ticks);
-    if contact.aim_commit {
-        append_aim_commit(&mut openings, &start, &initial, allied);
-    }
-    let first = openings
+    let first = opening_branches(&start, &initial, allied, arena.ticks, model, alternatives)
         .into_iter()
         .find(|branch| branch.name == anchor.opening)
         .expect("recorded opening branch");
@@ -916,9 +940,9 @@ fn replay_decision(
 fn replay_context(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
-    rules: &Arc<Tuning>,
+    opponent: &Arc<Tuning>,
     allied: bool,
-    options: ContactOptions,
+    options: (ContactOptions, OpeningAlternatives),
     anchor: &Anchor<'_>,
 ) -> String {
     let side = if allied { "Allied" } else { "Enemy" };
@@ -926,7 +950,7 @@ fn replay_context(
         assert!(anchor.branches.iter().map(|plan| plan.name).eq(["base"]));
         return format!("{}\t{side}\tbase\t{:?}\n", arena.name, [0; INPUTS]);
     }
-    let point = replay_decision(arena, model, rules, allied, options, anchor);
+    let point = replay_decision(arena, model, opponent, allied, options, anchor);
     let features = Features::new(&point.world, &point.observed, allied, point.end);
     let mut out = String::new();
     for branch in point.alternatives {
@@ -952,11 +976,12 @@ pub(super) fn export(
     source: &str,
     arenas: &[SkirmishArena],
     model: &Arc<Tuning>,
-    options: ContactOptions,
+    opponent: &Arc<Tuning>,
+    options: (ContactOptions, OpeningAlternatives),
 ) {
     let source = fs::read_to_string(source).expect("read prior contact trials");
-    let (rows, jobs) = replay_rows(&source, arenas, |arena, allied, rules, anchor| {
-        replay_context(arena, model, rules, allied, options, anchor)
+    let (rows, jobs) = replay_rows(&source, arenas, |arena, allied, anchor| {
+        replay_context(arena, model, opponent, allied, options, anchor)
     });
     let mut text = String::from("arena\tside\tplan\tinitial_features\n");
     text.push_str(&rows);
@@ -1018,9 +1043,9 @@ pub(super) fn finish_sampler(
 fn finish_labels(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
-    rules: &Arc<Tuning>,
+    opponent: &Arc<Tuning>,
     allied: bool,
-    options: ContactOptions,
+    options: (ContactOptions, OpeningAlternatives),
     anchor: &Anchor<'_>,
     limit: usize,
 ) -> String {
@@ -1046,7 +1071,7 @@ fn finish_labels(
     if ranked.is_empty() {
         return String::new();
     }
-    let point = replay_decision(arena, model, rules, allied, options, anchor);
+    let point = replay_decision(arena, model, opponent, allied, options, anchor);
     let early_end = anchor
         .tick
         .saturating_add(point.contact.duration)
@@ -1060,7 +1085,7 @@ fn finish_labels(
             .find(|branch| branch.name == selected.name)
             .unwrap();
         let replay = |deadline| {
-            let origin = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+            let origin = restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
             let prefix = replay_prefix(
                 origin,
                 &point.first,
@@ -1138,12 +1163,13 @@ pub(super) fn export_finish_trials(
     source: &str,
     arenas: &[SkirmishArena],
     model: &Arc<Tuning>,
-    options: ContactOptions,
+    opponent: &Arc<Tuning>,
+    options: (ContactOptions, OpeningAlternatives),
     limit: usize,
 ) {
     let source = fs::read_to_string(source).expect("read prior contact trials");
-    let (rows, jobs) = replay_rows(&source, arenas, |arena, allied, rules, anchor| {
-        finish_labels(arena, model, rules, allied, options, anchor, limit)
+    let (rows, jobs) = replay_rows(&source, arenas, |arena, allied, anchor| {
+        finish_labels(arena, model, opponent, allied, options, anchor, limit)
     });
     let mut text = String::from(FINISH_TRIAL_HEADER);
     text.push_str(&rows);
@@ -1261,7 +1287,7 @@ pub(super) fn export_opening_recovery(
 fn replay_rows(
     source: &str,
     arenas: &[SkirmishArena],
-    render: impl Fn(&SkirmishArena, bool, &Arc<Tuning>, &Anchor<'_>) -> String + Sync,
+    render: impl Fn(&SkirmishArena, bool, &Anchor<'_>) -> String + Sync,
 ) -> (String, usize) {
     let anchors = anchors(source);
     let jobs: Vec<_> = arenas
@@ -1278,10 +1304,9 @@ fn replay_rows(
         anchors.len(),
         "contact trials must match this seed and layout"
     );
-    let rules = Arc::new(Tuning::disabled_zero());
     let rows: Vec<_> = jobs
         .par_iter()
-        .map(|(arena, allied, anchor)| render(arena, *allied, &rules, anchor))
+        .map(|(arena, allied, anchor)| render(arena, *allied, anchor))
         .collect();
     (rows.concat(), jobs.len())
 }

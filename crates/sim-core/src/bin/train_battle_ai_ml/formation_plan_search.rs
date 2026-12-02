@@ -965,7 +965,7 @@ struct ContactOptions {
     approach_weights: Option<[i32; APPROACH_INPUTS]>,
     approach_shortlist: Option<ApproachShortlist>,
     approach_min_physical_gain: Option<i32>,
-    priority: Option<context::Priority>,
+    priority: Option<ContactPriority>,
     finish_replan: Option<u32>,
     finalist: bool,
     finalist_late: bool,
@@ -980,6 +980,15 @@ struct ContactOptions {
     cover_pair: bool,
     aim_commit: bool,
     joint_targets: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ContactPriority {
+    Fixed(context::Priority),
+    Contextual {
+        scout: context::OpeningScout,
+        expand_below: i32,
+    },
 }
 
 impl ContactOptions {
@@ -4277,10 +4286,18 @@ fn replan(
             }
         });
         let control_score = assess_match(&best, allied).score;
-        let (skipped_initial, priority_expanded) =
-            contact.priority.map_or((0, false), |priority| {
-                priority.retain(&mut choices, control_score)
-            });
+        let (skipped_initial, priority_expanded) = match contact.priority {
+            None => (0, false),
+            Some(ContactPriority::Fixed(priority)) => priority.retain(&mut choices, control_score),
+            Some(ContactPriority::Contextual { scout, expand_below }) => {
+                if control_score <= f64::from(expand_below) {
+                    (0, true)
+                } else {
+                    let context = context::Features::new(&world, &observation, allied, end);
+                    (scout.retain_contact(&mut choices, &context, first), false)
+                }
+            }
+        };
         let shortlist = contact
             .approach_shortlist
             .as_ref()
@@ -4818,26 +4835,46 @@ struct ContactTrial {
     full: MatchOutcome,
 }
 
+#[derive(Clone, Copy)]
+struct ContactTrialOptions<'a> {
+    contact: ContactOptions,
+    alternatives: OpeningAlternatives,
+    prefilter: Option<(context::OpeningScout, u32)>,
+    group_durations: bool,
+    initial_context: bool,
+    score_after: &'a [u32],
+}
+
 fn write_contact_trials(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
-    rules: &Arc<Tuning>,
+    opponent: &Arc<Tuning>,
     allied: bool,
     horizon: u32,
-    contact: ContactOptions,
-    score_after: &[u32],
+    options: ContactTrialOptions<'_>,
 ) -> String {
-    let mut origin = || restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+    let mut origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let opening = origin();
     let observation = opening
         .enemy_ai_observation()
         .expect("contact trial opening");
-    let contact = scope_contact(contact, &opening, &observation, allied);
-    let mut choices = branches(&opening, &observation, allied, arena.ticks);
-    if contact.aim_commit {
-        append_aim_commit(&mut choices, &opening, &observation, allied);
-    }
+    let contact = scope_contact(options.contact, &opening, &observation, allied);
     let end = opening.tick.saturating_add(arena.ticks);
+    let mut choices = opening_branches(
+        &opening,
+        &observation,
+        allied,
+        arena.ticks,
+        model,
+        options.alternatives,
+    );
+    if let Some((scout, margin)) = options
+        .prefilter
+        .filter(|(scout, _)| options.group_durations || choices.len() > scout.limit + 1)
+    {
+        let context = context::Features::new(&opening, &observation, allied, end);
+        scout.retain_initial(&mut choices, &context, margin, options.group_durations);
+    }
     let opening_cutoff = opening.tick.saturating_add(horizon).min(end);
     let (world, first, effects) = search_phase(
         opening,
@@ -4897,6 +4934,26 @@ fn write_contact_trials(
         branch_set[0].name = "stop-opening";
         branch_set.insert(0, base_contact_branch(branch_set[0].plan.features));
     }
+    let initial_context: Vec<_> = if options.initial_context {
+        let context = observation
+            .as_ref()
+            .map(|obs| context::Features::new(&world, obs, allied, end));
+        branch_set
+            .iter()
+            .map(|branch| {
+                let plan = if compared.is_some() && branch.name == "base" {
+                    &first
+                } else {
+                    branch
+                };
+                context
+                    .as_ref()
+                    .map_or([0; context::INPUTS], |features| features.branch(plan))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let checkpoint = world.snapshot();
     let mut forks = (branch_set.len() > 1)
         .then(|| {
@@ -4908,7 +4965,7 @@ fn write_contact_trials(
     let mut world = Some(world);
     let mut baseline = None;
     let mut trials: Vec<(AcceptedOrders, ContactTrial)> = Vec::new();
-    for branch in branch_set {
+    for (branch_index, branch) in branch_set.into_iter().enumerate() {
         let continued = compared.is_some() && branch.name == "base";
         let (mut state, mut effects) = if continued {
             opening
@@ -4917,7 +4974,7 @@ fn write_contact_trials(
                 .filter(|(state, _)| state.tick <= score_tick)
                 .unwrap_or_else(|| {
                     let mut reference_origin =
-                        || restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+                        || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
                     continued_opening(
                         &mut reference_origin,
                         &first,
@@ -4945,7 +5002,7 @@ fn write_contact_trials(
         let measured = saved.is_none().then(|| {
             advance_forecast(&mut state, score_tick);
             let short = summarize(&state, allied);
-            let later_scores = score_after
+            let later_scores = options.score_after
                 .iter()
                 .map(|&extra| {
                     advance_forecast(&mut state, score_tick.saturating_add(extra).min(end));
@@ -4958,7 +5015,7 @@ fn write_contact_trials(
                 && branch.name == "base"
             {
                 let mut later_origin =
-                    || restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
+                    || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
                 resume_late(
                     state,
                     &first,
@@ -5005,6 +5062,9 @@ fn write_contact_trials(
         for later in &result.later_scores {
             write!(text, "\t{later:.6}").unwrap();
         }
+        if let Some(features) = initial_context.get(branch_index) {
+            write!(text, "\t{features:?}").unwrap();
+        }
         text.push('\n');
         if let (Some(orders), Some(measured)) = (effects.orders.take(), measured) {
             trials.push((orders, measured));
@@ -5018,6 +5078,8 @@ pub(in super::super) fn probe_replan(args: &[String]) {
     let (arenas, model, horizon) = arenas_and_model(args, 0, Split::Train);
     let flags = args.get(8..).unwrap_or_default();
     let contact = parse_contact_options(flags).expect("contact trial horizon --replan");
+    let alternatives = OpeningAlternatives::parse(flags);
+    let opponent = opponent_model(flags);
     if let Some(pair) = flags.windows(2).find(|pair| pair[0] == "--after-opening") {
         let ticks = flags
             .windows(2)
@@ -5037,15 +5099,15 @@ pub(in super::super) fn probe_replan(args: &[String]) {
             output,
             &arenas,
             &model,
-            &opponent_model(flags),
+            &opponent,
             contact,
-            (&pair[1], horizon, OpeningAlternatives::parse(flags)),
+            (&pair[1], horizon, alternatives),
             &ticks,
         );
         return;
     }
     if let Some(pair) = flags.windows(2).find(|pair| pair[0] == "--context-from") {
-        context::export(output, &pair[1], &arenas, &model, contact);
+        context::export(output, &pair[1], &arenas, &model, &opponent, (contact, alternatives));
         return;
     }
     if let Some(pair) = flags
@@ -5059,7 +5121,9 @@ pub(in super::super) fn probe_replan(args: &[String]) {
                 pair[1].parse().expect("number of eligible early plans")
             });
         assert!(limit > 0);
-        context::export_finish_trials(output, &pair[1], &arenas, &model, contact, limit);
+        context::export_finish_trials(
+            output, &pair[1], &arenas, &model, &opponent, (contact, alternatives), limit,
+        );
         return;
     }
     let mut score_after: Vec<u32> = flags
@@ -5074,7 +5138,18 @@ pub(in super::super) fn probe_replan(args: &[String]) {
     score_after.sort_unstable();
     score_after.dedup();
     assert!(model.is_active() && horizon > 0);
-    let rules = Arc::new(Tuning::disabled_zero());
+    let probe_options = ContactTrialOptions {
+        contact,
+        alternatives,
+        prefilter: opening_prefilter(flags),
+        group_durations: flags.iter().any(|arg| arg == "--opening-duration-groups"),
+        initial_context: flags.iter().any(|arg| arg == "--contact-context"),
+        score_after: &score_after,
+    };
+    assert!(
+        !probe_options.group_durations || probe_options.prefilter.is_some(),
+        "--opening-duration-groups requires --opening-prefilter"
+    );
     let jobs: Vec<_> = arenas
         .iter()
         .flat_map(|arena| [(arena, true), (arena, false)])
@@ -5085,17 +5160,19 @@ pub(in super::super) fn probe_replan(args: &[String]) {
             write_contact_trials(
                 arena,
                 &model,
-                &rules,
+                &opponent,
                 *allied,
                 horizon,
-                contact,
-                &score_after,
+                probe_options,
             )
         })
         .collect();
     let mut report = String::from("arena\tside\tplan\tfeatures\tshort_score\tshort_delta\twin\tscore\topening\tcontact\tphase_tick\tedited_ticks\topening_end\tattacks\tmoves\tscore_at");
-    for offset in score_after {
+    for offset in &score_after {
         write!(report, "\tscore_after_{offset}").unwrap();
+    }
+    if probe_options.initial_context {
+        report.push_str("\tinitial_features");
     }
     report.push('\n');
     for row in rows {
@@ -5111,6 +5188,37 @@ fn read_approach_weights(path: &str) -> [i32; APPROACH_INPUTS] {
     let weights = parse_vec(text.trim());
     assert!(weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)));
     weights.try_into().expect("37 approach coefficients")
+}
+
+fn scout_args<'a>(flags: &'a [String], flag: &str) -> Option<(&'a str, usize)> {
+    let index = flags.iter().position(|arg| arg == flag)?;
+    let path = flags.get(index + 1).expect("opening shortlist weights");
+    let limit = flags
+        .get(index + 2)
+        .expect("opening shortlist size")
+        .parse()
+        .expect("opening shortlist size");
+    Some((path, limit))
+}
+
+fn opening_prefilter(flags: &[String]) -> Option<(context::OpeningScout, u32)> {
+    let margin = flags
+        .iter()
+        .position(|arg| arg == "--opening-prefilter-margin")
+        .map(|index| {
+            flags
+                .get(index + 1)
+                .expect("opening prefilter margin")
+                .parse()
+                .expect("unsigned opening prefilter margin")
+        });
+    let scout = scout_args(flags, "--opening-prefilter")
+        .map(|(path, limit)| (context::OpeningScout::initial(path, limit), margin.unwrap_or(0)));
+    assert!(
+        margin.is_none() || scout.is_some(),
+        "--opening-prefilter-margin requires --opening-prefilter"
+    );
+    scout
 }
 
 fn parse_contact_options(flags: &[String]) -> Option<ContactOptions> {
@@ -5188,6 +5296,7 @@ fn parse_contact_options(flags: &[String]) -> Option<ContactOptions> {
                 expand_below,
             }
         });
+    let contextual_priority = flags.iter().any(|arg| arg == "--contact-priority-context");
     let priority = flags
         .iter()
         .position(|arg| arg == "--contact-priority")
@@ -5203,8 +5312,19 @@ fn parse_contact_options(flags: &[String]) -> Option<ContactOptions> {
                 .expect("contact priority expansion score")
                 .parse()
                 .expect("contact priority expansion score");
-            context::Priority::read(file, limit, expand)
+            if contextual_priority {
+                ContactPriority::Contextual {
+                    scout: context::OpeningScout::initial(file, limit),
+                    expand_below: expand,
+                }
+            } else {
+                ContactPriority::Fixed(context::Priority::read(file, limit, expand))
+            }
         });
+    assert!(
+        !contextual_priority || priority.is_some(),
+        "--contact-priority-context requires --contact-priority"
+    );
     let finish_replan: Option<u32> = flags
         .windows(2)
         .find(|pair| pair[0] == "--replan-finish")
@@ -5381,36 +5501,8 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
             .expect("--finish-label-report requires --replan-finish");
         contact.record_finish = true;
     }
-    let scout_args = |flag: &str| {
-        let index = flags.iter().position(|arg| arg == flag)?;
-        let path = flags.get(index + 1).expect("opening shortlist weights");
-        let limit = flags
-            .get(index + 2)
-            .expect("opening shortlist size")
-            .parse()
-            .expect("opening shortlist size");
-        Some((path, limit))
-    };
-    let prefilter_margin = flags
-        .iter()
-        .position(|arg| arg == "--opening-prefilter-margin")
-        .map(|index| {
-            flags
-                .get(index + 1)
-                .expect("opening prefilter margin")
-                .parse()
-                .expect("unsigned opening prefilter margin")
-        });
-    let opening_prefilter = scout_args("--opening-prefilter").map(|(path, limit)| {
-        (
-            context::OpeningScout::initial(path, limit),
-            prefilter_margin.unwrap_or(0),
-        )
-    });
-    assert!(
-        prefilter_margin.is_none() || opening_prefilter.is_some(),
-        "--opening-prefilter-margin requires --opening-prefilter"
-    );
+    let scout_args = |flag: &str| scout_args(flags, flag);
+    let opening_prefilter = opening_prefilter(flags);
     let fire_recovery_label_report = flags
         .windows(2)
         .find(|pair| pair[0] == "--fire-recovery-label-report")
