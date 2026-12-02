@@ -29,7 +29,8 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=export.WORKER, weights=WEIGHTS, expanded=False):
+def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=export.WORKER, weights=WEIGHTS,
+             expanded=False, threads=1):
     name = f"{'expanded-' if expanded else ''}{family}-{seed}-{opponent}"
     output = Path(f"live-{name}.tsv")
     arms = (baseline, *weights.values())
@@ -42,7 +43,7 @@ def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=expo
         command.append("--mixed-armies")
     if opponent == "v18":
         command.append("--self-play")
-    stdout, cpu = contact.run_worker(command, name)
+    stdout, cpu = contact.run_worker(command, name, threads=threads)
     assert stdout.strip() == f"ADAPTIVE_CONTACT 2 {2 * len(arms)}"
     prefix = "approach" if deployment == "approach" else "generated"
     groups = {"Allied": {}, "Enemy": {}}

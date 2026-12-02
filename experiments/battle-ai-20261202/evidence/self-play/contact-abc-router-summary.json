@@ -1,0 +1,1277 @@
+{
+  "states": 160,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 35.438649996649474,
+      "cuda": 3.2007000118028373
+    },
+    "coefficient_parity": true
+  },
+  "experts": 65,
+  "router_training": {
+    "full": {
+      "disagreements": 121,
+      "changed_outcomes": 12
+    },
+    "family/crossing": {
+      "disagreements": 102,
+      "changed_outcomes": 14
+    },
+    "family/open": {
+      "disagreements": 94,
+      "changed_outcomes": 7
+    },
+    "family/ridge": {
+      "disagreements": 100,
+      "changed_outcomes": 13
+    },
+    "family/shield": {
+      "disagreements": 93,
+      "changed_outcomes": 9
+    },
+    "family/spider": {
+      "disagreements": 101,
+      "changed_outcomes": 8
+    },
+    "cohort/a": {
+      "disagreements": 91,
+      "changed_outcomes": 11
+    },
+    "cohort/b": {
+      "disagreements": 96,
+      "changed_outcomes": 9
+    },
+    "cohort/c": {
+      "disagreements": 61,
+      "changed_outcomes": 7
+    },
+    "deployment/approach": {
+      "disagreements": 74,
+      "changed_outcomes": 13
+    },
+    "deployment/close": {
+      "disagreements": 40,
+      "changed_outcomes": 0
+    },
+    "opponent/rules": {
+      "disagreements": 59,
+      "changed_outcomes": 7
+    },
+    "opponent/v18": {
+      "disagreements": 63,
+      "changed_outcomes": 4
+    }
+  },
+  "models": {
+    "fixed-two": {
+      "family": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 3,
+        "actions": {
+          "route": 41,
+          "target": 8
+        },
+        "switched": 0,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 15,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 7,
+              "target": 5
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 3,
+        "actions": {
+          "route": 41,
+          "target": 8
+        },
+        "switched": 0,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 15,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 7,
+              "target": 5
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 3,
+        "actions": {
+          "route": 41,
+          "target": 8
+        },
+        "switched": 0,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 15,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 7,
+              "target": 5
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 3,
+        "actions": {
+          "route": 41,
+          "target": 8
+        },
+        "switched": 0,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 15,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "target": 5,
+              "route": 7
+            }
+          }
+        }
+      }
+    },
+    "gated-two": {
+      "family": {
+        "points": 0.6375000000000001,
+        "baseline": 0.55,
+        "gains": 20,
+        "losses": 2,
+        "actions": {
+          "joint": 16,
+          "route": 33,
+          "target": 6
+        },
+        "switched": 114,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 10,
+              "target": 3
+            }
+          },
+          "open": {
+            "points": 0.59375,
+            "baseline": 0.5,
+            "gains": 9,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 2,
+              "joint": 4
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "joint": 4
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 8,
+              "target": 1,
+              "joint": 3
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 25,
+        "losses": 2,
+        "actions": {
+          "route": 50,
+          "target": 3,
+          "joint": 8
+        },
+        "switched": 122,
+        "by_family": {
+          "crossing": {
+            "points": 0.75,
+            "baseline": 0.5625,
+            "gains": 6,
+            "losses": 0,
+            "actions": {
+              "route": 18,
+              "target": 1,
+              "joint": 3
+            }
+          },
+          "open": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 11,
+            "losses": 2,
+            "actions": {
+              "route": 13,
+              "target": 2
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2
+            }
+          },
+          "shield": {
+            "points": 0.53125,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 5
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "joint": 3
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.64375,
+        "baseline": 0.55,
+        "gains": 20,
+        "losses": 2,
+        "actions": {
+          "target": 10,
+          "joint": 14,
+          "route": 30
+        },
+        "switched": 122,
+        "by_family": {
+          "crossing": {
+            "points": 0.75,
+            "baseline": 0.5625,
+            "gains": 6,
+            "losses": 0,
+            "actions": {
+              "route": 18,
+              "target": 1
+            }
+          },
+          "open": {
+            "points": 0.59375,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "target": 1,
+              "joint": 9,
+              "route": 3
+            }
+          },
+          "ridge": {
+            "points": 0.65625,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "target": 2,
+              "joint": 2
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "joint": 2
+            }
+          },
+          "spider": {
+            "points": 0.71875,
+            "baseline": 0.65625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 7,
+              "joint": 1,
+              "target": 6
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 26,
+        "losses": 2,
+        "actions": {
+          "route": 46,
+          "joint": 12,
+          "target": 1
+        },
+        "switched": 124,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 20
+            }
+          },
+          "open": {
+            "points": 0.59375,
+            "baseline": 0.5,
+            "gains": 10,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 1,
+              "joint": 4
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "joint": 3
+            }
+          },
+          "shield": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "spider": {
+            "points": 0.71875,
+            "baseline": 0.65625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "joint": 3,
+              "route": 6
+            }
+          }
+        }
+      }
+    },
+    "router": {
+      "family": {
+        "points": 0.64375,
+        "baseline": 0.55,
+        "gains": 22,
+        "losses": 2,
+        "actions": {
+          "joint": 14,
+          "route": 40,
+          "target": 3
+        },
+        "switched": 78,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 13,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 11,
+            "losses": 2,
+            "actions": {
+              "route": 12,
+              "target": 1,
+              "joint": 2
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "joint": 4
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "joint": 3
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 25,
+        "losses": 2,
+        "actions": {
+          "route": 51,
+          "target": 2,
+          "joint": 8
+        },
+        "switched": 95,
+        "by_family": {
+          "crossing": {
+            "points": 0.75,
+            "baseline": 0.5625,
+            "gains": 6,
+            "losses": 0,
+            "actions": {
+              "route": 18,
+              "target": 1,
+              "joint": 3
+            }
+          },
+          "open": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 11,
+            "losses": 2,
+            "actions": {
+              "route": 14,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2
+            }
+          },
+          "shield": {
+            "points": 0.53125,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 5
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "joint": 3
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.6312500000000001,
+        "baseline": 0.55,
+        "gains": 19,
+        "losses": 3,
+        "actions": {
+          "target": 7,
+          "joint": 2,
+          "route": 43
+        },
+        "switched": 40,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 16,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "target": 1,
+              "joint": 1,
+              "route": 9
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 2,
+            "losses": 1,
+            "actions": {
+              "route": 8,
+              "joint": 1,
+              "target": 4
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.64375,
+        "baseline": 0.55,
+        "gains": 24,
+        "losses": 3,
+        "actions": {
+          "route": 42,
+          "joint": 11,
+          "target": 4
+        },
+        "switched": 92,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 18,
+              "target": 1
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 8,
+            "losses": 2,
+            "actions": {
+              "route": 7,
+              "target": 1,
+              "joint": 4
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "joint": 3
+            }
+          },
+          "shield": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 2,
+            "losses": 1,
+            "actions": {
+              "target": 2,
+              "route": 6,
+              "joint": 2
+            }
+          }
+        }
+      }
+    },
+    "cautious-router": {
+      "family": {
+        "points": 0.6312500000000001,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 2,
+        "actions": {
+          "joint": 5,
+          "route": 42,
+          "target": 6
+        },
+        "switched": 42,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 13,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "route": 10,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 3
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.64375,
+        "baseline": 0.55,
+        "gains": 22,
+        "losses": 2,
+        "actions": {
+          "route": 46,
+          "target": 3,
+          "joint": 6
+        },
+        "switched": 60,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 13,
+              "target": 2,
+              "joint": 3
+            }
+          },
+          "open": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 11,
+            "losses": 2,
+            "actions": {
+              "route": 14,
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "joint": 3
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 3,
+        "actions": {
+          "route": 41,
+          "joint": 2,
+          "target": 6
+        },
+        "switched": 24,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 15,
+              "target": 2
+            }
+          },
+          "open": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "joint": 1
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 7,
+              "joint": 1,
+              "target": 4
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.6312500000000001,
+        "baseline": 0.55,
+        "gains": 20,
+        "losses": 3,
+        "actions": {
+          "route": 41,
+          "target": 8,
+          "joint": 5
+        },
+        "switched": 49,
+        "by_family": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 19,
+              "target": 1
+            }
+          },
+          "open": {
+            "points": 0.59375,
+            "baseline": 0.5,
+            "gains": 9,
+            "losses": 2,
+            "actions": {
+              "route": 7,
+              "target": 2,
+              "joint": 4
+            }
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            }
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "target": 5,
+              "route": 5,
+              "joint": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "weights_sha256": "436af0bcab0e38211d041aebca0f0286bf68b0a584e41dc997eaa1bd2381a5c8",
+  "indices_sha256": {
+    "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+    "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0"
+  },
+  "holdout": {
+    "sha256": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+    "models": {
+      "fixed-two": {
+        "points": 0.59375,
+        "baseline": 0.5416666666666666,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "route": 9,
+          "target": 2
+        },
+        "switched": 0,
+        "by_family": {
+          "ridge": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 2
+            }
+          },
+          "shield": {
+            "points": 0.625,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            }
+          },
+          "spider": {
+            "points": 0.65625,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "target": 2
+            }
+          }
+        }
+      },
+      "gated-two": {
+        "points": 0.6770833333333333,
+        "baseline": 0.5416666666666666,
+        "gains": 8,
+        "losses": 0,
+        "actions": {
+          "joint": 5,
+          "route": 11,
+          "target": 2
+        },
+        "switched": 46,
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 2
+            }
+          },
+          "shield": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "joint": 3,
+              "route": 7
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "target": 2
+            }
+          }
+        }
+      },
+      "router": {
+        "points": 0.6770833333333333,
+        "baseline": 0.5416666666666666,
+        "gains": 8,
+        "losses": 0,
+        "actions": {
+          "joint": 5,
+          "route": 11,
+          "target": 2
+        },
+        "switched": 45,
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 2
+            }
+          },
+          "shield": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "joint": 3,
+              "route": 7
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "target": 2
+            }
+          }
+        }
+      },
+      "cautious-router": {
+        "points": 0.6770833333333333,
+        "baseline": 0.5416666666666666,
+        "gains": 8,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 13,
+          "target": 1
+        },
+        "switched": 29,
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 2
+            }
+          },
+          "shield": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 7
+            }
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "target": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "artifact_sha256": "17ab8a6a82092c5a716c0c49309a3b56d16a25a73ba37edaa33b6970d31064eb"
+}

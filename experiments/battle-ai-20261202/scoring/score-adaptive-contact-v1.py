@@ -40,9 +40,9 @@ def cpu_time(child):
     return sum((t.dwHighDateTime << 32) + t.dwLowDateTime for t in times[2:]) / 10_000_000
 
 
-def run_worker(command, name):
+def run_worker(command, name, *, threads=1):
     observed_cpu = 0.0
-    with subprocess.Popen(command, env={**os.environ, "RTS_ML_THREADS": "1"}, text=True,
+    with subprocess.Popen(command, env={**os.environ, "RTS_ML_THREADS": str(threads)}, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           creationflags=subprocess.CREATE_NO_WINDOW) as child:
         for _ in range(20):

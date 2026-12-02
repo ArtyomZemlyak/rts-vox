@@ -1,0 +1,294 @@
+{
+  "scope": [
+    "open",
+    20263001,
+    "close",
+    true,
+    "rules"
+  ],
+  "results": [
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263001,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "baseline": -1,
+          "oracle": 1,
+          "alternatives": 11,
+          "chosen": {
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  20
+                ],
+                "win": 1
+              }
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "baseline": 1,
+          "oracle": 1,
+          "alternatives": 11,
+          "chosen": {
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 9.875,
+      "table": "corpus-open-20263001-rules.tsv",
+      "sha256": "00cfe7b833d71d9e638d2bdb2936ba3b48d394bd877f0aa4963f1e12be0d0b23",
+      "wall_seconds": 8.14536599998246,
+      "threads": 1
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263001,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "baseline": -1,
+          "oracle": 1,
+          "alternatives": 11,
+          "chosen": {
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  20
+                ],
+                "win": 1
+              }
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "baseline": 1,
+          "oracle": 1,
+          "alternatives": 11,
+          "chosen": {
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 10.234375,
+      "table": "corpus-open-20263001-rules.tsv",
+      "sha256": "00cfe7b833d71d9e638d2bdb2936ba3b48d394bd877f0aa4963f1e12be0d0b23",
+      "wall_seconds": 4.273862600006396,
+      "threads": 2
+    }
+  ],
+  "source_sha256": "638aab4ad382805b74df607f2f5a115e25b26c3d388bbe5a1bbde52f07477456"
+}

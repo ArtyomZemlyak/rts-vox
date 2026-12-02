@@ -27,9 +27,10 @@ ASSETS = {**early.ASSETS, "worker": WORKER, "scorer": Path(__file__).resolve(),
              for name in ("cascade", "interactions", "shortlist", "trajectory", "pairwise", "phase")}}
 HORIZONS = (160, 320)
 MARGIN = 12
+REFERENCES = {"all": 2, "fixed-two": 3, "static-two": 4}
 
 
-def evaluate(case, static, gated):
+def evaluate(case, static, gated, references=REFERENCES):
     family, seed, deployment, opponent = (case[k] for k in ("family", "seed", "deployment", "opponent"))
     stem = f"{family}-{seed}-{opponent}"
     raw = Path(f"branches-{stem}.tsv")
@@ -64,6 +65,7 @@ def evaluate(case, static, gated):
         base = contact.BASE
         options = {action: (row[2],) for action, row in actions.items() if action != base}
         fixed, trained = fixed_rank(options), ml_rank(options, gated)
+        reserve = next((action for action in fixed_rank(options, limit=3) if action not in trained), None)
         lists = {"all": list(options), "fixed-two": fixed, "static-two": ml_rank(options, static), "gated-two": trained,
                  "gated-first-mixed": mixed_shortlist(trained, fixed), "fixed-first-mixed": mixed_shortlist(fixed, trained)}
         selected = {}
@@ -74,12 +76,18 @@ def evaluate(case, static, gated):
                 choice = min(shortlist, key=lambda key: (-score(key), key), default=base)
                 if score(choice) - score(base) < MARGIN:
                     choice = base
-                windows.append(dict(action=choice, win=actions[choice][1]))
+                windows.append(dict(action=choice, win=actions[choice][1], forecast_gain=score(choice) - score(base)))
             selected[mode] = windows
-        for mode, index in (("all", 2), ("fixed-two", 3), ("static-two", 4)):
+        fallback = []
+        for index, row in enumerate(selected["gated-two"]):
+            delta = 0 if reserve is None else actions[reserve][3][index][-1] - actions[base][3][index][-1]
+            fallback.append(dict(action=reserve, win=actions[reserve][1], forecast_gain=delta)
+                            if row["action"] == base and delta >= MARGIN else row)
+        selected["gated-fixed-reserve"] = fallback
+        for mode, index in references.items():
             assert selected[mode][0]["action"] == tuple(frozen["actions"][index]), (stem, side, mode)
         states.append(dict(side=side, baseline=actions[base][1], oracle=max(row[1] for row in actions.values()),
-                           selected=selected, shortlists={key: value for key, value in lists.items() if key != "all"}))
+                           selected=selected, reserve=reserve, shortlists={key: value for key, value in lists.items() if key != "all"}))
     result = dict(family=family, seed=seed, deployment=deployment, opponent=opponent, mixed=case["mixed"],
                   states=states, cpu_seconds=cpu, table=raw.name, sha256=hashlib.sha256(raw.read_bytes()).hexdigest())
     Path(f"branch-result-{stem}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -87,15 +95,12 @@ def evaluate(case, static, gated):
     return result
 
 
-def main():
-    request = json.loads(Path(sys.argv[1]).read_bytes())
-    for key, path in ASSETS.items():
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == request[key], path
-    cases = [case for case in json.loads(INDEX.read_bytes())["cases"] if (case["seed"], case["opponent"]) in CASES]
-    assert len(cases) == len(CASES)
+def run(index, selected_cases, references, output):
+    cases = [case for case in json.loads(index.read_bytes())["cases"] if (case["seed"], case["opponent"]) in selected_cases]
+    assert len(cases) == len(selected_cases)
     weights = [[int(value) for value in file.read_text(encoding="ascii").split(",")]
                for file in (early.budget.STATIC, early.GATED)]
-    measured = [evaluate(case, *weights) for case in cases]
+    measured = [evaluate(case, *weights, references) for case in cases]
     states = [state for case in measured for state in case["states"]]
     points = lambda outcomes: mean((win + 1) / 2 for win in outcomes)
     forecasts = {mode: {str(horizon): points(row["selected"][mode][i]["win"] for row in states)
@@ -103,8 +108,15 @@ def main():
     report = dict(states=len(states), baseline=points(row["baseline"] for row in states),
                   oracle=points(row["oracle"] for row in states), forecasts=forecasts,
                   gated_points=forecasts["gated-two"]["160"], cpu_seconds=sum(case["cpu_seconds"] for case in measured))
-    Path("forecast-branch-diagnosis-index.json").write_text(json.dumps(dict(**report, cases=measured), indent=2), encoding="utf-8")
+    output.write_text(json.dumps(dict(**report, cases=measured), indent=2), encoding="utf-8")
     print(json.dumps(report), flush=True)
+
+
+def main():
+    request = json.loads(Path(sys.argv[1]).read_bytes())
+    for key, path in ASSETS.items():
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == request[key], path
+    run(INDEX, CASES, REFERENCES, Path("forecast-branch-diagnosis-index.json"))
 
 
 if __name__ == "__main__":

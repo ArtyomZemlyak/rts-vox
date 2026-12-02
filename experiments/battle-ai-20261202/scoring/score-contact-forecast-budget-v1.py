@@ -30,7 +30,7 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160):
+def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160, threads=1):
     family, seed, deployment, mixed, opponent = scope
     name = f"{mode}-{family}-{seed}-{opponent}"
     raw = Path(f"forecast-{name}.tsv")
@@ -42,7 +42,7 @@ def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160
         command.append("--mixed-armies")
     if opponent == "v18":
         command.append("--self-play")
-    stdout, cpu = contact.run_worker(command, name)
+    stdout, cpu = contact.run_worker(command, name, threads=threads)
     assert stdout.strip() == "ADAPTIVE_CONTACT 2 2"
     prefix = "approach" if deployment == "approach" else "generated"
     rows = {}

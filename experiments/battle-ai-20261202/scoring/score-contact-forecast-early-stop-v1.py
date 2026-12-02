@@ -28,8 +28,8 @@ def scopes():
                 yield family, seed, deployment, (index + approach + 1) % 2 == 0, opponent
 
 
-def evaluate(scope, zero, forecasts=FORECASTS, *, worker=WORKER, horizons=None):
-    reference = compare.evaluate(*scope, zero, worker=worker, weights={"legacy": budget.LEGACY})
+def evaluate(scope, zero, forecasts=FORECASTS, *, worker=WORKER, horizons=None, threads=1):
+    reference = compare.evaluate(*scope, zero, worker=worker, weights={"legacy": budget.LEGACY}, threads=threads)
     cpu = {"control+legacy": reference.pop("cpu_seconds")}
     for row in reference["states"]:
         row["menus"] = ["standard", "standard"]
@@ -37,7 +37,7 @@ def evaluate(scope, zero, forecasts=FORECASTS, *, worker=WORKER, horizons=None):
         row["extended"] = [0, 0]
     for mode, flags in forecasts.items():
         horizon = 160 if horizons is None else horizons.get(mode, 160)
-        arms, cpu[mode] = budget.forecast(scope, mode, flags, worker=worker, statistics=True, horizon=horizon)
+        arms, cpu[mode] = budget.forecast(scope, mode, flags, worker=worker, statistics=True, horizon=horizon, threads=threads)
         for row in reference["states"]:
             candidate = arms[row["side"]]
             assert row["tick"] == candidate["tick"] and candidate["outcome"] in (-1, 0, 1)

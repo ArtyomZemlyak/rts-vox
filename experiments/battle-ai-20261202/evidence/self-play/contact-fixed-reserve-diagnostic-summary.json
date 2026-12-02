@@ -1,0 +1,266 @@
+{
+  "family": {
+    "gated-two": {
+      "points": 0.6375,
+      "wins": 20,
+      "losses": 2,
+      "branches": 320,
+      "by_family": {
+        "crossing": 0.71875,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5,
+        "spider": 0.6875
+      }
+    },
+    "gated-stop": {
+      "points": 0.628125,
+      "wins": 19,
+      "losses": 3,
+      "branches": 280,
+      "by_family": {
+        "crossing": 0.65625,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5,
+        "spider": 0.703125
+      }
+    },
+    "gated-reserve": {
+      "points": 0.64375,
+      "wins": 21,
+      "losses": 2,
+      "branches": 400,
+      "by_family": {
+        "crossing": 0.71875,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5,
+        "spider": 0.71875
+      }
+    },
+    "gated-stop-reserve": {
+      "points": 0.634375,
+      "wins": 20,
+      "losses": 3,
+      "branches": 360,
+      "by_family": {
+        "crossing": 0.65625,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5,
+        "spider": 0.734375
+      }
+    }
+  },
+  "cohort": {
+    "gated-two": {
+      "points": 0.65625,
+      "wins": 25,
+      "losses": 2,
+      "branches": 320,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.625,
+        "ridge": 0.6875,
+        "shield": 0.53125,
+        "spider": 0.6875
+      }
+    },
+    "gated-stop": {
+      "points": 0.653125,
+      "wins": 25,
+      "losses": 3,
+      "branches": 274,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.625,
+        "ridge": 0.6875,
+        "shield": 0.53125,
+        "spider": 0.671875
+      }
+    },
+    "gated-reserve": {
+      "points": 0.6625,
+      "wins": 26,
+      "losses": 2,
+      "branches": 394,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.625,
+        "ridge": 0.6875,
+        "shield": 0.53125,
+        "spider": 0.71875
+      }
+    },
+    "gated-stop-reserve": {
+      "points": 0.659375,
+      "wins": 26,
+      "losses": 3,
+      "branches": 348,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.625,
+        "ridge": 0.6875,
+        "shield": 0.53125,
+        "spider": 0.703125
+      }
+    }
+  },
+  "deployment": {
+    "gated-two": {
+      "points": 0.64375,
+      "wins": 20,
+      "losses": 2,
+      "branches": 320,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.59375,
+        "ridge": 0.65625,
+        "shield": 0.5,
+        "spider": 0.71875
+      }
+    },
+    "gated-stop": {
+      "points": 0.65,
+      "wins": 22,
+      "losses": 3,
+      "branches": 290,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.609375,
+        "ridge": 0.65625,
+        "shield": 0.5,
+        "spider": 0.734375
+      }
+    },
+    "gated-reserve": {
+      "points": 0.64375,
+      "wins": 20,
+      "losses": 2,
+      "branches": 401,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.59375,
+        "ridge": 0.65625,
+        "shield": 0.5,
+        "spider": 0.71875
+      }
+    },
+    "gated-stop-reserve": {
+      "points": 0.65,
+      "wins": 22,
+      "losses": 3,
+      "branches": 371,
+      "by_family": {
+        "crossing": 0.75,
+        "open": 0.609375,
+        "ridge": 0.65625,
+        "shield": 0.5,
+        "spider": 0.734375
+      }
+    }
+  },
+  "opponent": {
+    "gated-two": {
+      "points": 0.65625,
+      "wins": 26,
+      "losses": 2,
+      "branches": 320,
+      "by_family": {
+        "crossing": 0.71875,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5625,
+        "spider": 0.71875
+      }
+    },
+    "gated-stop": {
+      "points": 0.646875,
+      "wins": 25,
+      "losses": 3,
+      "branches": 272,
+      "by_family": {
+        "crossing": 0.71875,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5625,
+        "spider": 0.671875
+      }
+    },
+    "gated-reserve": {
+      "points": 0.65625,
+      "wins": 27,
+      "losses": 3,
+      "branches": 396,
+      "by_family": {
+        "crossing": 0.71875,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5625,
+        "spider": 0.71875
+      }
+    },
+    "gated-stop-reserve": {
+      "points": 0.646875,
+      "wins": 26,
+      "losses": 4,
+      "branches": 348,
+      "by_family": {
+        "crossing": 0.71875,
+        "open": 0.59375,
+        "ridge": 0.6875,
+        "shield": 0.5625,
+        "spider": 0.671875
+      }
+    }
+  },
+  "independent": {
+    "gated-two": {
+      "points": 0.6770833333333334,
+      "wins": 8,
+      "losses": 0,
+      "branches": 92,
+      "by_family": {
+        "ridge": 0.625,
+        "shield": 0.71875,
+        "spider": 0.6875
+      }
+    },
+    "gated-stop": {
+      "points": 0.6666666666666666,
+      "wins": 8,
+      "losses": 0,
+      "branches": 78,
+      "by_family": {
+        "ridge": 0.625,
+        "shield": 0.6875,
+        "spider": 0.6875
+      }
+    },
+    "gated-reserve": {
+      "points": 0.6770833333333334,
+      "wins": 8,
+      "losses": 0,
+      "branches": 120,
+      "by_family": {
+        "ridge": 0.625,
+        "shield": 0.71875,
+        "spider": 0.6875
+      }
+    },
+    "gated-stop-reserve": {
+      "points": 0.6666666666666666,
+      "wins": 8,
+      "losses": 0,
+      "branches": 106,
+      "by_family": {
+        "ridge": 0.625,
+        "shield": 0.6875,
+        "spider": 0.6875
+      }
+    }
+  },
+  "source_sha256": "13a5ca8e2b72c3faa8c6579d44bb92086a5f2948cae80719ce440d83f76b34e0",
+  "method": "After both gated branches reject, test the first fixed-ranked branch not in the two gated candidates. The stopped variant skips the second branch on forecast gain >=24."
+}

@@ -1,0 +1,1805 @@
+{
+  "states": 8,
+  "baseline": 0.5,
+  "oracle": 0.875,
+  "forecasts": {
+    "all": {
+      "160": 0.75,
+      "320": 0.75
+    },
+    "fixed-two": {
+      "160": 0.75,
+      "320": 0.75
+    },
+    "static-two": {
+      "160": 0.75,
+      "320": 0.625
+    },
+    "gated-two": {
+      "160": 0.5,
+      "320": 0.5
+    },
+    "gated-first-mixed": {
+      "160": 0.625,
+      "320": 0.5
+    },
+    "fixed-first-mixed": {
+      "160": 0.5,
+      "320": 0.5
+    },
+    "gated-fixed-reserve": {
+      "160": 0.5,
+      "320": 0.625
+    }
+  },
+  "gated_points": 0.5,
+  "cpu_seconds": 179.09375,
+  "cases": [
+    {
+      "family": "ridge",
+      "seed": 20262968,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            1
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                10
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                10
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 632.354561
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 632.354561
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 632.354561
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            1
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 31.890625,
+      "table": "branches-ridge-20262968-rules.tsv",
+      "sha256": "cc89c588384edd517ea69280de837c804c8699bd79bb1be0cc41938385a2e953"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262968,
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.39333700000003
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.39333700000003
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.39333700000003
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  10
+                ],
+                "win": -1,
+                "forecast_gain": 316.25667200000004
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.39333700000003
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  10
+                ],
+                "win": -1,
+                "forecast_gain": 316.25667200000004
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  1,
+                  0,
+                  10
+                ],
+                "win": -1,
+                "forecast_gain": 316.25667200000004
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            1
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                10
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                10
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.48187
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.48187
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.48187
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 316.48187
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            1
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 33.5,
+      "table": "branches-ridge-20262968-v18.tsv",
+      "sha256": "328dfb6d0334aaf7976888160caddb3090fe91ca1e6fd9c244a408d379f0322d"
+    },
+    {
+      "family": "shield",
+      "seed": 20262969,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 216.66666700000002
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 247.95165500000002
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 216.66666700000002
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 247.95165500000002
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 216.66666700000002
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 247.95165500000002
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 216.66666700000002
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 247.95165500000002
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 216.66666700000002
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 247.95165500000002
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 216.66666700000002
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 247.95165500000002
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            0
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                9
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "oracle": -1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            0
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                9
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 50.703125,
+      "table": "branches-shield-20262969-rules.tsv",
+      "sha256": "f8af5695eb8337e9aa3d5bc262555746f79f2dd0c79d00e3f885e975d54fe8a4"
+    },
+    {
+      "family": "shield",
+      "seed": 20262969,
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "forecast_gain": 52.44714299999998
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "forecast_gain": 0.0
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            0
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                4
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                9
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 314.702579
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 842.279394
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 314.702579
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 842.279394
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 314.702579
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "forecast_gain": 842.279394
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 0.0
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ],
+            "gated-fixed-reserve": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "forecast_gain": 313.29635
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "forecast_gain": 187.55285700000002
+              }
+            ]
+          },
+          "reserve": [
+            1,
+            0,
+            0
+          ],
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                9
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                4
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 63.0,
+      "table": "branches-shield-20262969-v18.tsv",
+      "sha256": "7baa59244e51e35c06972e6105136640b2fb8361e3b10a5c3629b7a76cdde09f"
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-forecast-retro-v1",
+    "generation": "b8302776bb4e4fcc8d74fba1f31a04a33f6eb6c2aec8bbb60b647d4eb0d80dae",
+    "report": 30,
+    "artifact_sha256": "f4d7597513921b51550a089beae44b78582236246b27f0cc29b7fa03052815e1"
+  }
+}
