@@ -1,0 +1,223 @@
+{
+  "states": 80,
+  "cohort": "o",
+  "description": "When a short forecast accepts an order with both forces still armed, recheck all shortlisted orders at 320 ticks. Extra requested offsets omit branches that already ended.",
+  "results": {
+    "2": {
+      "current": {
+        "points": 0.6875,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 0,
+        "extra_requested_ticks": 0,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "active-both": {
+        "points": 0.7,
+        "improved": 1,
+        "worse": 0,
+        "revisits": 23,
+        "extra_requested_ticks": 10240,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.71875
+        }
+      },
+      "armed-no-lead": {
+        "points": 0.6875,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 7,
+        "extra_requested_ticks": 2560,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "alive-no-lead": {
+        "points": 0.6875,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 7,
+        "extra_requested_ticks": 2560,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "armed-lead-tie-alive": {
+        "points": 0.6875,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 0,
+        "extra_requested_ticks": 0,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      }
+    },
+    "3": {
+      "current": {
+        "points": 0.7125,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 0,
+        "extra_requested_ticks": 0,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "active-both": {
+        "points": 0.725,
+        "improved": 1,
+        "worse": 0,
+        "revisits": 28,
+        "extra_requested_ticks": 16640,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "armed-no-lead": {
+        "points": 0.7125,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 7,
+        "extra_requested_ticks": 3200,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "alive-no-lead": {
+        "points": 0.7125,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 7,
+        "extra_requested_ticks": 3200,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "armed-lead-tie-alive": {
+        "points": 0.7125,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 0,
+        "extra_requested_ticks": 0,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      }
+    },
+    "4": {
+      "current": {
+        "points": 0.75,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 0,
+        "extra_requested_ticks": 0,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "active-both": {
+        "points": 0.7625,
+        "improved": 1,
+        "worse": 0,
+        "revisits": 29,
+        "extra_requested_ticks": 21440,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.8125
+        }
+      },
+      "armed-no-lead": {
+        "points": 0.75,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 8,
+        "extra_requested_ticks": 4640,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "alive-no-lead": {
+        "points": 0.75,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 8,
+        "extra_requested_ticks": 4640,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "armed-lead-tie-alive": {
+        "points": 0.75,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 0,
+        "extra_requested_ticks": 0,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      }
+    }
+  }
+}

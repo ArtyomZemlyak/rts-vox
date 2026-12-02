@@ -36,15 +36,19 @@ def scopes():
                     yield family, seed, deployment, (roster + approach + index) % 2 == 0, opponent
 
 
-def evaluate(scope, weights, threads=2):
+def evaluate(scope, weights, threads=2, *, delay=0, cohort="o"):
     family, seed, deployment, mixed, opponent = scope
     name = f"{family}-{seed}-{opponent}"
+    if delay:
+        name += f"-delay{delay}"
     raw, table = Path(f"raw-{name}.tsv"), Path(f"corpus-{name}.tsv")
     # The final offset saturates at the arena's end. No extra replay is needed.
     checkpoints = ",".join(map(str, (*CHECKPOINTS, 4294967295)))
     command = [str(WORKER), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
                deployment, "--family", family, "--after-first-shot", "--expanded-menu", "--contact-context",
                f"--preview-checkpoints={checkpoints}"]
+    if delay:
+        command.append(f"--contact-delay={delay}")
     if mixed:
         command.append("--mixed-armies")
     if opponent == "v18":
@@ -91,7 +95,7 @@ def evaluate(scope, weights, threads=2):
             chosen[name] = outcomes
         states.append(dict(side=side, tick=tick, baseline=baseline, oracle=max(row[0] for row in actions.values()),
                            alternatives=len(options), chosen=chosen))
-    result = dict(cohort="o", family=family, seed=seed, deployment=deployment, mixed=mixed, opponent=opponent,
+    result = dict(cohort=cohort, family=family, seed=seed, deployment=deployment, mixed=mixed, opponent=opponent,
                   states=states, cpu_seconds=cpu, table=table.name, sha256=hashlib.sha256(table.read_bytes()).hexdigest())
     Path(f"corpus-result-{family}-{seed}-{opponent}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Completed {table.stem} cpu_seconds={cpu:.2f}", flush=True)
