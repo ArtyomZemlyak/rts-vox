@@ -1,0 +1,885 @@
+{
+  "total": {
+    "states": 240,
+    "seeds": 60,
+    "stock_points": 0.5270833333333333,
+    "gated_points": 0.7041666666666667,
+    "delta": 0.17708333333333334,
+    "paired_p": 1.4901161193847656e-08,
+    "gains": 56,
+    "losses": 3
+  },
+  "family": {
+    "crossing": {
+      "states": 48,
+      "seeds": 12,
+      "stock_points": 0.5,
+      "gated_points": 0.7916666666666666,
+      "delta": 0.2916666666666667,
+      "paired_p": 0.00390625,
+      "gains": 19,
+      "losses": 0,
+      "paired_p_holm": 0.01953125
+    },
+    "open": {
+      "states": 48,
+      "seeds": 12,
+      "stock_points": 0.5416666666666666,
+      "gated_points": 0.6354166666666666,
+      "delta": 0.09375,
+      "paired_p": 0.125,
+      "gains": 8,
+      "losses": 2,
+      "paired_p_holm": 0.125
+    },
+    "ridge": {
+      "states": 48,
+      "seeds": 12,
+      "stock_points": 0.5,
+      "gated_points": 0.6458333333333334,
+      "delta": 0.14583333333333334,
+      "paired_p": 0.03125,
+      "gains": 8,
+      "losses": 1,
+      "paired_p_holm": 0.0625
+    },
+    "shield": {
+      "states": 48,
+      "seeds": 12,
+      "stock_points": 0.5,
+      "gated_points": 0.7083333333333334,
+      "delta": 0.20833333333333334,
+      "paired_p": 0.015625,
+      "gains": 13,
+      "losses": 0,
+      "paired_p_holm": 0.046875
+    },
+    "spider": {
+      "states": 48,
+      "seeds": 12,
+      "stock_points": 0.59375,
+      "gated_points": 0.7395833333333334,
+      "delta": 0.14583333333333334,
+      "paired_p": 0.0078125,
+      "gains": 8,
+      "losses": 0,
+      "paired_p_holm": 0.03125
+    }
+  },
+  "deployment": {
+    "approach": {
+      "states": 120,
+      "seeds": 30,
+      "stock_points": 0.5416666666666666,
+      "gated_points": 0.7,
+      "delta": 0.15833333333333333,
+      "paired_p": 6.103515625e-05,
+      "gains": 23,
+      "losses": 1
+    },
+    "close": {
+      "states": 120,
+      "seeds": 30,
+      "stock_points": 0.5125,
+      "gated_points": 0.7083333333333334,
+      "delta": 0.19583333333333333,
+      "paired_p": 0.0001068115234375,
+      "gains": 33,
+      "losses": 2
+    }
+  },
+  "opponent": {
+    "rules": {
+      "states": 120,
+      "seeds": 60,
+      "stock_points": 0.5541666666666667,
+      "gated_points": 0.7208333333333333,
+      "delta": 0.16666666666666666,
+      "paired_p": 1.430511474609375e-06,
+      "gains": 26,
+      "losses": 1
+    },
+    "v18": {
+      "states": 120,
+      "seeds": 60,
+      "stock_points": 0.5,
+      "gated_points": 0.6875,
+      "delta": 0.1875,
+      "paired_p": 2.8312206268310547e-07,
+      "gains": 30,
+      "losses": 2
+    }
+  },
+  "cohort": {
+    "P": {
+      "states": 80,
+      "seeds": 20,
+      "stock_points": 0.55,
+      "gated_points": 0.7125,
+      "delta": 0.1625,
+      "paired_p": 0.0009765625,
+      "gains": 19,
+      "losses": 0
+    },
+    "Q": {
+      "states": 80,
+      "seeds": 20,
+      "stock_points": 0.50625,
+      "gated_points": 0.65625,
+      "delta": 0.15,
+      "paired_p": 0.0068359375,
+      "gains": 16,
+      "losses": 2
+    },
+    "R": {
+      "states": 80,
+      "seeds": 20,
+      "stock_points": 0.525,
+      "gated_points": 0.74375,
+      "delta": 0.21875,
+      "paired_p": 0.000732421875,
+      "gains": 21,
+      "losses": 1
+    }
+  },
+  "family_deployment_opponent": {
+    "crossing/approach/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.75,
+      "delta": 0.25,
+      "paired_p": 0.125,
+      "gains": 3,
+      "losses": 0
+    },
+    "crossing/approach/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.75,
+      "delta": 0.25,
+      "paired_p": 0.125,
+      "gains": 3,
+      "losses": 0
+    },
+    "crossing/close/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.8333333333333334,
+      "delta": 0.3333333333333333,
+      "paired_p": 0.0625,
+      "gains": 6,
+      "losses": 0
+    },
+    "crossing/close/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.8333333333333334,
+      "delta": 0.3333333333333333,
+      "paired_p": 0.0625,
+      "gains": 7,
+      "losses": 0
+    },
+    "open/approach/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.6666666666666666,
+      "gated_points": 0.7916666666666666,
+      "delta": 0.125,
+      "paired_p": 0.25,
+      "gains": 2,
+      "losses": 0
+    },
+    "open/approach/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.6666666666666666,
+      "delta": 0.16666666666666666,
+      "paired_p": 0.25,
+      "gains": 2,
+      "losses": 0
+    },
+    "open/close/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.5416666666666666,
+      "delta": 0.041666666666666664,
+      "paired_p": 0.5,
+      "gains": 2,
+      "losses": 1
+    },
+    "open/close/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.5416666666666666,
+      "delta": 0.041666666666666664,
+      "paired_p": 0.5,
+      "gains": 2,
+      "losses": 1
+    },
+    "ridge/approach/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.5,
+      "delta": 0.0,
+      "paired_p": 1.0,
+      "gains": 0,
+      "losses": 0
+    },
+    "ridge/approach/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.5416666666666666,
+      "delta": 0.041666666666666664,
+      "paired_p": 0.5,
+      "gains": 1,
+      "losses": 1
+    },
+    "ridge/close/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.75,
+      "delta": 0.25,
+      "paired_p": 0.125,
+      "gains": 3,
+      "losses": 0
+    },
+    "ridge/close/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.7916666666666666,
+      "delta": 0.2916666666666667,
+      "paired_p": 0.0625,
+      "gains": 4,
+      "losses": 0
+    },
+    "shield/approach/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5416666666666666,
+      "gated_points": 0.7083333333333334,
+      "delta": 0.16666666666666666,
+      "paired_p": 0.25,
+      "gains": 3,
+      "losses": 0
+    },
+    "shield/approach/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.75,
+      "delta": 0.25,
+      "paired_p": 0.125,
+      "gains": 4,
+      "losses": 0
+    },
+    "shield/close/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.4583333333333333,
+      "gated_points": 0.6666666666666666,
+      "delta": 0.20833333333333334,
+      "paired_p": 0.125,
+      "gains": 3,
+      "losses": 0
+    },
+    "shield/close/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.7083333333333334,
+      "delta": 0.20833333333333334,
+      "paired_p": 0.125,
+      "gains": 3,
+      "losses": 0
+    },
+    "spider/approach/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.7083333333333334,
+      "gated_points": 0.9166666666666666,
+      "delta": 0.20833333333333334,
+      "paired_p": 0.25,
+      "gains": 3,
+      "losses": 0
+    },
+    "spider/approach/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.625,
+      "delta": 0.125,
+      "paired_p": 0.25,
+      "gains": 2,
+      "losses": 0
+    },
+    "spider/close/rules": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.6666666666666666,
+      "gated_points": 0.75,
+      "delta": 0.08333333333333333,
+      "paired_p": 0.5,
+      "gains": 1,
+      "losses": 0
+    },
+    "spider/close/v18": {
+      "states": 12,
+      "seeds": 6,
+      "stock_points": 0.5,
+      "gated_points": 0.6666666666666666,
+      "delta": 0.16666666666666666,
+      "paired_p": 0.25,
+      "gains": 2,
+      "losses": 0
+    }
+  },
+  "losses": [
+    {
+      "cohort": "Q",
+      "seed": 20263091,
+      "family": "open",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": false,
+      "side": "Enemy",
+      "stock": 0,
+      "gated": -1,
+      "action": [
+        2,
+        0,
+        4
+      ]
+    },
+    {
+      "cohort": "Q",
+      "seed": 20263091,
+      "family": "open",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "stock": 0,
+      "gated": -1,
+      "action": [
+        2,
+        0,
+        4
+      ]
+    },
+    {
+      "cohort": "R",
+      "seed": 20263128,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Enemy",
+      "stock": 1,
+      "gated": 0,
+      "action": [
+        2,
+        0,
+        5
+      ]
+    }
+  ],
+  "digests": {
+    "P": {
+      "run": "rts-vox-contact-equal-horizon-v1",
+      "policy": "gated-selective-320",
+      "sha256": "1813e4fa7baf90a85facffaa00527630db5721e1a75ec6b561686cbd228867b1"
+    },
+    "Q": {
+      "run": "rts-vox-contact-adaptive-cap-v1",
+      "policy": "gated-two",
+      "sha256": "1f902e01b9df3e8269b4fed5cd8d9c8302f7815b8ce2679d9d677eb2ef40b5d9"
+    },
+    "R": {
+      "run": "rts-vox-contact-armed-lead-v1",
+      "policy": "gated-two",
+      "sha256": "75f28e44c6f7addcf332116743425b4fb9e42cf61dae489456a1218f6808c5b7"
+    }
+  },
+  "method": "Post hoc aggregation of the common frozen two-forecast arm at 160 ticks with selective extension. Sign flips are paired by map seed. Family p-values use Holm correction. The reference is stock across all cohorts.",
+  "dense_checkpoints": [
+    160,
+    180,
+    200,
+    220,
+    240,
+    260,
+    280,
+    300,
+    320,
+    "terminal"
+  ],
+  "dense_replays": [
+    {
+      "table": "open-20263091-rules-dense.tsv",
+      "sha256": "317d0f0dda17375591cdd527ed0ed7241f29c659299a6be11e37903f7a7432e1",
+      "side": "Enemy",
+      "branches": [
+        {
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "terminal_win": 0,
+          "checkpoints": [
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.677343,
+              0.677343,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ],
+            [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1.0,
+              1.0,
+              0.0
+            ]
+          ]
+        },
+        {
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "terminal_win": -1,
+          "checkpoints": [
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.344808,
+              0.666667,
+              315.060188
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.667465,
+              0.666667,
+              -0.111817
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.667465,
+              0.666667,
+              -0.111817
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.667465,
+              0.667155,
+              -0.043434
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.667465,
+              0.667155,
+              -0.043434
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.667465,
+              0.677831,
+              1.451228
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.667465,
+              0.677831,
+              1.451228
+            ],
+            [
+              -1,
+              1,
+              1,
+              0,
+              1,
+              0.676099,
+              0.678292,
+              -149.692983
+            ],
+            [
+              -1,
+              1,
+              1,
+              0,
+              1,
+              0.676099,
+              0.678292,
+              -149.692983
+            ],
+            [
+              -1,
+              1,
+              1,
+              0,
+              1,
+              0.676099,
+              0.678292,
+              -149.692983
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "table": "ridge-20263128-v18-dense.tsv",
+      "sha256": "e702de17ec1bb34bd6b04678b3ffc5cf0cb7a2f22812e6080abbb706e5104640",
+      "side": "Enemy",
+      "branches": [
+        {
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "terminal_win": 1,
+          "checkpoints": [
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.002016,
+              0.004051,
+              270.284867
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.002117,
+              0.004507,
+              270.334563
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.002345,
+              0.004811,
+              270.345212
+            ],
+            [
+              1,
+              3,
+              1,
+              3,
+              1,
+              0.002536,
+              0.5,
+              509.645026
+            ],
+            [
+              1,
+              3,
+              1,
+              3,
+              1,
+              0.002688,
+              0.500356,
+              509.673634
+            ],
+            [
+              1,
+              3,
+              1,
+              3,
+              1,
+              0.002878,
+              0.501337,
+              509.784254
+            ],
+            [
+              1,
+              3,
+              1,
+              3,
+              1,
+              0.003093,
+              0.503565,
+              510.065996
+            ],
+            [
+              1,
+              3,
+              1,
+              3,
+              1,
+              0.003233,
+              0.504367,
+              510.158762
+            ],
+            [
+              1,
+              3,
+              0,
+              3,
+              0,
+              0.003296,
+              1.0,
+              749.538534
+            ],
+            [
+              1,
+              3,
+              0,
+              3,
+              0,
+              0.003296,
+              1.0,
+              749.538534
+            ]
+          ]
+        },
+        {
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "terminal_win": 0,
+          "checkpoints": [
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.33363,
+              0.5,
+              293.291745
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.334225,
+              0.500624,
+              293.295904
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.335056,
+              0.501426,
+              293.291745
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.335591,
+              0.502674,
+              293.391557
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.336126,
+              0.503565,
+              293.441464
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.336898,
+              0.504367,
+              293.445623
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.666667,
+              0.505347,
+              -22.584737
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.666667,
+              0.518269,
+              -20.775629
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.666862,
+              0.518269,
+              -20.802982
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.670211,
+              0.564032,
+              -14.865158
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "open_both_opponents_table_sha256": "841d52871842bd763343ae622124e75631072caa29ec6327a0d8c3a7e2e3150d",
+  "open_calibration_veto": false
+}

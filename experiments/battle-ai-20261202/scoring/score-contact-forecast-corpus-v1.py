@@ -36,14 +36,16 @@ def scopes():
                     yield family, seed, deployment, (roster + approach + index) % 2 == 0, opponent
 
 
-def evaluate(scope, weights, threads=2, *, delay=0, cohort="o"):
+def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=()):
     family, seed, deployment, mixed, opponent = scope
     name = f"{family}-{seed}-{opponent}"
     if delay:
         name += f"-delay{delay}"
     raw, table = Path(f"raw-{name}.tsv"), Path(f"corpus-{name}.tsv")
     # The final offset saturates at the arena's end. No extra replay is needed.
-    checkpoints = ",".join(map(str, (*CHECKPOINTS, 4294967295)))
+    assert tuple(sorted(set(middle))) == tuple(middle) and all(160 < offset < 320 for offset in middle)
+    offsets = (*CHECKPOINTS[:3], *middle, CHECKPOINTS[-1], 4294967295)
+    checkpoints = ",".join(map(str, offsets))
     command = [str(WORKER), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
                deployment, "--family", family, "--after-first-shot", "--expanded-menu", "--contact-context",
                f"--preview-checkpoints={checkpoints}"]
@@ -59,7 +61,10 @@ def evaluate(scope, weights, threads=2, *, delay=0, cohort="o"):
     with raw.open(newline="", encoding="utf-8") as source, table.open("w", newline="", encoding="utf-8") as target:
         reader = csv.DictReader(source, delimiter="\t")
         columns = [field for field in reader.fieldnames if field != "context"]
-        writer = csv.DictWriter(target, fieldnames=[*columns, "forecast_long"], delimiter="\t", lineterminator="\n")
+        columns.append("forecast_long")
+        if middle:
+            columns.append("forecast_middle")
+        writer = csv.DictWriter(target, fieldnames=columns, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         for row in reader:
             action = tuple(json.loads(row["action"]))
@@ -69,12 +74,14 @@ def evaluate(scope, weights, threads=2, *, delay=0, cohort="o"):
             win, tick = int(row["win"]), int(row["tick"])
             assert row["arena"] == f"{prefix}_{family}_{seed}_00" and action not in side
             assert len(inputs) == FEATURES and all(type(value) is int and abs(value) <= contact.FEATURE_SCALE for value in inputs)
-            assert len(curve) == 5 and all(len(point) == 8 and math.isfinite(point[-1]) for point in curve)
+            assert len(curve) == len(offsets) and all(len(point) == 8 and math.isfinite(point[-1]) for point in curve)
             assert curve[-1][0] == win and curve[-1][-1] == float(row["score"])
-            side[action] = win, tick, expand(inputs), curve
+            side[action] = win, tick, expand(inputs), [*curve[:3], *curve[-2:]]
             row["features"] = json.dumps(inputs)
             row["trajectory"] = json.dumps(curve[:3])
-            row["forecast_long"] = json.dumps(curve[3])
+            row["forecast_long"] = json.dumps(curve[-2])
+            if middle:
+                row["forecast_middle"] = json.dumps(curve[3:-2])
             writer.writerow(row)
     assert stdout.strip() == f"ADAPTIVE_CONTACT 2 {sum(map(len, groups.values()))}"
     states = []
