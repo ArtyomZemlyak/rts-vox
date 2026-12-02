@@ -29,18 +29,19 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def evaluate(family, seed, deployment, mixed, opponent, baseline):
+def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=export.WORKER, weights=WEIGHTS):
     name = f"{family}-{seed}-{opponent}"
     output = Path(f"live-{name}.tsv")
-    command = [str(export.WORKER), "--probe-adaptive-contact", str(contact.MODEL), str(output), str(seed), "1",
+    arms = (baseline, *weights.values())
+    command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(output), str(seed), "1",
                deployment, "--family", family, "--after-first-shot",
-               *[f"--weights={weight}" for weight in (baseline, *WEIGHTS.values())]]
+               *[f"--weights={weight}" for weight in arms]]
     if mixed:
         command.append("--mixed-armies")
     if opponent == "v18":
         command.append("--self-play")
     stdout, cpu = contact.run_worker(command, name)
-    assert stdout.strip() == f"ADAPTIVE_CONTACT 2 {2 * len(MODES)}"
+    assert stdout.strip() == f"ADAPTIVE_CONTACT 2 {2 * len(arms)}"
     prefix = "approach" if deployment == "approach" else "generated"
     groups = {"Allied": {}, "Enemy": {}}
     with output.open(newline="", encoding="utf-8") as file:
@@ -54,9 +55,9 @@ def evaluate(family, seed, deployment, mixed, opponent, baseline):
             side[policy] = row
     rows = []
     for side, policies in groups.items():
-        assert set(policies) == set(range(len(MODES)))
-        outcomes = [int(policies[i]["win"]) for i in range(len(MODES))]
-        actions = [tuple(json.loads(policies[i]["action"])) for i in range(len(MODES))]
+        assert set(policies) == set(range(len(arms)))
+        outcomes = [int(policies[i]["win"]) for i in range(len(arms))]
+        actions = [tuple(json.loads(policies[i]["action"])) for i in range(len(arms))]
         tick = int(policies[0]["tick"])
         assert actions[0] == contact.BASE and all(win in (-1, 0, 1) for win in outcomes)
         matches = {}

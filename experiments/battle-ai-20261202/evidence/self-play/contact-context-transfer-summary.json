@@ -1,0 +1,4897 @@
+{
+  "states": 80,
+  "context_points": 0.6125,
+  "policies": {
+    "control": {
+      "points": 0.54375,
+      "gains": 0,
+      "losses": 0,
+      "actions": {}
+    },
+    "legacy": {
+      "points": 0.61875,
+      "gains": 12,
+      "losses": 3,
+      "actions": {
+        "joint": 14,
+        "route": 18,
+        "target": 7
+      }
+    },
+    "legacy-pairwise": {
+      "points": 0.56875,
+      "gains": 8,
+      "losses": 3,
+      "actions": {
+        "joint": 8,
+        "route": 16,
+        "target": 3
+      }
+    },
+    "context": {
+      "points": 0.6125,
+      "gains": 12,
+      "losses": 4,
+      "actions": {
+        "joint": 12,
+        "route": 18,
+        "target": 12
+      }
+    },
+    "context-split": {
+      "points": 0.6125,
+      "gains": 12,
+      "losses": 4,
+      "actions": {
+        "joint": 12,
+        "route": 18,
+        "target": 10
+      }
+    },
+    "context-pairwise": {
+      "points": 0.625,
+      "gains": 13,
+      "losses": 4,
+      "actions": {
+        "joint": 14,
+        "route": 17,
+        "target": 7
+      }
+    },
+    "consensus": {
+      "points": 0.61875,
+      "gains": 12,
+      "losses": 3,
+      "actions": {
+        "joint": 12,
+        "route": 16,
+        "target": 3
+      }
+    }
+  },
+  "baseline": 0.54375,
+  "ceiling": 0.75,
+  "strata": {
+    "open": {
+      "control": {
+        "points": 0.5625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.75,
+        "gains": 6,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 8,
+          "target": 1
+        }
+      },
+      "legacy-pairwise": {
+        "points": 0.75,
+        "gains": 6,
+        "losses": 0,
+        "actions": {
+          "joint": 2,
+          "route": 6,
+          "target": 1
+        }
+      },
+      "context": {
+        "points": 0.75,
+        "gains": 6,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 8,
+          "target": 1
+        }
+      },
+      "context-split": {
+        "points": 0.75,
+        "gains": 6,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 8,
+          "target": 1
+        }
+      },
+      "context-pairwise": {
+        "points": 0.75,
+        "gains": 6,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 9,
+          "target": 1
+        }
+      },
+      "consensus": {
+        "points": 0.75,
+        "gains": 6,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 8,
+          "target": 1
+        }
+      }
+    },
+    "crossing": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.75,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 4,
+          "target": 2
+        }
+      },
+      "legacy-pairwise": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 4,
+          "joint": 2
+        }
+      },
+      "context": {
+        "points": 0.71875,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "joint": 4,
+          "route": 4,
+          "target": 5
+        }
+      },
+      "context-split": {
+        "points": 0.71875,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "joint": 4,
+          "route": 4,
+          "target": 5
+        }
+      },
+      "context-pairwise": {
+        "points": 0.65625,
+        "gains": 3,
+        "losses": 1,
+        "actions": {
+          "joint": 4,
+          "route": 2,
+          "target": 4
+        }
+      },
+      "consensus": {
+        "points": 0.75,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "joint": 4,
+          "route": 2
+        }
+      }
+    },
+    "ridge": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.5625,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "target": 4,
+          "joint": 2
+        }
+      },
+      "legacy-pairwise": {
+        "points": 0.5625,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "joint": 2,
+          "target": 2
+        }
+      },
+      "context": {
+        "points": 0.5625,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "target": 6,
+          "joint": 2
+        }
+      },
+      "context-split": {
+        "points": 0.5625,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "target": 4,
+          "joint": 2
+        }
+      },
+      "context-pairwise": {
+        "points": 0.6875,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "joint": 4,
+          "target": 2
+        }
+      },
+      "consensus": {
+        "points": 0.5625,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "joint": 2,
+          "target": 2
+        }
+      }
+    },
+    "shield": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.375,
+        "gains": 0,
+        "losses": 2,
+        "actions": {
+          "joint": 4,
+          "route": 6
+        }
+      },
+      "legacy-pairwise": {
+        "points": 0.375,
+        "gains": 0,
+        "losses": 2,
+        "actions": {
+          "route": 6,
+          "joint": 2
+        }
+      },
+      "context": {
+        "points": 0.375,
+        "gains": 0,
+        "losses": 2,
+        "actions": {
+          "route": 6,
+          "joint": 2
+        }
+      },
+      "context-split": {
+        "points": 0.375,
+        "gains": 0,
+        "losses": 2,
+        "actions": {
+          "route": 6,
+          "joint": 2
+        }
+      },
+      "context-pairwise": {
+        "points": 0.375,
+        "gains": 0,
+        "losses": 2,
+        "actions": {
+          "route": 6,
+          "joint": 2
+        }
+      },
+      "consensus": {
+        "points": 0.375,
+        "gains": 0,
+        "losses": 2,
+        "actions": {
+          "route": 6,
+          "joint": 2
+        }
+      }
+    },
+    "spider": {
+      "control": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy-pairwise": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "context": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "context-split": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "context-pairwise": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "consensus": {
+        "points": 0.65625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      }
+    },
+    "rules": {
+      "control": {
+        "points": 0.5875,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.675,
+        "gains": 6,
+        "losses": 1,
+        "actions": {
+          "joint": 8,
+          "route": 9,
+          "target": 2
+        }
+      },
+      "legacy-pairwise": {
+        "points": 0.625,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "joint": 5,
+          "route": 8
+        }
+      },
+      "context": {
+        "points": 0.675,
+        "gains": 6,
+        "losses": 1,
+        "actions": {
+          "joint": 7,
+          "route": 9,
+          "target": 4
+        }
+      },
+      "context-split": {
+        "points": 0.675,
+        "gains": 6,
+        "losses": 1,
+        "actions": {
+          "joint": 7,
+          "route": 9,
+          "target": 3
+        }
+      },
+      "context-pairwise": {
+        "points": 0.675,
+        "gains": 6,
+        "losses": 1,
+        "actions": {
+          "joint": 8,
+          "route": 9,
+          "target": 2
+        }
+      },
+      "consensus": {
+        "points": 0.675,
+        "gains": 6,
+        "losses": 1,
+        "actions": {
+          "joint": 7,
+          "route": 8
+        }
+      }
+    },
+    "v18": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {}
+      },
+      "legacy": {
+        "points": 0.5625,
+        "gains": 6,
+        "losses": 2,
+        "actions": {
+          "joint": 6,
+          "route": 9,
+          "target": 5
+        }
+      },
+      "legacy-pairwise": {
+        "points": 0.5125,
+        "gains": 4,
+        "losses": 2,
+        "actions": {
+          "joint": 3,
+          "route": 8,
+          "target": 3
+        }
+      },
+      "context": {
+        "points": 0.55,
+        "gains": 6,
+        "losses": 3,
+        "actions": {
+          "joint": 5,
+          "route": 9,
+          "target": 8
+        }
+      },
+      "context-split": {
+        "points": 0.55,
+        "gains": 6,
+        "losses": 3,
+        "actions": {
+          "joint": 5,
+          "route": 9,
+          "target": 7
+        }
+      },
+      "context-pairwise": {
+        "points": 0.575,
+        "gains": 7,
+        "losses": 3,
+        "actions": {
+          "joint": 6,
+          "route": 8,
+          "target": 5
+        }
+      },
+      "consensus": {
+        "points": 0.5625,
+        "gains": 6,
+        "losses": 2,
+        "actions": {
+          "joint": 5,
+          "route": 8,
+          "target": 3
+        }
+      }
+    }
+  },
+  "rows": [
+    {
+      "family": "open",
+      "seed": 20262781,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262781,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262781,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262781,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262782,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262782,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262782,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262782,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262783,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262783,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262783,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262783,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262784,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262784,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262784,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262784,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262785,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262785,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262785,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262785,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262786,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262786,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262786,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262786,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262787,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262787,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262787,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262787,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262788,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262788,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          2,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262788,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262788,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262789,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262789,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262789,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262789,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262790,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262790,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262790,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262790,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262791,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262791,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262791,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262791,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262792,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262792,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262792,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262792,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262793,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262793,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262793,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262793,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262794,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262794,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262794,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262794,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262795,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262795,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262795,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262795,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262796,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262796,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262796,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ],
+        [
+          2,
+          1,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262796,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262797,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        -1,
+        1,
+        1,
+        -1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262797,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262797,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262797,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262798,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262798,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262798,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262798,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262799,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262799,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262799,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262799,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262800,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262800,
+      "deployment": "approach",
+      "opponent": "rules",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262800,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262800,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-context-transfer-v1",
+    "generation": "2af41a88d3cfc91436191d240b80c8122940b8704a2f14358bb00a19492b28a9",
+    "report": 30,
+    "artifact_sha256": "2324952cd9c34c3906b6a20dcd6e805247c0750ef5a4044787409bd42b025fa8"
+  },
+  "paired_by_seed": {
+    "seeds": 20,
+    "method": "two-sided exact sign-flip by seed, grouping both sides and opponents",
+    "p_raw": {
+      "legacy": 0.21875,
+      "legacy-pairwise": 0.75,
+      "context": 0.21875,
+      "context-split": 0.21875,
+      "context-pairwise": 0.1484375,
+      "consensus": 0.21875
+    },
+    "p_holm": {
+      "context-pairwise": 0.890625,
+      "legacy": 1,
+      "context": 1,
+      "context-split": 1,
+      "consensus": 1,
+      "legacy-pairwise": 1
+    }
+  },
+  "context_pairwise_diagnostics": {
+    "by_family": {
+      "open": {
+        "states": 16,
+        "alternatives": 70,
+        "baseline_total_points": 9.0,
+        "oracle_gain_total_points": 4.0,
+        "states_with_improvement": 7,
+        "states_with_improvement_missed": 1,
+        "states_with_improving_route": 7,
+        "states_with_improving_target": 1
+      },
+      "crossing": {
+        "states": 16,
+        "alternatives": 61,
+        "baseline_total_points": 8.0,
+        "oracle_gain_total_points": 4.0,
+        "states_with_improvement": 4,
+        "states_with_improvement_missed": 1,
+        "states_with_improving_route": 4,
+        "states_with_improving_joint": 4,
+        "states_with_improving_target": 1
+      },
+      "ridge": {
+        "states": 16,
+        "alternatives": 60,
+        "baseline_total_points": 8.0,
+        "oracle_gain_total_points": 6.0,
+        "states_with_improvement": 6,
+        "states_with_improvement_missed": 2,
+        "states_with_improving_joint": 4,
+        "states_with_improving_target": 1,
+        "states_with_improving_route": 5
+      },
+      "shield": {
+        "states": 16,
+        "alternatives": 66,
+        "baseline_total_points": 8.0,
+        "oracle_gain_total_points": 1.5,
+        "states_with_improvement": 3,
+        "states_with_improvement_missed": 3,
+        "states_with_improving_route": 3,
+        "states_with_improving_target": 2
+      },
+      "spider": {
+        "states": 16,
+        "alternatives": 62,
+        "baseline_total_points": 10.5,
+        "oracle_gain_total_points": 1.0,
+        "states_with_improvement": 1,
+        "states_with_improvement_missed": 1,
+        "states_with_improving_route": 1
+      }
+    },
+    "regressions": [
+      {
+        "family": "ridge",
+        "seed": 20262788,
+        "deployment": "approach",
+        "opponent": "v18",
+        "side": "Enemy",
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "control": 1,
+        "model": -1,
+        "oracle_gain_points": 0
+      },
+      {
+        "family": "shield",
+        "seed": 20262794,
+        "deployment": "close",
+        "opponent": "v18",
+        "side": "Allied",
+        "action": [
+          1,
+          0,
+          1
+        ],
+        "control": 1,
+        "model": -1,
+        "oracle_gain_points": 0
+      },
+      {
+        "family": "crossing",
+        "seed": 20262797,
+        "deployment": "approach",
+        "opponent": "v18",
+        "side": "Enemy",
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "control": 1,
+        "model": 0,
+        "oracle_gain_points": 0
+      },
+      {
+        "family": "shield",
+        "seed": 20262799,
+        "deployment": "approach",
+        "opponent": "rules",
+        "side": "Allied",
+        "action": [
+          1,
+          0,
+          1
+        ],
+        "control": 1,
+        "model": -1,
+        "oracle_gain_points": 0
+      }
+    ]
+  }
+}

@@ -8,6 +8,7 @@ const PAIRS_PER_STATE: usize = 4;
 const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
 const CONTACT_ACTION_KINDS: usize = 3;
 const CONTEXT_FEATURE_COUNT: usize = FEATURE_COUNT + context::COUNT;
+const INTERACTION_FEATURE_COUNT: usize = CONTEXT_FEATURE_COUNT + context::INTERACTION_COUNT;
 const SCORE_THRESHOLD: i64 = CONTACT_FEATURE_SCALE * 1000;
 
 #[derive(Clone, Copy)]
@@ -612,17 +613,23 @@ fn contact_key(plan: Plan) -> [usize; 3] {
 
 fn adaptive_contact_score(features: &[i64; FEATURE_COUNT], context: &context::Inputs, weights: &[i32], plan: Plan) -> i64 {
     let width = match weights.len() {
-        FEATURE_COUNT | CONTEXT_FEATURE_COUNT => weights.len(),
+        FEATURE_COUNT | CONTEXT_FEATURE_COUNT | INTERACTION_FEATURE_COUNT => weights.len(),
         n => n / CONTACT_ACTION_KINDS,
     };
     let start = if weights.len() == width { 0 } else { width * plan.count_index() };
-    features.iter().chain(context).zip(&weights[start..start + width])
-        .map(|(&input, &weight)| input * i64::from(weight)).sum()
+    let weights = &weights[start..start + width];
+    let score: i64 = features.iter().chain(context).zip(weights)
+        .map(|(&input, &weight)| input * i64::from(weight)).sum();
+    if width == INTERACTION_FEATURE_COUNT {
+        return score + context::interactions(features, context).into_iter().zip(&weights[CONTEXT_FEATURE_COUNT..])
+            .map(|(input, &weight)| input * i64::from(weight)).sum::<i64>();
+    }
+    score
 }
 
 fn validate_adaptive_weights(weights: &[i32]) {
-    assert!([FEATURE_COUNT, CONTEXT_FEATURE_COUNT, FEATURE_COUNT * CONTACT_ACTION_KINDS,
-             CONTEXT_FEATURE_COUNT * CONTACT_ACTION_KINDS].contains(&weights.len()),
+    assert!([FEATURE_COUNT, CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
+                .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS),
             "adaptive contact weights need one shared model or one per action kind");
     assert!(weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
             "adaptive contact weights must be bounded");
@@ -871,8 +878,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let forecast_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact forecast tick count"));
     let include_context = late_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
-        || policies.iter().any(|weights| weights.len() == CONTEXT_FEATURE_COUNT
-            || weights.len() == CONTEXT_FEATURE_COUNT * CONTACT_ACTION_KINDS);
+        || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
+            .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
     assert!(preview_ticks.is_none_or(|ticks| ticks > 0 && policies.is_empty()),
             "contact previews need a positive tick count and an unweighted action table");
     assert!(forecast_ticks.is_none_or(|ticks| ticks > 0 && policies.len() == 1),

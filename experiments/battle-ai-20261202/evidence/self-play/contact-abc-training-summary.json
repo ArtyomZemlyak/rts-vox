@@ -1,0 +1,411 @@
+{
+  "label_index_sha256": {
+    "a": "b377607caf3fa1f9487c09a66993dc224a42ec2a1c16f00e99447b54237c779a",
+    "b": "aff6efd273bc81519bc5e980b4561684ea84e4f8fb0151c312aad1f203a33b3b",
+    "c": "fb77128404d86f987b6bd8a51b3f91ce1c47a49da1d0d9ba97471c44bbc15223"
+  },
+  "fits": {
+    "pointwise": {
+      "states": 160,
+      "labels": 628,
+      "models": {
+        "shared": {
+          "family": {
+            "points": 0.49375,
+            "baseline": 0.55,
+            "gains": 8,
+            "losses": 20,
+            "actions": {
+              "joint": 23,
+              "target": 20,
+              "route": 47
+            }
+          },
+          "cohort": {
+            "points": 0.6000000000000001,
+            "baseline": 0.55,
+            "gains": 16,
+            "losses": 5,
+            "actions": {
+              "route": 39,
+              "joint": 19,
+              "target": 22
+            }
+          }
+        },
+        "split": {
+          "family": {
+            "points": 0.503125,
+            "baseline": 0.55,
+            "gains": 5,
+            "losses": 16,
+            "actions": {
+              "joint": 29,
+              "target": 18,
+              "route": 36
+            }
+          },
+          "cohort": {
+            "points": 0.6125,
+            "baseline": 0.55,
+            "gains": 21,
+            "losses": 6,
+            "actions": {
+              "joint": 24,
+              "route": 43,
+              "target": 16
+            }
+          }
+        },
+        "split-regret": {
+          "family": {
+            "points": 0.509375,
+            "baseline": 0.55,
+            "gains": 7,
+            "losses": 16,
+            "actions": {
+              "joint": 27,
+              "target": 22,
+              "route": 32
+            }
+          },
+          "cohort": {
+            "points": 0.59375,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 6,
+            "actions": {
+              "joint": 21,
+              "route": 39,
+              "target": 17
+            }
+          }
+        }
+      },
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 29.22769999713637,
+          "cuda": 6.010749995766673
+        },
+        "coefficient_parity": true
+      },
+      "width": 72,
+      "pairwise": false,
+      "weights_file": "contact-abc-pointwise-shared.txt",
+      "weights_sha256": "1c67cf004af27b9faa3750c02fc7d1b0f93bd585e9111903aa584fce55216b95"
+    },
+    "interactions": {
+      "states": 160,
+      "labels": 628,
+      "models": {
+        "shared": {
+          "family": {
+            "points": 0.5,
+            "baseline": 0.55,
+            "gains": 7,
+            "losses": 18,
+            "actions": {
+              "joint": 23,
+              "target": 16,
+              "route": 47
+            }
+          },
+          "cohort": {
+            "points": 0.6000000000000001,
+            "baseline": 0.55,
+            "gains": 16,
+            "losses": 5,
+            "actions": {
+              "route": 39,
+              "joint": 19,
+              "target": 22
+            }
+          },
+          "deployment": {
+            "points": 0.571875,
+            "baseline": 0.55,
+            "gains": 10,
+            "losses": 5,
+            "actions": {
+              "joint": 28,
+              "route": 17,
+              "target": 13
+            }
+          },
+          "opponent": {
+            "points": 0.6062500000000001,
+            "baseline": 0.55,
+            "gains": 19,
+            "losses": 5,
+            "actions": {
+              "route": 55,
+              "joint": 15,
+              "target": 9
+            }
+          }
+        },
+        "split": {
+          "family": {
+            "points": 0.503125,
+            "baseline": 0.55,
+            "gains": 5,
+            "losses": 16,
+            "actions": {
+              "joint": 29,
+              "target": 17,
+              "route": 37
+            }
+          },
+          "cohort": {
+            "points": 0.6125,
+            "baseline": 0.55,
+            "gains": 21,
+            "losses": 6,
+            "actions": {
+              "joint": 24,
+              "route": 43,
+              "target": 16
+            }
+          },
+          "deployment": {
+            "points": 0.58125,
+            "baseline": 0.55,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "joint": 19,
+              "route": 27,
+              "target": 10
+            }
+          },
+          "opponent": {
+            "points": 0.64375,
+            "baseline": 0.55,
+            "gains": 24,
+            "losses": 3,
+            "actions": {
+              "joint": 28,
+              "route": 44,
+              "target": 9
+            }
+          }
+        },
+        "split-regret": {
+          "family": {
+            "points": 0.509375,
+            "baseline": 0.55,
+            "gains": 7,
+            "losses": 16,
+            "actions": {
+              "joint": 27,
+              "target": 19,
+              "route": 34
+            }
+          },
+          "cohort": {
+            "points": 0.59375,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 6,
+            "actions": {
+              "joint": 21,
+              "route": 39,
+              "target": 17
+            }
+          },
+          "deployment": {
+            "points": 0.5593750000000001,
+            "baseline": 0.55,
+            "gains": 3,
+            "losses": 2,
+            "actions": {
+              "joint": 15,
+              "target": 6,
+              "route": 8
+            }
+          },
+          "opponent": {
+            "points": 0.628125,
+            "baseline": 0.55,
+            "gains": 21,
+            "losses": 3,
+            "actions": {
+              "joint": 19,
+              "route": 46,
+              "target": 8
+            }
+          }
+        }
+      },
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 65.71070000063628,
+          "cuda": 8.977949997643009
+        },
+        "coefficient_parity": true
+      },
+      "width": 90,
+      "pairwise": false,
+      "weights_file": "contact-abc-interactions-shared.txt",
+      "weights_sha256": "e8db5a067b3e5b73568c339b400c811d925e2f9e4f63049168c19ec496dcc690"
+    },
+    "paired-interactions": {
+      "states": 160,
+      "labels": 628,
+      "models": {
+        "shared": {
+          "family": {
+            "points": 0.5437500000000001,
+            "baseline": 0.55,
+            "gains": 7,
+            "losses": 10,
+            "actions": {
+              "route": 24,
+              "target": 15,
+              "joint": 14
+            }
+          },
+          "cohort": {
+            "points": 0.5875,
+            "baseline": 0.55,
+            "gains": 17,
+            "losses": 9,
+            "actions": {
+              "route": 49,
+              "joint": 17,
+              "target": 17
+            }
+          },
+          "deployment": {
+            "points": 0.58125,
+            "baseline": 0.55,
+            "gains": 15,
+            "losses": 13,
+            "actions": {
+              "joint": 44,
+              "route": 17,
+              "target": 5
+            }
+          },
+          "opponent": {
+            "points": 0.6125,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 6,
+            "actions": {
+              "route": 44,
+              "joint": 13,
+              "target": 7
+            }
+          }
+        },
+        "split": {
+          "family": {
+            "points": 0.55,
+            "baseline": 0.55,
+            "gains": 7,
+            "losses": 10,
+            "actions": {
+              "joint": 30,
+              "target": 18,
+              "route": 17
+            }
+          },
+          "cohort": {
+            "points": 0.5875,
+            "baseline": 0.55,
+            "gains": 19,
+            "losses": 9,
+            "actions": {
+              "joint": 23,
+              "route": 44,
+              "target": 13
+            }
+          },
+          "deployment": {
+            "points": 0.6062500000000001,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 8,
+            "actions": {
+              "joint": 41,
+              "route": 37,
+              "target": 4
+            }
+          },
+          "opponent": {
+            "points": 0.6312500000000001,
+            "baseline": 0.55,
+            "gains": 24,
+            "losses": 6,
+            "actions": {
+              "target": 8,
+              "route": 46,
+              "joint": 17
+            }
+          }
+        },
+        "split-regret": {
+          "family": {
+            "points": 0.5531250000000001,
+            "baseline": 0.55,
+            "gains": 12,
+            "losses": 14,
+            "actions": {
+              "joint": 22,
+              "target": 26,
+              "route": 30
+            }
+          },
+          "cohort": {
+            "points": 0.6000000000000001,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 5,
+            "actions": {
+              "joint": 18,
+              "route": 35,
+              "target": 16
+            }
+          },
+          "deployment": {
+            "points": 0.5843750000000001,
+            "baseline": 0.55,
+            "gains": 13,
+            "losses": 6,
+            "actions": {
+              "joint": 32,
+              "route": 17,
+              "target": 4
+            }
+          },
+          "opponent": {
+            "points": 0.61875,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 4,
+            "actions": {
+              "joint": 14,
+              "route": 39,
+              "target": 8
+            }
+          }
+        }
+      },
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 143.02029999089427,
+          "cuda": 15.487650001887232
+        },
+        "coefficient_parity": true
+      },
+      "width": 90,
+      "pairwise": true,
+      "weights_file": "contact-abc-paired-interactions-shared.txt",
+      "weights_sha256": "de177535594f9aa5c56a82faa6fad0ed5fe84d90ea0a7f6717b15b797dd9ff12"
+    }
+  }
+}

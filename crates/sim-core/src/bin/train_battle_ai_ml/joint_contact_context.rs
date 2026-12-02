@@ -1,8 +1,26 @@
 use super::*;
 
 pub(super) const COUNT: usize = 23;
+pub(super) const INTERACTION_COUNT: usize = 18;
 pub(super) type Inputs = [i64; COUNT];
 pub(super) type ByAction = BTreeMap<[usize; 3], Inputs>;
+
+pub(super) fn interactions(base: &[i64; FEATURE_COUNT], inputs: &Inputs) -> [i64; INTERACTION_COUNT] {
+    let change_cover = inputs[16] - inputs[15];
+    let change_target_lane = inputs[11] - inputs[10];
+    let route_reload = base[6];
+    let [_, enemy_ready, _, _, own_damage, enemy_damage, gap, shields, target_reload, aim_change,
+         _, _, target_protected, target_ready, allies_aiming, _, _, _, outgoing, incoming,
+         _, travel, progress] = *inputs;
+    [
+        (change_cover, incoming), (change_cover, enemy_damage), (change_cover, own_damage),
+        (change_cover, route_reload), (outgoing, route_reload), (incoming, own_damage),
+        (incoming, enemy_ready), (outgoing, travel), (travel, route_reload), (progress, own_damage),
+        (change_target_lane, target_reload), (change_target_lane, aim_change),
+        (target_protected, target_reload), (target_ready, own_damage), (allies_aiming, target_reload),
+        (outgoing, allies_aiming), (incoming, shields), (gap, outgoing),
+    ].map(|(a, b)| a * b / CONTACT_FEATURE_SCALE)
+}
 
 fn shielded(world: &BlastRange, [x, z]: [i32; 2]) -> bool {
     world.shields.iter().any(|shield| {
