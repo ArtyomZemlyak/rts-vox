@@ -1,0 +1,237 @@
+{
+  "states": 10,
+  "base_points": 0.5,
+  "first_ceiling": 0.55,
+  "after_ceiling": 0.6,
+  "combined_ceiling": 0.65,
+  "eligible_after": 10,
+  "only_after": 1,
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20262521,
+      "deployment": "close",
+      "cpu_seconds": [
+        11.421875,
+        10.921875
+      ],
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            0,
+            20
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "best": [
+            1,
+            1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            0,
+            20
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "best": [
+            -1,
+            -1
+          ]
+        }
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262522,
+      "deployment": "approach",
+      "cpu_seconds": [
+        6.46875,
+        6.53125
+      ],
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            60,
+            80
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "best": [
+            0,
+            -1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            60,
+            80
+          ],
+          "alternatives": [
+            1,
+            5
+          ],
+          "best": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262523,
+      "deployment": "close",
+      "cpu_seconds": [
+        51.59375,
+        49.859375
+      ],
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            0,
+            20
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "best": [
+            1,
+            1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            0,
+            20
+          ],
+          "alternatives": [
+            4,
+            4
+          ],
+          "best": [
+            -1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262524,
+      "deployment": "approach",
+      "cpu_seconds": [
+        33.859375,
+        38.1875
+      ],
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "ticks": [
+            0,
+            60
+          ],
+          "alternatives": [
+            2,
+            2
+          ],
+          "best": [
+            -1,
+            -1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "ticks": [
+            0,
+            60
+          ],
+          "alternatives": [
+            4,
+            4
+          ],
+          "best": [
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262525,
+      "deployment": "close",
+      "cpu_seconds": [
+        22.359375,
+        22.96875
+      ],
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "ticks": [
+            0,
+            20
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "best": [
+            1,
+            1
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "ticks": [
+            0,
+            20
+          ],
+          "alternatives": [
+            5,
+            5
+          ],
+          "best": [
+            -1,
+            -1
+          ]
+        }
+      ]
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-v28-contact-timing-v2",
+    "generation": "e1906954768833764a96c909908f0a5c313a5b21edabbf45d8f5712d032c2ab7",
+    "report": 30
+  },
+  "opponent_model": "v18",
+  "control_before_fix": {
+    "seed": 20262522,
+    "first_score": -410.861826,
+    "after_score": -410.970981
+  }
+}
