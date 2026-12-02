@@ -30,12 +30,12 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def forecast(scope, mode, flags, *, worker=WORKER, statistics=False):
+def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160):
     family, seed, deployment, mixed, opponent = scope
     name = f"{mode}-{family}-{seed}-{opponent}"
     raw = Path(f"forecast-{name}.tsv")
     command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
-               deployment, "--family", family, "--after-first-shot", "--expanded-menu", "--forecast-ticks=160", *flags]
+               deployment, "--family", family, "--after-first-shot", "--expanded-menu", f"--forecast-ticks={horizon}", *flags]
     if statistics:
         command.append("--forecast-stats")
     if mixed:
@@ -56,6 +56,9 @@ def forecast(scope, mode, flags, *, worker=WORKER, statistics=False):
                 work = json.loads(row["forecast_work"])
                 assert len(work) == 5 and all(type(value) is int and value >= 0 for value in work)
                 rows[row["side"]]["work"] = work
+                extended = int(row.get("forecast_extended", 0))
+                assert 0 <= extended <= work[4]
+                rows[row["side"]]["extended"] = extended
     assert set(rows) == {"Allied", "Enemy"}
     return rows, cpu
 

@@ -1,0 +1,135 @@
+{
+  "scope": [
+    "spider",
+    20262866,
+    "approach",
+    false,
+    "v18"
+  ],
+  "trace_parity": 6,
+  "results": {
+    "gated-160": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": -1,
+          "menu": "standard",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        }
+      },
+      "cpu_seconds": 23.796875
+    },
+    "gated-selective-320": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            320,
+            0,
+            638,
+            0,
+            2
+          ],
+          "extended": 2
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            320,
+            0,
+            638,
+            0,
+            2
+          ],
+          "extended": 2
+        }
+      },
+      "cpu_seconds": 29.71875
+    },
+    "gated-320": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            320,
+            0,
+            638,
+            0,
+            2
+          ],
+          "extended": 0
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            320,
+            0,
+            638,
+            0,
+            2
+          ],
+          "extended": 0
+        }
+      },
+      "cpu_seconds": 29.53125
+    }
+  }
+}

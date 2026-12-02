@@ -882,7 +882,13 @@ fn contact_trials(
             (choice, work)
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
-        let measurements = if forecast_stats { format!("\t{:?}", work.as_array()) } else { String::new() };
+        let mut measurements = String::new();
+        if forecast_stats {
+            write!(&mut measurements, "\t{:?}", work.as_array()).unwrap();
+            if settings.extends() {
+                write!(&mut measurements, "\t{}", work.extended()).unwrap();
+            }
+        }
         write_row(0, key, features, finish_trial(world, end, allied), &measurements);
         return text;
     }
@@ -963,6 +969,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast screen weights").trim()));
     let stop_gain = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-stop-gain="))
         .map(|value| value.parse::<u32>().expect("unsigned forecast stop gain"));
+    let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
+        .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
@@ -972,7 +980,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
-    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, &policies, screen_weights.as_deref(), stop_gain);
+    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, &policies, screen_weights.as_deref(), stop_gain, extension);
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -992,6 +1000,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-limit=") && !arg.starts_with("--forecast-screen-ticks=")
             && !arg.starts_with("--forecast-screen-weights=")
             && !arg.starts_with("--forecast-stop-gain=")
+            && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--late-weights=")
     }));
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
@@ -1024,6 +1033,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     if forecast_stats {
         text.push_str("\tforecast_work");
+        if forecast.is_some_and(|settings| settings.extends()) {
+            text.push_str("\tforecast_extended");
+        }
     }
     text.push('\n');
     for row in rows {

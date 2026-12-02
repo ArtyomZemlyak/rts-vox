@@ -47,6 +47,10 @@ def ml_rank(options, weights, limit=LIMIT):
         -sum(x * w for x, w in zip(options[action][0], weights, strict=True)), action))[:limit]
 
 
+def fixed_rank(options, limit=LIMIT):
+    return sorted(options, key=lambda action: (3 * (action[1] + action[2]) + (1, 0, 2)[action[0]], action))[:limit]
+
+
 def evaluate(static, early, traces, folds, weights):
     results = {name: {} for name in POLICIES}
     for index, (fold, training_mask) in enumerate(folds.items()):
@@ -59,10 +63,10 @@ def evaluate(static, early, traces, folds, weights):
                 continue
             measured = traces[state_key(ordinary)]
             all_options = ordinary.options
-            fixed_rank = sorted(all_options, key=lambda action: (3 * (action[1] + action[2]) + (1, 0, 2)[action[0]], action))[:LIMIT]
+            fixed = fixed_rank(all_options)
             static_rank = ml_rank(all_options, static_weights)
             heuristic_rank = sorted(all_options, key=lambda action: (-measured[action][EARLY_INDEX][-1], action))[:LIMIT]
-            shortlists = (all_options, fixed_rank, static_rank, heuristic_rank, ml_rank(short.options, early_weights),
+            shortlists = (all_options, fixed, static_rank, heuristic_rank, ml_rank(short.options, early_weights),
                           ml_rank(short.options, distilled_weights))
             for name, shortlist in zip(POLICIES, shortlists, strict=True):
                 best = trajectory.heuristic_choice(shortlist, measured)

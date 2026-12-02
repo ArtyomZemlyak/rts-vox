@@ -21,7 +21,8 @@ import train_contact_trajectory as trajectory
 
 WEIGHT_NAMES = ("static", "forecast-gated", "direct-pair")
 ADAPTIVE = ("static-one", "static-stop-24", "static-stop-48", "static-adaptive-48")
-MODES = (*WEIGHT_NAMES, *ADAPTIVE)
+MIXED = ("fixed-two", "gated-first-mixed", "fixed-first-mixed")
+MODES = (*WEIGHT_NAMES, *ADAPTIVE, *MIXED)
 PAIR_WIDTH = 2 * interactions.WIDTH
 
 
@@ -111,6 +112,10 @@ def sequential_shortlists(ranking, measured):
     return one, stop_24, stop_48, adaptive
 
 
+def mixed_shortlist(first, second):
+    return list(dict.fromkeys(first[:1] + second))[:cascade.LIMIT]
+
+
 def evaluate(states, traces, pair_data, folds, banks):
     result = {name: {} for name in MODES}
     for fold_number, (fold, mask) in enumerate(folds.items()):
@@ -127,7 +132,10 @@ def evaluate(states, traces, pair_data, folds, banks):
                 -sum(value * coefficient for value, coefficient in zip(pairs[actions][0], paired, strict=True)), actions),
                 default=tuple(options))
             ranking = cascade.ml_rank(options, ordinary, limit=3)
-            choices = (ranking[:2], cascade.ml_rank(options, gated), direct, *sequential_shortlists(ranking, measured))
+            fitted = cascade.ml_rank(options, gated)
+            fixed = cascade.fixed_rank(options)
+            choices = (ranking[:2], fitted, direct, *sequential_shortlists(ranking, measured), fixed,
+                       mixed_shortlist(fitted, fixed), mixed_shortlist(fixed, fitted))
             for name, shortlist in zip(MODES, choices, strict=True):
                 action = trajectory.heuristic_choice(shortlist, measured)
                 gain = 0 if action is None else options[action][1]

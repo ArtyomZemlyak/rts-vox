@@ -21,6 +21,13 @@ pub(super) struct Settings<'a> {
     ranker: Ranker<'a>,
     rounded_scores: bool,
     stop_gain: Option<f64>,
+    extension: Option<u32>,
+}
+
+impl Settings<'_> {
+    pub(super) fn extends(self) -> bool {
+        self.extension.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -30,11 +37,16 @@ pub(super) struct Work {
     final_ticks: u32,
     screened: u32,
     finalists: u32,
+    extended: u32,
 }
 
 impl Work {
     pub(super) fn as_array(&self) -> [u32; 5] {
         [self.baseline_ticks, self.screen_ticks, self.final_ticks, self.screened, self.finalists]
+    }
+
+    pub(super) fn extended(&self) -> u32 {
+        self.extended
     }
 }
 
@@ -45,15 +57,17 @@ pub(super) fn settings<'a>(
     policies: &'a [Vec<i32>],
     weights: Option<&'a [i32]>,
     stop_gain: Option<u32>,
+    extension: Option<u32>,
 ) -> Option<Settings<'a>> {
     let Some(horizon) = horizon else {
-        assert!(limit.is_none() && screen.is_none() && weights.is_none() && stop_gain.is_none(),
+        assert!(limit.is_none() && screen.is_none() && weights.is_none() && stop_gain.is_none() && extension.is_none(),
                 "forecast options need --forecast-ticks");
         return None;
     };
     let stop_gain = stop_gain.map(f64::from);
     assert!(stop_gain.is_none_or(|gain| gain >= MIN_GAIN), "forecast stop gain needs to cover the acceptance margin");
-    let rounded_scores = limit.is_some() || screen.is_some() || stop_gain.is_some();
+    assert!(extension.is_none_or(|long| long > horizon), "extended forecast horizon must exceed the initial horizon");
+    let rounded_scores = limit.is_some() || screen.is_some() || stop_gain.is_some() || extension.is_some();
     let explicit_limit = limit.is_some();
     let limit = limit.unwrap_or(2);
     assert!(horizon > 0 && limit > 0, "contact forecast needs a positive horizon and candidate limit");
@@ -77,7 +91,7 @@ pub(super) fn settings<'a>(
         assert!(weights.is_none() && policies.len() == 1, "static forecast screening needs one weight file");
         Ranker::Static(&policies[0])
     };
-    Some(Settings { horizon, limit, ranker, rounded_scores, stop_gain })
+    Some(Settings { horizon, limit, ranker, rounded_scores, stop_gain, extension })
 }
 
 fn round_metric(value: f64) -> f64 {
@@ -113,6 +127,14 @@ fn learned_preview_score(
         .map(|(input, &weight)| input * i64::from(weight)).sum::<i64>()
 }
 
+type ForecastChoice = (f64, Plan, BlastRange);
+
+fn better_choice(gain: f64, plan: Plan, best: &Option<ForecastChoice>) -> bool {
+    gain >= MIN_GAIN && best.as_ref().is_none_or(|(previous, selected, _)| {
+        gain > *previous || (gain == *previous && contact_key(plan) < contact_key(*selected))
+    })
+}
+
 pub(super) fn select(
     original: &mut BlastRange,
     origin: &impl Fn() -> BlastRange,
@@ -141,16 +163,21 @@ pub(super) fn select(
     let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
     let control = score(advance_contact_preview(original, end, state.allied).score);
     work.baseline_ticks = original.tick - baseline_start;
-    let mut best: Option<(f64, Plan, BlastRange)> = None;
+    let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(original));
+    let mut best = None;
+    let mut uncertain = Vec::new();
     let mut consider = |plan, mut world: BlastRange| {
         let start = world.tick;
         let gain = score(advance_contact_preview(&mut world, end, state.allied).score) - control;
         work.final_ticks += world.tick - start;
         work.finalists += 1;
-        if gain >= MIN_GAIN && best.as_ref().is_none_or(|(previous, selected, _)| {
-            gain > *previous || (gain == *previous && contact_key(plan) < contact_key(*selected))
-        }) {
+        if better_choice(gain, plan, &best) {
             best = Some((gain, plan, world));
+            uncertain.clear();
+        } else if extension.is_some() && best.is_none() && (-MIN_GAIN..MIN_GAIN).contains(&gain)
+            && both_sides_armed(&world)
+        {
+            uncertain.push((plan, world));
         }
         settings.stop_gain.is_some_and(|margin| gain >= margin)
     };
@@ -201,6 +228,20 @@ pub(super) fn select(
                 if consider(plan, world) {
                     break;
                 }
+            }
+        }
+    }
+    if let Some(long) = extension.filter(|_| best.is_none() && !uncertain.is_empty()) {
+        let start = original.tick;
+        let control = score(advance_contact_preview(original, long, state.allied).score);
+        work.baseline_ticks += original.tick - start;
+        for (plan, mut world) in uncertain {
+            let start = world.tick;
+            let gain = score(advance_contact_preview(&mut world, long, state.allied).score) - control;
+            work.final_ticks += world.tick - start;
+            work.extended += 1;
+            if better_choice(gain, plan, &best) {
+                best = Some((gain, plan, world));
             }
         }
     }

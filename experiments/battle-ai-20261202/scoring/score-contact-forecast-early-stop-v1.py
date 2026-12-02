@@ -28,14 +28,16 @@ def scopes():
                 yield family, seed, deployment, (index + approach + 1) % 2 == 0, opponent
 
 
-def evaluate(scope, zero, forecasts=FORECASTS):
-    reference = compare.evaluate(*scope, zero, worker=WORKER, weights={"legacy": budget.LEGACY})
+def evaluate(scope, zero, forecasts=FORECASTS, *, worker=WORKER, horizons=None):
+    reference = compare.evaluate(*scope, zero, worker=worker, weights={"legacy": budget.LEGACY})
     cpu = {"control+legacy": reference.pop("cpu_seconds")}
     for row in reference["states"]:
         row["menus"] = ["standard", "standard"]
         row["work"] = [[0] * 5, [0] * 5]
+        row["extended"] = [0, 0]
     for mode, flags in forecasts.items():
-        arms, cpu[mode] = budget.forecast(scope, mode, flags, worker=WORKER, statistics=True)
+        horizon = 160 if horizons is None else horizons.get(mode, 160)
+        arms, cpu[mode] = budget.forecast(scope, mode, flags, worker=worker, statistics=True, horizon=horizon)
         for row in reference["states"]:
             candidate = arms[row["side"]]
             assert row["tick"] == candidate["tick"] and candidate["outcome"] in (-1, 0, 1)
@@ -47,6 +49,7 @@ def evaluate(scope, zero, forecasts=FORECASTS):
             row["outcomes"].append(candidate["outcome"])
             row["menus"].append(candidate["menu"])
             row["work"].append(work)
+            row["extended"].append(candidate["extended"])
     case = dict(reference, cpu_seconds=cpu)
     path = Path(f"early-stop-{scope[0]}-{scope[1]}-{scope[4]}.json")
     path.write_text(json.dumps(case, indent=2), encoding="utf-8")
@@ -59,6 +62,7 @@ def summarize(cases, modes=MODES):
     return {name: {**phase.summarize(rows, index),
                    "forecast_ticks": sum(sum(row["work"][index][:3]) for row in rows),
                    "branches": sum(row["work"][index][4] for row in rows),
+                   "extended_branches": sum(row["extended"][index] for row in rows),
                    "extra": sum(row["menus"][index] == "expanded" for row in rows)}
             for index, name in enumerate(modes)}
 
