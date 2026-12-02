@@ -291,6 +291,104 @@ pub(super) fn compatible(observation: &Observation, a: &Route, b: &Route) -> boo
     dist_euclid(midpoint(a), midpoint(b)) >= PATH_GAP
 }
 
+pub(super) fn split_approaches(
+    world: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    target_limit: usize,
+) -> Vec<Option<(usize, [Route; 2])>> {
+    let own: Vec<_> = observation
+        .units
+        .iter()
+        .filter(|unit| unit.allied == allied && unit.alive && unit.armed)
+        .collect();
+    let enemies: Vec<_> = observation
+        .units
+        .iter()
+        .filter(|unit| unit.allied != allied && unit.alive && unit.armed)
+        .collect();
+    if own.iter().filter(|unit| unit.can_reposition).count() < 2
+        || own
+            .iter()
+            .any(|unit| enemies.iter().any(|enemy| unit.in_weapon_reach(enemy)))
+    {
+        return Vec::new();
+    }
+
+    let mut threats: Vec<_> = enemies
+        .into_iter()
+        .map(|enemy| {
+            let threatened = own
+                .iter()
+                .filter(|ally| enemy.in_weapon_reach(ally))
+                .count();
+            (enemy, threatened)
+        })
+        .filter(|(_, threatened)| *threatened > 0)
+        .collect();
+    threats.sort_by_key(|(enemy, threatened)| {
+        (Reverse(enemy.kind.artillery()), Reverse(*threatened), enemy.id)
+    });
+    let center = std::array::from_fn::<_, 2, _>(|axis| {
+        own.iter()
+            .map(|unit| i64::from(unit.position[axis]))
+            .sum::<i64>()
+            / own.len() as i64
+    });
+    threats
+        .into_iter()
+        .take(target_limit)
+        .map(|(target, _)| {
+            split_routes(world, observation, &own, target, center).map(|routes| (target.id, routes))
+        })
+        .collect()
+}
+
+fn split_routes(
+    world: &BlastRange,
+    observation: &Observation,
+    own: &[&UnitObservation],
+    target: &UnitObservation,
+    center: [i64; 2],
+) -> Option<[Route; 2]> {
+    let target_point = target.position.map(i64::from);
+    let [dx, dz] = std::array::from_fn(|axis| target_point[axis] - center[axis]);
+    let lateral_min = PATH_GAP * (dx * dx + dz * dz).isqrt().max(1);
+    let profile = PositionProfile {
+        standoffs: [78, 60],
+        lateral: 152,
+        exposure_cost: 144,
+    };
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for actor in own.iter().filter(|actor| actor.can_reposition) {
+        for route in firing_routes(world, observation, actor, profile, Some(target.id), true) {
+            let lateral = dx * (i64::from(route.point[1]) - center[1])
+                - dz * (i64::from(route.point[0]) - center[0]);
+            if lateral <= -lateral_min {
+                left.push(route);
+            } else if lateral >= lateral_min {
+                right.push(route);
+            }
+        }
+    }
+    left.iter()
+        .flat_map(|a| right.iter().map(move |b| (a, b)))
+        .filter(|(a, b)| a.actor != b.actor && compatible(observation, a, b))
+        .min_by_key(|(a, b)| {
+            (
+                a.exposed + b.exposed,
+                a.travel.max(b.travel),
+                a.travel.abs_diff(b.travel),
+                a.actor,
+                b.actor,
+                a.point,
+                b.point,
+            )
+        })
+        .map(|(a, b)| [*a, *b])
+}
+
 fn assign(
     observation: &Observation,
     candidates: &[Vec<RouteChoice>],

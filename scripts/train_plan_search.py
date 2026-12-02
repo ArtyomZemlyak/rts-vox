@@ -31,6 +31,7 @@ PLANS = (
     "aim-flank-left", "aim-flank-right",
     "disengage-one", "disengage-pair",
     "approach-intercept", "covered-approach", "covered-approach-alt", "suppression-withdrawal",
+    "split-approach", "split-approach-free", "split-approach-alt", "opening-escape",
     *(f"assignment-{rank}" for rank in range(1, 17)),
     *(f"maneuver-{rank}" for rank in range(1, 9)),
     *(f"sustain-{rank}" for rank in range(1, 5)),

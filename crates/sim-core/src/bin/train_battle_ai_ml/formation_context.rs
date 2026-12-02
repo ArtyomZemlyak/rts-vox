@@ -94,6 +94,10 @@ const PLAN_NAMES: &[&str] = &[
     "disengage-pair",
     "approach-intercept",
     "evade-and-aim",
+    "split-approach",
+    "split-approach-free",
+    "split-approach-alt",
+    "opening-escape",
 ];
 pub(super) const ASSIGNMENT_NAMES: [&str; 16] = [
     "assignment-1",
@@ -189,6 +193,7 @@ pub(super) struct OpeningScout {
     weights: [i32; OPENING_SCOUT_INPUTS],
     interactions: Option<[i32; SCOUT_INTERACTIONS]>,
     priorities: PlanWeights,
+    salvo_context: bool,
     pub(super) limit: usize,
 }
 
@@ -199,7 +204,7 @@ impl OpeningScout {
             "opening shortlist size must be from 1 to 4"
         );
         let text = fs::read_to_string(path).expect("read opening shortlist weights");
-        let mut lines = text.lines();
+        let mut lines = text.lines().peekable();
         let coefficients = parse_vec(lines.next().expect("opening shortlist coefficients"));
         assert!(
             [
@@ -214,10 +219,12 @@ impl OpeningScout {
             .all(|weight| (-1_000_000..=1_000_000).contains(weight)));
         let (weights, tail) = coefficients.split_at(OPENING_SCOUT_INPUTS);
         let interactions = tail.try_into().ok();
+        let salvo_context = lines.next_if_eq(&"@salvo-context=1").is_some();
         Self {
             weights: weights.try_into().unwrap(),
             interactions,
             priorities: PlanWeights::parse(lines),
+            salvo_context,
             limit,
         }
     }
@@ -233,6 +240,18 @@ impl OpeningScout {
         scout
     }
 
+    pub(super) fn has_explicit_plan(&self, name: &str) -> bool {
+        self.priorities.weight(name).is_some()
+    }
+
+    pub(super) fn features(&self, context: &Features<'_>, branch: &Branch) -> [i8; INPUTS] {
+        if self.salvo_context {
+            context.salvo_branch(branch)
+        } else {
+            context.branch(branch)
+        }
+    }
+
     pub(super) fn retain_initial(
         &self,
         choices: &mut Vec<Branch>,
@@ -244,13 +263,13 @@ impl OpeningScout {
         if !group_durations && before <= self.limit + 1 {
             return Vec::new();
         }
-        let baseline = context.branch(&choices[0]);
+        let baseline = self.features(context, &choices[0]);
         let mut scores: Vec<_> = choices
             .iter()
             .enumerate()
             .skip(1)
             .map(|(index, branch)| {
-                let features = context.branch(branch);
+                let features = self.features(context, branch);
                 (
                     Reverse(self.initial_score(branch.name, &features, &baseline)),
                     index,
@@ -452,6 +471,7 @@ mod tests {
             weights: [0; OPENING_SCOUT_INPUTS],
             interactions: Some(interactions),
             priorities: PlanWeights([None; PLAN_COUNT]),
+            salvo_context: false,
             limit: 4,
         };
         assert_eq!(scout.interaction_score(&context), -72);
@@ -479,6 +499,7 @@ mod tests {
             priorities: PlanWeights::parse(
                 "focus=99\nbrief-focus=100\nshot-focus=101\nleft=10\nright=9".lines(),
             ),
+            salvo_context: false,
             limit: 3,
         };
         let mut choices: Vec<_> = [
@@ -781,6 +802,53 @@ impl<'a> Features<'a> {
         }
         values
     }
+
+    pub(super) fn salvo_branch(&self, branch: &Branch) -> [i8; INPUTS] {
+        let mut values = self.branch(branch);
+        let assignments = match branch.plan.targeting {
+            Targeting::CommittedSalvo(assignments)
+            | Targeting::ScreenedSalvo(assignments)
+            | Targeting::SustainedSalvo(assignments)
+            | Targeting::CooperativeSalvo { initial: assignments } => assignments,
+            _ => return values,
+        };
+        let targets = || {
+            assignments
+                .iter()
+                .flatten()
+                .map(|&(_, target)| &self.observed.units[target])
+        };
+        let total = targets().count();
+        if total == 0 {
+            return values;
+        }
+
+        values[COMMON_INPUTS + 8] = count(
+            self.observed
+                .units
+                .iter()
+                .filter(|unit| {
+                    unit.allied == self.allied
+                        && targets().any(|target| unit.ordered_target == Some(target.id))
+                })
+                .count(),
+        );
+        let share = |numerator| (127 * numerator / total) as i8;
+        values[COMMON_INPUTS + 10] = share(
+            targets()
+                .filter(|target| under_shield(self.world, target))
+                .count(),
+        );
+        let kinds = &mut values[INPUTS - KINDS..];
+        let mut distribution = [0; KINDS];
+        for target in targets() {
+            distribution[target.kind.index()] += 1;
+        }
+        for (value, count) in kinds.iter_mut().zip(distribution) {
+            *value = share(count);
+        }
+        values
+    }
 }
 
 struct ReplayDecision {
@@ -817,7 +885,9 @@ fn replay_decision(
     let observed = world
         .enemy_ai_observation()
         .expect("recorded contact observation");
-    let before_fire = contact.approach_lead.is_some() && !shots_fired(&world);
+    let before_fire = contact
+        .opening_fire()
+        .is_some_and(|fire| !fire.detected(&world, allied));
     let mut alternatives =
         contact_choices(&world, &observed, allied, model, end, contact, before_fire);
     if anchor.compared() {

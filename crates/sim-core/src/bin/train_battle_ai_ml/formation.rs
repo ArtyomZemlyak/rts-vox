@@ -95,7 +95,9 @@ enum Targeting {
     CommittedSalvo([Option<(usize, usize)>; 4]),
     ScreenedSalvo([Option<(usize, usize)>; 4]),
     SustainedSalvo([Option<(usize, usize)>; 4]),
-    CooperativeSalvo,
+    CooperativeSalvo {
+        initial: [Option<(usize, usize)>; 4],
+    },
     ReloadCover { paired: bool, alternate: bool },
     EvadeRound { reloading_only: bool },
     Focus,
@@ -337,7 +339,27 @@ type AcceptedOrders = Vec<(u32, Decision)>;
 #[derive(Clone, Copy, Default)]
 struct OpeningTrace {
     orders: bool,
-    first_fire: bool,
+    first_fire: Option<OpeningFire>,
+}
+
+#[derive(Clone, Copy)]
+enum OpeningFire {
+    EitherSide,
+    OwnSide,
+}
+
+impl OpeningFire {
+    fn detected(self, world: &BlastRange, allied: bool) -> bool {
+        match self {
+            Self::EitherSide => shots_fired(world),
+            Self::OwnSide => world
+                .battle
+                .actors
+                .iter()
+                .enumerate()
+                .any(|(id, actor)| actor.fired > 0 && world.allied(id) == allied),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -403,7 +425,7 @@ fn proposed_orders(
             | Targeting::CommittedSalvo(_)
             | Targeting::ScreenedSalvo(_)
             | Targeting::SustainedSalvo(_)
-            | Targeting::CooperativeSalvo
+            | Targeting::CooperativeSalvo { .. }
             | Targeting::ReloadCover { .. }
             | Targeting::EvadeRound { .. }
     ) {
@@ -732,7 +754,7 @@ fn run_opening_recording(
         OpeningStop::for_fire(stop_on_fire),
         OpeningTrace {
             orders: record_orders,
-            first_fire: false,
+            first_fire: None,
         },
     )
 }
@@ -749,7 +771,10 @@ fn run_opening_traced(
         orders: trace.orders.then(Vec::new),
         ..Effects::default()
     };
-    if plan.strategy == Strategy::Base && matches!(stop, OpeningStop::Never) && !trace.first_fire {
+    if plan.strategy == Strategy::Base
+        && matches!(stop, OpeningStop::Never)
+        && trace.first_fire.is_none()
+    {
         while world.tick < cutoff && both_sides_armed(&world) {
             world.step();
         }
@@ -761,7 +786,7 @@ fn run_opening_traced(
         .enemy_ai_observation()
         .expect("formation opening")
         .decision_tick;
-    effects.first_fire = trace.first_fire.then_some(OpeningFireTrace {
+    effects.first_fire = trace.first_fire.map(|_| OpeningFireTrace {
         first_deadline: decision,
         interval,
         observed_at: None,
@@ -854,7 +879,9 @@ fn run_opening_traced(
             .first_fire
             .as_mut()
             .filter(|fire| fire.observed_at.is_none());
-        if let Some(fire) = unseen.filter(|_| shots_fired(&world)) {
+        if let Some(fire) =
+            unseen.filter(|_| trace.first_fire.is_some_and(|fire| fire.detected(&world, allied)))
+        {
             fire.observed_at = Some(world.tick);
         }
         if release_at.is_some_and(|release| decision >= release) {
@@ -963,7 +990,7 @@ fn run_opening_traced(
             &mut previous_target,
             targeting,
         );
-        if plan.targeting == Targeting::CooperativeSalvo {
+        if matches!(plan.targeting, Targeting::CooperativeSalvo { .. }) {
             search::targeting::update_salvo(&world, &observation, allied, &mut proposals);
         }
         proposals.extend(first_volley.iter_mut().filter_map(Option::take));
@@ -1020,7 +1047,7 @@ fn run_opening_traced(
         .as_mut()
         .filter(|fire| fire.observed_at.is_none())
     {
-        if shots_fired(&world) {
+        if trace.first_fire.is_some_and(|fire| fire.detected(&world, allied)) {
             fire.observed_at = Some(world.tick);
         }
     }
@@ -1061,7 +1088,7 @@ fn arenas_and_model(
     )
 }
 
-fn opponent_model(flags: &[String]) -> Arc<Tuning> {
+pub(super) fn opponent_model(flags: &[String]) -> Arc<Tuning> {
     let Some(index) = flags.iter().position(|arg| arg == "--opponent-model") else {
         return Arc::new(Tuning::disabled_zero());
     };

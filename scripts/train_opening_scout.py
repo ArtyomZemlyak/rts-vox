@@ -26,9 +26,9 @@ NAMES = (*PLANS[1:], "rules-opening")
 PLAN_INPUT = dict(zip(NAMES, np.eye(len(NAMES)), strict=True))
 
 
-def load(paths, score_column):
+def load(paths, score_column, *, context_column="initial_features"):
     def opening_row(key, plan, forecast, entry):
-        initial = json.loads(entry["initial_features"])
+        initial = json.loads(entry[context_column])
         scores = float(entry["short_score"]), float(entry[score_column])
         if (len(initial) != CONTEXT or any(type(value) is not int or abs(value) > 127 for value in initial)
                 or not all(map(math.isfinite, scores))):

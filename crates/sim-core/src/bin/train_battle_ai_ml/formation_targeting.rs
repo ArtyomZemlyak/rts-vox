@@ -419,7 +419,7 @@ pub(super) fn append_joint_targets(
             strategy: Strategy::Focus,
             routes: Vec::new(),
             features,
-            targeting: Targeting::CooperativeSalvo,
+            targeting: Targeting::CooperativeSalvo { initial: assignments },
             move_while_reloading: false,
         },
     });
@@ -520,15 +520,22 @@ struct ReloadScreen<'a> {
     alternate: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ResponseOptions {
+    pub(super) alternate: bool,
+    pub(super) model_threat: bool,
+    pub(super) early_escape: bool,
+}
+
 pub(super) fn append_opening_response(
     choices: &mut Vec<Branch>,
     world: &BlastRange,
     observation: &Observation,
     allied: bool,
     model: &Tuning,
-    alternate: bool,
+    options: ResponseOptions,
 ) {
-    append_response(choices, world, observation, allied, model, None, alternate);
+    append_response(choices, world, observation, allied, model, None, options);
 }
 
 pub(in super::super) fn reload_cover(
@@ -565,7 +572,7 @@ pub(in super::super) fn reload_cover(
             paired,
             alternate,
         }),
-        false,
+        ResponseOptions::default(),
     );
     let name = if paired {
         "opening-screen-pair"
@@ -586,7 +593,7 @@ fn append_response(
     allied: bool,
     model: &Tuning,
     cooling: Option<ReloadScreen<'_>>,
-    alternate: bool,
+    options: ResponseOptions,
 ) {
     use sim_core::blast::ai::{Policy as _, Rules};
 
@@ -597,58 +604,86 @@ fn append_response(
         radii: world.enemy_ai_radii(),
         controlled_allied: !allied,
     };
+    // Predict the enemy from observable state and our own weights. The
+    // scenario's hidden opponent configuration is only used by the rollout.
+    let predicted_orders = options.model_threat.then(|| {
+        decide_tactical_ml(
+            world,
+            world.enemy_ai_tuning(),
+            world.enemy_ai_radii(),
+            observation,
+            !allied,
+            model,
+        )
+    });
     let incoming: Vec<_> = opponent
         .decide(observation)
         .into_iter()
         .filter_map(|decision| {
             let source = &observation.units[decision.actor];
-            let predicted = match decision.order {
+            let attack_target = |order| match order {
                 AiOrder::Attack(target) => Some(target),
                 _ => None,
             };
-            let defender = [source.ordered_target, predicted]
-                .into_iter()
-                .flatten()
-                .map(|id| &observation.units[id])
-                .find(|target| target.alive && target.armed && target.allied == allied)?;
+            let target = |id| {
+                let unit: &UnitObservation = &observation.units[id];
+                (unit.alive && unit.armed && unit.allied == allied).then_some(unit)
+            };
             let reload = world.battle_reload_until(source.id)?.saturating_sub(tick);
-            let aim_wait = world.tactical_aim_wait(
-                &world.battle,
-                source.id,
-                source.position,
-                defender.position,
-                tick,
-            );
-            let ready_at = reload.saturating_add(aim_wait);
-            if ready_at > horizon {
-                return None;
+            let shot = |target_id| {
+                let defender = target(target_id)?;
+                let aim_wait = world.tactical_aim_wait(
+                    &world.battle,
+                    source.id,
+                    source.position,
+                    defender.position,
+                    tick,
+                );
+                let ready_at = reload.saturating_add(aim_wait);
+                if ready_at > horizon {
+                    return None;
+                }
+                let exposed = clear(world, source, defender)
+                    || cooling
+                        .as_ref()
+                        .is_some_and(|screen| screen.eligible[defender.id])
+                        && !under_shield(world, defender)
+                        && approaching_fire_line(
+                            world,
+                            source,
+                            defender,
+                            height(world, defender),
+                            false,
+                        );
+                exposed.then(|| IncomingShot {
+                    source,
+                    defender,
+                    impact: projectile_impact(world, source.id),
+                    ready_at,
+                    aim_wait,
+                })
+            };
+            if let Some(id) = source.ordered_target.filter(|&id| target(id).is_some()) {
+                return shot(id);
             }
-            let exposed = clear(world, source, defender)
-                || cooling
-                    .as_ref()
-                    .is_some_and(|screen| screen.eligible[defender.id])
-                    && !under_shield(world, defender)
-                    && approaching_fire_line(
-                        world,
-                        source,
-                        defender,
-                        height(world, defender),
-                        false,
-                    );
-            exposed.then(|| IncomingShot {
-                source,
-                defender,
-                impact: projectile_impact(world, source.id),
-                ready_at,
-                aim_wait,
-            })
+            let rules_target = attack_target(decision.order);
+            predicted_orders
+                .as_ref()
+                .and_then(|orders| orders.iter().find(|order| order.actor == source.id))
+                .and_then(|order| attack_target(order.order))
+                .filter(|&id| Some(id) != rules_target)
+                .and_then(shot)
+                .or_else(|| rules_target.and_then(shot))
         })
         .collect();
     if incoming.is_empty() {
         return;
     }
     let prepared = prepare(world, observation, allied, model);
-    if prepared.is_none() && cooling.is_none() {
+    let early_escape = options.early_escape
+        && cooling.is_none()
+        && prepared.as_ref().is_none_or(|salvo| salvo.shooters.is_empty());
+    if prepared.is_none() && cooling.is_none() && !early_escape {
         return;
     }
     let (enemies, shooters) = prepared.as_ref().map_or((&[][..], &[][..]), |salvo| {
@@ -727,7 +762,12 @@ fn append_response(
         })
         .collect();
     let mut best_by_actor = std::collections::BTreeMap::new();
-    for pattern in [WaypointPattern::Across, WaypointPattern::Disengage] {
+    let mut escape = None;
+    for pattern in [WaypointPattern::Across, WaypointPattern::Disengage, WaypointPattern::Evade] {
+        let evading = pattern == WaypointPattern::Evade;
+        if evading && !early_escape {
+            continue;
+        }
         for waypoint in contact_waypoints_with_pattern(world, observation, &attacks, pattern) {
             let actor = &observation.units[waypoint.actor];
             if waypoint.incoming_after > waypoint.incoming {
@@ -790,12 +830,18 @@ fn append_response(
             let lateral_relocation = cooling.is_some()
                 && pattern == WaypointPattern::Across
                 && dist_euclid(actor.position, at_deadline.position) >= 48;
-            if avoided == 0 && delayed == 0 && !lateral_relocation {
+            let separation = if evading {
+                waypoint.after_distance.saturating_sub(waypoint.distance).max(0)
+            } else {
+                0
+            };
+            if avoided == 0 && delayed == 0 && !lateral_relocation && separation < 64 {
                 continue;
             }
             let key = (
                 avoided,
                 delayed,
+                separation,
                 waypoint.friendly_gap,
                 Reverse(travel),
                 Reverse(actor.id),
@@ -811,6 +857,12 @@ fn append_response(
                     shot: false,
                 },
             );
+            if evading {
+                if escape.as_ref().is_none_or(|(best, _)| key > *best) {
+                    escape = Some(candidate);
+                }
+                continue;
+            }
             let stored: &mut Vec<(_, Route)> = best_by_actor.entry(actor.id).or_default();
             if let Some(existing) = stored
                 .iter_mut()
@@ -828,6 +880,22 @@ fn append_response(
     }
     let mut ranked: Vec<_> = best_by_actor.into_values().flatten().collect();
     ranked.sort_unstable_by_key(|(key, _)| Reverse(*key));
+    if let Some((_, route)) = escape {
+        choices.push(Branch {
+            name: "opening-escape",
+            opening_policy: None,
+            plan: Plan {
+                strategy: Strategy::Focus,
+                routes: vec![route],
+                features,
+                targeting: Targeting::Autonomous,
+                move_while_reloading: false,
+            },
+        });
+    }
+    if prepared.is_none() && cooling.is_none() {
+        return;
+    }
     if let Some(screen) = cooling {
         let index = usize::from(screen.alternate);
         let paths: Vec<_> = ranked.into_iter().take(8).map(|(_, route)| route).collect();
@@ -879,7 +947,7 @@ fn append_response(
                 routes,
             ));
         }
-        if alternate {
+        if options.alternate {
             if let Some(&(_, other)) = ranked.iter().find(|(_, other)| other.actor != route.actor) {
                 let assignments = counterfire(&[other], &incoming);
                 choices.push(branch(

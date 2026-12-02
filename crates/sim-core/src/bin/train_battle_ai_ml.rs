@@ -19,7 +19,7 @@
 //! - `--benchmark-family <ml_ron> <report_csv> <seed> <variants> <family> <deployment>` : One family.
 //! - Append `--opening-gate` to a benchmark to choose a controller once from opening weapon reach.
 //! - `--inspect-match <ml_ron> <report_tsv> <arena> <side> [<seed> <variants> [--mixed-armies]]` : Order trace.
-//! - `--probe-fire-cadence <ml_ron> <opening_csv> <seed> <variants> <close|approach> [<matches_csv>] [--mixed-armies] [--family <name>]` : First shots, actual firing gates, and optional full outcomes.
+//! - `--probe-fire-cadence <ml_ron> <opening_csv> <seed> <variants> <close|approach> [<matches_csv>] [--fire-ticks <ticks>] [--fire-life] [--opponent-model <ron>] [--mixed-armies] [--family <name>]` : First shots, actual firing gates, and optional full outcomes.
 //! - `--export-target-pairs <ml_ron> <report_tsv> <seed> <variants>` : Winning decisions for imitation.
 //! - `--export-target-counterfactuals <report_tsv> <seed> <variants> [--full-match] [--at-tick <tick>] [--on-policy <ml_ron>]` : Paired target trials. Use `--lab <id>` or `--siege-extra <seed> <variants>` for laboratory arenas.
 //! - `--probe-target-replay <ml_ron> <report_tsv> <seed> <variants> <tick> [close|approach] [--mixed-armies]` : Cost-aware target pairs from recorded orders on both sides.
@@ -1341,6 +1341,10 @@ struct FireCadence {
     cancelled_charges: u32,
     target: Option<usize>,
     charging: bool,
+    first_target: Option<usize>,
+    first_damage: Option<u32>,
+    weapon_lost: Option<u32>,
+    destroyed: Option<u32>,
 }
 
 fn probe_fire_cadence(args: &[String]) {
@@ -1352,6 +1356,19 @@ fn probe_fire_cadence(args: &[String]) {
         .find(|pair| pair[0] == "--family")
         .map(|pair| pair[1].as_str());
     let mixed = flags.iter().any(|arg| arg == "--mixed-armies");
+    let life = flags.iter().any(|arg| arg == "--fire-life");
+    let cadence_ticks = flags
+        .windows(2)
+        .find(|pair| pair[0] == "--fire-ticks")
+        .map_or(140, |pair| {
+            pair[1].parse::<u32>().expect("positive fire trace duration")
+        });
+    assert!(cadence_ticks > 0, "positive fire trace duration");
+    let opponent_label = if flags.iter().any(|arg| arg == "--opponent-model") {
+        "opponent"
+    } else {
+        "rules"
+    };
     let (seed, variants) = procedural_budget(args, 4);
     let deployment = match args.get(6).map(String::as_str) {
         Some("close") => Deployment::Close,
@@ -1360,34 +1377,36 @@ fn probe_fire_cadence(args: &[String]) {
     };
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(path).expect("read model"))
         .expect("parse model"));
-    let rules = Arc::new(Tuning::disabled_zero());
+    let opponent = formation::opponent_model(flags);
     let arenas = procedural_arenas_with_rosters(
         seed, variants, Split::Holdout, deployment, family, mixed,
     );
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
     let rows: Vec<_> = jobs.par_iter().map(|(arena, allied)| {
-        let mut range = restore_match(arena, Arc::clone(&model), Arc::clone(&rules), *allied);
+        let mut range = restore_match(arena, Arc::clone(&model), Arc::clone(&opponent), *allied);
         let roster: Vec<_> = range.units.iter().enumerate()
             .filter(|(_, unit)| unit.status.alive && unit.status.weapon)
-            .map(|(id, unit)| (id, unit.kind, range.allied(id) == *allied))
+            .map(|(id, unit)| (id, unit.kind, range.allied(id) == *allied, unit.removed.len()))
             .collect();
         let mut cadence: Vec<_> = roster.iter().map(|_| FireCadence::default()).collect();
         range.battle.trace_fire(true);
         let mut control = |range: &mut BlastRange| {
-            if range.tick == 140 {
+            if range.tick == cadence_ticks {
                 range.battle.trace_fire(false);
             }
         };
         let mut read_step = |range: &BlastRange| {
-            if range.tick > 140 {
+            if range.tick > cadence_ticks {
                 return;
             }
-            for ((id, _, _), summary) in roster.iter().zip(&mut cadence) {
+            let tick = range.tick.saturating_sub(1);
+            for ((id, _, _, initial_damage), summary) in roster.iter().zip(&mut cadence) {
                 let id = *id;
                 let actor = &range.battle.actors[id];
                 if actor.fired > summary.shots {
                     if summary.first_shot.is_none() {
-                        summary.first_shot = Some(range.tick.saturating_sub(1));
+                        summary.first_shot = Some(tick);
+                        summary.first_target = actor.target;
                     }
                 } else if summary.charging && range.battle_charge(id).is_none() {
                     summary.cancelled_charges += 1;
@@ -1401,19 +1420,41 @@ fn probe_fire_cadence(args: &[String]) {
                 if let Some(gate) = range.battle.fire_gate(id) {
                     summary.gates[gate as usize] += 1;
                 }
+                if life {
+                    let unit = &range.units[id];
+                    if unit.removed.len() > *initial_damage {
+                        summary.first_damage.get_or_insert(tick);
+                    }
+                    if !unit.status.alive || !unit.status.weapon {
+                        summary.weapon_lost.get_or_insert(tick);
+                    }
+                    if !unit.status.alive {
+                        summary.destroyed.get_or_insert(tick);
+                    }
+                }
             }
         };
-        let ticks = if full_report.is_some() { arena.ticks } else { arena.ticks.min(140) };
+        let ticks = if full_report.is_some() {
+            arena.ticks
+        } else {
+            arena.ticks.min(cadence_ticks)
+        };
         let result = simulate_controlled_match(range, ticks, *allied, None, Some(&mut control), Some(&mut read_step));
         let mut text = String::new();
         let side = if *allied { "Allied" } else { "Enemy" };
-        for ((id, kind, candidate), summary) in roster.into_iter().zip(cadence) {
+        for ((id, kind, candidate, _), summary) in roster.into_iter().zip(cadence) {
             let first = summary.first_shot.map(|tick| tick.to_string()).unwrap_or_default();
-            let role = if candidate { "candidate" } else { "rules" };
+            let role = if candidate { "candidate" } else { opponent_label };
             write!(text, "{},{side},{role},{id},{kind:?},{first},{},{},{},{}",
                 arena.name, summary.shots, summary.target_switches, summary.cancelled_charges, result.win).unwrap();
             for count in summary.gates {
                 write!(text, ",{count}").unwrap();
+            }
+            if life {
+                write!(text, ",{}", summary.first_target.map(|id| id.to_string()).unwrap_or_default()).unwrap();
+                for event in [summary.first_damage, summary.weapon_lost, summary.destroyed] {
+                    write!(text, ",{}", event.map(|tick| tick.to_string()).unwrap_or_default()).unwrap();
+                }
             }
             text.push('\n');
         }
@@ -1426,6 +1467,9 @@ fn probe_fire_cadence(args: &[String]) {
     let mut report = String::from("arena,side,controller,actor,kind,first_shot,shots,target_switches,cancelled_charges,win");
     for column in FireGate::NAMES {
         write!(report, ",{column}").unwrap();
+    }
+    if life {
+        report.push_str(",first_target,first_damage,first_weapon_loss,first_destroyed");
     }
     report.push('\n');
     let mut full = String::from(BATTLE_RESULT_HEADER);
@@ -2254,6 +2298,7 @@ enum WaypointPattern {
     Retreat,
     CoverWithdrawal,
     Disengage,
+    Evade,
 }
 
 fn approaching_fire_line(
@@ -2289,9 +2334,10 @@ fn contact_waypoints_with_pattern(
     pattern: WaypointPattern,
 ) -> Vec<ContactWaypoint> {
     let tick = observation.decision_tick;
-    let retreat = matches!(
+    let disengage = matches!(pattern, WaypointPattern::Disengage | WaypointPattern::Evade);
+    let retreat = disengage || matches!(
         pattern,
-        WaypointPattern::Retreat | WaypointPattern::CoverWithdrawal | WaypointPattern::Disengage
+        WaypointPattern::Retreat | WaypointPattern::CoverWithdrawal
     );
     let ground = |unit: &UnitObservation| {
         range.units[unit.id].motion.pos[1].to_int_trunc()
@@ -2320,7 +2366,7 @@ fn contact_waypoints_with_pattern(
                 if unit.allied == at.allied || !unit.alive || !unit.armed {
                     return false;
                 }
-                if pattern == WaypointPattern::Disengage {
+                if disengage {
                     return approaching_fire_line(range, unit, at, height, target_advances);
                 }
                 if !unit.in_weapon_reach(at) {
@@ -2345,7 +2391,7 @@ fn contact_waypoints_with_pattern(
                 ((dx - dz) * 181 / 256, (dz + dx) * 181 / 256, -96),
                 ((dx + dz) * 181 / 256, (dz - dx) * 181 / 256, -96),
             ],
-            WaypointPattern::Disengage => &[
+            WaypointPattern::Disengage | WaypointPattern::Evade => &[
                 (dx, dz, -112),
                 (dx, dz, -176),
                 ((dx - dz) * 181 / 256, (dz + dx) * 181 / 256, -160),
@@ -2354,7 +2400,7 @@ fn contact_waypoints_with_pattern(
                 (-dz, dx, 128),
             ],
         };
-        let shields = if pattern == WaypointPattern::Disengage {
+        let shields = if disengage {
             range.shields.as_slice()
         } else {
             &[]
@@ -2390,7 +2436,7 @@ fn contact_waypoints_with_pattern(
             if (height - ground(actor)).abs() > 12 || (!retreat && !prospective.in_weapon_reach(target)) {
                 continue;
             }
-            if pattern == WaypointPattern::Disengage
+            if disengage
                 && (1..=2).any(|third| {
                     let at = std::array::from_fn::<_, 2, _>(|axis| {
                         actor.position[axis] + (point[axis] - actor.position[axis]) * third / 3
@@ -2408,10 +2454,13 @@ fn contact_waypoints_with_pattern(
                 }
             }
             let incoming_after = exposure(&prospective, height, false);
-            let enters_shield = pattern == WaypointPattern::Disengage
+            let enters_shield = disengage
                 && incoming_after <= incoming
                 && formation::under_shield(range, &prospective);
-            if retreat && incoming_after >= incoming && !enters_shield {
+            let delays_contact = pattern == WaypointPattern::Evade
+                && incoming_after == incoming
+                && dist_euclid(point, target.position) >= dist_euclid(actor.position, target.position) + 64;
+            if retreat && incoming_after >= incoming && !enters_shield && !delays_contact {
                 continue;
             }
             let auto_target = observation.units.iter()

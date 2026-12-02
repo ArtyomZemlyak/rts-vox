@@ -32,6 +32,8 @@ struct OpeningAlternatives {
     joint_targets: bool,
     opening_response: bool,
     response_alternate: bool,
+    response_model_threat: bool,
+    response_early_escape: bool,
     opening_reload_cover: bool,
     assignment_sweep: bool,
     projectile_evasion: bool,
@@ -47,6 +49,8 @@ struct OpeningAlternatives {
     disengage: bool,
     intercept: bool,
     covered_lanes: bool,
+    split_approach: bool,
+    split_approach_targets: bool,
     suppression_routes: bool,
 }
 
@@ -64,6 +68,8 @@ impl OpeningAlternatives {
             joint_targets: enabled("--opening-joint-targets"),
             opening_response: enabled("--opening-response"),
             response_alternate: enabled("--opening-response-alternate"),
+            response_model_threat: enabled("--opening-response-model-threat"),
+            response_early_escape: enabled("--opening-response-early-escape"),
             opening_reload_cover: enabled("--opening-reload-cover"),
             assignment_sweep: enabled("--opening-assignment-sweep"),
             projectile_evasion: enabled("--opening-evasion"),
@@ -79,6 +85,8 @@ impl OpeningAlternatives {
             disengage: enabled("--opening-disengage"),
             intercept: enabled("--opening-intercept"),
             covered_lanes: enabled("--opening-covered-lanes"),
+            split_approach: enabled("--opening-split-approach"),
+            split_approach_targets: enabled("--opening-split-approach-targets"),
             suppression_routes: enabled("--opening-suppression-routes"),
         }
     }
@@ -120,14 +128,18 @@ fn opening_branches(
     if alternatives.assignment_sweep {
         targeting::append_assignment_sweep(&mut choices, world, observation, allied, model);
     }
-    if alternatives.opening_response {
+    if alternatives.opening_response || alternatives.response_early_escape {
         targeting::append_opening_response(
             &mut choices,
             world,
             observation,
             allied,
             model,
-            alternatives.response_alternate,
+            targeting::ResponseOptions {
+                alternate: alternatives.response_alternate,
+                model_threat: alternatives.response_model_threat,
+                early_escape: alternatives.response_early_escape,
+            },
         );
     }
     if alternatives.opening_reload_cover {
@@ -205,6 +217,37 @@ fn opening_branches(
     }
     if alternatives.covered_lanes {
         append_coordinated_approach(&mut choices, world, observation, allied, true);
+    }
+    if alternatives.split_approach || alternatives.split_approach_targets {
+        let target_limit = 1 + usize::from(alternatives.split_approach_targets);
+        let splits = positions::split_approaches(world, observation, allied, target_limit);
+        for (split, name) in splits.into_iter().zip(["split-approach", "split-approach-alt"]) {
+            let Some((target, routes)) = split else {
+                continue;
+            };
+            let plan = Plan {
+                strategy: Strategy::Position,
+                routes: routes.into(),
+                features: choices[0].plan.features,
+                targeting: Targeting::Screened(target),
+                move_while_reloading: false,
+            };
+            if alternatives.split_approach_targets && name == "split-approach" {
+                choices.push(Branch {
+                    name: "split-approach-free",
+                    opening_policy: None,
+                    plan: Plan {
+                        targeting: Targeting::Autonomous,
+                        ..plan.clone()
+                    },
+                });
+            }
+            choices.push(Branch {
+                name,
+                opening_policy: None,
+                plan,
+            });
+        }
     }
     if alternatives.suppression_routes {
         append_suppression_withdrawal(&mut choices, world, observation, allied);
@@ -498,6 +541,7 @@ struct OpeningProbe<'a> {
     alternatives: OpeningAlternatives,
     score_ticks: &'a [u32],
     record_context: bool,
+    record_salvo_context: bool,
     record_orders: bool,
     complete_matches: bool,
     settled_results: bool,
@@ -552,7 +596,12 @@ fn write_trials(
         let context = context::Features::new(&opening, &observation, allied, end);
         choices
             .iter()
-            .map(|branch| context.branch(branch))
+            .map(|branch| {
+                (
+                    context.branch(branch),
+                    probe.record_salvo_context.then(|| context.salvo_branch(branch)),
+                )
+            })
             .collect::<Vec<_>>()
     });
     let mut opening = Some(opening);
@@ -581,7 +630,7 @@ fn write_trials(
                 false,
                 OpeningTrace {
                     orders: contact.is_none() || reuse_adaptive,
-                    first_fire: contact.is_some_and(|options| options.approach_lead.is_some()),
+                    first_fire: contact.and_then(|options| options.opening_fire()),
                 },
             );
             let orders = effects.orders.take();
@@ -697,7 +746,11 @@ fn write_trials(
             write!(text, "\t{score:.6}").unwrap();
         }
         if let Some(context) = &initial_context {
-            write!(text, "\t{:?}", context[branch_index]).unwrap();
+            let (initial, salvo) = &context[branch_index];
+            write!(text, "\t{initial:?}").unwrap();
+            if let Some(salvo) = salvo {
+                write!(text, "\t{salvo:?}").unwrap();
+            }
         }
         if let Some((tick, plan, finish)) = phase {
             write!(text, "\t{tick}\t{plan}\t{finish}").unwrap();
@@ -763,8 +816,10 @@ pub(in super::super) fn probe_search(args: &[String]) {
         model.is_active() && horizon > 0,
         "plan search requires an active base model and positive horizon"
     );
-    let record_context = teacher_only || args[7..].iter().any(|arg| arg == "--opening-context");
     let flags = &args[7..];
+    let record_salvo_context = flags.iter().any(|arg| arg == "--opening-context-salvos");
+    let record_context =
+        teacher_only || record_salvo_context || flags.iter().any(|arg| arg == "--opening-context");
     let contact = flags
         .iter()
         .any(|arg| arg == "--opening-adaptive-results")
@@ -787,6 +842,7 @@ pub(in super::super) fn probe_search(args: &[String]) {
         alternatives,
         score_ticks: &score_ticks,
         record_context,
+        record_salvo_context,
         record_orders,
         complete_matches: !teacher_only,
         settled_results: args[7..]
@@ -821,6 +877,9 @@ pub(in super::super) fn probe_search(args: &[String]) {
     }
     if record_context {
         text.push_str("\tinitial_features");
+    }
+    if record_salvo_context {
+        text.push_str("\tsalvo_context_features");
     }
     if contact.is_some() {
         text.push_str("\tphase_tick\tphase_plan\tfinish_plan");
@@ -898,9 +957,11 @@ struct ContactOptions {
     on_fire: bool,
     close_only: bool,
     approach_lead: Option<u32>,
+    approach_own_fire: bool,
     approach_focus: bool,
     approach_covered: bool,
     approach_response: Option<context::OpeningScout>,
+    response_model_threat: bool,
     approach_weights: Option<[i32; APPROACH_INPUTS]>,
     approach_shortlist: Option<ApproachShortlist>,
     approach_min_physical_gain: Option<i32>,
@@ -919,6 +980,18 @@ struct ContactOptions {
     cover_pair: bool,
     aim_commit: bool,
     joint_targets: bool,
+}
+
+impl ContactOptions {
+    fn opening_fire(&self) -> Option<OpeningFire> {
+        self.approach_lead.map(|_| {
+            if self.approach_own_fire {
+                OpeningFire::OwnSide
+            } else {
+                OpeningFire::EitherSide
+            }
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1024,13 +1097,13 @@ fn search_match(
         .filter(|_| options.opening_retry_ranked)
         .map(|(model, _)| {
             let context = context::Features::new(&opening, &observation, allied, end);
-            let baseline = context.branch(&choices[0]);
+            let baseline = model.features(&context, &choices[0]);
             choices
                 .iter()
                 .map(|branch| {
                     (
                         branch.name,
-                        model.initial_score(branch.name, &context.branch(branch), &baseline),
+                        model.initial_score(branch.name, &model.features(&context, branch), &baseline),
                     )
                 })
                 .collect::<BTreeMap<_, _>>()
@@ -1055,7 +1128,7 @@ fn search_match(
         };
     let mut origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let trace = OpeningTrace {
-        first_fire: contact.is_some_and(|options| options.approach_lead.is_some()),
+        first_fire: contact.and_then(|options| options.opening_fire()),
         ..OpeningTrace::default()
     };
     let conditional = (options.settle_on_abstention && score_tick > cutoff)
@@ -1379,6 +1452,7 @@ struct TerminalRetryOptions {
     scope: TerminalScope,
     adaptive: bool,
     stop_on_gain: bool,
+    listed_only: bool,
 }
 
 fn try_terminal_openings(
@@ -1397,6 +1471,7 @@ fn try_terminal_openings(
         scope,
         adaptive,
         stop_on_gain,
+        listed_only,
     } = recovery;
     let contact = contact.filter(|_| adaptive);
     let restored = origin();
@@ -1434,7 +1509,11 @@ fn try_terminal_openings(
                 &observation,
                 allied,
                 model,
-                active.response_alternate,
+                targeting::ResponseOptions {
+                    alternate: active.response_alternate,
+                    model_threat: active.response_model_threat,
+                    early_escape: active.response_early_escape,
+                },
             );
         } else {
             append_disengage(&mut choices, &restored, &observation, allied);
@@ -1456,12 +1535,17 @@ fn try_terminal_openings(
         return (TerminalRetry::default(), None);
     }
     let context = context::Features::new(&restored, &observation, allied, end);
-    let baseline = context.branch(&choices[0]);
-    if scope != TerminalScope::General {
+    let baseline = scout.features(&context, &choices[0]);
+    if listed_only {
+        choices.retain(|branch| scout.has_explicit_plan(branch.name));
+        if choices.is_empty() {
+            return (TerminalRetry::default(), None);
+        }
+    } else if scope != TerminalScope::General {
         choices.remove(0);
     }
     choices.sort_by_cached_key(|branch| {
-        Reverse(scout.initial_score(branch.name, &context.branch(branch), &baseline))
+        Reverse(scout.initial_score(branch.name, &scout.features(&context, branch), &baseline))
     });
     let shortlist = 2 * scout.limit;
     let extras = (settle > 0 && matches!(scope, TerminalScope::General | TerminalScope::Terrain))
@@ -1539,7 +1623,7 @@ fn try_terminal_openings(
             false,
             OpeningTrace {
                 orders: true,
-                first_fire: contact.is_some_and(|options| options.approach_lead.is_some()),
+                first_fire: contact.and_then(|options| options.opening_fire()),
             },
         );
         let history = effects
@@ -1632,7 +1716,7 @@ fn recover_after_fire(
             &observation,
             allied,
             model,
-            false,
+            targeting::ResponseOptions::default(),
         );
         if choices.len() == 1 {
             return (FireRecovery::default(), None);
@@ -2981,7 +3065,7 @@ struct OpeningFallback<'a> {
     scout: Option<&'a context::OpeningScout>,
     retry: bool,
     retry_priorities: Option<&'a BTreeMap<&'static str, i64>>,
-    first_fire: bool,
+    first_fire: Option<OpeningFire>,
 }
 
 #[derive(Default)]
@@ -3075,11 +3159,11 @@ fn search_with_fallback(
         retry_priorities,
         first_fire,
     } = fallback;
-    let initial_context = scout.map(|_| {
+    let initial_context = scout.map(|model| {
         let context = context::Features::new(&opening, observation, allied, end);
         choices
             .iter()
-            .map(|branch| context.branch(branch))
+            .map(|branch| model.features(&context, branch))
             .collect::<Vec<_>>()
     });
     let mut choices = choices.into_iter();
@@ -3324,7 +3408,11 @@ fn contact_choices(
                 observation,
                 allied,
                 model,
-                true,
+                targeting::ResponseOptions {
+                    alternate: true,
+                    model_threat: contact.response_model_threat,
+                    early_escape: false,
+                },
             );
             let context = context::Features::new(world, observation, allied, duration);
             scout.retain_initial(&mut responses, &context, 0, false);
@@ -3899,7 +3987,7 @@ fn prepare_replan(
     contact: ContactOptions,
     origin: &mut impl FnMut() -> BlastRange,
 ) -> (BlastRange, OpeningWindow) {
-    if let Some(lead) = contact.approach_lead {
+    if let Some((lead, fire)) = contact.approach_lead.zip(contact.opening_fire()) {
         let OpeningFireTrace {
             first_deadline,
             interval,
@@ -3908,18 +3996,27 @@ fn prepare_replan(
             let start = origin();
             let first_deadline = start.enemy_ai_observation().unwrap().decision_tick;
             let interval = start.enemy_ai_tuning().decision_ticks;
-            let preview = run_branch_until(start, first, allied, cutoff, true).0;
+            let mut fired = |world: &BlastRange| fire.detected(world, allied);
+            let preview = run_branch_with_stop(
+                start,
+                first,
+                allied,
+                cutoff,
+                OpeningStop::Condition(&mut fired),
+                OpeningTrace::default(),
+            )
+            .0;
             OpeningFireTrace {
                 first_deadline,
                 interval,
-                observed_at: shots_fired(&preview).then_some(preview.tick),
+                observed_at: fire.detected(&preview, allied).then_some(preview.tick),
             }
         });
         if let Some(observed_at) = observed_at.filter(|&tick| tick >= first_deadline) {
             let elapsed_deadlines = (observed_at - first_deadline) / interval;
             let tick = first_deadline + elapsed_deadlines.saturating_sub(lead) * interval;
             let early = run_branch(origin(), first, allied, tick).0;
-            if tick < cutoff && both_sides_armed(&early) && !shots_fired(&early) {
+            if tick < cutoff && both_sides_armed(&early) && !fire.detected(&early, allied) {
                 return (
                     early,
                     OpeningWindow {
@@ -4749,7 +4846,7 @@ fn write_contact_trials(
         (opening_cutoff, opening_cutoff),
         &Ranking::Short,
         OpeningTrace {
-            first_fire: contact.approach_lead.is_some(),
+            first_fire: contact.opening_fire(),
             ..OpeningTrace::default()
         },
         &mut origin,
@@ -5027,6 +5124,7 @@ fn parse_contact_options(flags: &[String]) -> Option<ContactOptions> {
         .windows(2)
         .find(|pair| pair[0] == "--replan-lead")
         .map(|pair| pair[1].parse().expect("lead in decision intervals"));
+    let approach_own_fire = flags.iter().any(|arg| arg == "--replan-lead-own");
     let approach_focus = flags.iter().any(|arg| arg == "--approach-focus");
     let approach_covered = flags.iter().any(|arg| arg == "--approach-covered");
     let approach_response = flags
@@ -5157,6 +5255,10 @@ fn parse_contact_options(flags: &[String]) -> Option<ContactOptions> {
         "--approach-focus requires --replan-lead"
     );
     assert!(
+        !approach_own_fire || approach_lead.is_some(),
+        "--replan-lead-own requires --replan-lead"
+    );
+    assert!(
         !approach_covered || approach_lead.is_some(),
         "--approach-covered requires --replan-lead"
     );
@@ -5202,9 +5304,13 @@ fn parse_contact_options(flags: &[String]) -> Option<ContactOptions> {
         on_fire,
         close_only,
         approach_lead,
+        approach_own_fire,
         approach_focus,
         approach_covered,
         approach_response,
+        response_model_threat: flags
+            .iter()
+            .any(|arg| arg == "--opening-response-model-threat"),
         approach_weights,
         approach_shortlist,
         approach_min_physical_gain,
@@ -5402,6 +5508,7 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
                 },
                 adaptive: terminal_adaptive,
                 stop_on_gain: terminal_stop_on_gain,
+                listed_only: flags.iter().any(|arg| arg == "--opening-terminal-listed"),
             }
         }),
         terrain_fallback: scout_args("--opening-terrain-fallback").map(|(path, limit)| {
@@ -5416,6 +5523,7 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
                 },
                 adaptive: false,
                 stop_on_gain: terminal_stop_on_gain,
+                listed_only: false,
             }
         }),
         assignment_retry: scout_args("--opening-assignment-retry").map(|(path, limit)| {
@@ -5426,6 +5534,7 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
                 scope: TerminalScope::Assignment,
                 adaptive: false,
                 stop_on_gain: false,
+                listed_only: false,
             }
         }),
         fire_recovery,
@@ -5512,6 +5621,11 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
     assert!(
         terminal_checks.is_none() || options.terminal_retry.is_some(),
         "--opening-terminal-checks requires --opening-terminal-retry"
+    );
+    assert!(
+        options.terminal_retry.is_some()
+            || !flags.iter().any(|arg| arg == "--opening-terminal-listed"),
+        "--opening-terminal-listed requires --opening-terminal-retry"
     );
     assert!(
         !terminal_stop_on_gain || options.terminal_retry.is_some(),
@@ -5896,6 +6010,14 @@ mod tests {
         let rules = Arc::new(Tuning::disabled_zero());
         let model = Arc::new(Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid));
         let origin = || restore_match(&arena, Arc::clone(&model), Arc::clone(&rules), true);
+        let mut opponent_fired = origin();
+        let opponent = (0..opponent_fired.battle.actors.len())
+            .find(|&id| !opponent_fired.allied(id))
+            .unwrap();
+        opponent_fired.battle.actors[opponent].fired = 1;
+        assert!(OpeningFire::EitherSide.detected(&opponent_fired, true));
+        assert!(!OpeningFire::OwnSide.detected(&opponent_fired, true));
+        assert!(OpeningFire::OwnSide.detected(&opponent_fired, false));
         let start = origin();
         let observation = start.enemy_ai_observation().unwrap();
         let close_mode = ContactOptions {
@@ -5903,9 +6025,11 @@ mod tests {
             on_fire: true,
             close_only: true,
             approach_lead: None,
+            approach_own_fire: false,
             approach_focus: false,
             approach_covered: false,
             approach_response: None,
+            response_model_threat: false,
             approach_weights: None,
             approach_shortlist: None,
             approach_min_physical_gain: None,
@@ -5956,7 +6080,7 @@ mod tests {
                 ..distant
             };
             let trace = OpeningTrace {
-                first_fire: true,
+                first_fire: Some(OpeningFire::EitherSide),
                 ..OpeningTrace::default()
             };
             for (cutoff, expected) in [(previous, None), (tick, Some(tick)), (120, Some(tick))] {
@@ -6058,6 +6182,11 @@ mod tests {
         let target_kind = context::INPUTS - RangeUnitKind::COUNT + RangeUnitKind::Strider.index();
         assert_eq!(context.branch(&focussed)[target_kind], 127);
         assert_eq!(context.branch(&divided)[target_kind], 0);
+        assert_eq!(context.salvo_branch(&focussed)[target_kind], 127);
+        let richer = context.salvo_branch(&divided);
+        assert_eq!(richer[target_kind], 63);
+        let tank_kind = context::INPUTS - RangeUnitKind::COUNT + RangeUnitKind::Tank.index();
+        assert_eq!(richer[tank_kind], 63);
     }
 
     #[test]
