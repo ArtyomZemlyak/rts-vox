@@ -737,17 +737,58 @@ fn advance_contact_preview(world: &mut BlastRange, end: u32, allied: bool) -> Ma
     assess_match(world, allied)
 }
 
+fn exchange_inputs(world: &BlastRange, allied: bool) -> [u32; 12] {
+    const RELOAD_LIMIT: u32 = 80;
+    const DISTANCE_LIMIT: u32 = 1024;
+    let relative_side = |owner| usize::from(world.allied(owner) != allied);
+    let mut ready = [0; 2];
+    let mut next = [RELOAD_LIMIT; 2];
+    let mut live_positions = [Vec::new(), Vec::new()];
+    for (id, unit) in world.units.iter().enumerate().filter(|(_, unit)| unit.status.alive) {
+        let side = relative_side(id);
+        live_positions[side].push(unit.motion.pos.map(|component| component.to_int_trunc()));
+        if unit.status.weapon {
+            if let Some(deadline) = world.battle_reload_until(id) {
+                let wait = deadline.saturating_sub(world.tick);
+                next[side] = next[side].min(wait);
+                ready[side] += u32::from(wait <= 20);
+            }
+        }
+    }
+
+    let mut rounds = [0; 2];
+    let mut explosive = [0; 2];
+    let mut nearest = [DISTANCE_LIMIT; 2];
+    for round in world.battle.rounds.iter().filter(|round| round.owner < world.units.len()) {
+        let side = relative_side(round.owner);
+        rounds[side] += 1;
+        explosive[side] += u32::from(round.weapon.bursts());
+        let at = round.pos.map(|component| component.to_int_trunc());
+        for target in &live_positions[1 - side] {
+            let distance = at.iter().zip(target).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>();
+            nearest[side] = nearest[side].min(distance.min(u64::from(DISTANCE_LIMIT)) as u32);
+        }
+    }
+    [
+        ready[0], ready[1], next[0], next[1], rounds[0], rounds[1],
+        explosive[0], explosive[1], nearest[0], nearest[1],
+        world.battle.wave_progress().count() as u32, world.pending_kinetic_impacts() as u32,
+    ]
+}
+
 fn contact_checkpoints(
     mut world: BlastRange,
     tick: u32,
     end: u32,
     allied: bool,
     checkpoints: &[u32],
+    include_exchange: bool,
 ) -> (MatchOutcome, String) {
     if checkpoints.is_empty() {
         return (finish_trial(world, end, allied), String::new());
     }
     let mut measurements = String::from("\t[");
+    let mut exchanges = Vec::new();
     let mut outcome = None;
     for (index, &offset) in checkpoints.iter().enumerate() {
         let next = advance_contact_preview(&mut world, tick.saturating_add(offset).min(end), allied);
@@ -755,9 +796,15 @@ fn contact_checkpoints(
         write!(&mut measurements, "{separator}[{},{},{},{},{},{:.6},{:.6},{:.6}]",
                next.win, next.own_alive, next.opp_alive, next.own_armed, next.opp_armed,
                next.own_dmg_pct, next.opp_dmg_pct, next.score).unwrap();
+        if include_exchange {
+            exchanges.push(exchange_inputs(&world, allied));
+        }
         outcome = Some(next);
     }
     measurements.push(']');
+    if include_exchange {
+        write!(&mut measurements, "\t{exchanges:?}").unwrap();
+    }
     (outcome.expect("nonempty preview checkpoints"), measurements)
 }
 
@@ -841,6 +888,7 @@ fn contact_trials(
     forecast_stats: bool,
     forecast_batch: bool,
     include_context: bool,
+    include_exchange: bool,
     mode: DecisionMode,
 ) -> String {
     let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
@@ -940,12 +988,12 @@ fn contact_trials(
         return text;
     }
     let start = recorded.as_ref().map_or_else(|| original.tick, |state| state.frame.tick());
-    let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints);
+    let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, include_exchange);
     write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
     if let Some(state) = recorded {
         for plan in state.contact_options() {
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
-                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints);
+                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
                 write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), outcome, &trajectory);
             }
         }
@@ -976,6 +1024,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned contact preview tick count"));
     let checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--preview-checkpoints="))
         .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned contact preview checkpoint")).collect());
+    let include_exchange = flags.clone().any(|arg| arg == "--preview-exchange");
     let forecast_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact forecast tick count"));
     let forecast_limit = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-limit="))
@@ -1010,6 +1059,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
+    assert!(!include_exchange || !checkpoints.is_empty(), "exchange observations need --preview-checkpoints");
     assert!(!forecast_batch || (forecast_ticks.is_some() && policies.len() >= 2 && screen.is_none()
             && screen_weights.is_none() && extension.is_none()),
             "forecast batch needs at least two static weights and a shared horizon");
@@ -1031,7 +1081,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
-            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead")
+            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
@@ -1055,7 +1105,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, forecast_batch, include_context, mode)
+                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, forecast_batch,
+                       include_context, include_exchange, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");
@@ -1070,6 +1121,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     if !checkpoints.is_empty() {
         text.push_str("\ttrajectory");
+    }
+    if include_exchange {
+        text.push_str("\texchange");
     }
     if forecast_stats {
         text.push_str("\tforecast_work");

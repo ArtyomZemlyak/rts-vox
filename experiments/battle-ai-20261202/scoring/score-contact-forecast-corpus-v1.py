@@ -36,7 +36,7 @@ def scopes():
                     yield family, seed, deployment, (roster + approach + index) % 2 == 0, opponent
 
 
-def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=()):
+def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=(), worker=WORKER, exchange=False):
     family, seed, deployment, mixed, opponent = scope
     name = f"{family}-{seed}-{opponent}"
     if delay:
@@ -46,9 +46,11 @@ def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=()):
     assert tuple(sorted(set(middle))) == tuple(middle) and all(160 < offset < 320 for offset in middle)
     offsets = (*CHECKPOINTS[:3], *middle, CHECKPOINTS[-1], 4294967295)
     checkpoints = ",".join(map(str, offsets))
-    command = [str(WORKER), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
+    command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
                deployment, "--family", family, "--after-first-shot", "--expanded-menu", "--contact-context",
                f"--preview-checkpoints={checkpoints}"]
+    if exchange:
+        command.append("--preview-exchange")
     if delay:
         command.append(f"--contact-delay={delay}")
     if mixed:
@@ -71,6 +73,11 @@ def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=()):
             side = groups[row["side"]]
             inputs = json.loads(row["features"]) + json.loads(row.pop("context"))
             curve = json.loads(row["trajectory"])
+            if exchange:
+                snapshots = json.loads(row["exchange"])
+                assert len(snapshots) == len(offsets) and all(
+                    len(point) == 12 and all(type(value) is int and value >= 0 for value in point)
+                    for point in snapshots), (table, action)
             win, tick = int(row["win"]), int(row["tick"])
             assert row["arena"] == f"{prefix}_{family}_{seed}_00" and action not in side
             assert len(inputs) == FEATURES and all(type(value) is int and abs(value) <= contact.FEATURE_SCALE for value in inputs)
