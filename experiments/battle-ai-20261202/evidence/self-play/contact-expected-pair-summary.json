@@ -1,0 +1,2994 @@
+{
+  "fits": {
+    "abc-transfer-o-expected-pair": {
+      "states": 160,
+      "multi_order_states": 160,
+      "selective_states": 0,
+      "fixed_first": false,
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 290.91899999184534,
+          "cuda": 139.1556999878958
+        },
+        "coefficient_parity": true
+      },
+      "weights_sha256": {
+        "gated-two": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+        "expected-pair-two": "62d0493b03857ccf747de5b16062bb4f15999a0ac109497eb581ad0b179e91dc"
+      },
+      "models": {
+        "fixed-two": {
+          "family": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075,
+            "by_family": {
+              "crossing": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.140625,
+                "missed_in_forecast": 0.125
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.046875,
+                "missed_in_forecast": 0.09375
+              },
+              "shield": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.078125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.046875
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075
+          },
+          "deployment": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075
+          },
+          "opponent": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075
+          },
+          "diagnostic-e": {
+            "points": 0.59375,
+            "baseline": 0.5416666666666666,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.15625,
+            "missed_in_forecast": 0.010416666666666666,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              }
+            }
+          },
+          "diagnostic-o": {
+            "points": 0.63125,
+            "baseline": 0.53125,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "target": 7,
+              "route": 20
+            },
+            "missed_in_shortlist": 0.175,
+            "missed_in_forecast": 0.0125,
+            "by_family": {
+              "crossing": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.3125,
+                "missed_in_forecast": 0.0
+              },
+              "ridge": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.21875,
+                "missed_in_forecast": 0.0625
+              },
+              "shield": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.15625,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              }
+            }
+          }
+        },
+        "gated-two": {
+          "family": {
+            "points": 0.6375000000000001,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 2,
+            "actions": {
+              "joint": 16,
+              "route": 33,
+              "target": 6
+            },
+            "missed_in_shortlist": 0.0375,
+            "missed_in_forecast": 0.09375,
+            "by_family": {
+              "crossing": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.046875,
+                "missed_in_forecast": 0.1875
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.140625
+              },
+              "shield": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.078125,
+                "missed_in_forecast": 0.0625
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.046875
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.65625,
+            "baseline": 0.55,
+            "gains": 25,
+            "losses": 2,
+            "actions": {
+              "route": 50,
+              "target": 3,
+              "joint": 8
+            },
+            "missed_in_shortlist": 0.05,
+            "missed_in_forecast": 0.0625
+          },
+          "deployment": {
+            "points": 0.64375,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 2,
+            "actions": {
+              "target": 10,
+              "joint": 14,
+              "route": 30
+            },
+            "missed_in_shortlist": 0.04375,
+            "missed_in_forecast": 0.08125
+          },
+          "opponent": {
+            "points": 0.65625,
+            "baseline": 0.55,
+            "gains": 26,
+            "losses": 2,
+            "actions": {
+              "route": 46,
+              "joint": 12,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.053125,
+            "missed_in_forecast": 0.059375
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 11,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.052083333333333336,
+            "missed_in_forecast": 0.03125,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          },
+          "diagnostic-o": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 16,
+            "losses": 1,
+            "actions": {
+              "joint": 20,
+              "route": 24
+            },
+            "missed_in_shortlist": 0.11875,
+            "missed_in_forecast": 0.0125,
+            "by_family": {
+              "crossing": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              },
+              "open": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              },
+              "ridge": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.15625,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        },
+        "expected-pair-two": {
+          "family": {
+            "points": 0.6312500000000001,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 2,
+            "actions": {
+              "joint": 7,
+              "route": 46,
+              "target": 5
+            },
+            "missed_in_shortlist": 0.075,
+            "missed_in_forecast": 0.0625,
+            "by_family": {
+              "crossing": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.140625
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.078125,
+                "missed_in_forecast": 0.0625
+              },
+              "shield": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.109375,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.046875
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.659375,
+            "baseline": 0.55,
+            "gains": 26,
+            "losses": 2,
+            "actions": {
+              "route": 46,
+              "target": 4,
+              "joint": 12
+            },
+            "missed_in_shortlist": 0.04375,
+            "missed_in_forecast": 0.065625
+          },
+          "deployment": {
+            "points": 0.659375,
+            "baseline": 0.55,
+            "gains": 24,
+            "losses": 2,
+            "actions": {
+              "route": 42,
+              "joint": 13,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.05,
+            "missed_in_forecast": 0.059375
+          },
+          "opponent": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 26,
+            "losses": 0,
+            "actions": {
+              "route": 51,
+              "target": 6,
+              "joint": 4
+            },
+            "missed_in_shortlist": 0.05,
+            "missed_in_forecast": 0.05
+          },
+          "diagnostic-e": {
+            "points": 0.6041666666666666,
+            "baseline": 0.5416666666666666,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 10,
+              "joint": 3
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.052083333333333336,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0625
+              },
+              "shield": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          },
+          "diagnostic-o": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 17,
+            "losses": 1,
+            "actions": {
+              "joint": 15,
+              "route": 25,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.1125,
+            "missed_in_forecast": 0.01875,
+            "by_family": {
+              "crossing": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              },
+              "ridge": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.21875,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        }
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033"
+      },
+      "full_coefficients": {
+        "gated-two": [
+          930,
+          -181,
+          654,
+          658,
+          823,
+          -1461,
+          912,
+          -244,
+          -13,
+          -359,
+          -289,
+          -948,
+          491,
+          -353,
+          -443,
+          1301,
+          -391,
+          261,
+          95,
+          166,
+          0,
+          479,
+          0,
+          -16,
+          0,
+          -337,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          587,
+          -169,
+          0,
+          0,
+          0,
+          223,
+          0,
+          0,
+          -976,
+          0,
+          483,
+          303,
+          553,
+          446,
+          719,
+          842,
+          -821,
+          -684,
+          472,
+          351,
+          6,
+          0,
+          -34,
+          -225,
+          -1154,
+          296,
+          -444,
+          -265,
+          -406,
+          479,
+          -838,
+          -807,
+          469,
+          493,
+          598,
+          -826,
+          1849,
+          742,
+          -1000,
+          2,
+          0,
+          0,
+          36,
+          -35,
+          0,
+          184,
+          463,
+          55,
+          4,
+          -188,
+          13,
+          69,
+          -1,
+          242,
+          40,
+          -58,
+          409
+        ],
+        "expected-pair-two": [
+          930,
+          -181,
+          654,
+          658,
+          1212,
+          -1826,
+          2191,
+          -34,
+          -240,
+          -1128,
+          714,
+          -3247,
+          946,
+          -2798,
+          -1107,
+          1480,
+          559,
+          902,
+          -624,
+          172,
+          0,
+          670,
+          0,
+          11,
+          0,
+          190,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          855,
+          53,
+          0,
+          0,
+          0,
+          -129,
+          0,
+          0,
+          -1263,
+          0,
+          490,
+          1316,
+          -20,
+          261,
+          1307,
+          999,
+          -821,
+          -684,
+          472,
+          351,
+          6,
+          0,
+          -34,
+          -225,
+          -1251,
+          341,
+          -816,
+          40,
+          -1083,
+          2095,
+          -858,
+          -1504,
+          469,
+          493,
+          777,
+          -1571,
+          1817,
+          1559,
+          -1696,
+          2,
+          0,
+          0,
+          36,
+          -35,
+          0,
+          -171,
+          599,
+          268,
+          4,
+          -179,
+          60,
+          60,
+          0,
+          313,
+          1,
+          -156,
+          523
+        ]
+      },
+      "paired_o": {
+        "gated-two": {
+          "fixed-two": {
+            "delta_points": 0.05625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.15625
+          }
+        },
+        "expected-pair-two": {
+          "fixed-two": {
+            "delta_points": 0.05625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.15625
+          },
+          "gated-two": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 0.75
+          }
+        }
+      }
+    },
+    "abco-expected-pair": {
+      "states": 240,
+      "multi_order_states": 240,
+      "selective_states": 80,
+      "fixed_first": false,
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 1173.7110000103712,
+          "cuda": 159.77970001404174
+        },
+        "coefficient_parity": true
+      },
+      "weights_sha256": {
+        "gated-two": "611cb3b8bb61d6ffbe1dc835cf7700db1c47a8d61f0eb70509643c2cc0900040",
+        "expected-pair-two": "8a7e879fbc2c65745f5e762dbce9ccedca848c97335f480d6181d8316880d589"
+      },
+      "models": {
+        "fixed-two": {
+          "family": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667,
+            "by_family": {
+              "crossing": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.19791666666666666,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.10416666666666667,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "shield": {
+                "points": 0.53125,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.052083333333333336
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.08333333333333333,
+                "missed_in_forecast": 0.03125
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "deployment": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "opponent": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "diagnostic-e": {
+            "points": 0.59375,
+            "baseline": 0.5416666666666666,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.15625,
+            "missed_in_forecast": 0.010416666666666666,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              }
+            }
+          }
+        },
+        "gated-two": {
+          "family": {
+            "points": 0.6625,
+            "baseline": 0.54375,
+            "gains": 36,
+            "losses": 2,
+            "actions": {
+              "joint": 22,
+              "route": 62,
+              "target": 4
+            },
+            "missed_in_shortlist": 0.07708333333333334,
+            "missed_in_forecast": 0.04583333333333333,
+            "by_family": {
+              "crossing": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.11458333333333333,
+                "missed_in_forecast": 0.07291666666666667
+              },
+              "shield": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.041666666666666664
+              },
+              "spider": {
+                "points": 0.7395833333333334,
+                "missed_in_shortlist": 0.052083333333333336,
+                "missed_in_forecast": 0.010416666666666666
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6666666666666666,
+            "baseline": 0.54375,
+            "gains": 41,
+            "losses": 3,
+            "actions": {
+              "route": 77,
+              "target": 3,
+              "joint": 26
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.05
+          },
+          "deployment": {
+            "points": 0.6333333333333333,
+            "baseline": 0.54375,
+            "gains": 27,
+            "losses": 2,
+            "actions": {
+              "target": 8,
+              "joint": 26,
+              "route": 47
+            },
+            "missed_in_shortlist": 0.09375,
+            "missed_in_forecast": 0.058333333333333334
+          },
+          "opponent": {
+            "points": 0.6708333333333333,
+            "baseline": 0.54375,
+            "gains": 43,
+            "losses": 2,
+            "actions": {
+              "route": 72,
+              "joint": 28,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.04583333333333333
+          },
+          "diagnostic-e": {
+            "points": 0.65625,
+            "baseline": 0.5416666666666666,
+            "gains": 7,
+            "losses": 0,
+            "actions": {
+              "route": 13,
+              "joint": 4
+            },
+            "missed_in_shortlist": 0.0625,
+            "missed_in_forecast": 0.041666666666666664,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0625
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        },
+        "expected-pair-two": {
+          "family": {
+            "points": 0.6458333333333333,
+            "baseline": 0.54375,
+            "gains": 32,
+            "losses": 2,
+            "actions": {
+              "route": 65,
+              "joint": 22,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.09583333333333334,
+            "missed_in_forecast": 0.04375,
+            "by_family": {
+              "crossing": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.6041666666666667,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.10416666666666667
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.052083333333333336
+              },
+              "shield": {
+                "points": 0.5729166666666666,
+                "missed_in_shortlist": 0.07291666666666667,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.07291666666666667,
+                "missed_in_forecast": 0.010416666666666666
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6499999999999999,
+            "baseline": 0.54375,
+            "gains": 35,
+            "losses": 3,
+            "actions": {
+              "route": 69,
+              "joint": 22,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.07916666666666666,
+            "missed_in_forecast": 0.05625
+          },
+          "deployment": {
+            "points": 0.6583333333333333,
+            "baseline": 0.54375,
+            "gains": 37,
+            "losses": 2,
+            "actions": {
+              "route": 72,
+              "joint": 19
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.058333333333333334
+          },
+          "opponent": {
+            "points": 0.6729166666666666,
+            "baseline": 0.54375,
+            "gains": 42,
+            "losses": 2,
+            "actions": {
+              "route": 89,
+              "joint": 12
+            },
+            "missed_in_shortlist": 0.06041666666666667,
+            "missed_in_forecast": 0.052083333333333336
+          },
+          "diagnostic-e": {
+            "points": 0.625,
+            "baseline": 0.5416666666666666,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 14,
+              "joint": 4
+            },
+            "missed_in_shortlist": 0.08333333333333333,
+            "missed_in_forecast": 0.052083333333333336,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.125
+              }
+            }
+          }
+        }
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef"
+      },
+      "full_coefficients": {
+        "gated-two": [
+          510,
+          184,
+          538,
+          634,
+          255,
+          -1461,
+          1010,
+          447,
+          124,
+          -491,
+          -127,
+          -429,
+          648,
+          -102,
+          -505,
+          785,
+          -284,
+          421,
+          -163,
+          -94,
+          0,
+          249,
+          0,
+          287,
+          0,
+          -49,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          -117,
+          -75,
+          0,
+          0,
+          0,
+          -73,
+          0,
+          0,
+          -805,
+          0,
+          242,
+          177,
+          325,
+          70,
+          575,
+          722,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -860,
+          -59,
+          -60,
+          -101,
+          -354,
+          453,
+          -340,
+          -736,
+          -3,
+          138,
+          -37,
+          125,
+          2121,
+          562,
+          -691,
+          198,
+          0,
+          0,
+          28,
+          336,
+          -2,
+          335,
+          594,
+          18,
+          10,
+          -268,
+          71,
+          119,
+          0,
+          300,
+          -211,
+          -68,
+          243
+        ],
+        "expected-pair-two": [
+          510,
+          184,
+          538,
+          634,
+          1403,
+          -1520,
+          1385,
+          1899,
+          869,
+          188,
+          -7,
+          -39,
+          1542,
+          2325,
+          -482,
+          693,
+          657,
+          143,
+          391,
+          -155,
+          0,
+          779,
+          0,
+          368,
+          0,
+          419,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          240,
+          85,
+          0,
+          0,
+          0,
+          -552,
+          0,
+          0,
+          -1537,
+          0,
+          133,
+          594,
+          -681,
+          212,
+          2325,
+          1376,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -1078,
+          -147,
+          -271,
+          544,
+          -1209,
+          3599,
+          -282,
+          -1844,
+          -784,
+          -585,
+          450,
+          -242,
+          1937,
+          996,
+          -904,
+          527,
+          0,
+          0,
+          28,
+          920,
+          -3,
+          439,
+          986,
+          -5,
+          9,
+          -163,
+          123,
+          14,
+          2,
+          284,
+          -460,
+          -110,
+          535
+        ]
+      },
+      "paired_o": {}
+    },
+    "abco-short-expected-pair": {
+      "states": 240,
+      "multi_order_states": 240,
+      "selective_states": 0,
+      "fixed_first": false,
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 1154.08129998832,
+          "cuda": 150.69490001769736
+        },
+        "coefficient_parity": true
+      },
+      "weights_sha256": {
+        "gated-two": "611cb3b8bb61d6ffbe1dc835cf7700db1c47a8d61f0eb70509643c2cc0900040",
+        "expected-pair-two": "a5cceadafeb481b4c8db83376da6adbea061bf1c63d3dd27fda3a4b30e41b212"
+      },
+      "models": {
+        "fixed-two": {
+          "family": {
+            "points": 0.6187499999999999,
+            "baseline": 0.54375,
+            "gains": 24,
+            "losses": 3,
+            "actions": {
+              "route": 53,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.0625,
+            "by_family": {
+              "crossing": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.19791666666666666,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.10416666666666667,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "shield": {
+                "points": 0.5104166666666666,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.07291666666666667
+              },
+              "spider": {
+                "points": 0.6666666666666667,
+                "missed_in_shortlist": 0.08333333333333333,
+                "missed_in_forecast": 0.052083333333333336
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6187499999999999,
+            "baseline": 0.54375,
+            "gains": 24,
+            "losses": 3,
+            "actions": {
+              "route": 53,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.0625
+          },
+          "deployment": {
+            "points": 0.6187499999999999,
+            "baseline": 0.54375,
+            "gains": 24,
+            "losses": 3,
+            "actions": {
+              "route": 53,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.0625
+          },
+          "opponent": {
+            "points": 0.6187499999999999,
+            "baseline": 0.54375,
+            "gains": 24,
+            "losses": 3,
+            "actions": {
+              "route": 53,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.0625
+          },
+          "diagnostic-e": {
+            "points": 0.59375,
+            "baseline": 0.5416666666666666,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.15625,
+            "missed_in_forecast": 0.010416666666666666,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              }
+            }
+          }
+        },
+        "gated-two": {
+          "family": {
+            "points": 0.6395833333333333,
+            "baseline": 0.54375,
+            "gains": 29,
+            "losses": 2,
+            "actions": {
+              "joint": 20,
+              "route": 51,
+              "target": 3
+            },
+            "missed_in_shortlist": 0.07708333333333334,
+            "missed_in_forecast": 0.06875,
+            "by_family": {
+              "crossing": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.041666666666666664
+              },
+              "open": {
+                "points": 0.5833333333333334,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.125
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.11458333333333333,
+                "missed_in_forecast": 0.07291666666666667
+              },
+              "shield": {
+                "points": 0.5729166666666666,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.0625
+              },
+              "spider": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.052083333333333336,
+                "missed_in_forecast": 0.041666666666666664
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6479166666666666,
+            "baseline": 0.54375,
+            "gains": 36,
+            "losses": 3,
+            "actions": {
+              "route": 70,
+              "target": 3,
+              "joint": 23
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.06875
+          },
+          "deployment": {
+            "points": 0.6145833333333333,
+            "baseline": 0.54375,
+            "gains": 22,
+            "losses": 2,
+            "actions": {
+              "target": 8,
+              "joint": 25,
+              "route": 37
+            },
+            "missed_in_shortlist": 0.09375,
+            "missed_in_forecast": 0.07708333333333334
+          },
+          "opponent": {
+            "points": 0.6604166666666667,
+            "baseline": 0.54375,
+            "gains": 40,
+            "losses": 2,
+            "actions": {
+              "route": 66,
+              "joint": 26,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.05625
+          },
+          "diagnostic-e": {
+            "points": 0.65625,
+            "baseline": 0.5416666666666666,
+            "gains": 7,
+            "losses": 0,
+            "actions": {
+              "route": 13,
+              "joint": 4
+            },
+            "missed_in_shortlist": 0.0625,
+            "missed_in_forecast": 0.041666666666666664,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0625
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        },
+        "expected-pair-two": {
+          "family": {
+            "points": 0.6395833333333333,
+            "baseline": 0.54375,
+            "gains": 31,
+            "losses": 2,
+            "actions": {
+              "joint": 17,
+              "route": 58,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.0875,
+            "missed_in_forecast": 0.058333333333333334,
+            "by_family": {
+              "crossing": {
+                "points": 0.6666666666666667,
+                "missed_in_shortlist": 0.07291666666666667,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.1875
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.052083333333333336
+              },
+              "shield": {
+                "points": 0.6145833333333333,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.07291666666666667,
+                "missed_in_forecast": 0.020833333333333332
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6395833333333333,
+            "baseline": 0.54375,
+            "gains": 34,
+            "losses": 3,
+            "actions": {
+              "route": 62,
+              "joint": 21,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.07916666666666666,
+            "missed_in_forecast": 0.06666666666666667
+          },
+          "deployment": {
+            "points": 0.6437499999999999,
+            "baseline": 0.54375,
+            "gains": 34,
+            "losses": 2,
+            "actions": {
+              "route": 65,
+              "joint": 17
+            },
+            "missed_in_shortlist": 0.07083333333333333,
+            "missed_in_forecast": 0.07083333333333333
+          },
+          "opponent": {
+            "points": 0.6645833333333333,
+            "baseline": 0.54375,
+            "gains": 41,
+            "losses": 2,
+            "actions": {
+              "route": 63,
+              "joint": 28,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.07083333333333333,
+            "missed_in_forecast": 0.05
+          },
+          "diagnostic-e": {
+            "points": 0.6458333333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 7,
+            "losses": 0,
+            "actions": {
+              "route": 10,
+              "joint": 6
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.010416666666666666,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.15625,
+                "missed_in_forecast": 0.03125
+              }
+            }
+          }
+        }
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef"
+      },
+      "full_coefficients": {
+        "gated-two": [
+          510,
+          184,
+          538,
+          634,
+          255,
+          -1461,
+          1010,
+          447,
+          124,
+          -491,
+          -127,
+          -429,
+          648,
+          -102,
+          -505,
+          785,
+          -284,
+          421,
+          -163,
+          -94,
+          0,
+          249,
+          0,
+          287,
+          0,
+          -49,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          -117,
+          -75,
+          0,
+          0,
+          0,
+          -73,
+          0,
+          0,
+          -805,
+          0,
+          242,
+          177,
+          325,
+          70,
+          575,
+          722,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -860,
+          -59,
+          -60,
+          -101,
+          -354,
+          453,
+          -340,
+          -736,
+          -3,
+          138,
+          -37,
+          125,
+          2121,
+          562,
+          -691,
+          198,
+          0,
+          0,
+          28,
+          336,
+          -2,
+          335,
+          594,
+          18,
+          10,
+          -268,
+          71,
+          119,
+          0,
+          300,
+          -211,
+          -68,
+          243
+        ],
+        "expected-pair-two": [
+          510,
+          184,
+          538,
+          634,
+          892,
+          -1263,
+          2490,
+          1978,
+          -72,
+          -1146,
+          -309,
+          -206,
+          1074,
+          -2453,
+          -1785,
+          793,
+          -348,
+          3406,
+          -1175,
+          -185,
+          0,
+          246,
+          0,
+          352,
+          0,
+          596,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          -381,
+          -93,
+          0,
+          0,
+          0,
+          108,
+          0,
+          0,
+          -1471,
+          0,
+          86,
+          1473,
+          10,
+          392,
+          1237,
+          1297,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -814,
+          -28,
+          -89,
+          385,
+          -869,
+          1738,
+          -244,
+          -998,
+          -167,
+          -58,
+          75,
+          -162,
+          2220,
+          850,
+          -1624,
+          305,
+          0,
+          0,
+          28,
+          643,
+          -2,
+          481,
+          764,
+          219,
+          10,
+          -211,
+          105,
+          62,
+          1,
+          247,
+          -560,
+          -12,
+          364
+        ]
+      },
+      "paired_o": {}
+    },
+    "abc-fixed-first": {
+      "states": 160,
+      "multi_order_states": 160,
+      "selective_states": 0,
+      "fixed_first": true,
+      "timing": {
+        "device": "cpu",
+        "warmed_median_ms": {
+          "cpu": 89.0118999814149,
+          "cuda": 134.22129998798482
+        },
+        "coefficient_parity": true
+      },
+      "weights_sha256": {
+        "gated-two": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+        "fixed-first-learned": "e2a9467e5f199862d96d1b7c3c752bf3c1679b5f762aa6503abfdb2177920d5e"
+      },
+      "models": {
+        "fixed-two": {
+          "family": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075,
+            "by_family": {
+              "crossing": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.140625,
+                "missed_in_forecast": 0.125
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.046875,
+                "missed_in_forecast": 0.09375
+              },
+              "shield": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.078125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.046875
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075
+          },
+          "deployment": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075
+          },
+          "opponent": {
+            "points": 0.625,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 3,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.075
+          },
+          "diagnostic-e": {
+            "points": 0.59375,
+            "baseline": 0.5416666666666666,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.15625,
+            "missed_in_forecast": 0.010416666666666666,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              }
+            }
+          },
+          "diagnostic-o": {
+            "points": 0.63125,
+            "baseline": 0.53125,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "target": 7,
+              "route": 20
+            },
+            "missed_in_shortlist": 0.175,
+            "missed_in_forecast": 0.0125,
+            "by_family": {
+              "crossing": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.3125,
+                "missed_in_forecast": 0.0
+              },
+              "ridge": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.21875,
+                "missed_in_forecast": 0.0625
+              },
+              "shield": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.15625,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              }
+            }
+          }
+        },
+        "gated-two": {
+          "family": {
+            "points": 0.6375000000000001,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 2,
+            "actions": {
+              "joint": 16,
+              "route": 33,
+              "target": 6
+            },
+            "missed_in_shortlist": 0.0375,
+            "missed_in_forecast": 0.09375,
+            "by_family": {
+              "crossing": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.046875,
+                "missed_in_forecast": 0.1875
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.140625
+              },
+              "shield": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.078125,
+                "missed_in_forecast": 0.0625
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.046875
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.65625,
+            "baseline": 0.55,
+            "gains": 25,
+            "losses": 2,
+            "actions": {
+              "route": 50,
+              "target": 3,
+              "joint": 8
+            },
+            "missed_in_shortlist": 0.05,
+            "missed_in_forecast": 0.0625
+          },
+          "deployment": {
+            "points": 0.64375,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 2,
+            "actions": {
+              "target": 10,
+              "joint": 14,
+              "route": 30
+            },
+            "missed_in_shortlist": 0.04375,
+            "missed_in_forecast": 0.08125
+          },
+          "opponent": {
+            "points": 0.65625,
+            "baseline": 0.55,
+            "gains": 26,
+            "losses": 2,
+            "actions": {
+              "route": 46,
+              "joint": 12,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.053125,
+            "missed_in_forecast": 0.059375
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 11,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.052083333333333336,
+            "missed_in_forecast": 0.03125,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          },
+          "diagnostic-o": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 16,
+            "losses": 1,
+            "actions": {
+              "joint": 20,
+              "route": 24
+            },
+            "missed_in_shortlist": 0.11875,
+            "missed_in_forecast": 0.0125,
+            "by_family": {
+              "crossing": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              },
+              "open": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              },
+              "ridge": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.15625,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        },
+        "fixed-first-learned": {
+          "family": {
+            "points": 0.64375,
+            "baseline": 0.55,
+            "gains": 21,
+            "losses": 2,
+            "actions": {
+              "route": 50,
+              "target": 1,
+              "joint": 3
+            },
+            "missed_in_shortlist": 0.059375,
+            "missed_in_forecast": 0.065625,
+            "by_family": {
+              "crossing": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.03125
+              },
+              "open": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.140625
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.046875,
+                "missed_in_forecast": 0.09375
+              },
+              "shield": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.046875
+              },
+              "spider": {
+                "points": 0.71875,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.015625
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6375000000000001,
+            "baseline": 0.55,
+            "gains": 20,
+            "losses": 2,
+            "actions": {
+              "route": 48,
+              "joint": 2,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.065625,
+            "missed_in_forecast": 0.065625
+          },
+          "deployment": {
+            "points": 0.6312500000000001,
+            "baseline": 0.55,
+            "gains": 18,
+            "losses": 2,
+            "actions": {
+              "route": 46,
+              "joint": 6
+            },
+            "missed_in_shortlist": 0.065625,
+            "missed_in_forecast": 0.071875
+          },
+          "opponent": {
+            "points": 0.65625,
+            "baseline": 0.55,
+            "gains": 26,
+            "losses": 2,
+            "actions": {
+              "route": 60,
+              "joint": 1
+            },
+            "missed_in_shortlist": 0.05,
+            "missed_in_forecast": 0.0625
+          },
+          "diagnostic-e": {
+            "points": 0.625,
+            "baseline": 0.5416666666666666,
+            "gains": 6,
+            "losses": 0,
+            "actions": {
+              "route": 15
+            },
+            "missed_in_shortlist": 0.09375,
+            "missed_in_forecast": 0.041666666666666664,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0625
+              },
+              "shield": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.03125
+              }
+            }
+          },
+          "diagnostic-o": {
+            "points": 0.68125,
+            "baseline": 0.53125,
+            "gains": 15,
+            "losses": 1,
+            "actions": {
+              "joint": 8,
+              "route": 32,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.1125,
+            "missed_in_forecast": 0.025,
+            "by_family": {
+              "crossing": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "open": {
+                "points": 0.75,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0
+              },
+              "ridge": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0625
+              },
+              "shield": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.15625,
+                "missed_in_forecast": 0.0
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        }
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033"
+      },
+      "full_coefficients": {
+        "gated-two": [
+          930,
+          -181,
+          654,
+          658,
+          823,
+          -1461,
+          912,
+          -244,
+          -13,
+          -359,
+          -289,
+          -948,
+          491,
+          -353,
+          -443,
+          1301,
+          -391,
+          261,
+          95,
+          166,
+          0,
+          479,
+          0,
+          -16,
+          0,
+          -337,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          587,
+          -169,
+          0,
+          0,
+          0,
+          223,
+          0,
+          0,
+          -976,
+          0,
+          483,
+          303,
+          553,
+          446,
+          719,
+          842,
+          -821,
+          -684,
+          472,
+          351,
+          6,
+          0,
+          -34,
+          -225,
+          -1154,
+          296,
+          -444,
+          -265,
+          -406,
+          479,
+          -838,
+          -807,
+          469,
+          493,
+          598,
+          -826,
+          1849,
+          742,
+          -1000,
+          2,
+          0,
+          0,
+          36,
+          -35,
+          0,
+          184,
+          463,
+          55,
+          4,
+          -188,
+          13,
+          69,
+          -1,
+          242,
+          40,
+          -58,
+          409
+        ],
+        "fixed-first-learned": [
+          930,
+          -181,
+          654,
+          658,
+          991,
+          -2415,
+          1157,
+          -76,
+          451,
+          13,
+          576,
+          -1729,
+          840,
+          -1349,
+          -1452,
+          1301,
+          -78,
+          115,
+          1105,
+          166,
+          0,
+          789,
+          0,
+          -16,
+          0,
+          -83,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          273,
+          144,
+          0,
+          0,
+          0,
+          356,
+          0,
+          0,
+          -1791,
+          0,
+          500,
+          655,
+          -257,
+          -196,
+          708,
+          821,
+          -821,
+          -684,
+          472,
+          351,
+          6,
+          0,
+          -34,
+          -225,
+          -1256,
+          291,
+          -1254,
+          -260,
+          -1221,
+          3180,
+          -830,
+          -993,
+          469,
+          493,
+          598,
+          -1089,
+          1754,
+          968,
+          -616,
+          2,
+          0,
+          0,
+          36,
+          -35,
+          0,
+          17,
+          463,
+          104,
+          4,
+          -178,
+          70,
+          59,
+          0,
+          243,
+          40,
+          -127,
+          409
+        ]
+      },
+      "paired_o": {
+        "gated-two": {
+          "fixed-two": {
+            "delta_points": 0.05625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.15625
+          }
+        },
+        "fixed-first-learned": {
+          "fixed-two": {
+            "delta_points": 0.05,
+            "seeds": 20,
+            "exact_one_sided_p": 0.1875
+          },
+          "gated-two": {
+            "delta_points": -0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.6875
+          }
+        }
+      }
+    },
+    "abco-fixed-first": {
+      "states": 240,
+      "multi_order_states": 240,
+      "selective_states": 80,
+      "fixed_first": true,
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 165.9007999987807,
+          "cuda": 134.7910000185948
+        },
+        "coefficient_parity": true
+      },
+      "weights_sha256": {
+        "gated-two": "611cb3b8bb61d6ffbe1dc835cf7700db1c47a8d61f0eb70509643c2cc0900040",
+        "fixed-first-learned": "2ff67516e2858afed7d5cab2472fac7227ee44b92ec87fe7131f9c70c3ad9f77"
+      },
+      "models": {
+        "fixed-two": {
+          "family": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667,
+            "by_family": {
+              "crossing": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.5625,
+                "missed_in_shortlist": 0.19791666666666666,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.10416666666666667,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "shield": {
+                "points": 0.53125,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.052083333333333336
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.08333333333333333,
+                "missed_in_forecast": 0.03125
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "deployment": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "opponent": {
+            "points": 0.6270833333333333,
+            "baseline": 0.54375,
+            "gains": 26,
+            "losses": 3,
+            "actions": {
+              "route": 61,
+              "target": 15
+            },
+            "missed_in_shortlist": 0.10416666666666667,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "diagnostic-e": {
+            "points": 0.59375,
+            "baseline": 0.5416666666666666,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 2
+            },
+            "missed_in_shortlist": 0.15625,
+            "missed_in_forecast": 0.010416666666666666,
+            "by_family": {
+              "ridge": {
+                "points": 0.5,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.1875,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.0
+              }
+            }
+          }
+        },
+        "gated-two": {
+          "family": {
+            "points": 0.6625,
+            "baseline": 0.54375,
+            "gains": 36,
+            "losses": 2,
+            "actions": {
+              "joint": 22,
+              "route": 62,
+              "target": 4
+            },
+            "missed_in_shortlist": 0.07708333333333334,
+            "missed_in_forecast": 0.04583333333333333,
+            "by_family": {
+              "crossing": {
+                "points": 0.7083333333333334,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.08333333333333333
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.11458333333333333,
+                "missed_in_forecast": 0.07291666666666667
+              },
+              "shield": {
+                "points": 0.59375,
+                "missed_in_shortlist": 0.041666666666666664,
+                "missed_in_forecast": 0.041666666666666664
+              },
+              "spider": {
+                "points": 0.7395833333333334,
+                "missed_in_shortlist": 0.052083333333333336,
+                "missed_in_forecast": 0.010416666666666666
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.6666666666666666,
+            "baseline": 0.54375,
+            "gains": 41,
+            "losses": 3,
+            "actions": {
+              "route": 77,
+              "target": 3,
+              "joint": 26
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.05
+          },
+          "deployment": {
+            "points": 0.6333333333333333,
+            "baseline": 0.54375,
+            "gains": 27,
+            "losses": 2,
+            "actions": {
+              "target": 8,
+              "joint": 26,
+              "route": 47
+            },
+            "missed_in_shortlist": 0.09375,
+            "missed_in_forecast": 0.058333333333333334
+          },
+          "opponent": {
+            "points": 0.6708333333333333,
+            "baseline": 0.54375,
+            "gains": 43,
+            "losses": 2,
+            "actions": {
+              "route": 72,
+              "joint": 28,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.06875,
+            "missed_in_forecast": 0.04583333333333333
+          },
+          "diagnostic-e": {
+            "points": 0.65625,
+            "baseline": 0.5416666666666666,
+            "gains": 7,
+            "losses": 0,
+            "actions": {
+              "route": 13,
+              "joint": 4
+            },
+            "missed_in_shortlist": 0.0625,
+            "missed_in_forecast": 0.041666666666666664,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.65625,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.0625
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        },
+        "fixed-first-learned": {
+          "family": {
+            "points": 0.6541666666666666,
+            "baseline": 0.54375,
+            "gains": 33,
+            "losses": 2,
+            "actions": {
+              "route": 72,
+              "joint": 10,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.08333333333333333,
+            "missed_in_forecast": 0.04791666666666667,
+            "by_family": {
+              "crossing": {
+                "points": 0.7291666666666667,
+                "missed_in_shortlist": 0.020833333333333332,
+                "missed_in_forecast": 0.020833333333333332
+              },
+              "open": {
+                "points": 0.6041666666666667,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.10416666666666667
+              },
+              "ridge": {
+                "points": 0.6458333333333334,
+                "missed_in_shortlist": 0.13541666666666666,
+                "missed_in_forecast": 0.052083333333333336
+              },
+              "shield": {
+                "points": 0.5520833333333333,
+                "missed_in_shortlist": 0.09375,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.7395833333333334,
+                "missed_in_shortlist": 0.03125,
+                "missed_in_forecast": 0.03125
+              }
+            }
+          },
+          "cohort": {
+            "points": 0.65625,
+            "baseline": 0.54375,
+            "gains": 37,
+            "losses": 3,
+            "actions": {
+              "route": 79,
+              "joint": 13,
+              "target": 1
+            },
+            "missed_in_shortlist": 0.075,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "deployment": {
+            "points": 0.6541666666666666,
+            "baseline": 0.54375,
+            "gains": 32,
+            "losses": 2,
+            "actions": {
+              "route": 67,
+              "joint": 18
+            },
+            "missed_in_shortlist": 0.07708333333333334,
+            "missed_in_forecast": 0.05416666666666667
+          },
+          "opponent": {
+            "points": 0.6770833333333333,
+            "baseline": 0.54375,
+            "gains": 44,
+            "losses": 2,
+            "actions": {
+              "route": 87,
+              "target": 1,
+              "joint": 13
+            },
+            "missed_in_shortlist": 0.06041666666666667,
+            "missed_in_forecast": 0.04791666666666667
+          },
+          "diagnostic-e": {
+            "points": 0.6666666666666666,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 4,
+              "route": 14
+            },
+            "missed_in_shortlist": 0.0625,
+            "missed_in_forecast": 0.03125,
+            "by_family": {
+              "ridge": {
+                "points": 0.625,
+                "missed_in_shortlist": 0.0625,
+                "missed_in_forecast": 0.0
+              },
+              "shield": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.125,
+                "missed_in_forecast": 0.03125
+              },
+              "spider": {
+                "points": 0.6875,
+                "missed_in_shortlist": 0.0,
+                "missed_in_forecast": 0.0625
+              }
+            }
+          }
+        }
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef"
+      },
+      "full_coefficients": {
+        "gated-two": [
+          510,
+          184,
+          538,
+          634,
+          255,
+          -1461,
+          1010,
+          447,
+          124,
+          -491,
+          -127,
+          -429,
+          648,
+          -102,
+          -505,
+          785,
+          -284,
+          421,
+          -163,
+          -94,
+          0,
+          249,
+          0,
+          287,
+          0,
+          -49,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          -117,
+          -75,
+          0,
+          0,
+          0,
+          -73,
+          0,
+          0,
+          -805,
+          0,
+          242,
+          177,
+          325,
+          70,
+          575,
+          722,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -860,
+          -59,
+          -60,
+          -101,
+          -354,
+          453,
+          -340,
+          -736,
+          -3,
+          138,
+          -37,
+          125,
+          2121,
+          562,
+          -691,
+          198,
+          0,
+          0,
+          28,
+          336,
+          -2,
+          335,
+          594,
+          18,
+          10,
+          -268,
+          71,
+          119,
+          0,
+          300,
+          -211,
+          -68,
+          243
+        ],
+        "fixed-first-learned": [
+          510,
+          184,
+          538,
+          634,
+          1725,
+          -1128,
+          1362,
+          1790,
+          684,
+          -98,
+          -984,
+          -915,
+          1659,
+          1334,
+          -947,
+          785,
+          -595,
+          1641,
+          840,
+          -106,
+          0,
+          871,
+          0,
+          341,
+          0,
+          7,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          116,
+          302,
+          0,
+          0,
+          0,
+          -398,
+          0,
+          0,
+          -1136,
+          0,
+          212,
+          -109,
+          -732,
+          483,
+          774,
+          1427,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -497,
+          -225,
+          -305,
+          259,
+          -959,
+          3385,
+          -730,
+          -1234,
+          -361,
+          113,
+          -95,
+          -97,
+          2089,
+          511,
+          -1833,
+          425,
+          0,
+          0,
+          28,
+          385,
+          -2,
+          430,
+          863,
+          95,
+          10,
+          -353,
+          128,
+          204,
+          1,
+          67,
+          -211,
+          -34,
+          14
+        ]
+      },
+      "paired_o": {}
+    }
+  },
+  "native_replay": {
+    "family": "crossing",
+    "seed": 20263017,
+    "deployment": "approach",
+    "opponent": "rules",
+    "allied": {
+      "action": [
+        1,
+        0,
+        1
+      ],
+      "win": -1,
+      "extended_branches": 0
+    },
+    "enemy": {
+      "action": [
+        1,
+        0,
+        2
+      ],
+      "win": 1,
+      "extended_branches": 2
+    }
+  }
+}

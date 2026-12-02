@@ -1,0 +1,682 @@
+{
+  "cohort": "o",
+  "checkpoints": [
+    40,
+    80,
+    160
+  ],
+  "extra_horizon": 320,
+  "states": 80,
+  "alternatives": 675,
+  "baseline": 0.53125,
+  "oracle": 0.81875,
+  "presets": {
+    "fixed-two": {
+      "160": 0.60625,
+      "320": 0.63125
+    },
+    "gated-two": {
+      "160": 0.63125,
+      "320": 0.7
+    },
+    "all": {
+      "160": 0.7,
+      "320": 0.81875
+    }
+  },
+  "cpu_seconds": 1602.3125,
+  "cases": [
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263001,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 10.328125,
+      "table": "corpus-open-20263001-rules.tsv",
+      "sha256": "00cfe7b833d71d9e638d2bdb2936ba3b48d394bd877f0aa4963f1e12be0d0b23"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263001,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 9.546875,
+      "table": "corpus-open-20263001-v18.tsv",
+      "sha256": "00cfe7b833d71d9e638d2bdb2936ba3b48d394bd877f0aa4963f1e12be0d0b23"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263002,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 52.109375,
+      "table": "corpus-crossing-20263002-rules.tsv",
+      "sha256": "5acbbf2cb3de13245fcc232b5862945d1bc95a9494811803aafa99b023f16e8a"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263002,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 52.015625,
+      "table": "corpus-crossing-20263002-v18.tsv",
+      "sha256": "1e33cd17ce6c84c7dc4ee0f29f2ccd86c2278f17f30347ff0993ab2cf5029996"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263003,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 31.8125,
+      "table": "corpus-ridge-20263003-rules.tsv",
+      "sha256": "db358703baff14c3243389a341ec7545fe341d39f156f96edbaa4f167879aced"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263003,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 30.328125,
+      "table": "corpus-ridge-20263003-v18.tsv",
+      "sha256": "105bdbe821e4848f3be4f8efa719c6f317e5170f7b4ab48d2a22f6d2722d3886"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263004,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 32.53125,
+      "table": "corpus-shield-20263004-rules.tsv",
+      "sha256": "4638c2c4f27a44f81b75969945cc06a07addc1a0daec3514146d57523d4d1eed"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263004,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 36.375,
+      "table": "corpus-shield-20263004-v18.tsv",
+      "sha256": "c0a6206a06afe622112109392ebbbac9fcdcc0c12acc3de8333c348a02b4ee2f"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263005,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 25.734375,
+      "table": "corpus-spider-20263005-rules.tsv",
+      "sha256": "aeca489a05939f58c24453ac152bdbda9f11e112c748f1350e856a0ed10eb9d8"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263005,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 27.359375,
+      "table": "corpus-spider-20263005-v18.tsv",
+      "sha256": "9f6b5d4059a10ff0d2adbc8b5eb313ffadbe461bbb60f63950c2de4ec55bdd2f"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263006,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 15.015625,
+      "table": "corpus-open-20263006-rules.tsv",
+      "sha256": "cfd09f2645681efcba43ac37951bf2ccfbb3028c3d3c11a2fabe80e37ff601b8"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263006,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 14.578125,
+      "table": "corpus-open-20263006-v18.tsv",
+      "sha256": "deb0eb7ce5c3210e6980fb5bbfd3b3a422e414b299ce91c80c086acb9a7397ec"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263007,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 15.75,
+      "table": "corpus-crossing-20263007-rules.tsv",
+      "sha256": "484ba3620ae9c3b7f80ed9e7ffe02179a078623daec9049243dc5fed62e996d4"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263007,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 16.6875,
+      "table": "corpus-crossing-20263007-v18.tsv",
+      "sha256": "e6cec6287e427bbf01b0607e6edac2b7117bb6c4c7e3bc58ce54be66b2e6f130"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263008,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 61.0,
+      "table": "corpus-ridge-20263008-rules.tsv",
+      "sha256": "df20d05b775394e99311d9987451e6f6ff194031a25305d053b6e1a926447ddc"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263008,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 54.265625,
+      "table": "corpus-ridge-20263008-v18.tsv",
+      "sha256": "991bd54874fb79eac4aea3dce247e3faa3e36dd9fe2ad06726aa1f6c5e6031dc"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263009,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 78.328125,
+      "table": "corpus-shield-20263009-rules.tsv",
+      "sha256": "8773120a1847dc2c76834942eef3045a8dfa14390e771ae32f81513532ca94ba"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263009,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 76.625,
+      "table": "corpus-shield-20263009-v18.tsv",
+      "sha256": "3d7e91a5d6b7e5ac74981ab42b142504d0c1612069541e2ae26741d0e09a09a3"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263010,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 94.984375,
+      "table": "corpus-spider-20263010-rules.tsv",
+      "sha256": "e6926a29d81cdb6abbbf87005d5a97febeac28fc7dc91748389fd0b056b3e7f3"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263010,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 102.734375,
+      "table": "corpus-spider-20263010-v18.tsv",
+      "sha256": "cd8c19cab70c2b4cbe8f5b209521a2aa083dcc0aa4bc34e56a90e2fd2e60e7f5"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263011,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 11.875,
+      "table": "corpus-open-20263011-rules.tsv",
+      "sha256": "e6a36939f73d8e87501219bc163630780b3d809e7093b2e3d45d4e6f8ce9352e"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263011,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 11.84375,
+      "table": "corpus-open-20263011-v18.tsv",
+      "sha256": "d433342271e3faae1db83f1d213a31c1133f49958d69a0c108f3420fbd634865"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263012,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 28.4375,
+      "table": "corpus-crossing-20263012-rules.tsv",
+      "sha256": "8c78435b2536a80f311b62cbfb0db18c97df8d1ed5399d004b7ad497e66ed794"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263012,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 27.984375,
+      "table": "corpus-crossing-20263012-v18.tsv",
+      "sha256": "b5e037b184037b7575ec84910432116f4a32f15ac64fc3c25eff028da8cedec7"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263013,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 19.671875,
+      "table": "corpus-ridge-20263013-rules.tsv",
+      "sha256": "60881b2930fd6189bf11be17eb07b5af5e822ecc446e5bd12470cdf13c323740"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263013,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 19.5,
+      "table": "corpus-ridge-20263013-v18.tsv",
+      "sha256": "60881b2930fd6189bf11be17eb07b5af5e822ecc446e5bd12470cdf13c323740"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263014,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 27.078125,
+      "table": "corpus-shield-20263014-rules.tsv",
+      "sha256": "577c6b2c999ef7b00712cf01f96648e9f124277000c7ce0e46a5a736058e2c49"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263014,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 25.5625,
+      "table": "corpus-shield-20263014-v18.tsv",
+      "sha256": "7012e37308d450f8191f30a19ce869e06269fa097da00f2f275639ccb86a4bfe"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263015,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 89.90625,
+      "table": "corpus-spider-20263015-rules.tsv",
+      "sha256": "54fc4f4c51459a73d2dd1dd1acd055a4ec23e7eb9783b9726223d203b5cb5592"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263015,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 76.078125,
+      "table": "corpus-spider-20263015-v18.tsv",
+      "sha256": "c5fff7b591dd6609b0e0db44cba8356728d3347dd642c02bf812a97e5b1e05f2"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263016,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 55.640625,
+      "table": "corpus-open-20263016-rules.tsv",
+      "sha256": "09ba4a72eeec84f8b09934037b03bb0576b944d5d4cdfcbde6ce7beca67618bd"
+    },
+    {
+      "cohort": "o",
+      "family": "open",
+      "seed": 20263016,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 49.703125,
+      "table": "corpus-open-20263016-v18.tsv",
+      "sha256": "dd67b3e38d839cad3357ba0b2dce051480c5ba8851040ddb2b1e33326ae81cec"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263017,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 43.3125,
+      "table": "corpus-crossing-20263017-rules.tsv",
+      "sha256": "56be4c69045212bddbae7c6da8c9ecf65d51fe1bfd3fcdd4ff5c43a353afa74c"
+    },
+    {
+      "cohort": "o",
+      "family": "crossing",
+      "seed": 20263017,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 38.078125,
+      "table": "corpus-crossing-20263017-v18.tsv",
+      "sha256": "5e07bb9a09baed252c435e9315d90d5a0f1daef4ac96a43afd75f6f1d77842c4"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263018,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 47.1875,
+      "table": "corpus-ridge-20263018-rules.tsv",
+      "sha256": "1b0f33060b7a48d4e7ad95eb0033d59367f80f4138a873f69d8df201ea74b52c"
+    },
+    {
+      "cohort": "o",
+      "family": "ridge",
+      "seed": 20263018,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 42.78125,
+      "table": "corpus-ridge-20263018-v18.tsv",
+      "sha256": "74bb6b80288bb20dd96f5caab4fa9c606170658dd30f1b6830e3a93ce47a8191"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263019,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 35.515625,
+      "table": "corpus-shield-20263019-rules.tsv",
+      "sha256": "d24c00f2ed557776cbcae7aadba9c468fa407cc0db52a08bc0a88ef976fc5d9c"
+    },
+    {
+      "cohort": "o",
+      "family": "shield",
+      "seed": 20263019,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 46.71875,
+      "table": "corpus-shield-20263019-v18.tsv",
+      "sha256": "74dae3cf8d6faf17ec7ff50e29e4ba25ad161dac7eceb0cccd65806e29e96678"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263020,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 37.578125,
+      "table": "corpus-spider-20263020-rules.tsv",
+      "sha256": "7bfbaf8d15f1994e1dd86fe4aac9b88b5c9cddc4f216950d90acce4c71889ace"
+    },
+    {
+      "cohort": "o",
+      "family": "spider",
+      "seed": 20263020,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 29.75,
+      "table": "corpus-spider-20263020-v18.tsv",
+      "sha256": "ef82c854db1794b98f65b76a02cda8a7bdc7de380e10ab68ed7be3448519f7e8"
+    }
+  ],
+  "run": "rts-vox-contact-forecast-corpus-v1",
+  "generation": "8065064ae1758dd1739e9d4cfbedbfce4ed3073a14d7068ce38cdbbb1cd287b5",
+  "index_sha256": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+  "scorer_sha256": "b6eefe7206ee8575f1adf38945a97f48029ad3ee8d2f24d1988866b705d8f471",
+  "external_final_report": 30,
+  "cap_diagnostic": {
+    "fixed-two": {
+      "2": {
+        "points": 0.63125,
+        "nominal_ticks": 57600,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.5625,
+          "ridge": 0.5625,
+          "shield": 0.59375,
+          "spider": 0.75
+        }
+      },
+      "3-stop-24": {
+        "points": 0.69375,
+        "nominal_ticks": 67200,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.6875,
+          "ridge": 0.6875,
+          "shield": 0.59375,
+          "spider": 0.75
+        }
+      },
+      "3-stop-48": {
+        "points": 0.69375,
+        "nominal_ticks": 67200,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.6875,
+          "ridge": 0.6875,
+          "shield": 0.59375,
+          "spider": 0.75
+        }
+      },
+      "4-stop-24": {
+        "points": 0.70625,
+        "nominal_ticks": 78240,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.6875,
+          "shield": 0.59375,
+          "spider": 0.75
+        }
+      },
+      "4-stop-48": {
+        "points": 0.70625,
+        "nominal_ticks": 78240,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.6875,
+          "shield": 0.59375,
+          "spider": 0.75
+        }
+      },
+      "4": {
+        "points": 0.73125,
+        "nominal_ticks": 88160,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.6875,
+          "shield": 0.65625,
+          "spider": 0.8125
+        }
+      }
+    },
+    "gated-two": {
+      "2": {
+        "points": 0.6875,
+        "nominal_ticks": 52320,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "3-stop-24": {
+        "points": 0.7125,
+        "nominal_ticks": 57920,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "3-stop-48": {
+        "points": 0.7125,
+        "nominal_ticks": 57920,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "4-stop-24": {
+        "points": 0.725,
+        "nominal_ticks": 67200,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "4-stop-48": {
+        "points": 0.725,
+        "nominal_ticks": 67200,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "4": {
+        "points": 0.75,
+        "nominal_ticks": 82400,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      }
+    },
+    "expected-pair-two": {
+      "2": {
+        "points": 0.6875,
+        "nominal_ticks": 53920,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.71875,
+          "spider": 0.59375
+        }
+      },
+      "3-stop-24": {
+        "points": 0.70625,
+        "nominal_ticks": 60640,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.71875,
+          "spider": 0.6875
+        }
+      },
+      "3-stop-48": {
+        "points": 0.70625,
+        "nominal_ticks": 60640,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.71875,
+          "spider": 0.6875
+        }
+      },
+      "4-stop-24": {
+        "points": 0.70625,
+        "nominal_ticks": 71360,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.71875,
+          "spider": 0.6875
+        }
+      },
+      "4-stop-48": {
+        "points": 0.70625,
+        "nominal_ticks": 71360,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.71875,
+          "spider": 0.6875
+        }
+      },
+      "4": {
+        "points": 0.73125,
+        "nominal_ticks": 85760,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.71875,
+          "spider": 0.75
+        }
+      }
+    },
+    "nominal_ticks_definition": "Requested tick offsets including the forecast control. Early battle termination is not deducted."
+  }
+}

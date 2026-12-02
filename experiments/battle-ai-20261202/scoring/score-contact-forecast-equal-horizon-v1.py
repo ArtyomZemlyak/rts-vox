@@ -32,8 +32,8 @@ def scopes():
                     yield family, seed, deployment, (roster + index + approach + 1) % 2 == 0, opponent
 
 
-def paired(cases, candidate, reference):
-    new, old = MODES.index(candidate), MODES.index(reference)
+def paired(cases, candidate, reference, modes=MODES):
+    new, old = modes.index(candidate), modes.index(reference)
     deltas, sizes = Counter(), Counter()
     for case in cases:
         seed = case["seed"]
