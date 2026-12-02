@@ -8,6 +8,8 @@ const CALIBRATION_WIDTH: usize = 1 + 3 * 7;
 const CALIBRATION_SCALE: f64 = 10_000.0;
 const CALIBRATION_MARGIN: f64 = 0.1;
 const PAIR_SLOT_WIDTH: usize = 1 + 2 * INTERACTION_FEATURE_COUNT;
+const SWAP_KINDS: [usize; 4] = [0, 1, 2, 4];
+pub(super) const FIXED_SWAP_WIDTH: usize = 13 + 2 * INTERACTION_FEATURE_COUNT;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -55,6 +57,7 @@ pub(super) struct Settings<'a> {
     diversity: Option<u32>,
     calibration: Option<&'a [i32]>,
     pair_slot: Option<PairSlot<'a>>,
+    fixed_swap: bool,
 }
 
 impl<'a> Settings<'a> {
@@ -66,10 +69,26 @@ impl<'a> Settings<'a> {
         self.pair_slot.is_some()
     }
 
+    pub(super) fn with_fixed_swap(self, fixed_swap: bool) -> Self {
+        assert!(!fixed_swap || (self.limit == 3 && self.horizon == 160 && self.early_stop.is_none()
+            && self.diversity.is_none() && self.calibration.is_none() && self.pair_slot.is_none()
+            && matches!(self.ranker, Ranker::Static(_))),
+            "fixed swaps need three unscreened 160-tick forecasts and no other ranker overrides");
+        Self { fixed_swap, ..self }
+    }
+
+    fn uses_fixed_swap(self, weights: &[i32]) -> bool {
+        self.fixed_swap && weights.len() == FIXED_SWAP_WIDTH
+    }
+
+    fn active(self, weights: &[i32]) -> bool {
+        self.uses_fixed_swap(weights) || weights.iter().any(|&weight| weight != 0)
+    }
+
     pub(super) fn followup_horizon(self) -> u32 {
         assert!(self.limit == 2 && self.horizon >= 2 && self.early_stop.is_none()
             && self.extension.is_none() && self.diversity.is_none() && self.calibration.is_none()
-            && self.pair_slot.is_none() && matches!(self.ranker, Ranker::Fixed | Ranker::Static(_)),
+            && self.pair_slot.is_none() && !self.fixed_swap && matches!(self.ranker, Ranker::Fixed | Ranker::Static(_)),
             "contact follow-up needs two fixed or static forecasts without extensions");
         self.horizon / 2
     }
@@ -104,6 +123,7 @@ pub(super) struct Work {
     finalists: u32,
     extended: u32,
     paired_slot: Option<[usize; 3]>,
+    fixed_swap: Option<(usize, [usize; 3])>,
 }
 
 impl Work {
@@ -118,6 +138,12 @@ impl Work {
         }
         if show_paired_slot {
             write!(output, "\t{:?}", self.paired_slot.unwrap_or([3, 0, 0])).unwrap();
+        }
+        if settings.fixed_swap {
+            let swap = self.fixed_swap.map_or([-1, 3, 0, 0], |(index, [kind, first, second])| {
+                [index as i64, kind as i64, first as i64, second as i64]
+            });
+            write!(output, "\t{swap:?}").unwrap();
         }
         output
     }
@@ -176,7 +202,8 @@ pub(super) fn settings<'a>(
     assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, pair_slot: None }
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration,
+                    pair_slot: None, fixed_swap: false }
         .with_paired_slot(pair_slot))
 }
 
@@ -295,6 +322,75 @@ fn pair_score(weights: &[i32], left: &[i64; INTERACTION_FEATURE_COUNT], right: &
     let gaps = left.iter().zip(right).map(|(&a, &b)| (a - b).abs() / 2);
     std::iter::once(CONTACT_FEATURE_SCALE).chain(midpoint).chain(gaps).chain(geometry.iter().copied()).zip(weights)
         .map(|(input, &weight)| input * i64::from(weight)).sum()
+}
+
+type PreparedSwap = (Vec<(Plan, BlastRange)>, Option<(usize, [usize; 3])>);
+
+fn fixed_swap_shortlist(
+    plans: &[Plan],
+    state: &RecordedDecision,
+    contexts: &context::ByAction,
+    origin: &impl Fn() -> BlastRange,
+    weights: &[i32],
+) -> PreparedSwap {
+    let mut admitted = BTreeMap::new();
+    let mut fixed: Vec<_> = rank_plans(plans, state, Ranker::Fixed, contexts).into_iter().filter_map(|plan| {
+        let world = apply_contact_plan(origin(), state, plan);
+        admitted.insert(plan, world.is_some());
+        world.map(|world| (plan, world))
+    }).take(3).collect();
+    if fixed.len() != 3 || weights.iter().all(|&weight| weight == 0) {
+        return (fixed, None);
+    }
+    let features: BTreeMap<_, _> = plans.iter().map(|&plan| (plan, rank_features(state, plan, contexts))).collect();
+    let moves: Vec<_> = plans.iter().filter_map(|plan| match plan { Plan::Move(id) => Some(*id), _ => None }).collect();
+    let pairs = state.paired_moves(&moves);
+    let fixed_plans = [fixed[0].0, fixed[1].0, fixed[2].0];
+    let mut ranked = Vec::new();
+    for candidate in plans.iter().copied().chain(pairs).filter(|plan| !fixed_plans.contains(plan)) {
+        let key = contact_key(candidate);
+        let (inputs, gaps): ([i64; INTERACTION_FEATURE_COUNT], [i64; INTERACTION_FEATURE_COUNT]) = match candidate {
+            Plan::MovePair(first, second) => {
+                let left = features[&Plan::Move(first)];
+                let right = features[&Plan::Move(second)];
+                (std::array::from_fn(|i| (left[i] + right[i]) / 2),
+                 std::array::from_fn(|i| (left[i] - right[i]).abs() / 2))
+            }
+            _ => (features[&candidate], [0; INTERACTION_FEATURE_COUNT]),
+        };
+        for (index, old) in fixed_plans.into_iter().enumerate() {
+            let old_kind = contact_key(old)[0];
+            let other_count = fixed_plans.iter().enumerate()
+                .filter(|&(position, plan)| position != index && contact_key(*plan)[0] == key[0]).count();
+            let scale = |flag| CONTACT_FEATURE_SCALE * i64::from(flag);
+            let flags = std::iter::once(CONTACT_FEATURE_SCALE)
+                .chain(SWAP_KINDS.map(|kind| scale(kind == key[0])))
+                .chain(SWAP_KINDS.map(|kind| scale(kind == old_kind)))
+                .chain((0..3).map(|position| scale(index == position)))
+                .chain(std::iter::once(CONTACT_FEATURE_SCALE * other_count as i64));
+            let difference = inputs.into_iter().zip(features[&old]).map(|(new, previous)| new - previous);
+            let score: i64 = flags.chain(difference).chain(gaps).zip(weights)
+                .map(|(feature, &weight)| feature * i64::from(weight)).sum();
+            if score > 0 {
+                ranked.push((Reverse(score), index, key, candidate));
+            }
+        }
+    }
+    ranked.sort_unstable();
+    for (_, index, key, plan) in ranked {
+        if let Plan::MovePair(first, second) = plan {
+            if ![Plan::Move(first), Plan::Move(second)].into_iter().all(|parent| {
+                *admitted.entry(parent).or_insert_with(|| apply_contact_plan(origin(), state, parent).is_some())
+            }) {
+                continue;
+            }
+        }
+        if let Some(world) = apply_contact_plan(origin(), state, plan) {
+            fixed[index] = (plan, world);
+            return (fixed, Some((index, key)));
+        }
+    }
+    (fixed, None)
 }
 
 type GeometryByPair = BTreeMap<Plan, [i64; PAIR_GEOMETRY_FEATURE_COUNT]>;
@@ -461,7 +557,7 @@ pub(super) fn select(
     contexts: &context::ByAction,
 ) -> (Option<(Plan, BlastRange)>, Work) {
     let mut work = Work::default();
-    if matches!(settings.ranker, Ranker::Static(weights) if weights.iter().all(|&weight| weight == 0)) {
+    if matches!(settings.ranker, Ranker::Static(weights) if !settings.active(weights)) {
         return (None, work);
     }
     let plans = state.contact_options();
@@ -513,6 +609,13 @@ pub(super) fn select(
         (Some(slot), _) => {
             let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot, &geometry);
             work.paired_slot = shortlist.last().map(|(plan, _)| contact_key(*plan)).filter(|key| key[0] == 4);
+            for (plan, world) in shortlist {
+                consider(plan, world);
+            }
+        }
+        (None, Ranker::Static(weights)) if settings.uses_fixed_swap(weights) => {
+            let (shortlist, swap) = fixed_swap_shortlist(&plans, state, contexts, origin, weights);
+            work.fixed_swap = swap;
             for (plan, world) in shortlist {
                 consider(plan, world);
             }
@@ -607,7 +710,7 @@ pub(super) fn select_batch(
     let at = |offset| state.frame.tick().saturating_add(offset).min(state.end);
     let end = at(settings.horizon);
     let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
-    let (control, baseline_quality) = if !plans.is_empty() && policies.iter().any(|weights| weights.iter().any(|&w| w != 0)) {
+    let (control, baseline_quality) = if !plans.is_empty() && policies.iter().any(|weights| settings.active(weights)) {
         let (outcome, quality) = final_preview(&mut original, state, end, settings.calibration);
         (score(outcome.score), quality)
     } else {
@@ -622,7 +725,7 @@ pub(super) fn select_batch(
         let mut best = None;
         let mut best_stops_search = false;
         let mut uncertain = Vec::new();
-        if !plans.is_empty() && weights.iter().any(|&w| w != 0) {
+        if !plans.is_empty() && settings.active(weights) {
             work.baseline_ticks = baseline_ticks;
             let settings = Settings { ranker: Ranker::Static(weights), ..settings };
             let mut visit = |plan, prepared: Option<BlastRange>| {
@@ -655,6 +758,12 @@ pub(super) fn select_batch(
             if let Some(slot) = pair_slots.get(index).copied().flatten() {
                 let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot, &geometry);
                 work.paired_slot = shortlist.last().map(|(plan, _)| contact_key(*plan)).filter(|key| key[0] == 4);
+                for (plan, world) in shortlist {
+                    visit(plan, Some(world));
+                }
+            } else if settings.uses_fixed_swap(weights) {
+                let (shortlist, swap) = fixed_swap_shortlist(&plans, state, contexts, origin, weights);
+                work.fixed_swap = swap;
                 for (plan, world) in shortlist {
                     visit(plan, Some(world));
                 }
