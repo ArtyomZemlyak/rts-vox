@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "date": "2026-12-02",
+  "policy": "SALVO_HYBRID_VERSION = 18 (data/battle-ai-ml.ron, BattleAiMode::Hybrid runtime default)",
+  "model_path": "data/battle-ai-ml.ron",
+  "model_sha256": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+  "worker_release_sha256": "1a7546b83fdbdbecec281129a7e81a5dab646b0b07dd877c2e6cb45625c47686",
+  "sim_cli_release_sha256": "d0791c99cb2c21d1d21becc2aa5968a009b018ae1f08d99299c5af71dc9231fa",
+  "suites": {
+    "dev_close_20262001": {
+      "report": "dev-close-20262001.csv",
+      "report_sha256": "23bcf60ebec33eecd42ce0dc0693c23b23b6794f57c7b9b095906c061e6d7574",
+      "matches": 20,
+      "wins": 9,
+      "draws": 4,
+      "losses": 7,
+      "mean_match_points": 0.55,
+      "points_pct": 55.0,
+      "mean_utility": 71.4465,
+      "worst_family_points": 0.5,
+      "families": {
+        "crossing": 0.75,
+        "open": 0.5,
+        "ridge": 0.5,
+        "shield": 0.5,
+        "spider": 0.5
+      },
+      "wall_seconds": 6.838
+    },
+    "dev_approach_20262002": {
+      "report": "dev-approach-20262002.csv",
+      "report_sha256": "2df9fdff84a04f0143d72130dedbdaa826270db933163fb7e6ec78c6cc4d52e6",
+      "matches": 20,
+      "wins": 11,
+      "draws": 3,
+      "losses": 6,
+      "mean_match_points": 0.625,
+      "points_pct": 62.5,
+      "mean_utility": 140.143,
+      "worst_family_points": 0.375,
+      "families": {
+        "crossing": 0.75,
+        "open": 0.5,
+        "ridge": 0.75,
+        "shield": 0.375,
+        "spider": 0.75
+      },
+      "wall_seconds": 19.864
+    },
+    "dev_siege_20262003": {
+      "report": "dev-siege-20262003.csv",
+      "report_sha256": "a5f1a3ae5b718ed82dd731803ced029ed00f66e050022b2d6f2544ee442a0549",
+      "matches": 4,
+      "wins": 2,
+      "draws": 0,
+      "losses": 2,
+      "mean_match_points": 0.5,
+      "points_pct": 50.0,
+      "mean_utility": -26.7225,
+      "worst_family_points": 0.5,
+      "families": {
+        "siege": 0.5
+      },
+      "wall_seconds": 0.765
+    },
+    "authored_laboratory": {
+      "report": "authored-laboratory.csv",
+      "report_sha256": "cac8dfc97c38965c008e26f576aa5a173cdd801b42f43482ad1d263970c473aa",
+      "matches": 14,
+      "wins": 9,
+      "draws": 1,
+      "losses": 4,
+      "mean_match_points": 0.6786,
+      "points_pct": 67.86,
+      "mean_utility": 201.9057,
+      "worst_family_points": 0.25,
+      "families": {
+        "arc": 0.25,
+        "cover": 1.0,
+        "crossfire": 0.5,
+        "gates": 1.0,
+        "open": 0.5,
+        "shields": 1.0,
+        "siege": 0.5
+      },
+      "wall_seconds": 5.334
+    },
+    "unseen_close_20262101": {
+      "report": "unseen-close-20262101.csv",
+      "report_sha256": "6712aac68080417c00cdba008d2e297717fc5abe54e38d159eb551b1ca19fc73",
+      "matches": 40,
+      "wins": 19,
+      "draws": 5,
+      "losses": 16,
+      "mean_match_points": 0.5375,
+      "points_pct": 53.75,
+      "mean_utility": 43.8883,
+      "worst_family_points": 0.375,
+      "families": {
+        "crossing": 0.5625,
+        "open": 0.5,
+        "ridge": 0.5,
+        "shield": 0.375,
+        "spider": 0.75
+      },
+      "wall_seconds": 12.295
+    },
+    "unseen_approach_20262102": {
+      "report": "unseen-approach-20262102.csv",
+      "report_sha256": "2adc107a0fcf8f7f9b3a6162b7feda9b3996d7b1ce0233c35efa6855cb1420cc",
+      "matches": 40,
+      "wins": 25,
+      "draws": 1,
+      "losses": 14,
+      "mean_match_points": 0.6375,
+      "points_pct": 63.75,
+      "mean_utility": 102.0773,
+      "worst_family_points": 0.5,
+      "families": {
+        "crossing": 0.625,
+        "open": 0.5,
+        "ridge": 0.6875,
+        "shield": 0.5,
+        "spider": 0.875
+      },
+      "wall_seconds": 32.404
+    },
+    "unseen_siege_20262103": {
+      "report": "unseen-siege-20262103.csv",
+      "report_sha256": "f1e8eba8c8f591f2b6c08bca93389bb7c3296c1706e01bce7b809bac591f2bf9",
+      "matches": 8,
+      "wins": 4,
+      "draws": 0,
+      "losses": 4,
+      "mean_match_points": 0.5,
+      "points_pct": 50.0,
+      "mean_utility": 37.7662,
+      "worst_family_points": 0.5,
+      "families": {
+        "siege": 0.5
+      },
+      "wall_seconds": 1.239
+    }
+  },
+  "aggregate_all_146_matches": {
+    "matches": 146,
+    "wins": 79,
+    "draws": 14,
+    "losses": 53,
+    "points_pct": 58.9,
+    "mean_utility": 89.67
+  },
+  "aggregate_unseen_holdout_88_matches": {
+    "matches": 88,
+    "wins": 48,
+    "draws": 6,
+    "losses": 34,
+    "points_pct": 57.95
+  },
+  "golden_600": {
+    "hash": "bc9fd46a9485cf01",
+    "workers_verified": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "all_600_intermediate_hashes_match": true,
+    "sim_test_and_release_hashes_match": true,
+    "combat_load_assertions_passed": true,
+    "release_1t": {
+      "threads": 1,
+      "hash": "bc9fd46a9485cf01",
+      "wall_seconds": 31.398,
+      "tick_mean_ms": 41.749,
+      "tick_median_ms": 38.485,
+      "tick_p95_ms": 73.92,
+      "tick_max_ms": 194.55
+    },
+    "release_4t": {
+      "threads": 4,
+      "hash": "bc9fd46a9485cf01",
+      "wall_seconds": 27.457,
+      "tick_mean_ms": 35.294,
+      "tick_median_ms": 32.895,
+      "tick_p95_ms": 59.149,
+      "tick_max_ms": 116.546
+    }
+  },
+  "gpu_ml_batch_bench_file": "gpu-ml-batch-bench.txt",
+  "decision": "Promote Salvo Hybrid v18 (BattleAiMode::Hybrid) to runtime tactical default (ADR-912, superseding ADR-911)."
+}

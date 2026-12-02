@@ -722,13 +722,7 @@ impl Controller {
     }
 
     pub fn default_ml() -> &'static std::sync::Arc<modding::battle_ai_ml::Tuning> {
-        static DEFAULT_ML: std::sync::OnceLock<std::sync::Arc<modding::battle_ai_ml::Tuning>> =
-            std::sync::OnceLock::new();
-        DEFAULT_ML.get_or_init(|| {
-            std::sync::Arc::new(
-                Self::stock_ml().with_mode(modding::battle_ai_ml::BattleAiMode::Rules),
-            )
-        })
+        Self::stock_ml()
     }
 
     pub fn new() -> Self {

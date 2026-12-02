@@ -45,6 +45,10 @@ pub const SIEGE_FIRE_THEN_MOVE_VERSION: u32 = 15;
 pub const AIM_WAIT_VERSION: u32 = 16;
 /// Same aim estimate with a larger influence on the chosen target.
 pub const STRONG_AIM_WAIT_VERSION: u32 = 17;
+/// Unified production Hybrid policy: combines clear-shot priority, active charge/burst lock,
+/// turret aim-wait pricing, capacity-aware salvo fire distribution, artillery shield-dome
+/// standoff exit, pre-contact/occluded approach flanking, and strict reload-window movement gating.
+pub const SALVO_HYBRID_VERSION: u32 = 18;
 pub const MAX_BIAS: i16 = 4096;
 pub const MAX_RON_BYTES: usize = 1_048_576;
 
@@ -282,6 +286,25 @@ impl Tuning {
         dense_linear::<TGT_HID, TGT_OUT>(&self.target_l2.w, &self.target_l2.b, &h, &mut out);
         out
     }
+
+    /// Evaluate a contiguous batch of `TargetHead` inputs on CPU while keeping L1 weights hot.
+    /// Bit-exact match to per-item [`Self::eval_target`] and `gpu::ml_batch` (`WGSL dot4I8Packed`).
+    pub fn eval_target_batch(&self, inputs: &[[i8; TGT_IN]], outputs: &mut [[i8; TGT_OUT]]) {
+        assert_eq!(inputs.len(), outputs.len());
+        for (x, out) in inputs.iter().zip(outputs.iter_mut()) {
+            *out = self.eval_target(x);
+        }
+    }
+}
+
+/// 4-wide integer dot-product step matching `WGSL dot4I8Packed` bit-for-bit.
+#[inline(always)]
+fn dot4_i8_slice(a: &[i8], b: &[i8]) -> i32 {
+    let a0 = i32::from(a[0]).wrapping_mul(i32::from(b[0]));
+    let a1 = i32::from(a[1]).wrapping_mul(i32::from(b[1]));
+    let a2 = i32::from(a[2]).wrapping_mul(i32::from(b[2]));
+    let a3 = i32::from(a[3]).wrapping_mul(i32::from(b[3]));
+    a0.wrapping_add(a1).wrapping_add(a2.wrapping_add(a3))
 }
 
 /// Pure-integer dense layer with `SCReLU`: `z = clamp(acc >> 6, 0, 127); out = (z * z) >> 7`.
@@ -293,10 +316,15 @@ fn dense_screlu<const IN: usize, const OUT: usize>(
     x: &[i8; IN],
     out: &mut [i8; OUT],
 ) {
+    let chunks = IN / 4;
     for j in 0..OUT {
         let mut acc: i32 = i32::from(b[j]).wrapping_shl(6);
         let row = &w[j * IN..(j + 1) * IN];
-        for i in 0..IN {
+        for c in 0..chunks {
+            let off = c * 4;
+            acc = acc.wrapping_add(dot4_i8_slice(&row[off..off + 4], &x[off..off + 4]));
+        }
+        for i in (chunks * 4)..IN {
             acc = acc.wrapping_add(i32::from(row[i]).wrapping_mul(i32::from(x[i])));
         }
         let z = (acc >> 6).clamp(0, 127);
@@ -313,10 +341,15 @@ fn dense_linear<const IN: usize, const OUT: usize>(
     x: &[i8; IN],
     out: &mut [i8; OUT],
 ) {
+    let chunks = IN / 4;
     for j in 0..OUT {
         let mut acc: i32 = i32::from(b[j]).wrapping_shl(6);
         let row = &w[j * IN..(j + 1) * IN];
-        for i in 0..IN {
+        for c in 0..chunks {
+            let off = c * 4;
+            acc = acc.wrapping_add(dot4_i8_slice(&row[off..off + 4], &x[off..off + 4]));
+        }
+        for i in (chunks * 4)..IN {
             acc = acc.wrapping_add(i32::from(row[i]).wrapping_mul(i32::from(x[i])));
         }
         out[j] = (acc >> 6).clamp(-127, 127) as i8;

@@ -33,7 +33,7 @@ class LoopLabTaskTests(unittest.TestCase):
         )
 
     def test_task_reuses_the_shared_schema_and_fixed_worker(self):
-        resolved = self.resolved(policy_version=17, target_pairs=[], dataset_samples=128)
+        resolved = self.resolved(policy_version=18, target_pairs=[], dataset_samples=128)
         task = bridge.build_task(resolved, self.catalog)
         self.assertEqual(task["direction"], "max")
         self.assertEqual(task["repo"], str(ROOT))
@@ -43,9 +43,12 @@ class LoopLabTaskTests(unittest.TestCase):
         self.assertIn("data/walking-ml.ron", task["protect"])
         self.assertIn("data/battle-ai-ml.ron", task["protect"])
         self.assertNotIn("scripts/ml_lab_looplab.py", task["edit_surface"])
-        self.assertEqual(task["cmd"]["host_scorer"]["env"]["RTS_ML_BATTLE_POLICY_VERSION"], "17")
+        self.assertEqual(task["cmd"]["host_scorer"]["env"]["RTS_ML_BATTLE_POLICY_VERSION"], "18")
         self.assertEqual(task["cmd"]["metric"]["subject_glob"], ["ml-run/model.ron"])
         self.assertEqual(task["cmd"]["stages"][0]["role"], "training")
+        self.assertEqual(task["cmd"]["stages"][0]["gpus"], 0)
+        cuda_task = bridge.build_task(self.resolved(qat_device="cuda"), self.catalog)
+        self.assertEqual(cuda_task["cmd"]["stages"][0]["gpus"], 1)
         reference = task["references"][0]
         self.assertEqual(reference["path"], str(ROOT / "target" / "sim-test" / "train_battle_ai_ml.exe"))
         self.assertEqual(reference["name"], "train_battle_ai_ml.exe")

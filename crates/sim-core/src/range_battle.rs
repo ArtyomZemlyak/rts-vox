@@ -477,6 +477,12 @@ impl Battle {
         self.actors.get(id).map(|actor| actor.next)
     }
 
+    pub(crate) fn active_discharge(&self, id: usize) -> bool {
+        self.actors
+            .get(id)
+            .is_some_and(|actor| actor.charge.is_some() || actor.burst > 0)
+    }
+
     /// A blast wave of the shell at `at` over the present roster. Tests
     /// of a roster growing under a live wave (ADR-675).
     #[cfg(test)]
@@ -2101,7 +2107,10 @@ impl BlastRange {
         } else {
             assert!(!battle.ai_step.as_ref().is_some_and(|step| step.replay));
             let observation = self.enemy_ai_observation_for(battle);
-            let (rules, enemy_work) = crate::battle_ai_ml::decide_tactical_ml_traced(
+            let shared_meta = (battle.ai.ml_enemy.is_active()
+                || (battle.autonomous && battle.ai.ml_allied.is_active()))
+                .then(|| crate::battle_ai_ml::precompute_unit_tactical_meta(self, &observation));
+            let (rules, enemy_work) = crate::battle_ai_ml::decide_tactical_ml_traced_with_meta(
                 self,
                 battle,
                 &battle.ai.tuning,
@@ -2109,13 +2118,14 @@ impl BlastRange {
                 &observation,
                 false,
                 &battle.ai.ml_enemy,
+                shared_meta.as_deref(),
                 trace.as_deref_mut().map(|f| &mut f.enemy),
             );
             if let Some(frame) = trace.as_deref_mut() {
                 frame.enemy.telemetry = enemy_work;
             }
             let allied = battle.autonomous.then(|| {
-                let (orders, work) = crate::battle_ai_ml::decide_tactical_ml_traced(
+                let (orders, work) = crate::battle_ai_ml::decide_tactical_ml_traced_with_meta(
                     self,
                     battle,
                     &battle.ai.tuning,
@@ -2123,6 +2133,7 @@ impl BlastRange {
                     &observation,
                     true,
                     &battle.ai.ml_allied,
+                    shared_meta.as_deref(),
                     trace.as_deref_mut().map(|f| &mut f.allied),
                 );
                 if let Some(frame) = trace.as_deref_mut() {

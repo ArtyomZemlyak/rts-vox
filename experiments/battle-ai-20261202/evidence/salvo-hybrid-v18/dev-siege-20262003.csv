@@ -1,0 +1,5 @@
+arena,split,side,ml_alive,rules_alive,ml_dmg_pct,rules_dmg_pct,win,score,ml_armed,rules_armed,score_alive,score_armed,score_damage,score_outcome
+ai-siege_20262003_00,HOLDOUT,Allied,1,4,0.7500,0.0008,-1,-714.89,0,3,-360.000,-150.000,-104.889,-100.000
+ai-siege_20262003_00,HOLDOUT,Enemy,3,2,0.2844,0.5004,-1,0.24,0,1,120.000,-50.000,30.241,-100.000
+ai-siege_20262003_01,HOLDOUT,Allied,2,1,0.5080,0.7500,1,303.88,1,0,120.000,50.000,33.879,100.000
+ai-siege_20262003_01,HOLDOUT,Enemy,2,1,0.5080,0.7500,1,303.88,1,0,120.000,50.000,33.879,100.000

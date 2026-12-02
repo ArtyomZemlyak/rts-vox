@@ -604,3 +604,61 @@ fn readback_error_with_two_batches_in_flight_recomputes_fifo_on_cpu_without_mapp
         "injected readback error must remain instance-local for parallel tests"
     );
 }
+
+#[test]
+fn stock_battle_ai_ml_ron_v18_matches_cpu_dot4_and_vulkan_dot4i8packed_bit_for_bit() {
+    use modding::battle_ai_ml::{Tuning, SALVO_HYBRID_VERSION, TGT_HID, TGT_IN, TGT_OUT};
+
+    let tuning = Tuning::from_ron(include_str!("../../../data/battle-ai-ml.ron"))
+        .expect("data/battle-ai-ml.ron must parse cleanly");
+    assert_eq!(tuning.version, SALVO_HYBRID_VERSION);
+
+    let mlp = PackedMlp::from_layers(
+        TGT_IN,
+        TGT_HID,
+        TGT_OUT,
+        &tuning.target_l1.w,
+        &tuning.target_l1.b,
+        &tuning.target_l2.w,
+        &tuning.target_l2.b,
+    );
+
+    let units = 1024usize;
+    let mut pairs = Vec::with_capacity(units);
+    let mut flat_raw = Vec::with_capacity(units * TGT_IN);
+    for u in 0..units {
+        let mut feat = [0i8; TGT_IN];
+        for (k, slot) in feat.iter_mut().enumerate() {
+            // Exercise full valid feature domain [-127..=127]
+            *slot = det_i8(0xBA77_1E18, u * TGT_IN + k).max(-127);
+        }
+        pairs.push(feat);
+        flat_raw.extend_from_slice(&feat);
+    }
+
+    let mut modding_out = vec![[0i8; TGT_OUT]; units];
+    tuning.eval_target_batch(&pairs, &mut modding_out);
+
+    let packed_in = pack_inputs_i8(units, TGT_IN, &flat_raw);
+    let cpu_packed_out = cpu_eval_batch(&mlp, units, &packed_in);
+    let cpu_unpacked = unpack_outputs_i8(units, TGT_OUT, &cpu_packed_out);
+
+    for (u, expected) in modding_out.iter().enumerate() {
+        let got = &cpu_unpacked[u * TGT_OUT..(u + 1) * TGT_OUT];
+        assert_eq!(
+            got, expected,
+            "modding::battle_ai_ml::Tuning::eval_target_batch vs gpu::ml_batch::cpu_eval_batch mismatch at pair {u}"
+        );
+    }
+
+    let Some(g) = common::vulkan_gpu_for_conformance() else {
+        eprintln!("no Vulkan GPU adapter — verified CPU pack/unpack parity only");
+        return;
+    };
+    let mut gpu_runner = GpuBatchMlp::new(&g, mlp, units, 1);
+    let gpu_packed_out = gpu_runner.eval_sync(&g, units, &packed_in);
+    assert_eq!(
+        gpu_packed_out, cpu_packed_out,
+        "Vulkan WGSL dot4I8Packed output must match data/battle-ai-ml.ron CPU evaluation bit-for-bit across all 1024 pairs!"
+    );
+}

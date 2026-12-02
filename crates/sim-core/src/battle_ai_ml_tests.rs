@@ -126,7 +126,7 @@ fn test_config() -> ExplosionConfig {
 }
 
 #[test]
-fn stock_battle_controller_defaults_to_rules_until_ml_passes_acceptance() {
+fn stock_battle_controller_defaults_to_salvo_hybrid_v18() {
     let layout = skirmish_layout(
         [640, 128, 640],
         vec![
@@ -149,8 +149,9 @@ fn stock_battle_controller_defaults_to_rules_until_ml_passes_acceptance() {
     let range = BlastRange::with_layout(test_config(), layout).unwrap();
     for allied in [true, false] {
         let tuning = range.battle_ai_ml_tuning(allied);
-        assert!(!tuning.enabled);
-        assert_eq!(tuning.effective_mode(), BattleAiMode::Rules);
+        assert!(tuning.enabled);
+        assert_eq!(tuning.effective_mode(), BattleAiMode::Hybrid);
+        assert_eq!(tuning.version, SALVO_HYBRID_VERSION);
     }
 }
 
@@ -270,6 +271,7 @@ fn voxel_los_distinguishes_open_line_from_rock_ridge_and_artillery_arc() {
     actor.ordered_target = Some(1);
     actor.attack_ranges[RangeUnitKind::Tank.index()] = 800;
     let mut policy = stock;
+    policy.version = 1;
     policy.los_block_penalty = 0;
     policy.target_weight_milli = 0;
     policy.flank_threshold = 127;
@@ -302,6 +304,8 @@ fn voxel_los_distinguishes_open_line_from_rock_ridge_and_artillery_arc() {
 fn distributed_focus_does_not_increase_the_credit_for_the_first_ally() {
     let mut policy = Tuning::stock();
     policy.focus_bonus = 400;
+    assert_eq!(tactical_focus_bonus(&policy, 2), 500);
+    policy.version = 1;
     assert_eq!(tactical_focus_bonus(&policy, 2), 800);
     policy.version = DISTRIBUTED_FOCUS_VERSION;
     assert_eq!(tactical_focus_bonus(&policy, 0), 0);
@@ -789,8 +793,8 @@ fn pick_flank_and_pick_kite_waypoints_respect_los_cliffs_and_weapon_reach() {
     assert!(ranked_flank.is_some_and(|position| position[1] < 240));
 
     let planned = pick_open_approach_waypoint(
-        &range.world, size, [340, 240], FLOOR, [620, 240], FLOOR, 120, false, 4,
-        |position, _, _| if position[1] < 240 { 8 } else { 0 }, &mut flank_probes,
+        &range.world, size, [340, 240], FLOOR, 12, [620, 240], FLOOR, 10, 120, false, 4,
+        |position: [i32; 2], _, _| if position[1] < 240 { 8 } else { 0 }, &mut flank_probes,
     );
     assert!(planned.is_some_and(|position| position[0] > 340 && position[1] < 240));
 
@@ -1148,7 +1152,8 @@ fn allied_cover_retreat_works_for_undamaged_outnumbered_unit_and_rejects_unsafe_
     range.start_battle().unwrap();
     let obs = range.enemy_ai_observation().unwrap();
 
-    let mut ml = Tuning::stock();
+    let mut ml = Tuning::stock().with_mode(BattleAiMode::Ml);
+    ml.version = 1;
     ml.cover_threshold = -127; // trigger cover retreat check
     let dec = decide_tactical_ml(
         &range,
@@ -1222,7 +1227,8 @@ fn equal_range_kiting_preserves_weapon_reach_and_uncontested_siege_stays_on_base
     let mut obs = range.enemy_ai_observation().unwrap();
     obs.units[0].attack_ranges = [390; RangeUnitKind::COUNT];
     obs.units[1].attack_ranges = [390; RangeUnitKind::COUNT];
-    let mut ml = Tuning::stock();
+    let mut ml = Tuning::stock().with_mode(BattleAiMode::Ml);
+    ml.version = 1;
     ml.kite_threshold = -127;
     ml.cover_threshold = 128; // disable cover to isolate kiting
     ml.flank_threshold = 128;
@@ -1429,7 +1435,8 @@ fn stationary_range_gate_spatial_grid_and_branch_bound_preserve_exact_decisions_
     //    Compare optimized `decide_tactical_ml_profiled` against an unpruned (`target_weight_milli`
     //    unchanged, verified by forcing zero pruning via an oracle check) and assert aggressive
     //    LOS/MLP pruning on 32v32 and 64v64!
-    let stock = Tuning::stock();
+    let mut stock = Tuning::stock().with_mode(BattleAiMode::Ml);
+    stock.version = 1;
     for per_side in [8usize, 32, 64] {
         let rows = 8usize;
         let cols = per_side / rows;
@@ -1542,7 +1549,7 @@ fn stationary_range_gate_spatial_grid_and_branch_bound_preserve_exact_decisions_
                     &stock,
                     actor,
                     target,
-                    unit_meta_of(&range, &range.units[t_id], target.position),
+                    unit_meta_of(&range, t_id, &range.units[t_id], target.position),
                     los,
                     focus[t_id],
                     out[0],
@@ -1625,16 +1632,16 @@ fn battle_ai_and_locomotion_modes_and_custom_packs_survive_snapshot_restore_and_
         r
     };
 
-    // The stock Rules default emits zero policy wrapper bytes (`version != 88`).
+    // The stock Hybrid default emits zero policy wrapper bytes (`version != 88`).
     let stock_sim = make_ridge_3v3();
     let stock_bytes = stock_sim.snapshot();
     assert_ne!(
         u32::from_le_bytes(stock_bytes[8..12].try_into().unwrap()),
         88,
-        "stock Rules must emit zero extra policy envelope bytes"
+        "stock Hybrid default must emit zero extra policy envelope bytes"
     );
 
-    // Test non-stock modes (`Hybrid`, `Ml`) AND custom per-side `TargetHead` + custom `walking_ml`!
+    // Test non-stock modes (`Rules`, `Ml`) AND custom per-side `TargetHead` + custom `walking_ml`!
     let mut custom_ai = Tuning::stock().with_mode(BattleAiMode::Ml);
     custom_ai.los_block_penalty = 1800;
     custom_ai.focus_bonus = 950;
@@ -1652,7 +1659,7 @@ fn battle_ai_and_locomotion_modes_and_custom_packs_survive_snapshot_restore_and_
         let mut live = make_ridge_3v3();
         match case {
             0 => {
-                live.set_battle_ai_mode(BattleAiMode::Hybrid);
+                live.set_battle_ai_mode(BattleAiMode::Rules);
                 live.set_walking_ml_override(Some(Arc::new(
                     crate::blast::motion::stock_walking_ml().with_mode(LocomotionMode::Classical),
                 )));
@@ -1755,4 +1762,114 @@ fn battle_ai_and_locomotion_modes_and_custom_packs_survive_snapshot_restore_and_
         econ_restored.step();
         assert_eq!(econ.state_hash(), econ_restored.state_hash(), "econ tick {t}");
     }
+}
+
+#[test]
+fn salvo_hybrid_v18_shield_interception_mech_los_and_shared_meta_parity() {
+    let layout = skirmish_layout(
+        [1024, 144, 1024],
+        vec![
+            // Allied Tank (#0) & Strider (#1)
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [240, FLOOR, 360],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Strider,
+                at: [240, FLOOR, 640],
+                allied: true,
+                weapon: None,
+            },
+            // Enemy Tank (#2) directly across from Tank #0 BUT behind a standing shield dome in mid-lane!
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [760, FLOOR, 360],
+                allied: false,
+                weapon: None,
+            },
+            // Enemy Strider (#3) across from Strider #1 behind a low 24-voxel wall (blocks Tank, clears Strider!).
+            RangeUnitDef {
+                kind: RangeUnitKind::Strider,
+                at: [760, FLOOR, 640],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![RangeBlock {
+            min: [490, FLOOR, 590],
+            max: [514, FLOOR + 24, 690],
+            material: 6,
+        }],
+        vec![RangeShieldDef {
+            at: [500, FLOOR, 360],
+            radius: 96,
+        }],
+    );
+    let mut range = BlastRange::with_layout(test_config(), layout).unwrap();
+    assert!(range.set_ai_vs_ai(true));
+    range.start_battle().unwrap();
+    let obs = range.enemy_ai_observation().unwrap();
+
+    // 1) Standing shield dome between [240,360] and [760,360] intercepts even when both endpoints lie outside!
+    assert!(!within_any_standing_shield(&range, [240, 360], 0));
+    assert!(!within_any_standing_shield(&range, [760, 360], 0));
+    assert!(shot_crosses_standing_shield(&range, [240, 360], [760, 360], false));
+    assert!(!shot_crosses_standing_shield(&range, [240, 640], [760, 640], false));
+
+    // 2) Shared `UnitTacticalMeta` matches non-shared evaluation bit-for-bit, and Tank #0 avoids
+    //    firing straight into the mid-lane standing shield dome when an unshielded target is in reach!
+    let stock = Tuning::stock();
+    assert_eq!(stock.version, SALVO_HYBRID_VERSION);
+    let shared = precompute_unit_tactical_meta(&range, &obs);
+    for side in [true, false] {
+        let a = decide_tactical_ml_traced(
+            &range,
+            &range.battle,
+            range.enemy_ai_tuning(),
+            range.enemy_ai_radii(),
+            &obs,
+            side,
+            &stock,
+            None,
+        );
+        let b = decide_tactical_ml_traced_with_meta(
+            &range,
+            &range.battle,
+            range.enemy_ai_tuning(),
+            range.enemy_ai_radii(),
+            &obs,
+            side,
+            &stock,
+            Some(&shared),
+            None,
+        );
+        assert_eq!(a, b, "shared UnitTacticalMeta must be bit-identical on side={side}");
+    }
+
+    let allied_dec = decide_tactical_ml(
+        &range,
+        range.enemy_ai_tuning(),
+        range.enemy_ai_radii(),
+        &obs,
+        true,
+        &stock,
+    );
+    let tank0 = allied_dec.iter().find(|d| d.actor == 0).unwrap().order;
+    assert_eq!(
+        tank0,
+        AiOrder::Attack(3),
+        "Tank #0 should bypass mid-lane standing shield dome to shoot exposed Enemy #3"
+    );
+
+    // 3) Batch CPU evaluation matches per-item `eval_target` bit-for-bit.
+    let batch_in = [
+        [32i8, 127, 0, 127, 0, 127, 63, 48, 32, 16, 64, 0, 127, 127, 0, 127, 120, 127, 0, 24, -127, 0, -127, 0],
+        [90i8, -127, 127, -127, 96, 127, 0, 32, 64, -64, 0, 32, 127, 127, 127, -127, 48, 95, 127, 60, -127, 110, 127, 64],
+    ];
+    let mut batch_out = [[0i8; 4]; 2];
+    stock.eval_target_batch(&batch_in, &mut batch_out);
+    assert_eq!(batch_out[0], stock.eval_target(&batch_in[0]));
+    assert_eq!(batch_out[1], stock.eval_target(&batch_in[1]));
 }

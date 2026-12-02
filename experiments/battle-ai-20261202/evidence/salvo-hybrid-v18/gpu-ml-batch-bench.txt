@@ -1,0 +1,21 @@
+GPU: NVIDIA GeForce RTX 5090 | driver: 610.88
+
+=== BattleAiMl TargetHead (v18): Verified INT8 SCReLU Batch Benchmark (shape 24->20->4, dot4I8Packed) ===
+  units | CPU 1t (us) | GPU sync(us) | GPU lag=1(us/t) | GPU lag=2(us/t) | bit-exact
+     16 |        1.50 |        69.90 |          149.98 |           71.02 |      PASS
+     64 |        6.10 |        68.30 |           77.46 |          104.32 |      PASS
+    128 |       12.10 |       110.30 |           75.49 |          111.08 |      PASS
+    256 |       24.20 |        71.40 |           87.21 |           81.95 |      PASS
+    512 |       48.40 |        69.10 |           98.92 |           81.38 |      PASS
+   1000 |       94.40 |        79.70 |           73.12 |          103.80 |      PASS
+   5000 |      479.10 |        75.10 |           80.92 |           94.81 |      PASS
+
+=== WalkingMl MotorHead: Verified INT8 SCReLU Batch Benchmark (shape 32->24->4, dot4I8Packed) ===
+  units | CPU 1t (us) | GPU sync(us) | GPU lag=1(us/t) | GPU lag=2(us/t) | bit-exact
+     16 |        2.30 |        74.70 |          101.09 |           72.00 |      PASS
+     64 |        9.10 |        73.40 |           84.45 |           86.61 |      PASS
+    128 |       18.10 |        85.10 |           73.87 |           85.49 |      PASS
+    256 |       36.20 |        85.30 |           77.35 |          102.36 |      PASS
+    512 |       72.40 |        72.70 |          103.45 |           76.91 |      PASS
+   1000 |      142.40 |        84.10 |           96.71 |          114.31 |      PASS
+   5000 |      724.00 |       128.40 |          109.63 |          164.98 |      PASS

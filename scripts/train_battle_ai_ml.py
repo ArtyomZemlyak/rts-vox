@@ -473,7 +473,7 @@ def main() -> None:
     parser.add_argument("--pair-distill-maneuvers", action="store_true")
     parser.add_argument("--pair-runtime-costs", action="store_true")
     parser.add_argument("--evolve", choices=("all", "target", "maneuvers", "tactics"), default="all")
-    parser.add_argument("--policy-version", type=int, choices=range(1, 18), default=1)
+    parser.add_argument("--policy-version", type=int, choices=range(1, 19), default=1)
     parser.add_argument(
         "--selection",
         choices=("weakest-arena", "lower-tail", "worst-family", "mean-score"),

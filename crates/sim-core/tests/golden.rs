@@ -128,10 +128,14 @@ use sim_core::blast::BlastRange;
 // by per-chassis step/straddle caps), and tracked_step_height-derived debris obstacles/bounds
 // cover orders, battle, haul, economy, production, and traffic. All 600 intermediate states
 // agree on workers 1/2/4/8.
-// ADR-911: classical Rules is the runtime tactical default pending independent
-// learned-policy acceptance. Stock Hybrid remains an explicit laboratory override.
+// ADR-911: classical Rules was the temporary runtime default (`0x46bf_3c2f_92aa_0c5c`).
+// ADR-912: Salvo Hybrid v18 (`data/battle-ai-ml.ron`, `SALVO_HYBRID_VERSION = 18`) replaces
+// ADR-911 as the runtime tactical default (`Controller::default_ml() -> stock_ml()`), with
+// 3D muzzle-to-torso LOS (`terrain_los_endpoints`), exact `ADR-040` standing-shield dome
+// trajectory interception (`shot_crosses_standing_shield`), shared per-tick `UnitTacticalMeta`,
+// pre-contact `TargetHead` flanking/salvo scoring, and anchored close-contact hybrid overrides.
 // All 600 intermediate states agree on workers 1/2/4/8; combat-load assertions stay.
-const GOLDEN_600: u64 = 0x46bf_3c2f_92aa_0c5c;
+const GOLDEN_600: u64 = 0xbc9f_d46a_9485_cf01;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

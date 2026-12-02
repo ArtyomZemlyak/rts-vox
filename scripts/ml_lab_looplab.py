@@ -91,6 +91,21 @@ def build_task(
         score.extend(["--base-ron", str((repo / base).resolve())])
     if validation_seed is not None:
         score.extend(["--arena-seed", str(validation_seed)])
+    needs_gpu = resolved["parameters"].get("qat_device") == "cuda"
+    fit_stage = {
+        "name": "fit",
+        "role": "training",
+        "command": [
+            python,
+            "scripts/ml_lab_looplab.py",
+            "fit",
+            "--experiment",
+            EXPERIMENT_FILE,
+        ],
+        "timeout": 7200,
+        "expect": {"files": ["ml-run/model.ron"]},
+        "gpus": 1 if needs_gpu else 0,
+    }
     return {
         "goal": (
             f"Улучшить {trainer} в rts-vox через измеренные эксперименты. "
@@ -123,21 +138,7 @@ def build_task(
         ],
         "references": [{"name": worker.name, "path": str(worker), "mount": True}],
         "cmd": {
-            "stages": [
-                {
-                    "name": "fit",
-                    "role": "training",
-                    "command": [
-                        python,
-                        "scripts/ml_lab_looplab.py",
-                        "fit",
-                        "--experiment",
-                        EXPERIMENT_FILE,
-                    ],
-                    "timeout": 7200,
-                    "expect": {"files": ["ml-run/model.ron"]},
-                }
-            ],
+            "stages": [fit_stage],
             "metric": {
                 "kind": "stdout_json",
                 "key": "metric",
@@ -266,6 +267,7 @@ def start(args) -> tuple[dict, int]:
     result = {"status": "validated" if args.dry_run else "started", "launch": launched}
     code = 0 if launched.get("ok") else 1
     if code == 0 and not args.dry_run:
+        needs_gpu = resolved["parameters"].get("qat_device") == "cuda"
         submitted = composite.submit_experiment(
             api,
             launched["run_id"],
@@ -274,6 +276,7 @@ def start(args) -> tuple[dict, int]:
             idea={"operator": "improve", "rationale": "Начальная постановка из ML-панели rts-vox"},
             files={EXPERIMENT_FILE: json.dumps(portable_experiment(resolved), ensure_ascii=False, indent=2)},
             job_role="fit",
+            resources={"gpus": 1 if needs_gpu else 0},
         )
         result["submission"] = submitted
         result["status"] = "submitted" if submitted.get("ok") else "started"

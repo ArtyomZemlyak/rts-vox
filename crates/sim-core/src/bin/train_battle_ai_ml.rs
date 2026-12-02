@@ -53,7 +53,7 @@ use modding::battle_ai_ml::{
     ARTILLERY_STANDOFF_EXIT_VERSION, FIRE_THEN_MOVE_VERSION,
     CONTACT_ORDER_APPROACH_VERSION,
     DISTRIBUTED_FOCUS_VERSION, FIRE_PRIORITY_APPROACH_VERSION, FIRE_PRIORITY_VERSION, GATED_APPROACH_VERSION,
-    LEARNED_FLANK_VERSION, PRE_CONTACT_APPROACH_VERSION, RULES_MOVEMENT_VERSION,
+    LEARNED_FLANK_VERSION, PRE_CONTACT_APPROACH_VERSION, RULES_MOVEMENT_VERSION, SALVO_HYBRID_VERSION,
     SIEGE_FIRE_THEN_MOVE_VERSION, SNAPSHOT_FOCUS_APPROACH_VERSION, STRONG_AIM_WAIT_VERSION,
     TGT_HID, TGT_IN, TGT_OUT,
 };
@@ -2035,7 +2035,8 @@ fn maneuver_trials(arena: &SkirmishArena, model: &Arc<Tuning>, rules: &Arc<Tunin
             };
             let unit = &range.units[actor.actor];
             let shield_exit = matches!(
-                model.version, ARTILLERY_SHIELD_EXIT_VERSION | ARTILLERY_STANDOFF_EXIT_VERSION
+                model.version,
+                ARTILLERY_SHIELD_EXIT_VERSION | ARTILLERY_STANDOFF_EXIT_VERSION | SALVO_HYBRID_VERSION
             )
                 && channel == 2
                 && unit.kind.artillery()
@@ -3254,6 +3255,7 @@ fn main() {
                 | SIEGE_FIRE_THEN_MOVE_VERSION
                 | AIM_WAIT_VERSION
                 | STRONG_AIM_WAIT_VERSION
+                | SALVO_HYBRID_VERSION
         ),
         "unsupported policy version"
     );

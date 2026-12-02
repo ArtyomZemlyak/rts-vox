@@ -110,6 +110,7 @@ class PlanSearchTests(unittest.TestCase):
         self.assertEqual(grouped["selected"]["crossing/Allied"]["scout"], "spread")
         self.assertEqual(grouped["scout_forecasts"], ordinary["scout_forecasts"])
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy is optional")
     def test_opening_scout_reuses_normal_equations_across_overlapping_folds(self):
         import numpy as np
         import train_opening_scout as scout
@@ -132,6 +133,7 @@ class PlanSearchTests(unittest.TestCase):
             direct = np.linalg.solve(values.T @ values + penalty, values.T @ targets)
             np.testing.assert_array_equal(coefficients, np.rint(direct * scout.SCALE))
 
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "numpy is optional")
     def test_terminal_scout_learns_known_changes_in_match_points(self):
         import numpy as np
         import train_opening_scout as scout
@@ -149,7 +151,10 @@ class PlanSearchTests(unittest.TestCase):
         self.assertGreater(weights[scout.NAMES.index("left")], weights[scout.NAMES.index("right")])
         np.testing.assert_array_equal(weights, partial_weights)
 
-    @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is optional")
+    @unittest.skipUnless(
+        importlib.util.find_spec("numpy") and importlib.util.find_spec("torch"),
+        "numpy and PyTorch are optional",
+    )
     def test_listwise_ranker_holds_out_states_and_compares_known_outcomes(self):
         import numpy as np
         import torch

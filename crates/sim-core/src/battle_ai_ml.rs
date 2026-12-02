@@ -12,10 +12,10 @@ use crate::blast::{
 };
 use modding::battle_ai::{Radii, Tuning as RulesTuning};
 use modding::battle_ai_ml::{
-    Tuning, AIM_WAIT_VERSION, APPROACH_FLANK_VERSION, ARTILLERY_SHIELD_EXIT_VERSION, ARTILLERY_STANDOFF_EXIT_VERSION,
-    CONTACT_ORDER_APPROACH_VERSION, DISTRIBUTED_FOCUS_VERSION,
+    BattleAiMode, Tuning, AIM_WAIT_VERSION, APPROACH_FLANK_VERSION, ARTILLERY_SHIELD_EXIT_VERSION,
+    ARTILLERY_STANDOFF_EXIT_VERSION, CONTACT_ORDER_APPROACH_VERSION, DISTRIBUTED_FOCUS_VERSION,
     FIRE_PRIORITY_APPROACH_VERSION, FIRE_PRIORITY_VERSION, FIRE_THEN_MOVE_VERSION, GATED_APPROACH_VERSION,
-    LEARNED_FLANK_VERSION, PRE_CONTACT_APPROACH_VERSION, RULES_MOVEMENT_VERSION,
+    LEARNED_FLANK_VERSION, PRE_CONTACT_APPROACH_VERSION, RULES_MOVEMENT_VERSION, SALVO_HYBRID_VERSION,
     SIEGE_FIRE_THEN_MOVE_VERSION, SNAPSHOT_FOCUS_APPROACH_VERSION, STRONG_AIM_WAIT_VERSION, TGT_IN,
 };
 use modding::range::RangeUnitKind;
@@ -41,8 +41,10 @@ pub struct TerrainLos {
 }
 
 #[derive(Clone, Copy)]
-struct UnitTacticalMeta {
+pub(crate) struct UnitTacticalMeta {
     ground_y: i32,
+    muzzle_offset: i32,
+    aim_offset: i32,
     dmg: i8,
     legs_lost: i8,
     in_shield: i8,
@@ -92,8 +94,20 @@ pub fn terrain_los_features(
     to_xz: [i32; 2],
     to_y: i32,
 ) -> TerrainLos {
-    let from_3d = (from_xz[0], from_y + 12, from_xz[1]);
-    let to_3d = (to_xz[0], to_y + 10, to_xz[1]);
+    terrain_los_endpoints(w, from_xz, from_y + 12, to_xz, to_y + 10)
+}
+
+/// Exact 3D voxel terrain LOS + ballistic arc clearance between explicit world Y endpoints
+/// (used by `SALVO_HYBRID_VERSION` with real unit weapon-muzzle and torso-aim heights).
+pub fn terrain_los_endpoints(
+    w: &World,
+    from_xz: [i32; 2],
+    from_muzzle_y: i32,
+    to_xz: [i32; 2],
+    to_aim_y: i32,
+) -> TerrainLos {
+    let from_3d = (from_xz[0], from_muzzle_y, from_xz[1]);
+    let to_3d = (to_xz[0], to_aim_y, to_xz[1]);
     if from_3d == to_3d {
         return TerrainLos {
             los_clear: true,
@@ -224,10 +238,28 @@ fn unit_legs_lost_i8(unit: &RangeUnit) -> i8 {
 }
 
 #[inline]
-fn unit_meta_of(range: &BlastRange, unit: &RangeUnit, pos_xz: [i32; 2]) -> UnitTacticalMeta {
+fn unit_meta_of(
+    range: &BlastRange,
+    id: usize,
+    unit: &RangeUnit,
+    pos_xz: [i32; 2],
+) -> UnitTacticalMeta {
+    let ground_y = unit.motion.ground_pos()[1].to_int_trunc();
+    let muzzle_y = range
+        .battle_muzzles(id)
+        .first()
+        .map_or(ground_y + 12, |m| m[1].to_int_trunc());
+    let body_center = unit.pose.world([
+        fx::Fx::from_ratio(i32::from(unit.body.vol.nx), 2),
+        fx::Fx::from_ratio(i32::from(unit.body.vol.ny), 2),
+        fx::Fx::from_ratio(i32::from(unit.body.vol.nz), 2),
+    ]);
+    let aim_y = body_center.y.to_int_trunc().max(ground_y + 10);
     let (in_shield, shield_nearby) = shield_features(range, pos_xz);
     UnitTacticalMeta {
-        ground_y: unit.motion.ground_pos()[1].to_int_trunc(),
+        ground_y,
+        muzzle_offset: (muzzle_y - ground_y).clamp(8, 64),
+        aim_offset: (aim_y - ground_y).clamp(10, 64),
         dmg: unit_damage_i8(unit),
         legs_lost: unit_legs_lost_i8(unit),
         in_shield,
@@ -268,6 +300,60 @@ fn within_any_standing_shield(range: &BlastRange, pos_xz: [i32; 2], margin: i32)
         let r = i64::from((s.radius + margin).max(8));
         dx * dx + dz * dz <= r * r
     })
+}
+
+/// Exact integer check matching `BlastRange::dome_crossed` (`ADR-040`): returns `true` when
+/// a shot from `from_xz` to `to_xz` crosses any standing shield dome wall (either because one
+/// endpoint is inside and the other outside, or because the segment passes through the dome).
+fn shot_crosses_standing_shield(
+    range: &BlastRange,
+    from_xz: [i32; 2],
+    to_xz: [i32; 2],
+    high_arc: bool,
+) -> bool {
+    if range.shields.is_empty() {
+        return false;
+    }
+    let ax = i128::from(from_xz[0]);
+    let az = i128::from(from_xz[1]);
+    let bx = i128::from(to_xz[0]);
+    let bz = i128::from(to_xz[1]);
+    let abx = bx - ax;
+    let abz = bz - az;
+    let ab_len_sq = abx * abx + abz * abz;
+
+    for s in &range.shields {
+        if !s.standing() {
+            continue;
+        }
+        let cx = i128::from(s.at[0]);
+        let cz = i128::from(s.at[2]);
+        let r = i128::from(s.radius.max(8));
+        let r_sq = r * r;
+        let a_in = (ax - cx) * (ax - cx) + (az - cz) * (az - cz) <= r_sq;
+        let b_in = (bx - cx) * (bx - cx) + (bz - cz) * (bz - cz) <= r_sq;
+        if a_in != b_in {
+            return true;
+        }
+        if a_in && b_in {
+            continue;
+        }
+        if ab_len_sq == 0 {
+            continue;
+        }
+        let acx = cx - ax;
+        let acz = cz - az;
+        let dot = acx * abx + acz * abz;
+        if dot <= 0 || dot >= ab_len_sq {
+            continue;
+        }
+        let eff_r = if high_arc { (r * 3) / 4 } else { r };
+        let cross = abx * acz - abz * acx;
+        if cross * cross <= (eff_r * eff_r) * ab_len_sq {
+            return true;
+        }
+    }
+    false
 }
 
 /// Nearest standing shield dome center `(xz, dist)` within `max_dist` of `pos_xz`.
@@ -394,8 +480,8 @@ pub fn build_target_features(
     own_base: Option<[i32; 2]>,
     defend_radius: i32,
 ) -> [i8; TGT_IN] {
-    let actor_meta = unit_meta_of(range, &range.units[actor_obs.id], actor_obs.position);
-    let target_meta = unit_meta_of(range, &range.units[target_obs.id], target_obs.position);
+    let actor_meta = unit_meta_of(range, actor_obs.id, &range.units[actor_obs.id], actor_obs.position);
+    let target_meta = unit_meta_of(range, target_obs.id, &range.units[target_obs.id], target_obs.position);
     build_target_features_cached(
         actor_obs,
         actor_meta,
@@ -524,6 +610,8 @@ fn clamp_waypoint(size: [u32; 3], p: [i64; 2]) -> [i32; 2] {
 
 /// Choose a deterministic perpendicular flank waypoint around blocking terrain by probing
 /// left vs right offset points for cleaner voxel LOS to the target.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn pick_flank_waypoint(
     w: &World,
     size: [u32; 3],
@@ -531,6 +619,37 @@ fn pick_flank_waypoint(
     actor_y: i32,
     target_pos: [i32; 2],
     target_y: i32,
+    cur_los: TerrainLos,
+    step: i32,
+    los_probes: &mut usize,
+    learned_score: impl FnMut([i32; 2], i32, TerrainLos) -> i8,
+) -> Option<[i32; 2]> {
+    pick_flank_waypoint_offsets(
+        w,
+        size,
+        actor_pos,
+        actor_y,
+        12,
+        target_pos,
+        target_y,
+        10,
+        cur_los,
+        step,
+        los_probes,
+        learned_score,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_flank_waypoint_offsets(
+    w: &World,
+    size: [u32; 3],
+    actor_pos: [i32; 2],
+    actor_y: i32,
+    muzzle_offset: i32,
+    target_pos: [i32; 2],
+    target_y: i32,
+    aim_offset: i32,
     cur_los: TerrainLos,
     step: i32,
     los_probes: &mut usize,
@@ -565,7 +684,7 @@ fn pick_flank_waypoint(
     }
     let los_l = if left_ok {
         *los_probes += 1;
-        terrain_los_features(w, left, ly, target_pos, target_y)
+        terrain_los_endpoints(w, left, ly + muzzle_offset, target_pos, target_y + aim_offset)
     } else {
         TerrainLos {
             los_clear: false,
@@ -575,7 +694,7 @@ fn pick_flank_waypoint(
     };
     let los_r = if right_ok {
         *los_probes += 1;
-        terrain_los_features(w, right, ry, target_pos, target_y)
+        terrain_los_endpoints(w, right, ry + muzzle_offset, target_pos, target_y + aim_offset)
     } else {
         TerrainLos {
             los_clear: false,
@@ -610,8 +729,10 @@ fn pick_open_approach_waypoint(
     size: [u32; 3],
     actor_pos: [i32; 2],
     actor_y: i32,
+    muzzle_offset: i32,
     target_pos: [i32; 2],
     target_y: i32,
+    aim_offset: i32,
     step: i32,
     arc_weapon: bool,
     gain: i32,
@@ -640,7 +761,13 @@ fn pick_open_approach_waypoint(
             return None;
         }
         *los_probes += 1;
-        let los = terrain_los_features(world, point, y, target_pos, target_y);
+        let los = terrain_los_endpoints(
+            world,
+            point,
+            y + muzzle_offset,
+            target_pos,
+            target_y + aim_offset,
+        );
         (los.los_clear || (arc_weapon && los.arc_clear)).then(|| score(point, y, los))
     };
     let direct = waypoint(0);
@@ -842,6 +969,37 @@ pub fn decide_tactical_ml_profiled(
     )
 }
 
+/// Precompute per-unit voxel damage, leg loss, ground floor height, and standing shield
+/// membership once per AI decision tick so autonomous battles (`Enemy` + `Allied`) share it.
+pub(crate) fn precompute_unit_tactical_meta(
+    range: &BlastRange,
+    observation: &Observation,
+) -> Vec<UnitTacticalMeta> {
+    let focus_len = range.units.len().max(
+        observation
+            .units
+            .iter()
+            .map(|u| u.id + 1)
+            .max()
+            .unwrap_or(0),
+    );
+    let mut unit_pos = vec![[0i32; 2]; focus_len];
+    for u in &observation.units {
+        if u.id < unit_pos.len() {
+            unit_pos[u.id] = u.position;
+        }
+    }
+    range
+        .units
+        .iter()
+        .enumerate()
+        .map(|(id, u)| {
+            let pos = unit_pos.get(id).copied().unwrap_or([u.at[0], u.at[2]]);
+            unit_meta_of(range, id, u, pos)
+        })
+        .collect()
+}
+
 pub(crate) fn decide_tactical_ml_traced(
     range: &BlastRange,
     battle: &Battle,
@@ -850,6 +1008,31 @@ pub(crate) fn decide_tactical_ml_traced(
     observation: &Observation,
     controlled_allied: bool,
     ml: &Tuning,
+    trace: Option<&mut SideTrace>,
+) -> (Vec<Decision>, TacticalTelemetry) {
+    decide_tactical_ml_traced_with_meta(
+        range,
+        battle,
+        rules_tuning,
+        radii,
+        observation,
+        controlled_allied,
+        ml,
+        None,
+        trace,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decide_tactical_ml_traced_with_meta(
+    range: &BlastRange,
+    battle: &Battle,
+    rules_tuning: &RulesTuning,
+    radii: &Radii,
+    observation: &Observation,
+    controlled_allied: bool,
+    ml: &Tuning,
+    shared_meta: Option<&[UnitTacticalMeta]>,
     mut trace: Option<&mut SideTrace>,
 ) -> (Vec<Decision>, TacticalTelemetry) {
     let rules = ai::Rules {
@@ -882,18 +1065,34 @@ pub(crate) fn decide_tactical_ml_traced(
     if allies.is_empty() || targets.is_empty() {
         return (Vec::new(), TacticalTelemetry::default());
     }
-    if ml.version == PRE_CONTACT_APPROACH_VERSION
-        && allies.iter().any(|actor| {
-            actor.can_reposition
-                && !actor.kind.artillery()
-                && targets
-                    .iter()
-                    .any(|target| target.armed && actor.in_weapon_reach(target))
-        })
-    {
+    let salvo_hybrid = ml.version == SALVO_HYBRID_VERSION;
+    let direct_brawl_contact = allies.iter().any(|actor| {
+        actor.can_reposition
+            && !actor.kind.artillery()
+            && targets
+                .iter()
+                .any(|target| target.armed && actor.in_weapon_reach(target))
+    });
+    if ml.version == PRE_CONTACT_APPROACH_VERSION && direct_brawl_contact {
         return rules_decisions(trace);
     }
-    let prioritize_contact = ml.version == CONTACT_ORDER_APPROACH_VERSION;
+    if salvo_hybrid && ml.effective_mode() == BattleAiMode::Hybrid && direct_brawl_contact {
+        return decide_anchored_contact_hybrid(
+            range,
+            battle,
+            &rules,
+            rules_tuning,
+            radii,
+            observation,
+            controlled_allied,
+            ml,
+            &allies,
+            &targets,
+            shared_meta,
+            trace,
+        );
+    }
+    let prioritize_contact = ml.version == CONTACT_ORDER_APPROACH_VERSION || salvo_hybrid;
     if prioritize_contact {
         allies.sort_by_cached_key(|actor| {
             let nearest = targets
@@ -920,23 +1119,13 @@ pub(crate) fn decide_tactical_ml_traced(
             .max()
             .unwrap_or(0),
     );
-    // Precompute per-unit voxel damage, leg loss, ground floor height, and standing
-    // shield membership once per AI tick (`O(U * S)` instead of `O(A * T * S)`).
-    let mut unit_pos = vec![[0i32; 2]; focus_len];
-    for u in &observation.units {
-        if u.id < unit_pos.len() {
-            unit_pos[u.id] = u.position;
-        }
-    }
-    let unit_meta: Vec<UnitTacticalMeta> = range
-        .units
-        .iter()
-        .enumerate()
-        .map(|(id, u)| {
-            let pos = unit_pos.get(id).copied().unwrap_or([u.at[0], u.at[2]]);
-            unit_meta_of(range, u, pos)
-        })
-        .collect();
+    let owned_meta;
+    let unit_meta: &[UnitTacticalMeta] = if let Some(meta) = shared_meta {
+        meta
+    } else {
+        owned_meta = precompute_unit_tactical_meta(range, observation);
+        &owned_meta
+    };
 
     let own_base = observation
         .units
@@ -1067,13 +1256,15 @@ pub(crate) fn decide_tactical_ml_traced(
     // (`L1 <= radii.support`, matching `ai::Rules::support`).
     let mut ally_targets: Vec<Option<usize>> = allies.iter().map(|a| a.ordered_target).collect();
     let mut focus_counts = vec![0usize; focus_len];
-    let focus_from_snapshot = ml.version == SNAPSHOT_FOCUS_APPROACH_VERSION;
+    let focus_from_snapshot =
+        matches!(ml.version, SNAPSHOT_FOCUS_APPROACH_VERSION | SALVO_HYBRID_VERSION);
     let rules_with_moves = ml.version == RULES_MOVEMENT_VERSION;
     let mut rules_move_proposals = Vec::new();
     let mut approach_focus_counts = focus_from_snapshot.then(|| vec![0usize; focus_len]);
     let max_ml_swing = (i64::from(ml.target_weight_milli) * 16) / 10;
 
     let mut decisions = Vec::with_capacity(allies.len());
+    let mut in_reach_buf: Vec<(usize, TerrainLos)> = Vec::with_capacity(targets.len());
     let mut out_of_reach_buf: Vec<(i64, usize, usize)> = Vec::with_capacity(targets.len());
     let prioritize_open_shots = matches!(
         ml.version,
@@ -1094,6 +1285,7 @@ pub(crate) fn decide_tactical_ml_traced(
             | SIEGE_FIRE_THEN_MOVE_VERSION
             | AIM_WAIT_VERSION
             | STRONG_AIM_WAIT_VERSION
+            | SALVO_HYBRID_VERSION
     );
     let mut approach_destinations = if plans_approach {
         vec![None; allies.len()]
@@ -1101,7 +1293,7 @@ pub(crate) fn decide_tactical_ml_traced(
         Vec::new()
     };
     let aim_weight = match ml.version {
-        AIM_WAIT_VERSION => 1,
+        AIM_WAIT_VERSION | SALVO_HYBRID_VERSION => 1,
         STRONG_AIM_WAIT_VERSION => 4,
         _ => 0,
     };
@@ -1174,6 +1366,28 @@ pub(crate) fn decide_tactical_ml_traced(
 
         let actor_meta = unit_meta[actor.id];
         let actor_y = actor_meta.ground_y;
+        let actor_muzzle_off = if salvo_hybrid {
+            actor_meta.muzzle_offset
+        } else {
+            12
+        };
+        let target_aim_off = |tid: usize| -> i32 {
+            if salvo_hybrid {
+                unit_meta[tid].aim_offset
+            } else {
+                10
+            }
+        };
+        let probe_los = |from_xz: [i32; 2], from_ground_y: i32, target: &UnitObservation| -> TerrainLos {
+            let t_meta = unit_meta[target.id];
+            terrain_los_endpoints(
+                &range.world,
+                from_xz,
+                from_ground_y + actor_muzzle_off,
+                target.position,
+                t_meta.ground_y + target_aim_off(target.id),
+            )
+        };
         let mut local_allies = 0usize;
         ally_local_grid.for_each_near(actor.position[0], actor.position[1], |j_u32| {
             let other = allies[j_u32 as usize];
@@ -1191,7 +1405,7 @@ pub(crate) fn decide_tactical_ml_traced(
 
         // Emplacements cannot reposition: filter `in_weapon_reach` BEFORE voxel LOS!
         if !actor.can_reposition {
-            let mut in_reach_los: Vec<(usize, TerrainLos)> = Vec::new();
+            in_reach_buf.clear();
             let mut any_clear_in_reach = false;
             for (t_idx, target) in targets.iter().enumerate() {
                 telemetry.pairs_considered += 1;
@@ -1199,13 +1413,7 @@ pub(crate) fn decide_tactical_ml_traced(
                     continue;
                 }
                 telemetry.los_probes += 1;
-                let los = terrain_los_features(
-                    &range.world,
-                    actor.position,
-                    actor_y,
-                    target.position,
-                    unit_meta[target.id].ground_y,
-                );
+                let los = probe_los(actor.position, actor_y, target);
                 if target.armed
                     && if actor.kind.artillery() {
                         los.los_clear || los.arc_clear
@@ -1215,11 +1423,11 @@ pub(crate) fn decide_tactical_ml_traced(
                 {
                     any_clear_in_reach = true;
                 }
-                in_reach_los.push((t_idx, los));
+                in_reach_buf.push((t_idx, los));
             }
             let mut best: Option<(usize, i64)> = None;
             let mut prev_eval: Option<(usize, i64)> = None;
-            for (t_idx, los) in in_reach_los {
+            for &(t_idx, los) in &in_reach_buf {
                 let target = targets[t_idx];
                 let target_meta = unit_meta[target.id];
                 let focus_n = if rules_tuning.focus_fire {
@@ -1290,8 +1498,7 @@ pub(crate) fn decide_tactical_ml_traced(
         // Rear-guard slot: filter `defend`/`defend_keep` BEFORE voxel LOS on out-of-reach non-raiders!
         if guard == Some(actor.id) {
             let order = if let Some(base) = own_base {
-                let mut raider_indices = Vec::new();
-                let mut in_reach_los: Vec<(usize, TerrainLos)> = Vec::new();
+                in_reach_buf.clear();
                 let mut any_clear_in_reach = false;
                 for (t_idx, target) in targets.iter().enumerate() {
                     telemetry.pairs_considered += 1;
@@ -1312,13 +1519,7 @@ pub(crate) fn decide_tactical_ml_traced(
                         continue;
                     }
                     telemetry.los_probes += 1;
-                    let los = terrain_los_features(
-                        &range.world,
-                        actor.position,
-                        actor_y,
-                        target.position,
-                        unit_meta[target.id].ground_y,
-                    );
+                    let los = probe_los(actor.position, actor_y, target);
                     if check_clear
                         && if actor.kind.artillery() {
                             los.los_clear || los.arc_clear
@@ -1329,14 +1530,12 @@ pub(crate) fn decide_tactical_ml_traced(
                         any_clear_in_reach = true;
                     }
                     if is_raider_cand {
-                        in_reach_los.push((t_idx, los));
-                        raider_indices.push(t_idx);
+                        in_reach_buf.push((t_idx, los));
                     }
                 }
-                let _ = raider_indices;
                 let mut best_raider: Option<(usize, i64)> = None;
                 let mut prev_raider: Option<(usize, i64)> = None;
-                for (t_idx, los) in in_reach_los {
+                for &(t_idx, los) in &in_reach_buf {
                     let target = targets[t_idx];
                     let target_meta = unit_meta[target.id];
                     let focus_n = if rules_tuning.focus_fire {
@@ -1470,7 +1669,7 @@ pub(crate) fn decide_tactical_ml_traced(
         let mut closest_armed_threat: Option<(&UnitObservation, i64)> = None;
         let mut closest_armed_hi_sq = i64::MAX;
 
-        let mut in_reach_eligible: Vec<(usize, TerrainLos)> = Vec::new();
+        in_reach_buf.clear();
         let mut prev_out_of_reach_idx: Option<usize> = None;
         let mut any_clear_in_reach = false;
         out_of_reach_buf.clear();
@@ -1503,13 +1702,7 @@ pub(crate) fn decide_tactical_ml_traced(
             if in_reach {
                 if siege_ok || target.armed {
                     telemetry.los_probes += 1;
-                    let los = terrain_los_features(
-                        &range.world,
-                        actor.position,
-                        actor_y,
-                        target.position,
-                        unit_meta[target.id].ground_y,
-                    );
+                    let los = probe_los(actor.position, actor_y, target);
                     if target.armed
                         && if actor.kind.artillery() {
                             los.los_clear || los.arc_clear
@@ -1520,7 +1713,7 @@ pub(crate) fn decide_tactical_ml_traced(
                         any_clear_in_reach = true;
                     }
                     if siege_ok {
-                        in_reach_eligible.push((t_idx, los));
+                        in_reach_buf.push((t_idx, los));
                     }
                 }
             } else if siege_ok {
@@ -1558,6 +1751,16 @@ pub(crate) fn decide_tactical_ml_traced(
             );
             *mlp_evals += 1;
             let out = ml.eval_target(&feat);
+            let shielded_from_outside = if salvo_hybrid {
+                shot_crosses_standing_shield(
+                    range,
+                    actor.position,
+                    target.position,
+                    actor.kind.artillery() && los.arc_clear && !los.los_clear,
+                )
+            } else {
+                feat[22] > 0 && feat[20] <= 0
+            };
             let cost = pair_cost(
                 rules_tuning,
                 ml,
@@ -1567,17 +1770,27 @@ pub(crate) fn decide_tactical_ml_traced(
                 los,
                 focus_n,
                 out[0],
-                feat[22] > 0 && feat[20] <= 0,
+                shielded_from_outside,
                 any_clear_in_reach,
             ) + aim_cost(target, los);
             let dist = dist_euclid(actor.position, target.position);
             let actor_range = i64::from(actor.attack_ranges[target.kind.index()].max(1));
-            let shot_group = u8::from(
-                prioritize_open_shots
-                    && !(target.armed
-                        && actor.in_weapon_reach(target)
-                        && (los.los_clear || (actor.kind.artillery() && los.arc_clear))),
-            );
+            let clear_armed_shot = target.armed
+                && actor.in_weapon_reach(target)
+                && (los.los_clear || (actor.kind.artillery() && los.arc_clear));
+            let shot_group = if !prioritize_open_shots {
+                0
+            } else if salvo_hybrid {
+                if clear_armed_shot && !shielded_from_outside {
+                    0
+                } else if clear_armed_shot {
+                    1
+                } else {
+                    2
+                }
+            } else {
+                u8::from(!clear_armed_shot)
+            };
             record(target, cost, shot_group, los, feat, out);
             CandEval {
                 target_index: t_idx,
@@ -1594,7 +1807,7 @@ pub(crate) fn decide_tactical_ml_traced(
             }
         };
 
-        for (t_idx, los) in in_reach_eligible {
+        for &(t_idx, los) in &in_reach_buf {
             let eval = eval_candidate(t_idx, los, &mut telemetry.mlp_evals);
             if prev_t == Some(eval.target_id) {
                 prev_cand = Some(eval);
@@ -1607,18 +1820,13 @@ pub(crate) fn decide_tactical_ml_traced(
             }
         }
 
-        let has_preferred_shot =
-            prioritize_open_shots && best.is_some_and(|candidate| candidate.shot_group == 0);
+        let max_open_group = u8::from(salvo_hybrid);
+        let has_preferred_shot = prioritize_open_shots
+            && best.is_some_and(|candidate| candidate.shot_group <= max_open_group);
         if let Some(t_idx) = prev_out_of_reach_idx.filter(|_| !has_preferred_shot) {
             let target = targets[t_idx];
             telemetry.los_probes += 1;
-            let los = terrain_los_features(
-                &range.world,
-                actor.position,
-                actor_y,
-                target.position,
-                unit_meta[target.id].ground_y,
-            );
+            let los = probe_los(actor.position, actor_y, target);
             let eval = eval_candidate(t_idx, los, &mut telemetry.mlp_evals);
             prev_cand = Some(eval);
             if best
@@ -1643,6 +1851,9 @@ pub(crate) fn decide_tactical_ml_traced(
                 let mut base_cost = dist_l1
                     - i64::from(rules_tuning.armed_bonus) * i64::from(target.armed)
                     - i64::from(rules_tuning.mobile_bonus) * i64::from(target.mobile);
+                if salvo_hybrid && any_clear_in_reach {
+                    base_cost += 200;
+                }
                 if rules_tuning.focus_fire {
                     if !any_clear_in_reach {
                         base_cost -= tactical_focus_bonus(ml, focus_n);
@@ -1652,7 +1863,12 @@ pub(crate) fn decide_tactical_ml_traced(
                 }
                 let dmg = i64::from(target_meta.dmg);
                 let crip = i64::from(target_meta.legs_lost);
-                base_cost -= ((dmg + crip / 2).min(127) * i64::from(ml.wounded_finish_bonus)) / 127;
+                let finish_w = if salvo_hybrid && any_clear_in_reach {
+                    i64::from(ml.wounded_finish_bonus).min(240)
+                } else {
+                    i64::from(ml.wounded_finish_bonus)
+                };
+                base_cost -= ((dmg + crip / 2).min(127) * finish_w) / 127;
                 entry.0 = base_cost;
             }
             out_of_reach_buf.sort_unstable_by_key(|&(bc, tid, _)| (bc, tid));
@@ -1668,13 +1884,7 @@ pub(crate) fn decide_tactical_ml_traced(
                 }
                 let target = targets[t_idx];
                 telemetry.los_probes += 1;
-                let los = terrain_los_features(
-                    &range.world,
-                    actor.position,
-                    actor_y,
-                    target.position,
-                    unit_meta[target.id].ground_y,
-                );
+                let los = probe_los(actor.position, actor_y, target);
                 let eval = eval_candidate(t_idx, los, &mut telemetry.mlp_evals);
                 if best
                     .as_ref()
@@ -1686,13 +1896,45 @@ pub(crate) fn decide_tactical_ml_traced(
         }
 
         let best = best.expect("nonempty targets");
-        // Apply `ai::Rules` `switch_margin` target-retention hysteresis cleanly.
+        let active_discharge = salvo_hybrid && battle.active_discharge(actor.id);
+        let reload_rem = battle
+            .reload_until(actor.id)
+            .unwrap_or(0)
+            .saturating_sub(observation.decision_tick);
+        // Apply target-retention hysteresis + active charge/burst & aimed-barrel lock.
         let best = match prev_cand {
             Some(old)
-                if old.shot_group == best.shot_group
-                    && old.cost <= best.cost + i64::from(rules_tuning.switch_margin) =>
+                if active_discharge
+                    && old.dist <= old.actor_range
+                    && (old.los.los_clear || (actor.kind.artillery() && old.los.arc_clear))
+                    && old.shot_group <= best.shot_group =>
             {
                 old
+            }
+            Some(old) if old.shot_group == best.shot_group => {
+                let aimed_ready = salvo_hybrid
+                    && old.shot_group <= 1
+                    && reload_rem <= 12
+                    && range.tactical_aim_wait(
+                        battle,
+                        actor.id,
+                        actor.position,
+                        old.target_pos,
+                        observation.decision_tick,
+                    ) == 0;
+                let finishing_wounded = salvo_hybrid
+                    && old.shot_group == 0
+                    && unit_meta[old.target_id].dmg >= 12
+                    && unit_meta[best.target_id].dmg < unit_meta[old.target_id].dmg;
+                let base_margin = i64::from(rules_tuning.switch_margin);
+                let margin = base_margin
+                    + if aimed_ready { base_margin / 2 } else { 0 }
+                    + if finishing_wounded { base_margin } else { 0 };
+                if old.cost <= best.cost + margin {
+                    old
+                } else {
+                    best
+                }
             }
             _ => best,
         };
@@ -1715,14 +1957,24 @@ pub(crate) fn decide_tactical_ml_traced(
         let siege_fire_before_move = ml.version == SIEGE_FIRE_THEN_MOVE_VERSION
             && actor.kind.artillery()
             && siege_target.is_some_and(|target| target.kind == RangeUnitKind::Base);
-        let fire_before_moving = (ml.version == FIRE_THEN_MOVE_VERSION || siege_fire_before_move)
-            && best.dist <= best.actor_range
+        let shield_dome_trapped =
+            within_any_standing_shield(range, actor.position, 0)
+                && !within_any_standing_shield(range, best.target_pos, 0);
+        let clear_shot_now = best.dist <= best.actor_range
             && (best.los.los_clear || (actor.kind.artillery() && best.los.arc_clear))
-            && !within_any_standing_shield(range, actor.position, 0)
-            && !within_any_standing_shield(range, best.target_pos, 0)
-            && battle
-                .reload_until(actor.id)
-                .is_some_and(|ready| ready <= observation.decision_tick);
+            && !shield_dome_trapped;
+        let hold_fire_line = salvo_hybrid
+            && (active_discharge
+                || (clear_shot_now && reload_rem < rules_tuning.decision_ticks.saturating_add(12)));
+        let fire_before_moving = hold_fire_line
+            || ((ml.version == FIRE_THEN_MOVE_VERSION || siege_fire_before_move)
+                && best.dist <= best.actor_range
+                && (best.los.los_clear || (actor.kind.artillery() && best.los.arc_clear))
+                && !within_any_standing_shield(range, actor.position, 0)
+                && !within_any_standing_shield(range, best.target_pos, 0)
+                && battle
+                    .reload_until(actor.id)
+                    .is_some_and(|ready| ready <= observation.decision_tick));
 
         let stabilize_wp = |wp: [i32; 2]| -> [i32; 2] {
             if actor.ordered_target.is_none() {
@@ -1738,14 +1990,14 @@ pub(crate) fn decide_tactical_ml_traced(
         };
 
         let artillery_exit = (matches!(
-            ml.version, ARTILLERY_SHIELD_EXIT_VERSION | ARTILLERY_STANDOFF_EXIT_VERSION
+            ml.version,
+            ARTILLERY_SHIELD_EXIT_VERSION | ARTILLERY_STANDOFF_EXIT_VERSION | SALVO_HYBRID_VERSION
         )
-            && actor.kind.artillery()
+            && (actor.kind.artillery() || (salvo_hybrid && can_tactical_reposition))
             && best.dist <= best.actor_range
-            && within_any_standing_shield(range, actor.position, 0)
-            && !within_any_standing_shield(range, best.target_pos, 0))
+            && shield_dome_trapped)
             .then(|| {
-                if ml.version == ARTILLERY_STANDOFF_EXIT_VERSION {
+                if matches!(ml.version, ARTILLERY_STANDOFF_EXIT_VERSION | SALVO_HYBRID_VERSION) {
                     artillery_standoff_waypoint(
                         range, observation, actor, targets[best.target_index],
                     )
@@ -1768,10 +2020,26 @@ pub(crate) fn decide_tactical_ml_traced(
         };
 
         // 1. Shield / allied cover retreat for wounded or outnumbered units (`out[3]`).
+        let ambushed_near_shield = salvo_hybrid
+            && cover_damaged
+            && actor_meta.shield_nearby >= 96
+            && battle.actors.get(actor.id).is_some_and(|a| a.fired == 0);
+        let allow_cover = if salvo_hybrid {
+            can_tactical_reposition
+                && (!hold_fire_line || ambushed_near_shield)
+                && if any_clear_in_reach && !ambushed_near_shield {
+                    actor_meta.dmg >= 64
+                } else {
+                    cover_damaged || (outnumbered && allow_undamaged_cover)
+                }
+        } else {
+            cover_damaged || (outnumbered && allow_undamaged_cover && !fire_before_moving)
+        };
         if !uncontested_siege
+            && chosen_order.is_none()
             && i32::from(best.out[3]) >= ml.cover_threshold
             && !actor_in_shield
-            && (cover_damaged || (outnumbered && allow_undamaged_cover && !fire_before_moving))
+            && allow_cover
         {
             let threat_info = closest_armed_threat.map(|(t, d)| (t.position, d));
             if let Some(shield_wp) = nearest_safe_cover_shield(
@@ -1786,7 +2054,7 @@ pub(crate) fn decide_tactical_ml_traced(
                 retreating = true;
                 reason = Reason::Cover;
             }
-            if chosen_order.is_none() {
+            if chosen_order.is_none() && (!salvo_hybrid || !any_clear_in_reach || actor_meta.dmg >= 72) {
                 if let Some((threat, my_d)) = closest_armed_threat {
                     // Retreat behind a healthier (or equally healthy when outnumbered) armed ally
                     // located farther from the primary threat, offset clear of the ally's hull.
@@ -1874,7 +2142,22 @@ pub(crate) fn decide_tactical_ml_traced(
                         ) {
                             let stays_in_reach =
                                 dist_euclid(wp, best.target_pos) <= best.actor_range;
-                            if stays_in_reach {
+                            let kite_clear = if salvo_hybrid && stays_in_reach {
+                                let spacing_ok = !allies.iter().any(|o| {
+                                    o.id != actor.id && within_euclid_radius(wp, o.position, 64)
+                                });
+                                if spacing_ok {
+                                    telemetry.los_probes += 1;
+                                    let wy = ground_top_near(&range.world, wp[0], wp[1], actor_y);
+                                    let klos = probe_los(wp, wy, targets[best.target_index]);
+                                    klos.los_clear || (actor.kind.artillery() && klos.arc_clear)
+                                } else {
+                                    false
+                                }
+                            } else {
+                                stays_in_reach
+                            };
+                            if stays_in_reach && kite_clear {
                                 chosen_order = Some(AiOrder::Move(stabilize_wp(wp)));
                                 reason = Reason::Kite;
                             }
@@ -1947,13 +2230,15 @@ pub(crate) fn decide_tactical_ml_traced(
                 ml.eval_target(&features)[0]
             };
             let waypoint = if flank {
-                pick_flank_waypoint(
+                pick_flank_waypoint_offsets(
                     &range.world,
                     observation.size,
                     actor.position,
                     actor_y,
+                    actor_muzzle_off,
                     best.target_pos,
                     best.target_y,
+                    target_aim_off(best.target_id),
                     best.los,
                     ml.kite_step,
                     &mut telemetry.los_probes,
@@ -1981,8 +2266,10 @@ pub(crate) fn decide_tactical_ml_traced(
                     observation.size,
                     actor.position,
                     actor_y,
+                    actor_muzzle_off,
                     best.target_pos,
                     best.target_y,
+                    target_aim_off(best.target_id),
                     ml.kite_step,
                     actor.kind.artillery(),
                     (ml.flank_threshold / 16).max(1),
@@ -2093,10 +2380,28 @@ fn pair_cost(
     } else {
         !los.los_clear
     };
-    if blocked && in_reach {
+    if ml.version == SALVO_HYBRID_VERSION {
+        if !in_reach && any_clear_in_reach {
+            cost += 200;
+        }
+        if blocked && in_reach {
+            // Graduated terrain-occlusion cost: tiny 1..=3 voxel parapet/crest grazes cost less
+            // than `switch_margin`, preventing turret thrashing across bridge posts or ridge crests,
+            // while tall walls (`block_excess >= 16`) carry full `los_block_penalty`.
+            let ex = i64::from(los.block_excess.clamp(1, 32));
+            let pen = if ex <= 3 {
+                ex * 20
+            } else {
+                60 + ((ex - 3) * i64::from(ml.los_block_penalty)) / 24
+            };
+            cost += pen;
+        }
+        if shielded_from_outside && in_reach {
+            cost += 420;
+        }
+    } else if blocked && in_reach {
         cost += i64::from(ml.los_block_penalty);
     }
-    let _ = shielded_from_outside;
 
     // Intra-tick focus-fire coordination (gated on `rules_tuning.focus_fire`):
     // - When `actor` has a clear firing solution (`in_reach && !blocked`) OR when ALL enemies are
@@ -2106,7 +2411,10 @@ fn pair_cost(
     //   `target` is wall-occluded or out of reach, cap focus bias to `switch_margin` so units never
     //   ignore an exposed threat in their own lane to chase behind a canyon wall.
     if rules_tuning.focus_fire {
-        if (in_reach && !blocked) || !any_clear_in_reach {
+        if ml.version == SALVO_HYBRID_VERSION && any_clear_in_reach {
+            let focus_n = allies_focusing.min(2) as i64;
+            cost -= focus_n * i64::from(rules_tuning.switch_margin);
+        } else if (in_reach && !blocked) || !any_clear_in_reach {
             cost -= tactical_focus_bonus(ml, allies_focusing);
         } else {
             let focus_n = allies_focusing.min(2) as i64;
@@ -2117,16 +2425,28 @@ fn pair_cost(
     // Wounded / leg-crippled target finishing bonus.
     let dmg = i64::from(target_meta.dmg);
     let crip = i64::from(target_meta.legs_lost);
-    cost -= ((dmg + crip / 2).min(127) * i64::from(ml.wounded_finish_bonus)) / 127;
+    let finish_weight = if ml.version == SALVO_HYBRID_VERSION && any_clear_in_reach {
+        i64::from(ml.wounded_finish_bonus).min(240)
+    } else {
+        i64::from(ml.wounded_finish_bonus)
+    };
+    cost -= ((dmg + crip / 2).min(127) * finish_weight) / 127;
 
     // Learned `TargetHead` `out[0]` (`[-127..=127]`, higher = more desirable -> lower cost).
-    cost - model_bonus(ml, ml_attack_util)
+    let raw_ml = model_bonus(ml, ml_attack_util);
+    let ml_delta = if ml.version == SALVO_HYBRID_VERSION && any_clear_in_reach {
+        let cap = i64::from(rules_tuning.switch_margin) * 3 / 2;
+        raw_ml.clamp(-cap, cap)
+    } else {
+        raw_ml
+    };
+    cost - ml_delta
 }
 
 fn tactical_focus_bonus(ml: &Tuning, allies_focusing: usize) -> i64 {
     let count = allies_focusing.min(3) as i64;
     let bonus = i64::from(ml.focus_bonus);
-    if ml.version == DISTRIBUTED_FOCUS_VERSION && count > 1 {
+    if matches!(ml.version, DISTRIBUTED_FOCUS_VERSION | SALVO_HYBRID_VERSION) && count > 1 {
         bonus + (count - 1) * bonus / 4
     } else {
         count * bonus
@@ -2135,4 +2455,529 @@ fn tactical_focus_bonus(ml: &Tuning, allies_focusing: usize) -> i64 {
 
 fn model_bonus(ml: &Tuning, attack_utility: i8) -> i64 {
     (i64::from(attack_utility) * i64::from(ml.target_weight_milli) * 16) / (127 * 10)
+}
+
+/// Anchored close-contact Hybrid policy (`SALVO_HYBRID_VERSION` + `BattleAiMode::Hybrid`):
+/// keeps `ai::Rules` deterministic lane pairing, guard, emplacement, and siege invariants as the
+/// close-range anchor, applying `TargetHead` (`INT8 SCReLU`) + 3D muzzle-to-torso LOS + `ADR-040`
+/// shield geometry strictly where `Rules` is structurally blind.
+#[allow(clippy::too_many_arguments)]
+fn decide_anchored_contact_hybrid(
+    range: &BlastRange,
+    battle: &Battle,
+    rules: &ai::Rules<'_>,
+    rules_tuning: &RulesTuning,
+    radii: &Radii,
+    observation: &Observation,
+    controlled_allied: bool,
+    ml: &Tuning,
+    allies: &[&UnitObservation],
+    targets: &[&UnitObservation],
+    shared_meta: Option<&[UnitTacticalMeta]>,
+    mut trace: Option<&mut SideTrace>,
+) -> (Vec<Decision>, TacticalTelemetry) {
+    let mut decisions = rules.decide_traced(observation, trace.as_deref_mut());
+    let mut telemetry = TacticalTelemetry {
+        decisions: decisions.len(),
+        ..TacticalTelemetry::default()
+    };
+    if decisions.is_empty() {
+        return (decisions, telemetry);
+    }
+
+    let owned_meta;
+    let unit_meta: &[UnitTacticalMeta] = if let Some(meta) = shared_meta {
+        meta
+    } else {
+        owned_meta = precompute_unit_tactical_meta(range, observation);
+        &owned_meta
+    };
+
+    let max_id = observation
+        .units
+        .iter()
+        .map(|u| u.id + 1)
+        .max()
+        .unwrap_or(0)
+        .max(range.units.len());
+    let mut obs_by_id: Vec<Option<&UnitObservation>> = vec![None; max_id];
+    for u in &observation.units {
+        if u.id < obs_by_id.len() {
+            obs_by_id[u.id] = Some(u);
+        }
+    }
+
+    let own_base = observation
+        .units
+        .iter()
+        .find(|u| u.allied == controlled_allied && u.alive && u.kind == RangeUnitKind::Base)
+        .or_else(|| {
+            observation.units.iter().find(|u| {
+                u.allied == controlled_allied && u.alive && u.kind == RangeUnitKind::Commander
+            })
+        })
+        .map(|u| u.position);
+
+    let mut committed_targets = vec![0usize; max_id];
+    for a in allies {
+        if let Some(tid) = a.ordered_target.filter(|&tid| tid < committed_targets.len()) {
+            committed_targets[tid] += 1;
+        }
+    }
+
+    let update_trace = |trace: &mut Option<&mut SideTrace>,
+                        actor_id: usize,
+                        order: AiOrder,
+                        ranked_target: Option<usize>,
+                        reason: Reason| {
+        if let Some(side) = trace.as_deref_mut() {
+            if let Some(rec) = side.actors.iter_mut().find(|a| a.actor == actor_id) {
+                rec.order = order;
+                rec.ranked_target = ranked_target;
+                rec.reason = reason;
+                rec.retained = ranked_target.is_some() && rec.previous == ranked_target;
+            }
+        }
+    };
+
+    for idx in 0..decisions.len() {
+        let actor_id = decisions[idx].actor;
+        let AiOrder::Attack(rules_tid) = decisions[idx].order else {
+            continue;
+        };
+        let Some(actor) = obs_by_id.get(actor_id).copied().flatten() else {
+            continue;
+        };
+        let Some(rules_target) = obs_by_id.get(rules_tid).copied().flatten() else {
+            continue;
+        };
+        if !actor.can_reposition {
+            continue;
+        }
+        let is_guard = trace
+            .as_ref()
+            .and_then(|s| s.actors.iter().find(|a| a.actor == actor_id))
+            .is_some_and(|a| a.reason == Reason::Guard);
+        if is_guard {
+            continue;
+        }
+
+        let actor_meta = unit_meta[actor.id];
+        let rules_target_meta = unit_meta[rules_tid];
+        let probe_los = |from_xz: [i32; 2], from_ground_y: i32, target: &UnitObservation| -> TerrainLos {
+            let t_meta = unit_meta[target.id];
+            terrain_los_endpoints(
+                &range.world,
+                from_xz,
+                from_ground_y + actor_meta.muzzle_offset,
+                target.position,
+                t_meta.ground_y + t_meta.aim_offset,
+            )
+        };
+
+        telemetry.pairs_considered += 1;
+        telemetry.los_probes += 1;
+        let rules_los = probe_los(actor.position, actor_meta.ground_y, rules_target);
+        let active_discharge = battle.active_discharge(actor.id);
+        let reload_rem = battle
+            .reload_until(actor.id)
+            .unwrap_or(0)
+            .saturating_sub(observation.decision_tick);
+
+        // 1. Artillery trapped inside a standing shield dome (`ADR-040`): step outside to fire!
+        if actor.kind.artillery()
+            && actor.in_weapon_reach(rules_target)
+            && within_any_standing_shield(range, actor.position, 0)
+            && !within_any_standing_shield(range, rules_target.position, 0)
+        {
+            if let Some(wp) = artillery_standoff_waypoint(range, observation, actor, rules_target) {
+                let order = AiOrder::Move(wp);
+                decisions[idx].order = order;
+                update_trace(&mut trace, actor.id, order, Some(rules_tid), Reason::Flank);
+                continue;
+            }
+        }
+
+        let local_counts = |pos: [i32; 2]| -> (usize, usize) {
+            let la = allies
+                .iter()
+                .filter(|o| within_euclid_radius(pos, o.position, 900))
+                .count();
+            let le = targets
+                .iter()
+                .filter(|e| e.armed && within_euclid_radius(pos, e.position, 900))
+                .count();
+            (la, le)
+        };
+
+        let can_tactical_reposition =
+            !matches!(actor.kind, RangeUnitKind::Spider | RangeUnitKind::Commander);
+
+        // 2. Active weapon charge / burst lock: never abort an active shot on a valid target.
+        if active_discharge {
+            if let Some(prev_tid) = actor.ordered_target.filter(|&id| id != rules_tid) {
+                if let Some(prev_target) = obs_by_id.get(prev_tid).copied().flatten() {
+                    if prev_target.alive && prev_target.armed && actor.in_weapon_reach(prev_target) {
+                        telemetry.los_probes += 1;
+                        let plos = probe_los(actor.position, actor_meta.ground_y, prev_target);
+                        let pclear = plos.los_clear || (actor.kind.artillery() && plos.arc_clear);
+                        let pshield = shot_crosses_standing_shield(
+                            range,
+                            actor.position,
+                            prev_target.position,
+                            actor.kind.artillery() && plos.arc_clear && !plos.los_clear,
+                        );
+                        if pclear && !pshield {
+                            let order = AiOrder::Attack(prev_tid);
+                            decisions[idx].order = order;
+                            update_trace(&mut trace, actor.id, order, Some(prev_tid), Reason::Ranked);
+                            continue;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Commander keeps `Rules` lane target to avoid diagonal crossfire trades.
+        if actor.kind == RangeUnitKind::Commander {
+            continue;
+        }
+        let sieging_base = rules_target.kind == RangeUnitKind::Base;
+
+        let rules_clear = rules_los.los_clear || (actor.kind.artillery() && rules_los.arc_clear);
+        let rules_crosses_shield = !sieging_base
+            && shot_crosses_standing_shield(
+                range,
+                actor.position,
+                rules_target.position,
+                actor.kind.artillery() && rules_los.arc_clear && !rules_los.los_clear,
+            );
+        let rules_l1 = (i64::from(actor.position[0] - rules_target.position[0])).abs()
+            + (i64::from(actor.position[1] - rules_target.position[1])).abs();
+
+        // 4. Check if a wounded neighbor or unshielded/unblocked alternative is strictly better.
+        let check_wounded_neighbor = !sieging_base
+            && rules_clear
+            && !rules_crosses_shield
+            && rules_target_meta.dmg < 16
+            && targets.iter().any(|alt| {
+                alt.id != rules_tid
+                    && alt.armed
+                    && actor.in_weapon_reach(alt)
+                    && unit_meta[alt.id].dmg >= 24
+                    && ((i64::from(actor.position[0] - alt.position[0])).abs()
+                        + (i64::from(actor.position[1] - alt.position[1])).abs())
+                        <= rules_l1 + 90
+            });
+        let wall_blocked =
+            !rules_clear && rules_los.block_excess >= 16 && actor.in_weapon_reach(rules_target);
+
+        if rules_crosses_shield || wall_blocked || check_wounded_neighbor {
+            let (la, le) = local_counts(actor.position);
+            let max_extra_l1 = if rules_crosses_shield {
+                420
+            } else if wall_blocked {
+                if actor.kind == RangeUnitKind::Strider {
+                    100
+                } else {
+                    260
+                }
+            } else {
+                90
+            };
+            let mut any_clear_for_actor = rules_clear;
+            let mut best_alt: Option<(i64, usize)> = None;
+
+            if !sieging_base {
+                for alt in targets {
+                    if !alt.armed || alt.id == rules_tid || !actor.in_weapon_reach(alt) {
+                        continue;
+                    }
+                    telemetry.pairs_considered += 1;
+                    let alt_l1 = (i64::from(actor.position[0] - alt.position[0])).abs()
+                        + (i64::from(actor.position[1] - alt.position[1])).abs();
+                    telemetry.los_probes += 1;
+                    let alos = probe_los(actor.position, actor_meta.ground_y, alt);
+                    let aclear = alos.los_clear || (actor.kind.artillery() && alos.arc_clear);
+                    if aclear {
+                        any_clear_for_actor = true;
+                    }
+                    if !aclear || alt_l1 > rules_l1 + max_extra_l1 {
+                        continue;
+                    }
+                    if check_wounded_neighbor
+                        && !rules_crosses_shield
+                        && !wall_blocked
+                        && unit_meta[alt.id].dmg < 24
+                    {
+                        continue;
+                    }
+                    let ashield = shot_crosses_standing_shield(
+                        range,
+                        actor.position,
+                        alt.position,
+                        actor.kind.artillery() && alos.arc_clear && !alos.los_clear,
+                    );
+                    if ashield {
+                        continue;
+                    }
+                    let alt_meta = unit_meta[alt.id];
+                    let feat = build_target_features_cached(
+                        actor,
+                        actor_meta,
+                        alt,
+                        alt_meta,
+                        alos,
+                        committed_targets[alt.id],
+                        la,
+                        le,
+                        own_base,
+                        radii.defend,
+                    );
+                    telemetry.mlp_evals += 1;
+                    let out = ml.eval_target(&feat);
+                    let score = alt_l1
+                        - ((i64::from(alt_meta.dmg) * 240) / 127)
+                        - (committed_targets[alt.id].min(2) as i64)
+                            * i64::from(rules_tuning.switch_margin)
+                        - model_bonus(ml, out[0]).clamp(-120, 120);
+                    if best_alt.is_none_or(|(bs, bid)| (score, alt.id) < (bs, bid)) {
+                        best_alt = Some((score, alt.id));
+                    }
+                }
+            }
+
+            if let Some((alt_score, alt_id)) = best_alt {
+                let switch_ok = if rules_crosses_shield || wall_blocked {
+                    true
+                } else {
+                    let r_feat = build_target_features_cached(
+                        actor,
+                        actor_meta,
+                        rules_target,
+                        rules_target_meta,
+                        rules_los,
+                        committed_targets[rules_tid],
+                        la,
+                        le,
+                        own_base,
+                        radii.defend,
+                    );
+                    telemetry.mlp_evals += 1;
+                    let r_out = ml.eval_target(&r_feat);
+                    let r_score = rules_l1
+                        - ((i64::from(rules_target_meta.dmg) * 240) / 127)
+                        - (committed_targets[rules_tid].min(2) as i64)
+                            * i64::from(rules_tuning.switch_margin)
+                        - model_bonus(ml, r_out[0]).clamp(-120, 120);
+                    alt_score + 20 < r_score
+                };
+                if switch_ok {
+                    if committed_targets[rules_tid] > 0 {
+                        committed_targets[rules_tid] -= 1;
+                    }
+                    committed_targets[alt_id] += 1;
+                    let order = AiOrder::Attack(alt_id);
+                    decisions[idx].order = order;
+                    update_trace(&mut trace, actor.id, order, Some(alt_id), Reason::Ranked);
+                }
+            }
+
+            // 5. Sidestep around blocking rock only for base siege or blocked artillery
+            //    (frontline brawlers keep `Order::Attack` so pathfinding + turret tracking never pause!).
+            if matches!(decisions[idx].order, AiOrder::Attack(tid) if tid == rules_tid)
+                && wall_blocked
+                && !any_clear_for_actor
+                && can_tactical_reposition
+                && (sieging_base || actor.kind.artillery())
+            {
+                let (la, le) = local_counts(actor.position);
+                let r_feat = build_target_features_cached(
+                    actor,
+                    actor_meta,
+                    rules_target,
+                    rules_target_meta,
+                    rules_los,
+                    committed_targets[rules_tid],
+                    la,
+                    le,
+                    own_base,
+                    radii.defend,
+                );
+                telemetry.mlp_evals += 1;
+                let r_out = ml.eval_target(&r_feat);
+                if i32::from(r_out[2]) >= ml.flank_threshold {
+                    let mut wp_evals = 0usize;
+                    let score_wp = |position: [i32; 2], ground_y, los| {
+                        let prospective = UnitObservation { position, ..*actor };
+                        let (in_shield, shield_nearby) = shield_features(range, position);
+                        let p_meta = UnitTacticalMeta {
+                            ground_y,
+                            in_shield,
+                            shield_nearby,
+                            ..actor_meta
+                        };
+                        let (pla, ple) = local_counts(position);
+                        let f = build_target_features_cached(
+                            &prospective,
+                            p_meta,
+                            rules_target,
+                            rules_target_meta,
+                            los,
+                            committed_targets[rules_tid],
+                            pla,
+                            ple,
+                            own_base,
+                            radii.defend,
+                        );
+                        wp_evals += 1;
+                        ml.eval_target(&f)[0]
+                    };
+                    if let Some(wp) = pick_flank_waypoint_offsets(
+                        &range.world,
+                        observation.size,
+                        actor.position,
+                        actor_meta.ground_y,
+                        actor_meta.muzzle_offset,
+                        rules_target.position,
+                        rules_target_meta.ground_y,
+                        rules_target_meta.aim_offset,
+                        rules_los,
+                        ml.kite_step,
+                        &mut telemetry.los_probes,
+                        score_wp,
+                    ) {
+                        telemetry.mlp_evals += wp_evals;
+                        let order = AiOrder::Move(wp);
+                        decisions[idx].order = order;
+                        update_trace(&mut trace, actor.id, order, Some(rules_tid), Reason::Flank);
+                    } else {
+                        telemetry.mlp_evals += wp_evals;
+                    }
+                }
+            }
+        }
+
+        // 6. Safe standing shield dome cover when heavily damaged during reload or ambushed unfired.
+        if let AiOrder::Attack(chosen_tid) = decisions[idx].order {
+            if can_tactical_reposition && actor_meta.in_shield <= 0 && !range.shields.is_empty() {
+                if let Some(chosen_target) = obs_by_id.get(chosen_tid).copied().flatten() {
+                    let ambushed_near_shield = actor_meta.dmg >= 32
+                        && actor_meta.shield_nearby >= 96
+                        && battle.actors.get(actor.id).is_some_and(|a| a.fired == 0);
+                    let reload_cover = actor_meta.dmg >= 72
+                        && !active_discharge
+                        && reload_rem >= rules_tuning.decision_ticks.saturating_add(12);
+                    if (ambushed_near_shield || reload_cover)
+                        && chosen_target.kind != RangeUnitKind::Base
+                    {
+                        let chosen_los = if chosen_tid == rules_tid {
+                            rules_los
+                        } else {
+                            telemetry.los_probes += 1;
+                            probe_los(actor.position, actor_meta.ground_y, chosen_target)
+                        };
+                        let (la, le) = local_counts(actor.position);
+                        let feat = build_target_features_cached(
+                            actor,
+                            actor_meta,
+                            chosen_target,
+                            unit_meta[chosen_tid],
+                            chosen_los,
+                            committed_targets[chosen_tid],
+                            la,
+                            le,
+                            own_base,
+                            radii.defend,
+                        );
+                        telemetry.mlp_evals += 1;
+                        let out = ml.eval_target(&feat);
+                        if i32::from(out[3]) >= ml.cover_threshold || ambushed_near_shield {
+                            let closest_threat = targets
+                                .iter()
+                                .filter(|e| e.armed)
+                                .map(|e| (e.position, dist_euclid(actor.position, e.position)))
+                                .min_by_key(|&(_, d)| d);
+                            if let Some(shield_wp) = nearest_safe_cover_shield(
+                                range,
+                                observation.size,
+                                actor.position,
+                                actor_meta.ground_y,
+                                closest_threat,
+                                380,
+                            ) {
+                                let order = AiOrder::Move(shield_wp);
+                                decisions[idx].order = order;
+                                update_trace(
+                                    &mut trace,
+                                    actor.id,
+                                    order,
+                                    Some(chosen_tid),
+                                    Reason::Cover,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Populate `ModelScore` diagnostics on traced candidates when Laboratory inspector tracing is active.
+    if let Some(side) = trace {
+        for actor_trace in &mut side.actors {
+            let Some(actor) = obs_by_id.get(actor_trace.actor).copied().flatten() else {
+                continue;
+            };
+            let actor_meta = unit_meta[actor.id];
+            let la = allies
+                .iter()
+                .filter(|o| within_euclid_radius(actor.position, o.position, 900))
+                .count();
+            let le = targets
+                .iter()
+                .filter(|e| e.armed && within_euclid_radius(actor.position, e.position, 900))
+                .count();
+            for cand in &mut actor_trace.candidates {
+                if cand.model.is_some() {
+                    continue;
+                }
+                let Some(target) = obs_by_id.get(cand.target).copied().flatten() else {
+                    continue;
+                };
+                let t_meta = unit_meta[target.id];
+                telemetry.los_probes += 1;
+                let los = terrain_los_endpoints(
+                    &range.world,
+                    actor.position,
+                    actor_meta.ground_y + actor_meta.muzzle_offset,
+                    target.position,
+                    t_meta.ground_y + t_meta.aim_offset,
+                );
+                let feat = build_target_features_cached(
+                    actor,
+                    actor_meta,
+                    target,
+                    t_meta,
+                    los,
+                    committed_targets.get(target.id).copied().unwrap_or(0),
+                    la,
+                    le,
+                    own_base,
+                    radii.defend,
+                );
+                telemetry.mlp_evals += 1;
+                let out = ml.eval_target(&feat);
+                cand.model = Some(ModelScore {
+                    los,
+                    inputs: feat,
+                    outputs: out,
+                    cost_delta: -model_bonus(ml, out[0]).clamp(-120, 120),
+                });
+            }
+        }
+    }
+
+    (decisions, telemetry)
 }
