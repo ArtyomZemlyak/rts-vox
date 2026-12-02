@@ -86,6 +86,7 @@ impl RecordedDecision {
         tick: u32,
         end: u32,
         allied: bool,
+        adaptive: bool,
     ) -> (Option<Self>, BlastRange) {
         assert!(tick >= range.tick && tick < end);
         while range.tick < tick && both_sides_armed(&range) {
@@ -110,7 +111,9 @@ impl RecordedDecision {
             model,
         );
         let mut moves = contact_waypoints(&range, &observation, &orders);
-        if moves.is_empty() {
+        if adaptive {
+            moves.extend(contact_waypoints_on_axis(&range, &observation, &orders, true));
+        } else if moves.is_empty() {
             return (None, range);
         }
         let count = |side| {
@@ -132,8 +135,11 @@ impl RecordedDecision {
         let trace = world.battle_ai_trace().expect("joint decision trace");
         let trace = if allied { &trace.allied } else { &trace.enemy };
         let mut targets = Vec::new();
+        let armed = |target: usize| {
+            if adaptive { observation.units[target].armed } else { world.units[target].status.weapon }
+        };
         for actor in &trace.actors {
-            for (chosen, alternative) in target_alternatives(actor, world) {
+            for (chosen, alternative) in target_alternatives(actor, armed) {
                 let action = Replacement {
                     actor: actor.actor,
                     previous: chosen.target,
@@ -177,6 +183,10 @@ impl RecordedDecision {
                 Reverse(option.step),
             )
         });
+        if adaptive {
+            let mut distinct = BTreeSet::new();
+            moves.retain(|option| distinct.insert((option.actor, option.point)));
+        }
         targets.sort_by_key(|option| (option.cost_delta, option.action.actor, option.destination));
         let mut distinct = BTreeSet::new();
         targets.retain(|option| distinct.insert((option.action.actor, option.destination)));
@@ -296,6 +306,20 @@ impl RecordedDecision {
         pairs.sort_by_key(|&(target, route)| (target + route, target, route));
         pairs
     }
+
+    fn contact_options(&self) -> Vec<Plan> {
+        const LIMIT: usize = 2;
+        let targets = self.targets.len().min(LIMIT);
+        let moves = self.moves.len().min(LIMIT);
+        let mut choices: Vec<_> = (0..targets).map(Plan::Retarget)
+            .chain((0..moves).map(Plan::Move)).collect();
+        if let Some((target, route)) = self.pairs().into_iter()
+            .find(|&(target, route)| target < targets && route < moves)
+        {
+            choices.push(Plan::Together(target, route));
+        }
+        choices
+    }
 }
 
 fn benchmark_match(
@@ -316,7 +340,7 @@ fn benchmark_match(
     let mut world = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
     let end = world.tick.saturating_add(arena.ticks);
     for &tick in ticks {
-        let (state, original) = RecordedDecision::record(world, model, tick, end, allied);
+        let (state, original) = RecordedDecision::record(world, model, tick, end, allied, false);
         if let Some((world, plan)) =
             state.and_then(|state| select_plan(&state, weights, tick, singles_only))
         {
@@ -402,7 +426,7 @@ fn trials(
     let end = world.tick.saturating_add(arena.ticks);
     let mut baseline = None;
     for &tick in ticks {
-        let (state, original) = RecordedDecision::record(world, model, tick, end, allied);
+        let (state, original) = RecordedDecision::record(world, model, tick, end, allied, false);
         if let Some(state) = state {
             write_trials(&mut output, &arena.name, &state, tick, || {
                 *baseline.get_or_insert_with(|| {
@@ -530,6 +554,166 @@ fn arena_options<'a>(mut flags: impl Iterator<Item = &'a String>) -> (bool, Opti
     (mixed, family)
 }
 
+fn clear_contact(world: &BlastRange, observation: &Observation, allied: bool) -> bool {
+    let active = observation.units.iter().filter(|unit| unit.alive && unit.armed);
+    active.clone().filter(|actor| actor.allied == allied).any(|actor| {
+        let height = world.units[actor.id].motion.pos[1].to_int_trunc();
+        active.clone().filter(|target| target.allied != allied && actor.in_weapon_reach(target))
+            .any(|target| {
+                let target_height = world.units[target.id].motion.pos[1].to_int_trunc();
+                let los = terrain_los_features(&world.world, actor.position, height, target.position, target_height);
+                los.los_clear || (actor.kind.artillery() && los.arc_clear)
+            })
+    })
+}
+
+fn adaptive_contact(
+    world: &mut BlastRange,
+    end: u32,
+    allied: bool,
+    after_shot: bool,
+) -> Option<u32> {
+    let opening = world.enemy_ai_observation()?;
+    let mut deadline = opening.decision_tick;
+    let interval = world.enemy_ai_tuning().decision_ticks;
+    while deadline < end && both_sides_armed(world) {
+        while world.tick < deadline && both_sides_armed(world) {
+            world.step();
+        }
+        if !both_sides_armed(world) {
+            break;
+        }
+        let Some(observation) = world.enemy_ai_observation() else { break; };
+        let contact_ready = !after_shot || world.battle.actors.iter().any(|actor| actor.fired > 0);
+        if contact_ready && clear_contact(world, &observation, allied) {
+            return Some(deadline);
+        }
+        deadline = deadline.saturating_add(interval);
+    }
+    None
+}
+
+fn contact_key(plan: Plan) -> [usize; 3] {
+    let (target, route) = plan.indices();
+    [plan.count_index(), target.unwrap_or(0), route.unwrap_or(0)]
+}
+
+fn apply_contact_orders(
+    mut world: BlastRange,
+    state: &RecordedDecision,
+    replacements: &[Replacement],
+) -> Option<BlastRange> {
+    // Recreate the live prefix so every arm preserves derived physics state.
+    let tick = state.frame.tick();
+    while world.tick < tick {
+        world.step();
+    }
+    let proposals: Vec<_> = replacements.iter().map(|edit| Decision { actor: edit.actor, order: edit.order }).collect();
+    let mut runtime = CommandRuntime::new(world, 1, CONTACT_LIMITS).expect("adaptive contact runtime");
+    let accepted = runtime.step_with_tactical_orders(state.allied, proposals)
+        .expect("adaptive contact order deadline");
+    (accepted.len() == replacements.len()).then(|| into_trial_world(runtime))
+}
+
+fn apply_contact_plan(world: BlastRange, state: &RecordedDecision, plan: Plan) -> Option<BlastRange> {
+    let (target, route) = state.options(plan);
+    let edits = match (target, route) {
+        (Some(target), Some(route)) => [Some(target.action), Some(Replacement::from(route))],
+        (Some(target), None) => [Some(target.action), None],
+        (None, Some(route)) => [Some(Replacement::from(route)), None],
+        (None, None) => unreachable!("contact edits change at least one order"),
+    };
+    let edits: Vec<_> = edits.into_iter().flatten().collect();
+    apply_contact_orders(world, state, &edits)
+}
+
+fn contact_trials(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    opponent: &Arc<Tuning>,
+    allied: bool,
+    after_shot: bool,
+    weights: Option<&[i32]>,
+) -> String {
+    let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
+    let mut original = origin();
+    let end = original.tick.saturating_add(arena.ticks);
+    let recorded = adaptive_contact(&mut original, end, allied, after_shot).and_then(|tick| {
+        RecordedDecision::record(origin(), model, tick, end, allied, true).0
+    });
+    let tick = recorded.as_ref().map_or(-1, |state| i64::from(state.frame.tick()));
+    let side = if allied { "Allied" } else { "Enemy" };
+    let mut text = String::new();
+    let mut write_row = |key: [usize; 3], features: [i64; FEATURE_COUNT], outcome: MatchOutcome| {
+        writeln!(text, "{}\t{side}\t{tick}\t{key:?}\t{features:?}\t{}\t{:.6}",
+                 arena.name, outcome.win, outcome.score).unwrap();
+    };
+    if let Some(weights) = weights {
+        let selected = recorded.as_ref().and_then(|state| {
+            let mut ranked: Vec<_> = state.contact_options().into_iter().filter_map(|plan| {
+                let features = state.features(plan, state.frame.tick());
+                let score: i64 = features.into_iter().zip(weights)
+                    .map(|(input, &weight)| input * i64::from(weight)).sum();
+                (score >= SCORE_THRESHOLD).then_some((Reverse(score), contact_key(plan), plan, features))
+            }).collect();
+            ranked.sort_unstable();
+            ranked.into_iter().find_map(|(_, key, plan, features)| {
+                apply_contact_plan(origin(), state, plan).map(|world| (key, features, world))
+            })
+        });
+        if let Some((key, features, world)) = selected {
+            write_row(key, features, finish_trial(world, end, allied));
+        } else {
+            write_row([3, 0, 0], [0; FEATURE_COUNT], finish_trial(original, end, allied));
+        }
+        return text;
+    }
+    write_row([3, 0, 0], [0; FEATURE_COUNT], finish_trial(original, end, allied));
+    if let Some(state) = recorded {
+        for plan in state.contact_options() {
+            if let Some(world) = apply_contact_plan(origin(), &state, plan) {
+                write_row(contact_key(plan), state.features(plan, state.frame.tick()), finish_trial(world, end, allied));
+            }
+        }
+    }
+    text
+}
+
+pub(super) fn probe_adaptive(args: &[String]) {
+    let model_path = args.get(2).expect("adaptive contact model RON");
+    let output_path = args.get(3).expect("adaptive contact TSV");
+    let (seed, variants) = procedural_budget(args, 4);
+    let deployment = contact_deployment(args.get(6));
+    let flags = args.iter().skip(7);
+    let self_play = flags.clone().any(|arg| arg == "--self-play");
+    let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let weights = flags.clone().find_map(|arg| arg.strip_prefix("--weights="))
+        .map(|path| parse_vec(fs::read_to_string(path).expect("read adaptive contact weights").trim()));
+    if let Some(weights) = &weights {
+        assert!(weights.len() == FEATURE_COUNT && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)));
+    }
+    let (mixed, family) = arena_options(flags.filter(|arg| {
+        !matches!(arg.as_str(), "--self-play" | "--after-first-shot") && !arg.starts_with("--weights=")
+    }));
+    let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
+        .expect("parse adaptive contact model"));
+    assert!(model.is_active(), "active ML required for contact trials");
+    let opponent = if self_play { Arc::clone(&model) } else { Arc::new(Tuning::disabled_zero()) };
+    let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, family, mixed);
+    assert!(!arenas.is_empty(), "unknown adaptive contact family");
+    let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
+        contact_trials(arena, &model, &opponent, allied, after_shot, weights.as_deref())
+    }).collect();
+    let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
+    let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore\n");
+    for row in rows {
+        text.push_str(&row);
+    }
+    fs::write(output_path, text).expect("write adaptive contact trials");
+    println!("ADAPTIVE_CONTACT {} {count}", jobs.len());
+}
+
 pub(super) fn benchmark(args: &[String]) {
     let model_path = args.get(2).expect("joint model RON");
     let weights_path = args.get(3).expect("joint model coefficients");
@@ -606,6 +790,29 @@ pub(super) fn benchmark(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_contact_control_keeps_ordinary_battle_outcome() {
+        let arenas = procedural_arenas_with_rosters(
+            20262522, 1, Split::Train, Deployment::Approach, Some("crossing"), true,
+        );
+        let arena = &arenas[0];
+        let model = Arc::new(Tuning::from_ron(include_str!("../../../../../data/battle-ai-ml.ron")).unwrap());
+        let ordinary = eval_match(arena, Arc::clone(&model), Arc::clone(&model), true);
+        for after_shot in [false, true] {
+            let origin = || restore_match(arena, Arc::clone(&model), Arc::clone(&model), true);
+            let mut world = origin();
+            let end = world.tick + arena.ticks;
+            let tick = adaptive_contact(&mut world, end, true, after_shot).expect("observed contact");
+            let control = finish_trial(world, end, true);
+            assert_eq!(control.score_parts, ordinary.score_parts);
+            assert_eq!(control.win, ordinary.win);
+            let state = RecordedDecision::record(origin(), &model, tick, end, true, true).0.expect("contact decision");
+            let replay = finish_trial(apply_contact_orders(origin(), &state, &[]).expect("empty contact orders"), end, true);
+            assert_eq!(replay.score_parts, ordinary.score_parts);
+            assert_eq!(replay.win, ordinary.win);
+        }
+    }
 
     #[test]
     fn simultaneous_target_and_route_are_applied_on_both_sides() {

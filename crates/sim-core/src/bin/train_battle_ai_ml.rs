@@ -2618,12 +2618,12 @@ fn finish_contact_world(range: BlastRange, end: u32, allied: bool) -> MatchOutco
 
 fn target_alternatives<'a>(
     decision: &'a ActorTrace,
-    world: &'a BlastRange,
+    armed: impl Fn(usize) -> bool + 'a,
 ) -> impl Iterator<Item = (TargetScore, TargetScore)> + 'a {
     let chosen = decision.accepted_order().and_then(|order| {
         let AiOrder::Attack(target) = order else { return None };
         decision.candidates.iter().find(|candidate| {
-            candidate.target == target && candidate.in_reach && world.units[target].status.weapon
+            candidate.target == target && candidate.in_reach && armed(target)
         }).copied()
     });
     decision.candidates.iter().filter_map(move |&alternative| {
@@ -2632,7 +2632,7 @@ fn target_alternatives<'a>(
         let alternative_model = alternative.model?;
         (alternative.target != chosen.target
             && alternative.in_reach
-            && world.units[alternative.target].status.weapon
+            && armed(alternative.target)
             && chosen.priority_group == alternative.priority_group
             && chosen_model.los.los_clear == alternative_model.los.los_clear
             && chosen_model.los.arc_clear == alternative_model.los.arc_clear)
@@ -2670,7 +2670,7 @@ fn target_replay_trials(
     let mut baseline_win = None;
     let mut compared = 0;
     for decision in &traces.actors {
-        for (chosen, alternative) in target_alternatives(decision, world) {
+        for (chosen, alternative) in target_alternatives(decision, |target| world.units[target].status.weapon) {
             let Some(runtime) = replay_attack_order(
                 &before, frame.clone(), allied, decision.actor, chosen.target,
                 AiOrder::Attack(alternative.target),
@@ -3569,6 +3569,10 @@ fn main() {
     }
     if mode == Some("--probe-joint-actions") {
         joint_actions::probe(&args);
+        return;
+    }
+    if mode == Some("--probe-adaptive-contact") {
+        joint_actions::probe_adaptive(&args);
         return;
     }
     if mode == Some("--benchmark-joint-actions") {
