@@ -1,0 +1,589 @@
+{
+  "run": "rts-vox-contact-followup-v1",
+  "report_version": 30,
+  "native_sha256": "ba11ac0dd5b6d26244d3b130f56c9f749e2a68fd046fb0e50af5a4a6c2a4b934",
+  "assets": {
+    "worker": "185e7d453cabb763ddbad4b6327e3f035fe1b3e34d2e906e55f8b16d70917241",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "scorer": "495ade30d58ff92220fa6a529de396c8dc2c6956f5f43c8c5e02dd7dbe0b5956",
+    "budget": "eb921493f1b0d87f7eb7f66c936db1e2c709d17dadfac9b41a4a1f2ba6165f99",
+    "reader": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254"
+  },
+  "states": 40,
+  "first_orders": 12,
+  "followup_deadlines": 12,
+  "labels": 143,
+  "oracle": 0.625,
+  "oracle_gains": 3,
+  "policies": {
+    "early-three": {
+      "points": 0.5875,
+      "work_ticks": 24764
+    },
+    "early-two": {
+      "points": 0.55,
+      "work_ticks": 18529
+    },
+    "followup-fixed": {
+      "points": 0.55,
+      "work_ticks": 20437
+    },
+    "followup-learned": {
+      "points": 0.55,
+      "work_ticks": 20437
+    },
+    "followup-pair": {
+      "points": 0.55,
+      "work_ticks": 20278
+    }
+  },
+  "horizon": 160,
+  "followup_horizon": 80,
+  "delay": 40,
+  "work_limit": 640,
+  "by_family": {
+    "crossing": {
+      "states": 8,
+      "first_orders": 3,
+      "followup_deadlines": 3,
+      "labels": 27,
+      "oracle": 0.5,
+      "oracle_gains": 0,
+      "policies": {
+        "early-three": {
+          "points": 0.5,
+          "work_ticks": 5096
+        },
+        "early-two": {
+          "points": 0.5,
+          "work_ticks": 3824
+        },
+        "followup-fixed": {
+          "points": 0.5,
+          "work_ticks": 4301
+        },
+        "followup-learned": {
+          "points": 0.5,
+          "work_ticks": 4301
+        },
+        "followup-pair": {
+          "points": 0.5,
+          "work_ticks": 4301
+        }
+      }
+    },
+    "open": {
+      "states": 8,
+      "first_orders": 3,
+      "followup_deadlines": 3,
+      "labels": 46,
+      "oracle": 0.875,
+      "oracle_gains": 2,
+      "policies": {
+        "early-three": {
+          "points": 0.625,
+          "work_ticks": 5032
+        },
+        "early-two": {
+          "points": 0.625,
+          "work_ticks": 3760
+        },
+        "followup-fixed": {
+          "points": 0.625,
+          "work_ticks": 4237
+        },
+        "followup-learned": {
+          "points": 0.625,
+          "work_ticks": 4237
+        },
+        "followup-pair": {
+          "points": 0.625,
+          "work_ticks": 4237
+        }
+      }
+    },
+    "ridge": {
+      "states": 8,
+      "first_orders": 3,
+      "followup_deadlines": 3,
+      "labels": 41,
+      "oracle": 0.5,
+      "oracle_gains": 0,
+      "policies": {
+        "early-three": {
+          "points": 0.625,
+          "work_ticks": 4548
+        },
+        "early-two": {
+          "points": 0.5,
+          "work_ticks": 3401
+        },
+        "followup-fixed": {
+          "points": 0.5,
+          "work_ticks": 3878
+        },
+        "followup-learned": {
+          "points": 0.5,
+          "work_ticks": 3878
+        },
+        "followup-pair": {
+          "points": 0.5,
+          "work_ticks": 3878
+        }
+      }
+    },
+    "shield": {
+      "states": 8,
+      "first_orders": 1,
+      "followup_deadlines": 1,
+      "labels": 9,
+      "oracle": 0.5625,
+      "oracle_gains": 0,
+      "policies": {
+        "early-three": {
+          "points": 0.625,
+          "work_ticks": 5096
+        },
+        "early-two": {
+          "points": 0.5625,
+          "work_ticks": 3824
+        },
+        "followup-fixed": {
+          "points": 0.5625,
+          "work_ticks": 3983
+        },
+        "followup-learned": {
+          "points": 0.5625,
+          "work_ticks": 3983
+        },
+        "followup-pair": {
+          "points": 0.5625,
+          "work_ticks": 3983
+        }
+      }
+    },
+    "spider": {
+      "states": 8,
+      "first_orders": 2,
+      "followup_deadlines": 2,
+      "labels": 20,
+      "oracle": 0.6875,
+      "oracle_gains": 1,
+      "policies": {
+        "early-three": {
+          "points": 0.5625,
+          "work_ticks": 4992
+        },
+        "early-two": {
+          "points": 0.5625,
+          "work_ticks": 3720
+        },
+        "followup-fixed": {
+          "points": 0.5625,
+          "work_ticks": 4038
+        },
+        "followup-learned": {
+          "points": 0.5625,
+          "work_ticks": 4038
+        },
+        "followup-pair": {
+          "points": 0.5625,
+          "work_ticks": 3879
+        }
+      }
+    }
+  },
+  "improvement_opportunities": [
+    {
+      "family": "open",
+      "seed": 20263681,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        1,
+        0,
+        4
+      ],
+      "followup_tick": 40,
+      "winning_actions": [
+        {
+          "action": [
+            0,
+            1,
+            0
+          ],
+          "margin": -214.236761
+        },
+        {
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "margin": 1.020824
+        },
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "margin": 333.582618
+        },
+        {
+          "action": [
+            2,
+            1,
+            0
+          ],
+          "margin": -213.333181
+        },
+        {
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "margin": -0.571003
+        },
+        {
+          "action": [
+            4,
+            0,
+            4
+          ],
+          "margin": 1.081665
+        },
+        {
+          "action": [
+            4,
+            0,
+            9
+          ],
+          "margin": 0.627356
+        },
+        {
+          "action": [
+            4,
+            1,
+            4
+          ],
+          "margin": 333.758461
+        },
+        {
+          "action": [
+            4,
+            8,
+            9
+          ],
+          "margin": -0.27827
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263681,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        1,
+        0,
+        4
+      ],
+      "followup_tick": 40,
+      "winning_actions": [
+        {
+          "action": [
+            0,
+            1,
+            0
+          ],
+          "margin": -214.236761
+        },
+        {
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "margin": 1.020824
+        },
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "margin": 333.582618
+        },
+        {
+          "action": [
+            2,
+            1,
+            0
+          ],
+          "margin": -213.333181
+        },
+        {
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "margin": -0.571003
+        },
+        {
+          "action": [
+            4,
+            0,
+            4
+          ],
+          "margin": 1.081665
+        },
+        {
+          "action": [
+            4,
+            0,
+            9
+          ],
+          "margin": 0.627356
+        },
+        {
+          "action": [
+            4,
+            1,
+            4
+          ],
+          "margin": 333.758461
+        },
+        {
+          "action": [
+            4,
+            8,
+            9
+          ],
+          "margin": -0.27827
+        }
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20263690,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        2,
+        0,
+        4
+      ],
+      "followup_tick": 40,
+      "winning_actions": [
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "margin": 2.360774
+        },
+        {
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "margin": 2.631498
+        }
+      ]
+    }
+  ],
+  "transfer": {
+    "run": "rts-vox-contact-followup-outcome-transfe",
+    "report_version": 30,
+    "assets": {
+      "scorer": "271de0ef20289ba4af5bb984ed44d6c8dfb0190df2641038182d7cc300a2e6ce",
+      "followup": "495ade30d58ff92220fa6a529de396c8dc2c6956f5f43c8c5e02dd7dbe0b5956",
+      "shortlist": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+      "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+      "first_sight": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+      "after_shot": "884b4239302133f8a33e2c951527a2e96f4951a676ac6d0aab474bcf89270f65",
+      "fit": "ec781453b4dd3d487f1a79a1b41f44d059e4148307f0a6131abf6db647c5096b",
+      "followup_index": "ba11ac0dd5b6d26244d3b130f56c9f749e2a68fd046fb0e50af5a4a6c2a4b934"
+    },
+    "summary": {
+      "games": 40,
+      "seeds": 10,
+      "oracle": 0.625,
+      "policies": {
+        "continue": {
+          "points": 0.55,
+          "gains": 0,
+          "losses": 0,
+          "forecasts": 0
+        },
+        "fixed-80": {
+          "points": 0.55,
+          "gains": 0,
+          "losses": 0,
+          "forecasts": 12
+        },
+        "prior-80": {
+          "points": 0.55,
+          "gains": 0,
+          "losses": 0,
+          "forecasts": 12
+        },
+        "pair-80": {
+          "points": 0.55,
+          "gains": 0,
+          "losses": 0,
+          "forecasts": 11
+        },
+        "prior-learned-gate": {
+          "points": 0.55,
+          "gains": 0,
+          "losses": 0,
+          "forecasts": 12
+        },
+        "direct": {
+          "points": 0.5,
+          "gains": 2,
+          "losses": 3,
+          "forecasts": 0
+        },
+        "direct-80": {
+          "points": 0.55,
+          "gains": 0,
+          "losses": 0,
+          "forecasts": 7
+        },
+        "direct-learned-gate": {
+          "points": 0.5,
+          "gains": 2,
+          "losses": 3,
+          "forecasts": 7
+        }
+      }
+    }
+  },
+  "pairing": {
+    "prior-learned-gate/early-three": {
+      "delta_points": -0.0375,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 2,
+      "minimum_attainable_p": 0.25,
+      "improved_games": 0,
+      "regressed_games": 2,
+      "points": {
+        "prior-learned-gate": 0.55,
+        "early-three": 0.5875
+      },
+      "forecast_ticks": {
+        "prior-learned-gate": 20437,
+        "early-three": 24764
+      }
+    },
+    "direct/early-three": {
+      "delta_points": -0.0875,
+      "seeds": 10,
+      "exact_one_sided_p": 0.875,
+      "games": 40,
+      "decisive_seeds": 4,
+      "minimum_attainable_p": 0.0625,
+      "improved_games": 2,
+      "regressed_games": 5,
+      "points": {
+        "direct": 0.5,
+        "early-three": 0.5875
+      },
+      "forecast_ticks": {
+        "direct": 18529,
+        "early-three": 24764
+      }
+    },
+    "direct-80/early-three": {
+      "delta_points": -0.0375,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 2,
+      "minimum_attainable_p": 0.25,
+      "improved_games": 0,
+      "regressed_games": 2,
+      "points": {
+        "direct-80": 0.55,
+        "early-three": 0.5875
+      },
+      "forecast_ticks": {
+        "direct-80": 19642,
+        "early-three": 24764
+      }
+    },
+    "direct-learned-gate/early-three": {
+      "delta_points": -0.0875,
+      "seeds": 10,
+      "exact_one_sided_p": 0.875,
+      "games": 40,
+      "decisive_seeds": 4,
+      "minimum_attainable_p": 0.0625,
+      "improved_games": 2,
+      "regressed_games": 5,
+      "points": {
+        "direct-learned-gate": 0.5,
+        "early-three": 0.5875
+      },
+      "forecast_ticks": {
+        "direct-learned-gate": 19642,
+        "early-three": 24764
+      }
+    },
+    "prior-learned-gate/followup-learned": {
+      "delta_points": 0.0,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "prior-learned-gate": 0.55,
+        "followup-learned": 0.55
+      },
+      "forecast_ticks": {
+        "prior-learned-gate": 20437,
+        "followup-learned": 20437
+      }
+    },
+    "direct-learned-gate/followup-learned": {
+      "delta_points": -0.05,
+      "seeds": 10,
+      "exact_one_sided_p": 0.875,
+      "games": 40,
+      "decisive_seeds": 3,
+      "minimum_attainable_p": 0.125,
+      "improved_games": 2,
+      "regressed_games": 3,
+      "points": {
+        "direct-learned-gate": 0.5,
+        "followup-learned": 0.55
+      },
+      "forecast_ticks": {
+        "direct-learned-gate": 19642,
+        "followup-learned": 20437
+      }
+    }
+  },
+  "verified_controls": 160,
+  "pair_audit_sha256": "aa00bb20c80b59f30e4ce7d30cd48b6555c0152d997c864b0336991b4815ac83"
+}
