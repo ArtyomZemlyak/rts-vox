@@ -1,0 +1,1138 @@
+{
+  "states": 40,
+  "ticks": 80,
+  "margin": 12,
+  "points": {
+    "baseline": 0.5875,
+    "learned": 0.5875,
+    "validated": 0.5875,
+    "preview": 0.6875
+  },
+  "validated_points": 0.5875,
+  "rejected": 10,
+  "cpu_seconds": 142.8125,
+  "full_cpu_seconds": 395.53125,
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20262591,
+      "opponent": "rules",
+      "deployment": "close",
+      "cpu_seconds": 2.140625,
+      "full_cpu_seconds": 3.40625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262591,
+      "opponent": "v18",
+      "deployment": "close",
+      "cpu_seconds": 1.875,
+      "full_cpu_seconds": 3.5,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262592,
+      "opponent": "rules",
+      "deployment": "close",
+      "cpu_seconds": 8.96875,
+      "full_cpu_seconds": 28.484375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            1,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            0,
+            1,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262592,
+      "opponent": "v18",
+      "deployment": "close",
+      "cpu_seconds": 8.28125,
+      "full_cpu_seconds": 28.546875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": 1,
+          "learned_action": [
+            1,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            0,
+            1,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": -1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262593,
+      "opponent": "rules",
+      "deployment": "close",
+      "cpu_seconds": 4.28125,
+      "full_cpu_seconds": 8.703125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            2,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262593,
+      "opponent": "v18",
+      "deployment": "close",
+      "cpu_seconds": 4.28125,
+      "full_cpu_seconds": 9.046875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            2,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262594,
+      "opponent": "rules",
+      "deployment": "close",
+      "cpu_seconds": 4.296875,
+      "full_cpu_seconds": 16.140625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "learned": 1,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262594,
+      "opponent": "v18",
+      "deployment": "close",
+      "cpu_seconds": 4.203125,
+      "full_cpu_seconds": 14.4375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "learned": 1,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262595,
+      "opponent": "rules",
+      "deployment": "close",
+      "cpu_seconds": 9.875,
+      "full_cpu_seconds": 44.46875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            0,
+            1,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262595,
+      "opponent": "v18",
+      "deployment": "close",
+      "cpu_seconds": 10.84375,
+      "full_cpu_seconds": 34.203125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            1,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262596,
+      "opponent": "rules",
+      "deployment": "approach",
+      "cpu_seconds": 4.46875,
+      "full_cpu_seconds": 4.640625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            1,
+            0,
+            1
+          ],
+          "preview_action": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20262596,
+      "opponent": "v18",
+      "deployment": "approach",
+      "cpu_seconds": 4.40625,
+      "full_cpu_seconds": 4.671875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            1,
+            0,
+            1
+          ],
+          "validated_action": [
+            1,
+            0,
+            1
+          ],
+          "preview_action": [
+            1,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262597,
+      "opponent": "rules",
+      "deployment": "approach",
+      "cpu_seconds": 11.6875,
+      "full_cpu_seconds": 19.140625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            2,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20262597,
+      "opponent": "v18",
+      "deployment": "approach",
+      "cpu_seconds": 10.1875,
+      "full_cpu_seconds": 12.0,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            1,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            0,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262598,
+      "opponent": "rules",
+      "deployment": "approach",
+      "cpu_seconds": 6.578125,
+      "full_cpu_seconds": 21.46875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20262598,
+      "opponent": "v18",
+      "deployment": "approach",
+      "cpu_seconds": 6.34375,
+      "full_cpu_seconds": 21.71875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262599,
+      "opponent": "rules",
+      "deployment": "approach",
+      "cpu_seconds": 8.5,
+      "full_cpu_seconds": 25.71875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20262599,
+      "opponent": "v18",
+      "deployment": "approach",
+      "cpu_seconds": 8.71875,
+      "full_cpu_seconds": 23.703125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "learned": -1,
+          "validated": -1,
+          "preview": -1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262600,
+      "opponent": "rules",
+      "deployment": "approach",
+      "cpu_seconds": 11.046875,
+      "full_cpu_seconds": 38.484375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "learned": 1,
+          "validated": 1,
+          "preview": 1,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20262600,
+      "opponent": "v18",
+      "deployment": "approach",
+      "cpu_seconds": 11.828125,
+      "full_cpu_seconds": 33.046875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "learned": 0,
+          "validated": 0,
+          "preview": 0,
+          "learned_action": [
+            3,
+            0,
+            0
+          ],
+          "validated_action": [
+            3,
+            0,
+            0
+          ],
+          "preview_action": [
+            3,
+            0,
+            0
+          ]
+        }
+      ]
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-preview-v1",
+    "generation": "972b024a2dba603fca526aad0b7d31b02979929042c7d2834f51939a974051e7",
+    "report": 30
+  },
+  "shortlist_diagnostic": {
+    "all": {
+      "control": 0.5875,
+      "previous/1": 0.6125,
+      "previous/2": 0.6125,
+      "previous/3": 0.6125,
+      "previous/5": 0.6875,
+      "shared/1": 0.6625,
+      "shared/2": 0.6875,
+      "shared/3": 0.6875,
+      "shared/5": 0.6875
+    },
+    "rules": {
+      "control": 0.675,
+      "previous/1": 0.675,
+      "previous/2": 0.675,
+      "previous/3": 0.675,
+      "previous/5": 0.725,
+      "shared/1": 0.725,
+      "shared/2": 0.725,
+      "shared/3": 0.725,
+      "shared/5": 0.725
+    },
+    "v18": {
+      "control": 0.5,
+      "previous/1": 0.55,
+      "previous/2": 0.55,
+      "previous/3": 0.55,
+      "previous/5": 0.65,
+      "shared/1": 0.6,
+      "shared/2": 0.65,
+      "shared/3": 0.65,
+      "shared/5": 0.65
+    }
+  },
+  "data_scope": "B, included in shared-model training"
+}
