@@ -129,10 +129,29 @@ fn learned_preview_score(
 
 type ForecastChoice = (f64, Plan, BlastRange);
 
-fn better_choice(gain: f64, plan: Plan, best: &Option<ForecastChoice>) -> bool {
-    gain >= MIN_GAIN && best.as_ref().is_none_or(|(previous, selected, _)| {
-        gain > *previous || (gain == *previous && contact_key(plan) < contact_key(*selected))
+fn better_choice(gain: f64, plan: Plan, best: Option<(f64, Plan)>) -> bool {
+    gain >= MIN_GAIN && best.is_none_or(|(previous, selected)| {
+        gain > previous || (gain == previous && contact_key(plan) < contact_key(selected))
     })
+}
+
+fn rank_plans(plans: &[Plan], state: &RecordedDecision, ranker: Ranker<'_>, contexts: &context::ByAction) -> Vec<Plan> {
+    let tick = state.frame.tick();
+    let mut ranked: Vec<_> = plans.iter().map(|&plan| {
+        let key = contact_key(plan);
+        let score = match ranker {
+            Ranker::Static(weights) => {
+                let inputs = contexts.get(&key).unwrap_or(&[0; context::COUNT]);
+                adaptive_contact_score(&state.features(plan, tick), inputs, weights, plan)
+            }
+            Ranker::Fixed => -((3 * (key[1] + key[2]) + [1, 0, 2][key[0]]) as i64),
+            Ranker::All => 0,
+            _ => unreachable!("static plan ranking cannot use a rollout"),
+        };
+        (Reverse(score), key, plan)
+    }).collect();
+    ranked.sort_unstable();
+    ranked.into_iter().map(|(_, _, plan)| plan).collect()
 }
 
 pub(super) fn select(
@@ -164,14 +183,14 @@ pub(super) fn select(
     let control = score(advance_contact_preview(original, end, state.allied).score);
     work.baseline_ticks = original.tick - baseline_start;
     let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(original));
-    let mut best = None;
+    let mut best: Option<ForecastChoice> = None;
     let mut uncertain = Vec::new();
     let mut consider = |plan, mut world: BlastRange| {
         let start = world.tick;
         let gain = score(advance_contact_preview(&mut world, end, state.allied).score) - control;
         work.final_ticks += world.tick - start;
         work.finalists += 1;
-        if better_choice(gain, plan, &best) {
+        if better_choice(gain, plan, best.as_ref().map(|&(gain, plan, _)| (gain, plan))) {
             best = Some((gain, plan, world));
             uncertain.clear();
         } else if extension.is_some() && best.is_none() && (-MIN_GAIN..MIN_GAIN).contains(&gain)
@@ -183,17 +202,8 @@ pub(super) fn select(
     };
     match settings.ranker {
         Ranker::All | Ranker::Fixed | Ranker::Static(_) => {
-            let mut ranked: Vec<_> = plans.into_iter().map(|plan| {
-                let key = contact_key(plan);
-                let score = match settings.ranker {
-                    Ranker::Static(weights) => adaptive_contact_score(&state.features(plan, tick), inputs(plan), weights, plan),
-                    Ranker::Fixed => -((3 * (key[1] + key[2]) + [1, 0, 2][key[0]]) as i64),
-                    _ => 0,
-                };
-                (Reverse(score), key, plan)
-            }).collect();
-            ranked.sort_unstable();
-            for (plan, world) in ranked.into_iter().filter_map(|(_, _, plan)| {
+            let ranked = rank_plans(&plans, state, settings.ranker, contexts);
+            for (plan, world) in ranked.into_iter().filter_map(|plan| {
                 apply_contact_plan(origin(), state, plan).map(|world| (plan, world))
             }).take(settings.limit) {
                 if consider(plan, world) {
@@ -240,10 +250,77 @@ pub(super) fn select(
             let gain = score(advance_contact_preview(&mut world, long, state.allied).score) - control;
             work.final_ticks += world.tick - start;
             work.extended += 1;
-            if better_choice(gain, plan, &best) {
+            if better_choice(gain, plan, best.as_ref().map(|&(gain, plan, _)| (gain, plan))) {
                 best = Some((gain, plan, world));
             }
         }
     }
     (best.map(|(_, plan, world)| (plan, world)), work)
+}
+
+struct CachedBranch {
+    gain: f64,
+    ticks: u32,
+    world: Option<BlastRange>,
+    outcome: Option<MatchOutcome>,
+}
+
+pub(super) fn select_batch(
+    mut original: BlastRange,
+    origin: &impl Fn() -> BlastRange,
+    state: &RecordedDecision,
+    settings: Settings<'_>,
+    policies: &[Vec<i32>],
+    contexts: &context::ByAction,
+) -> Vec<(Option<Plan>, MatchOutcome, Work)> {
+    let plans = state.contact_options();
+    let start = original.tick;
+    let end = state.frame.tick().saturating_add(settings.horizon).min(state.end);
+    let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
+    let control = if !plans.is_empty() && policies.iter().any(|weights| weights.iter().any(|&w| w != 0)) {
+        score(advance_contact_preview(&mut original, end, state.allied).score)
+    } else {
+        0.0
+    };
+    let baseline_ticks = original.tick - start;
+    let mut original = Some(original);
+    let mut baseline = None;
+    let mut branches = BTreeMap::new();
+    policies.iter().map(|weights| {
+        let mut work = Work::default();
+        let mut best = None;
+        if !plans.is_empty() && weights.iter().any(|&w| w != 0) {
+            work.baseline_ticks = baseline_ticks;
+            let ranked = rank_plans(&plans, state, Ranker::Static(weights), contexts);
+            for plan in ranked {
+                let branch = branches.entry(plan).or_insert_with(|| {
+                    let mut world = apply_contact_plan(origin(), state, plan)?;
+                    let start = world.tick;
+                    let gain = score(advance_contact_preview(&mut world, end, state.allied).score) - control;
+                    Some(CachedBranch { gain, ticks: world.tick - start, world: Some(world), outcome: None })
+                });
+                let Some(branch) = branch else { continue; };
+                work.final_ticks += branch.ticks;
+                work.finalists += 1;
+                if better_choice(branch.gain, plan, best) {
+                    best = Some((branch.gain, plan));
+                }
+                if work.finalists as usize == settings.limit || settings.stop_gain.is_some_and(|margin| branch.gain >= margin) {
+                    break;
+                }
+            }
+        }
+        if let Some((_, plan)) = best {
+            let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("chosen forecast branch");
+            let outcome = *branch.outcome.get_or_insert_with(|| {
+                finish_trial(branch.world.take().expect("unused forecast continuation"), state.end, state.allied)
+            });
+            (Some(plan), outcome, work)
+        } else {
+            let outcome = *baseline.get_or_insert_with(|| {
+                finish_trial(original.take().expect("unused forecast control"), state.end, state.allied)
+            });
+            (None, outcome, work)
+        }
+    }).collect()
 }

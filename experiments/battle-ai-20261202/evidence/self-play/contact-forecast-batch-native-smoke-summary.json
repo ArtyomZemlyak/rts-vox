@@ -1,0 +1,25 @@
+{
+  "scopes": [
+    {
+      "family": "open",
+      "seed": 20262946,
+      "opponent": "rules",
+      "early_stop": false,
+      "rows": 6,
+      "separate_cpu_seconds": 4.875,
+      "batch_cpu_seconds": 2.765625
+    },
+    {
+      "family": "ridge",
+      "seed": 20262867,
+      "opponent": "rules",
+      "early_stop": true,
+      "rows": 6,
+      "separate_cpu_seconds": 9.6875,
+      "batch_cpu_seconds": 5.4375
+    }
+  ],
+  "comparisons": "every field after removing the batch-only policy index",
+  "total_separate_cpu_seconds": 14.5625,
+  "total_batch_cpu_seconds": 8.203125
+}

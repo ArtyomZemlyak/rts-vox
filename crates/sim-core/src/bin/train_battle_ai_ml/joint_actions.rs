@@ -839,6 +839,7 @@ fn contact_trials(
     checkpoints: &[u32],
     forecast: Option<forecast::Settings<'_>>,
     forecast_stats: bool,
+    forecast_batch: bool,
     include_context: bool,
     mode: DecisionMode,
 ) -> String {
@@ -876,6 +877,22 @@ fn contact_trials(
         text.push('\n');
     };
     if let Some(settings) = forecast {
+        if forecast_batch {
+            let results = match recorded.as_ref() {
+                Some(state) => forecast::select_batch(original, &origin, state, settings, policies, &contexts),
+                None => {
+                    let outcome = finish_trial(original, end, allied);
+                    policies.iter().map(|_| (None, outcome, forecast::Work::default())).collect()
+                }
+            };
+            for (policy, (plan, outcome, work)) in results.into_iter().enumerate() {
+                let (key, features) = plan.zip(recorded.as_ref()).map_or(([3, 0, 0], [0; FEATURE_COUNT]),
+                    |(plan, state)| (contact_key(plan), state.features(plan, state.frame.tick())));
+                let measures = if forecast_stats { format!("\t{:?}", work.as_array()) } else { String::new() };
+                write_row(policy, key, features, outcome, &measures);
+            }
+            return text;
+        }
         let (choice, work) = recorded.as_ref().map_or_else(Default::default, |state| {
             let (selected, work) = forecast::select(&mut original, &origin, state, settings, &contexts);
             let choice = selected.map(|(plan, world)| (contact_key(plan), state.features(plan, state.frame.tick()), world));
@@ -972,6 +989,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
+    let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
     let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
             .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
@@ -980,7 +998,11 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
-    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, &policies, screen_weights.as_deref(), stop_gain, extension);
+    assert!(!forecast_batch || (forecast_ticks.is_some() && policies.len() >= 2 && screen.is_none()
+            && screen_weights.is_none() && extension.is_none()),
+            "forecast batch needs at least two static weights and a shared horizon");
+    let first_policy = if forecast_batch { &policies[..1] } else { &policies };
+    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(), stop_gain, extension);
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -993,7 +1015,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
                 "two contact stages need --after-first-shot and one initial and one late weight file");
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
-        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu" | "--forecast-stats")
+        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu" | "--forecast-stats" | "--forecast-batch")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
@@ -1015,7 +1037,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, include_context, mode)
+                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, forecast_batch, include_context, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");

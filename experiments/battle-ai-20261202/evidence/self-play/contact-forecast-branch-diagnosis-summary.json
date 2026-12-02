@@ -1,0 +1,1871 @@
+{
+  "states": 10,
+  "baseline": 0.5,
+  "oracle": 0.95,
+  "forecasts": {
+    "all": {
+      "160": 0.8,
+      "320": 0.9
+    },
+    "fixed-two": {
+      "160": 0.75,
+      "320": 0.75
+    },
+    "static-two": {
+      "160": 0.6,
+      "320": 0.8
+    },
+    "gated-two": {
+      "160": 0.8,
+      "320": 0.8
+    },
+    "gated-first-mixed": {
+      "160": 0.8,
+      "320": 0.75
+    },
+    "fixed-first-mixed": {
+      "160": 0.8,
+      "320": 0.75
+    }
+  },
+  "gated_points": 0.8,
+  "cpu_seconds": 216.015625,
+  "cases": [
+    {
+      "family": "shield",
+      "seed": 20262914,
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 0
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  2,
+                  1,
+                  2
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  2,
+                  1,
+                  2
+                ],
+                "win": 0
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  2,
+                  1,
+                  2
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  2,
+                  1,
+                  2
+                ],
+                "win": 0
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "gated-two": [
+              [
+                2,
+                1,
+                2
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                2,
+                1,
+                2
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                2
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                3
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                3
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 23.46875,
+      "table": "branches-shield-20262914-rules.tsv",
+      "sha256": "b0a055189f10487c4c0a6189acea5e3fc6f7ac53ef9c03b90d9cacf02ce1bebb"
+    },
+    {
+      "family": "shield",
+      "seed": 20262914,
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  2,
+                  1,
+                  2
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  2,
+                  1,
+                  2
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "gated-two": [
+              [
+                2,
+                1,
+                2
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                2,
+                1,
+                2
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                2
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                3
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                3
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 26.609375,
+      "table": "branches-shield-20262914-v18.tsv",
+      "sha256": "e8e85fc062adc2b2354076e7a535cd008c1d1db736a1d892f8c242b6691a1e94"
+    },
+    {
+      "family": "crossing",
+      "seed": 20262917,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                11
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 35.109375,
+      "table": "branches-crossing-20262917-rules.tsv",
+      "sha256": "a2d0775f37d2d44fde355cc6701178746d4f47118cdf35bf2e16ba7fb55d500b"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262918,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 0,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                0,
+                0,
+                0
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                12
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                12
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                12
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                12
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 42.609375,
+      "table": "branches-ridge-20262918-rules.tsv",
+      "sha256": "bd20a6a5c99e527f56a29b59250ab310b29be0d5581ec93aba77796e8df2a6e5"
+    },
+    {
+      "family": "spider",
+      "seed": 20262920,
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "gated-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "gated-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "fixed-first-mixed": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlists": {
+            "fixed-two": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            "static-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            "gated-two": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            "gated-first-mixed": [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            "fixed-first-mixed": [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ]
+          }
+        }
+      ],
+      "cpu_seconds": 88.21875,
+      "table": "branches-spider-20262920-v18.tsv",
+      "sha256": "ead3046b319b5a1fe1bf92daf57d9e9832be67ce142bee0c156be12e001be636"
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-forecast-branch-diag-v1",
+    "generation": "eaeb7567a06c65a2a566f6593d8f22bc213f55afc49ea0f1f96f0819daf1014f",
+    "report": 30,
+    "artifact_sha256": "29a4e77f3e350992d7effadc89ad392e788cdb8fc2390a9ae41f9b5d1a1b74f1"
+  }
+}
