@@ -1,0 +1,87 @@
+{
+  "run": "rts-vox-followup-planning-gap-v1",
+  "report_version": 30,
+  "index_sha256": "12e41665897b7e502f318408f7cc01c40ae9232e7ecddf28e5cbc54effb8e9e2",
+  "assets": {
+    "scorer": "f0eb613a6026009af70a04be12da12c7c3e2d8b58f13b21a9750977735a8b89e",
+    "recorded": "3da274aeaaed375e68cb805ced2dfed385b17717471a3cf8fa8c8a7457abf313",
+    "recorded_scorer": "4ae82e7ed68311af189800b5cf01c696ffb91f7997656b1be9432f43e3517f8b",
+    "trainer": "eddb44ffa3c578a0237eb7d9f60a9427dfd337353c80644bbd1626d817458072",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611"
+  },
+  "summary": {
+    "games": 40,
+    "map_starts": 10,
+    "points": {
+      "continuing": 0.525,
+      "best_first": 0.8125,
+      "followup_after_best_first": 0.9,
+      "joint": 0.9
+    },
+    "changing_first_games": 0,
+    "changing_first_starts": 0
+  },
+  "by_family": {
+    "open": {
+      "games": 8,
+      "map_starts": 2,
+      "points": {
+        "continuing": 0.5,
+        "best_first": 0.75,
+        "followup_after_best_first": 0.75,
+        "joint": 0.75
+      },
+      "changing_first_games": 0,
+      "changing_first_starts": 0
+    },
+    "crossing": {
+      "games": 8,
+      "map_starts": 2,
+      "points": {
+        "continuing": 0.5,
+        "best_first": 0.625,
+        "followup_after_best_first": 0.75,
+        "joint": 0.75
+      },
+      "changing_first_games": 0,
+      "changing_first_starts": 0
+    },
+    "ridge": {
+      "games": 8,
+      "map_starts": 2,
+      "points": {
+        "continuing": 0.5,
+        "best_first": 0.9375,
+        "followup_after_best_first": 1.0,
+        "joint": 1.0
+      },
+      "changing_first_games": 0,
+      "changing_first_starts": 0
+    },
+    "shield": {
+      "games": 8,
+      "map_starts": 2,
+      "points": {
+        "continuing": 0.4375,
+        "best_first": 0.75,
+        "followup_after_best_first": 1.0,
+        "joint": 1.0
+      },
+      "changing_first_games": 0,
+      "changing_first_starts": 0
+    },
+    "spider": {
+      "games": 8,
+      "map_starts": 2,
+      "points": {
+        "continuing": 0.6875,
+        "best_first": 1.0,
+        "followup_after_best_first": 1.0,
+        "joint": 1.0
+      },
+      "changing_first_games": 0,
+      "changing_first_starts": 0
+    }
+  }
+}

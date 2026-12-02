@@ -1,0 +1,5123 @@
+{
+  "assets": {
+    "scorer": "271de0ef20289ba4af5bb984ed44d6c8dfb0190df2641038182d7cc300a2e6ce",
+    "followup": "495ade30d58ff92220fa6a529de396c8dc2c6956f5f43c8c5e02dd7dbe0b5956",
+    "shortlist": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "first_sight": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "after_shot": "884b4239302133f8a33e2c951527a2e96f4951a676ac6d0aab474bcf89270f65",
+    "trainer": "eddb44ffa3c578a0237eb7d9f60a9427dfd337353c80644bbd1626d817458072",
+    "recorded_scorer": "4ae82e7ed68311af189800b5cf01c696ffb91f7997656b1be9432f43e3517f8b",
+    "recorded": "3da274aeaaed375e68cb805ced2dfed385b17717471a3cf8fa8c8a7457abf313",
+    "previous_fit": "ec781453b4dd3d487f1a79a1b41f44d059e4148307f0a6131abf6db647c5096b",
+    "open_eval": "ba11ac0dd5b6d26244d3b130f56c9f749e2a68fd046fb0e50af5a4a6c2a4b934"
+  },
+  "historical_battles": 176,
+  "recorded_contexts": 74,
+  "baseline": {
+    "games": 40,
+    "seeds": 10,
+    "oracle": 0.625,
+    "policies": {
+      "continue": {
+        "points": 0.55,
+        "gains": 0,
+        "losses": 0,
+        "forecasts": 0,
+        "shortlist_gap": 0.075,
+        "acceptance_gap": 0.0
+      },
+      "fixed-80": {
+        "points": 0.55,
+        "gains": 0,
+        "losses": 0,
+        "forecasts": 12,
+        "shortlist_gap": 0.025,
+        "acceptance_gap": 0.05
+      },
+      "prior-80": {
+        "points": 0.55,
+        "gains": 0,
+        "losses": 0,
+        "forecasts": 12,
+        "shortlist_gap": 0.025,
+        "acceptance_gap": 0.05
+      },
+      "pair-80": {
+        "points": 0.55,
+        "gains": 0,
+        "losses": 0,
+        "forecasts": 11,
+        "shortlist_gap": 0.025,
+        "acceptance_gap": 0.05
+      },
+      "prior-learned-gate": {
+        "points": 0.55,
+        "gains": 0,
+        "losses": 0,
+        "forecasts": 12,
+        "shortlist_gap": 0.025,
+        "acceptance_gap": 0.05
+      },
+      "direct": {
+        "points": 0.5,
+        "gains": 2,
+        "losses": 3,
+        "forecasts": 0,
+        "shortlist_gap": 0.05,
+        "acceptance_gap": 0.075
+      },
+      "direct-80": {
+        "points": 0.55,
+        "gains": 0,
+        "losses": 0,
+        "forecasts": 7,
+        "shortlist_gap": 0.05,
+        "acceptance_gap": 0.025
+      },
+      "direct-learned-gate": {
+        "points": 0.5,
+        "gains": 2,
+        "losses": 3,
+        "forecasts": 7,
+        "shortlist_gap": 0.05,
+        "acceptance_gap": 0.075
+      }
+    },
+    "strata": {
+      "family": {
+        "crossing": {
+          "games": 8,
+          "seeds": 2,
+          "oracle": 0.5,
+          "policies": {
+            "continue": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "prior-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "pair-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "prior-learned-gate": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "direct": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "direct-learned-gate": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            }
+          }
+        },
+        "open": {
+          "games": 8,
+          "seeds": 2,
+          "oracle": 0.875,
+          "policies": {
+            "continue": {
+              "points": 0.625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "prior-80": {
+              "points": 0.625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "pair-80": {
+              "points": 0.625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "prior-learned-gate": {
+              "points": 0.625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "direct": {
+              "points": 0.625,
+              "gains": 2,
+              "losses": 1,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "direct-learned-gate": {
+              "points": 0.625,
+              "gains": 2,
+              "losses": 1,
+              "forecasts": 3
+            }
+          }
+        },
+        "ridge": {
+          "games": 8,
+          "seeds": 2,
+          "oracle": 0.5,
+          "policies": {
+            "continue": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "prior-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "pair-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "prior-learned-gate": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 3
+            },
+            "direct": {
+              "points": 0.25,
+              "gains": 0,
+              "losses": 2,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "direct-learned-gate": {
+              "points": 0.25,
+              "gains": 0,
+              "losses": 2,
+              "forecasts": 2
+            }
+          }
+        },
+        "shield": {
+          "games": 8,
+          "seeds": 2,
+          "oracle": 0.5625,
+          "policies": {
+            "continue": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 1
+            },
+            "prior-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 1
+            },
+            "pair-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 1
+            },
+            "prior-learned-gate": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 1
+            },
+            "direct": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "direct-learned-gate": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            }
+          }
+        },
+        "spider": {
+          "games": 8,
+          "seeds": 2,
+          "oracle": 0.6875,
+          "policies": {
+            "continue": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "prior-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "pair-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 1
+            },
+            "prior-learned-gate": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "direct": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "direct-learned-gate": {
+              "points": 0.5625,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            }
+          }
+        }
+      },
+      "deployment": {
+        "approach": {
+          "games": 20,
+          "seeds": 5,
+          "oracle": 0.625,
+          "policies": {
+            "continue": {
+              "points": 0.575,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.575,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 8
+            },
+            "prior-80": {
+              "points": 0.575,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 8
+            },
+            "pair-80": {
+              "points": 0.575,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 7
+            },
+            "prior-learned-gate": {
+              "points": 0.575,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 8
+            },
+            "direct": {
+              "points": 0.425,
+              "gains": 0,
+              "losses": 3,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.575,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 5
+            },
+            "direct-learned-gate": {
+              "points": 0.425,
+              "gains": 0,
+              "losses": 3,
+              "forecasts": 5
+            }
+          }
+        },
+        "close": {
+          "games": 20,
+          "seeds": 5,
+          "oracle": 0.625,
+          "policies": {
+            "continue": {
+              "points": 0.525,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.525,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 4
+            },
+            "prior-80": {
+              "points": 0.525,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 4
+            },
+            "pair-80": {
+              "points": 0.525,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 4
+            },
+            "prior-learned-gate": {
+              "points": 0.525,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 4
+            },
+            "direct": {
+              "points": 0.575,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.525,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "direct-learned-gate": {
+              "points": 0.575,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 2
+            }
+          }
+        }
+      },
+      "opponent": {
+        "rules": {
+          "games": 20,
+          "seeds": 10,
+          "oracle": 0.65,
+          "policies": {
+            "continue": {
+              "points": 0.6,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.6,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "prior-80": {
+              "points": 0.6,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "pair-80": {
+              "points": 0.6,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "prior-learned-gate": {
+              "points": 0.6,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "direct": {
+              "points": 0.525,
+              "gains": 1,
+              "losses": 2,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.6,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 5
+            },
+            "direct-learned-gate": {
+              "points": 0.525,
+              "gains": 1,
+              "losses": 2,
+              "forecasts": 5
+            }
+          }
+        },
+        "v18": {
+          "games": 20,
+          "seeds": 10,
+          "oracle": 0.6,
+          "policies": {
+            "continue": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0
+            },
+            "fixed-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "prior-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "pair-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 5
+            },
+            "prior-learned-gate": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 6
+            },
+            "direct": {
+              "points": 0.475,
+              "gains": 1,
+              "losses": 1,
+              "forecasts": 0
+            },
+            "direct-80": {
+              "points": 0.5,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 2
+            },
+            "direct-learned-gate": {
+              "points": 0.475,
+              "gains": 1,
+              "losses": 1,
+              "forecasts": 2
+            }
+          }
+        }
+      }
+    }
+  },
+  "models": {
+    "recorded": {
+      "static": [
+        -19,
+        -714,
+        287,
+        -55,
+        463,
+        -5,
+        154,
+        -161,
+        -38,
+        174,
+        31,
+        71,
+        -931,
+        641,
+        180,
+        -820,
+        -238,
+        -208,
+        376,
+        86,
+        344,
+        -612,
+        -67,
+        422,
+        14,
+        0,
+        34,
+        0,
+        -80,
+        0,
+        -12,
+        0,
+        0,
+        0,
+        -10,
+        0,
+        0,
+        147,
+        281,
+        76,
+        0,
+        0,
+        0,
+        -336,
+        0,
+        0,
+        -117,
+        0,
+        10,
+        -141,
+        -192,
+        -14,
+        -430,
+        15,
+        223,
+        -415,
+        514,
+        451,
+        30,
+        -16,
+        -191,
+        210,
+        61,
+        6,
+        87,
+        123,
+        -85,
+        -1,
+        132,
+        437,
+        -90,
+        277,
+        -57,
+        -42,
+        43,
+        -56,
+        240,
+        138,
+        -1,
+        -2,
+        0,
+        -75,
+        0,
+        -48,
+        137,
+        -41,
+        -28,
+        -22,
+        3,
+        22,
+        1,
+        2,
+        1,
+        67,
+        116,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        256,
+        -36,
+        48,
+        76,
+        101,
+        22,
+        68,
+        -144,
+        174,
+        -66,
+        100,
+        169,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        113,
+        22,
+        89,
+        30,
+        -55,
+        16,
+        142,
+        -84,
+        -44,
+        0,
+        0,
+        0,
+        13,
+        2,
+        -35,
+        46,
+        -16,
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -21,
+        39
+      ],
+      "gate": [
+        82,
+        -716,
+        277,
+        -40,
+        562,
+        21,
+        173,
+        -142,
+        -67,
+        200,
+        -4,
+        159,
+        -985,
+        461,
+        119,
+        -551,
+        -232,
+        -146,
+        318,
+        -22,
+        360,
+        -364,
+        -55,
+        281,
+        13,
+        0,
+        10,
+        0,
+        -84,
+        0,
+        -9,
+        0,
+        0,
+        0,
+        -5,
+        0,
+        0,
+        218,
+        278,
+        145,
+        0,
+        0,
+        0,
+        -314,
+        0,
+        0,
+        -131,
+        0,
+        5,
+        -131,
+        -189,
+        -10,
+        -418,
+        9,
+        221,
+        -414,
+        442,
+        382,
+        19,
+        0,
+        -191,
+        411,
+        69,
+        1,
+        54,
+        183,
+        -151,
+        36,
+        121,
+        375,
+        -44,
+        219,
+        -105,
+        -67,
+        72,
+        123,
+        203,
+        104,
+        -1,
+        -1,
+        0,
+        -86,
+        1,
+        -69,
+        94,
+        -30,
+        -25,
+        -16,
+        10,
+        16,
+        2,
+        2,
+        0,
+        31,
+        40,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        17,
+        266,
+        -39,
+        50,
+        106,
+        105,
+        26,
+        22,
+        -184,
+        150,
+        -5,
+        113,
+        138,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        89,
+        29,
+        73,
+        29,
+        -34,
+        18,
+        160,
+        -74,
+        -34,
+        0,
+        0,
+        0,
+        15,
+        1,
+        -21,
+        53,
+        -15,
+        6,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -10,
+        28,
+        1155,
+        -207,
+        78,
+        486,
+        104,
+        487
+      ],
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 18.302999989828095,
+          "cuda": 5.644249991746619
+        },
+        "coefficient_parity": true,
+        "alternatives": 1085,
+        "differing_outcomes": 377
+      },
+      "held_out": {
+        "seed-group": {
+          "games": 74,
+          "seeds": 10,
+          "oracle": 0.918918918918919,
+          "policies": {
+            "continue": {
+              "points": 0.6148648648648649,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0,
+              "shortlist_gap": 0.30405405405405406,
+              "acceptance_gap": 0.0
+            },
+            "fixed-80": {
+              "points": 0.6351351351351351,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.21621621621621623,
+              "acceptance_gap": 0.06756756756756757
+            },
+            "prior-80": {
+              "points": 0.6283783783783784,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.14189189189189189
+            },
+            "pair-80": {
+              "points": 0.6486486486486487,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 70,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.07432432432432433
+            },
+            "prior-learned-gate": {
+              "points": 0.6081081081081081,
+              "gains": 7,
+              "losses": 6,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.16216216216216217
+            },
+            "direct": {
+              "points": 0.5945945945945946,
+              "gains": 7,
+              "losses": 8,
+              "forecasts": 0,
+              "shortlist_gap": 0.24324324324324326,
+              "acceptance_gap": 0.08108108108108109
+            },
+            "direct-80": {
+              "points": 0.6148648648648649,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 47,
+              "shortlist_gap": 0.24324324324324326,
+              "acceptance_gap": 0.060810810810810814
+            },
+            "direct-learned-gate": {
+              "points": 0.6148648648648649,
+              "gains": 6,
+              "losses": 4,
+              "forecasts": 47,
+              "shortlist_gap": 0.24324324324324326,
+              "acceptance_gap": 0.060810810810810814
+            }
+          },
+          "strata": {
+            "family": {
+              "crossing": {
+                "games": 10,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "pair-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 10
+                  },
+                  "direct": {
+                    "points": 0.6,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 8
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 8
+                  }
+                }
+              },
+              "open": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.75,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.46875,
+                    "gains": 1,
+                    "losses": 3,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.46875,
+                    "gains": 1,
+                    "losses": 2,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.46875,
+                    "gains": 1,
+                    "losses": 2,
+                    "forecasts": 16
+                  }
+                }
+              },
+              "ridge": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5625,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.53125,
+                    "gains": 1,
+                    "losses": 2,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 8
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.625,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 8
+                  }
+                }
+              },
+              "shield": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.65625,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.71875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6875,
+                    "gains": 4,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.5625,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 4
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5625,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 4
+                  }
+                }
+              },
+              "spider": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 12
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.71875,
+                    "gains": 0,
+                    "losses": 1,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.8125,
+                    "gains": 3,
+                    "losses": 2,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 11
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.8125,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 11
+                  }
+                }
+              }
+            },
+            "deployment": {
+              "approach": {
+                "games": 34,
+                "seeds": 5,
+                "oracle": 0.9705882352941176,
+                "policies": {
+                  "continue": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "prior-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "pair-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 30
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5441176470588235,
+                    "gains": 3,
+                    "losses": 4,
+                    "forecasts": 34
+                  },
+                  "direct": {
+                    "points": 0.5882352941176471,
+                    "gains": 5,
+                    "losses": 3,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5588235294117647,
+                    "gains": 4,
+                    "losses": 3,
+                    "forecasts": 16
+                  }
+                }
+              },
+              "close": {
+                "games": 40,
+                "seeds": 5,
+                "oracle": 0.875,
+                "policies": {
+                  "continue": {
+                    "points": 0.65,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-80": {
+                    "points": 0.675,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "pair-80": {
+                    "points": 0.7125,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6625,
+                    "gains": 4,
+                    "losses": 2,
+                    "forecasts": 40
+                  },
+                  "direct": {
+                    "points": 0.6,
+                    "gains": 2,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.65,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 31
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6625,
+                    "gains": 2,
+                    "losses": 1,
+                    "forecasts": 31
+                  }
+                }
+              }
+            },
+            "opponent": {
+              "rules": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9054054054054054,
+                "policies": {
+                  "continue": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6621621621621622,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6486486486486487,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6756756756756757,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6756756756756757,
+                    "gains": 5,
+                    "losses": 2,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.5945945945945946,
+                    "gains": 3,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 24
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6216216216216216,
+                    "gains": 3,
+                    "losses": 2,
+                    "forecasts": 24
+                  }
+                }
+              },
+              "v18": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9324324324324325,
+                "policies": {
+                  "continue": {
+                    "points": 0.5945945945945946,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6216216216216216,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5405405405405406,
+                    "gains": 2,
+                    "losses": 4,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.5945945945945946,
+                    "gains": 4,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5945945945945946,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 23
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6081081081081081,
+                    "gains": 3,
+                    "losses": 2,
+                    "forecasts": 23
+                  }
+                }
+              }
+            }
+          }
+        },
+        "family": {
+          "games": 74,
+          "seeds": 10,
+          "oracle": 0.918918918918919,
+          "policies": {
+            "continue": {
+              "points": 0.6148648648648649,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0,
+              "shortlist_gap": 0.30405405405405406,
+              "acceptance_gap": 0.0
+            },
+            "fixed-80": {
+              "points": 0.6351351351351351,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.21621621621621623,
+              "acceptance_gap": 0.06756756756756757
+            },
+            "prior-80": {
+              "points": 0.6283783783783784,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.14189189189189189
+            },
+            "pair-80": {
+              "points": 0.6486486486486487,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 70,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.07432432432432433
+            },
+            "prior-learned-gate": {
+              "points": 0.5878378378378378,
+              "gains": 8,
+              "losses": 9,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.18243243243243243
+            },
+            "direct": {
+              "points": 0.581081081081081,
+              "gains": 11,
+              "losses": 13,
+              "forecasts": 0,
+              "shortlist_gap": 0.1891891891891892,
+              "acceptance_gap": 0.14864864864864866
+            },
+            "direct-80": {
+              "points": 0.6418918918918919,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 56,
+              "shortlist_gap": 0.1891891891891892,
+              "acceptance_gap": 0.08783783783783784
+            },
+            "direct-learned-gate": {
+              "points": 0.5945945945945946,
+              "gains": 10,
+              "losses": 10,
+              "forecasts": 56,
+              "shortlist_gap": 0.1891891891891892,
+              "acceptance_gap": 0.13513513513513514
+            }
+          },
+          "strata": {
+            "family": {
+              "crossing": {
+                "games": 10,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "pair-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 10
+                  },
+                  "direct": {
+                    "points": 0.7,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 8
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.7,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 8
+                  }
+                }
+              },
+              "open": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.75,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.34375,
+                    "gains": 1,
+                    "losses": 5,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.40625,
+                    "gains": 2,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.40625,
+                    "gains": 2,
+                    "losses": 4,
+                    "forecasts": 16
+                  }
+                }
+              },
+              "ridge": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.53125,
+                    "gains": 1,
+                    "losses": 2,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.4375,
+                    "gains": 2,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.65625,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.4375,
+                    "gains": 2,
+                    "losses": 5,
+                    "forecasts": 16
+                  }
+                }
+              },
+              "shield": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.65625,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.71875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6875,
+                    "gains": 4,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 2
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 2
+                  }
+                }
+              },
+              "spider": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 12
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.78125,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.78125,
+                    "gains": 4,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.8125,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 14
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.84375,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 14
+                  }
+                }
+              }
+            },
+            "deployment": {
+              "approach": {
+                "games": 34,
+                "seeds": 5,
+                "oracle": 0.9705882352941176,
+                "policies": {
+                  "continue": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "prior-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "pair-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 30
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.4852941176470588,
+                    "gains": 5,
+                    "losses": 8,
+                    "forecasts": 34
+                  },
+                  "direct": {
+                    "points": 0.5,
+                    "gains": 8,
+                    "losses": 9,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 24
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5,
+                    "gains": 7,
+                    "losses": 7,
+                    "forecasts": 24
+                  }
+                }
+              },
+              "close": {
+                "games": 40,
+                "seeds": 5,
+                "oracle": 0.875,
+                "policies": {
+                  "continue": {
+                    "points": 0.65,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-80": {
+                    "points": 0.675,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "pair-80": {
+                    "points": 0.7125,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.675,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 40
+                  },
+                  "direct": {
+                    "points": 0.65,
+                    "gains": 3,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.7,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 32
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.675,
+                    "gains": 3,
+                    "losses": 3,
+                    "forecasts": 32
+                  }
+                }
+              }
+            },
+            "opponent": {
+              "rules": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9054054054054054,
+                "policies": {
+                  "continue": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6621621621621622,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6486486486486487,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6756756756756757,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6351351351351351,
+                    "gains": 5,
+                    "losses": 4,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.527027027027027,
+                    "gains": 4,
+                    "losses": 7,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 29
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5675675675675675,
+                    "gains": 4,
+                    "losses": 5,
+                    "forecasts": 29
+                  }
+                }
+              },
+              "v18": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9324324324324325,
+                "policies": {
+                  "continue": {
+                    "points": 0.5945945945945946,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6216216216216216,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5405405405405406,
+                    "gains": 3,
+                    "losses": 5,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.6351351351351351,
+                    "gains": 7,
+                    "losses": 6,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6486486486486487,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 27
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6216216216216216,
+                    "gains": 6,
+                    "losses": 5,
+                    "forecasts": 27
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "open_transfer": {
+        "games": 40,
+        "seeds": 10,
+        "oracle": 0.625,
+        "policies": {
+          "continue": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 0,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.0
+          },
+          "fixed-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 12,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "prior-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 12,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "pair-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 11,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "prior-learned-gate": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 12,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "direct": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 0,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.0
+          },
+          "direct-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 7,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.0
+          },
+          "direct-learned-gate": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 7,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.0
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.5,
+              "policies": {
+                "continue": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "pair-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                }
+              }
+            },
+            "open": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.875,
+              "policies": {
+                "continue": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "pair-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-learned-gate": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct-learned-gate": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                }
+              }
+            },
+            "ridge": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.5,
+              "policies": {
+                "continue": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "pair-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                }
+              }
+            },
+            "shield": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.5625,
+              "policies": {
+                "continue": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "prior-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "pair-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "prior-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                }
+              }
+            },
+            "spider": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.6875,
+              "policies": {
+                "continue": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "prior-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "pair-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "prior-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                }
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "games": 20,
+              "seeds": 5,
+              "oracle": 0.625,
+              "policies": {
+                "continue": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 8
+                },
+                "prior-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 8
+                },
+                "pair-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 7
+                },
+                "prior-learned-gate": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 8
+                },
+                "direct": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "direct-learned-gate": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                }
+              }
+            },
+            "close": {
+              "games": 20,
+              "seeds": 5,
+              "oracle": 0.625,
+              "policies": {
+                "continue": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "prior-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "pair-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "prior-learned-gate": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "direct": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct-learned-gate": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "games": 20,
+              "seeds": 10,
+              "oracle": 0.65,
+              "policies": {
+                "continue": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "prior-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "pair-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "prior-learned-gate": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "direct": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "direct-learned-gate": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                }
+              }
+            },
+            "v18": {
+              "games": 20,
+              "seeds": 10,
+              "oracle": 0.6,
+              "policies": {
+                "continue": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "prior-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "pair-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 5
+                },
+                "prior-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "direct": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                }
+              }
+            }
+          }
+        }
+      },
+      "audit_sha256": "e99e1700760a438d91f0e4024bc21bcf1a571598c68830aee286da875a887be4",
+      "compared": {
+        "direct/early-three": {
+          "delta_points": -0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "direct": 0.55,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "direct": 18529,
+            "early-three": 24764
+          }
+        },
+        "direct/followup-learned": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "direct": 0.55,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "direct": 18529,
+            "followup-learned": 20437
+          }
+        },
+        "direct-learned-gate/early-three": {
+          "delta_points": -0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "direct-learned-gate": 0.55,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "direct-learned-gate": 19642,
+            "early-three": 24764
+          }
+        },
+        "direct-learned-gate/followup-learned": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "direct-learned-gate": 0.55,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "direct-learned-gate": 19642,
+            "followup-learned": 20437
+          }
+        },
+        "prior-learned-gate/early-three": {
+          "delta_points": -0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "prior-learned-gate": 0.55,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "prior-learned-gate": 20437,
+            "early-three": 24764
+          }
+        },
+        "prior-learned-gate/followup-learned": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "prior-learned-gate": 0.55,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "prior-learned-gate": 20437,
+            "followup-learned": 20437
+          }
+        },
+        "direct-80/early-three": {
+          "delta_points": -0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "direct-80": 0.55,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "direct-80": 19642,
+            "early-three": 24764
+          }
+        },
+        "direct-80/followup-learned": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "direct-80": 0.55,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "direct-80": 19642,
+            "followup-learned": 20437
+          }
+        }
+      }
+    },
+    "combined": {
+      "static": [
+        4,
+        -691,
+        210,
+        57,
+        428,
+        1,
+        57,
+        153,
+        -156,
+        174,
+        -377,
+        -562,
+        -354,
+        554,
+        193,
+        -337,
+        -387,
+        -754,
+        105,
+        364,
+        739,
+        -710,
+        -570,
+        351,
+        10,
+        0,
+        378,
+        0,
+        4,
+        0,
+        -7,
+        0,
+        0,
+        0,
+        -10,
+        0,
+        0,
+        236,
+        65,
+        -273,
+        0,
+        0,
+        0,
+        -215,
+        0,
+        0,
+        -570,
+        15,
+        -1,
+        -358,
+        -158,
+        14,
+        -404,
+        13,
+        514,
+        94,
+        229,
+        483,
+        33,
+        -16,
+        -255,
+        -360,
+        299,
+        -102,
+        -20,
+        -85,
+        -171,
+        405,
+        204,
+        142,
+        50,
+        -182,
+        -206,
+        32,
+        103,
+        -24,
+        244,
+        157,
+        -1,
+        -2,
+        0,
+        80,
+        1,
+        -75,
+        46,
+        -159,
+        -30,
+        -297,
+        11,
+        280,
+        1,
+        -47,
+        20,
+        53,
+        -168,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -89,
+        73,
+        -43,
+        26,
+        99,
+        133,
+        13,
+        224,
+        -19,
+        247,
+        -180,
+        -86,
+        -40,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        31,
+        108,
+        -69,
+        -21,
+        -29,
+        37,
+        120,
+        -110,
+        -23,
+        -1,
+        0,
+        0,
+        2,
+        2,
+        -6,
+        79,
+        -34,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        5
+      ],
+      "gate": [
+        82,
+        -714,
+        204,
+        83,
+        508,
+        20,
+        344,
+        -66,
+        -188,
+        199,
+        -413,
+        -371,
+        -355,
+        278,
+        234,
+        -152,
+        -366,
+        -808,
+        115,
+        243,
+        789,
+        -449,
+        -588,
+        205,
+        11,
+        0,
+        256,
+        0,
+        -7,
+        0,
+        2,
+        0,
+        0,
+        0,
+        -4,
+        0,
+        0,
+        346,
+        -2,
+        -33,
+        0,
+        0,
+        0,
+        -242,
+        0,
+        0,
+        -459,
+        15,
+        6,
+        -317,
+        -158,
+        21,
+        -408,
+        -35,
+        644,
+        -66,
+        134,
+        380,
+        23,
+        9,
+        -309,
+        -259,
+        280,
+        -94,
+        -11,
+        -46,
+        -196,
+        432,
+        216,
+        97,
+        160,
+        -169,
+        -137,
+        72,
+        173,
+        162,
+        231,
+        121,
+        -1,
+        -2,
+        0,
+        88,
+        1,
+        -33,
+        127,
+        -133,
+        -27,
+        -282,
+        17,
+        260,
+        1,
+        -31,
+        40,
+        52,
+        -87,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -50,
+        43,
+        -67,
+        15,
+        101,
+        132,
+        9,
+        199,
+        -36,
+        249,
+        -128,
+        -100,
+        -28,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -4,
+        131,
+        -82,
+        -81,
+        -36,
+        56,
+        141,
+        -136,
+        -17,
+        0,
+        0,
+        0,
+        9,
+        1,
+        -16,
+        80,
+        -28,
+        7,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -5,
+        -42,
+        1352,
+        -336,
+        220,
+        424,
+        324,
+        383
+      ],
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 39.52079999726266,
+          "cuda": 9.20225000299979
+        },
+        "coefficient_parity": true,
+        "alternatives": 2987,
+        "differing_outcomes": 911
+      },
+      "held_out": {
+        "seed-group": {
+          "games": 74,
+          "seeds": 10,
+          "oracle": 0.918918918918919,
+          "policies": {
+            "continue": {
+              "points": 0.6148648648648649,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0,
+              "shortlist_gap": 0.30405405405405406,
+              "acceptance_gap": 0.0
+            },
+            "fixed-80": {
+              "points": 0.6351351351351351,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.21621621621621623,
+              "acceptance_gap": 0.06756756756756757
+            },
+            "prior-80": {
+              "points": 0.6283783783783784,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.14189189189189189
+            },
+            "pair-80": {
+              "points": 0.6486486486486487,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 70,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.07432432432432433
+            },
+            "prior-learned-gate": {
+              "points": 0.6554054054054054,
+              "gains": 5,
+              "losses": 1,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.11486486486486487
+            },
+            "direct": {
+              "points": 0.5675675675675675,
+              "gains": 6,
+              "losses": 10,
+              "forecasts": 0,
+              "shortlist_gap": 0.24324324324324326,
+              "acceptance_gap": 0.10810810810810811
+            },
+            "direct-80": {
+              "points": 0.6418918918918919,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 44,
+              "shortlist_gap": 0.24324324324324326,
+              "acceptance_gap": 0.033783783783783786
+            },
+            "direct-learned-gate": {
+              "points": 0.5743243243243243,
+              "gains": 4,
+              "losses": 7,
+              "forecasts": 44,
+              "shortlist_gap": 0.24324324324324326,
+              "acceptance_gap": 0.10135135135135136
+            }
+          },
+          "strata": {
+            "family": {
+              "crossing": {
+                "games": 10,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "pair-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.8,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 10
+                  },
+                  "direct": {
+                    "points": 0.8,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.8,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 8
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.8,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 8
+                  }
+                }
+              },
+              "open": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.75,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.375,
+                    "gains": 0,
+                    "losses": 3,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.375,
+                    "gains": 0,
+                    "losses": 3,
+                    "forecasts": 16
+                  }
+                }
+              },
+              "ridge": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.46875,
+                    "gains": 1,
+                    "losses": 3,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 9
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.46875,
+                    "gains": 1,
+                    "losses": 3,
+                    "forecasts": 9
+                  }
+                }
+              },
+              "shield": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.65625,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.71875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.59375,
+                    "gains": 2,
+                    "losses": 1,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 3
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 3
+                  }
+                }
+              },
+              "spider": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 12
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.6875,
+                    "gains": 0,
+                    "losses": 2,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 8
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 8
+                  }
+                }
+              }
+            },
+            "deployment": {
+              "approach": {
+                "games": 34,
+                "seeds": 5,
+                "oracle": 0.9705882352941176,
+                "policies": {
+                  "continue": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "prior-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "pair-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 30
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "direct": {
+                    "points": 0.47058823529411764,
+                    "gains": 2,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 12
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.45588235294117646,
+                    "gains": 0,
+                    "losses": 4,
+                    "forecasts": 12
+                  }
+                }
+              },
+              "close": {
+                "games": 40,
+                "seeds": 5,
+                "oracle": 0.875,
+                "policies": {
+                  "continue": {
+                    "points": 0.65,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-80": {
+                    "points": 0.675,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "pair-80": {
+                    "points": 0.7125,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.725,
+                    "gains": 5,
+                    "losses": 1,
+                    "forecasts": 40
+                  },
+                  "direct": {
+                    "points": 0.65,
+                    "gains": 4,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.7,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 32
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.675,
+                    "gains": 4,
+                    "losses": 3,
+                    "forecasts": 32
+                  }
+                }
+              }
+            },
+            "opponent": {
+              "rules": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9054054054054054,
+                "policies": {
+                  "continue": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6621621621621622,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6486486486486487,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6756756756756757,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6486486486486487,
+                    "gains": 2,
+                    "losses": 1,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.5540540540540541,
+                    "gains": 3,
+                    "losses": 6,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6621621621621622,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 23
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5405405405405406,
+                    "gains": 1,
+                    "losses": 5,
+                    "forecasts": 23
+                  }
+                }
+              },
+              "v18": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9324324324324325,
+                "policies": {
+                  "continue": {
+                    "points": 0.5945945945945946,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6216216216216216,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6621621621621622,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.581081081081081,
+                    "gains": 3,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6216216216216216,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 21
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6081081081081081,
+                    "gains": 3,
+                    "losses": 2,
+                    "forecasts": 21
+                  }
+                }
+              }
+            }
+          }
+        },
+        "family": {
+          "games": 74,
+          "seeds": 10,
+          "oracle": 0.918918918918919,
+          "policies": {
+            "continue": {
+              "points": 0.6148648648648649,
+              "gains": 0,
+              "losses": 0,
+              "forecasts": 0,
+              "shortlist_gap": 0.30405405405405406,
+              "acceptance_gap": 0.0
+            },
+            "fixed-80": {
+              "points": 0.6351351351351351,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.21621621621621623,
+              "acceptance_gap": 0.06756756756756757
+            },
+            "prior-80": {
+              "points": 0.6283783783783784,
+              "gains": 2,
+              "losses": 0,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.14189189189189189
+            },
+            "pair-80": {
+              "points": 0.6486486486486487,
+              "gains": 3,
+              "losses": 0,
+              "forecasts": 70,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.07432432432432433
+            },
+            "prior-learned-gate": {
+              "points": 0.6621621621621622,
+              "gains": 6,
+              "losses": 1,
+              "forecasts": 74,
+              "shortlist_gap": 0.14864864864864866,
+              "acceptance_gap": 0.10810810810810811
+            },
+            "direct": {
+              "points": 0.6081081081081081,
+              "gains": 10,
+              "losses": 10,
+              "forecasts": 0,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.11486486486486487
+            },
+            "direct-80": {
+              "points": 0.6283783783783784,
+              "gains": 1,
+              "losses": 0,
+              "forecasts": 50,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.0945945945945946
+            },
+            "direct-learned-gate": {
+              "points": 0.6216216216216216,
+              "gains": 7,
+              "losses": 5,
+              "forecasts": 50,
+              "shortlist_gap": 0.19594594594594594,
+              "acceptance_gap": 0.10135135135135136
+            }
+          },
+          "strata": {
+            "family": {
+              "crossing": {
+                "games": 10,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "pair-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.8,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 10
+                  },
+                  "direct": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 4
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 4
+                  }
+                }
+              },
+              "open": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.75,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.375,
+                    "gains": 1,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.375,
+                    "gains": 1,
+                    "losses": 4,
+                    "forecasts": 16
+                  }
+                }
+              },
+              "ridge": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.71875,
+                    "gains": 4,
+                    "losses": 2,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.59375,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 14
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6875,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 14
+                  }
+                }
+              },
+              "shield": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 0.9375,
+                "policies": {
+                  "continue": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.65625,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.625,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.71875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.65625,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.71875,
+                    "gains": 4,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5625,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 6
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 6
+                  }
+                }
+              },
+              "spider": {
+                "games": 16,
+                "seeds": 2,
+                "oracle": 1.0,
+                "policies": {
+                  "continue": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "prior-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "pair-80": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 12
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.75,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 16
+                  },
+                  "direct": {
+                    "points": 0.625,
+                    "gains": 1,
+                    "losses": 4,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.8125,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 10
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.75,
+                    "gains": 1,
+                    "losses": 1,
+                    "forecasts": 10
+                  }
+                }
+              }
+            },
+            "deployment": {
+              "approach": {
+                "games": 34,
+                "seeds": 5,
+                "oracle": 0.9705882352941176,
+                "policies": {
+                  "continue": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "prior-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "pair-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 30
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.5882352941176471,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 34
+                  },
+                  "direct": {
+                    "points": 0.5735294117647058,
+                    "gains": 6,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.5735294117647058,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 18
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5294117647058824,
+                    "gains": 3,
+                    "losses": 4,
+                    "forecasts": 18
+                  }
+                }
+              },
+              "close": {
+                "games": 40,
+                "seeds": 5,
+                "oracle": 0.875,
+                "policies": {
+                  "continue": {
+                    "points": 0.65,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6875,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-80": {
+                    "points": 0.675,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "pair-80": {
+                    "points": 0.7125,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 40
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.725,
+                    "gains": 5,
+                    "losses": 1,
+                    "forecasts": 40
+                  },
+                  "direct": {
+                    "points": 0.6375,
+                    "gains": 4,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.675,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 32
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.7,
+                    "gains": 4,
+                    "losses": 1,
+                    "forecasts": 32
+                  }
+                }
+              }
+            },
+            "opponent": {
+              "rules": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9054054054054054,
+                "policies": {
+                  "continue": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6621621621621622,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6486486486486487,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6756756756756757,
+                    "gains": 2,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6621621621621622,
+                    "gains": 3,
+                    "losses": 1,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.6756756756756757,
+                    "gains": 7,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6351351351351351,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 27
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.6891891891891891,
+                    "gains": 5,
+                    "losses": 2,
+                    "forecasts": 27
+                  }
+                }
+              },
+              "v18": {
+                "games": 37,
+                "seeds": 10,
+                "oracle": 0.9324324324324325,
+                "policies": {
+                  "continue": {
+                    "points": 0.5945945945945946,
+                    "gains": 0,
+                    "losses": 0,
+                    "forecasts": 0
+                  },
+                  "fixed-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "prior-80": {
+                    "points": 0.6081081081081081,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "pair-80": {
+                    "points": 0.6216216216216216,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 35
+                  },
+                  "prior-learned-gate": {
+                    "points": 0.6621621621621622,
+                    "gains": 3,
+                    "losses": 0,
+                    "forecasts": 37
+                  },
+                  "direct": {
+                    "points": 0.5405405405405406,
+                    "gains": 3,
+                    "losses": 5,
+                    "forecasts": 0
+                  },
+                  "direct-80": {
+                    "points": 0.6216216216216216,
+                    "gains": 1,
+                    "losses": 0,
+                    "forecasts": 23
+                  },
+                  "direct-learned-gate": {
+                    "points": 0.5540540540540541,
+                    "gains": 2,
+                    "losses": 3,
+                    "forecasts": 23
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "open_transfer": {
+        "games": 40,
+        "seeds": 10,
+        "oracle": 0.625,
+        "policies": {
+          "continue": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 0,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.0
+          },
+          "fixed-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 12,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "prior-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 12,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "pair-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 11,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "prior-learned-gate": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 12,
+            "shortlist_gap": 0.025,
+            "acceptance_gap": 0.05
+          },
+          "direct": {
+            "points": 0.525,
+            "gains": 0,
+            "losses": 1,
+            "forecasts": 0,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.025
+          },
+          "direct-80": {
+            "points": 0.55,
+            "gains": 0,
+            "losses": 0,
+            "forecasts": 6,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.0
+          },
+          "direct-learned-gate": {
+            "points": 0.525,
+            "gains": 0,
+            "losses": 1,
+            "forecasts": 6,
+            "shortlist_gap": 0.075,
+            "acceptance_gap": 0.025
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.5,
+              "policies": {
+                "continue": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "pair-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                }
+              }
+            },
+            "open": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.875,
+              "policies": {
+                "continue": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "pair-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-learned-gate": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct-learned-gate": {
+                  "points": 0.625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                }
+              }
+            },
+            "ridge": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.5,
+              "policies": {
+                "continue": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "pair-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "prior-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct": {
+                  "points": 0.375,
+                  "gains": 0,
+                  "losses": 1,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct-learned-gate": {
+                  "points": 0.375,
+                  "gains": 0,
+                  "losses": 1,
+                  "forecasts": 1
+                }
+              }
+            },
+            "shield": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.5625,
+              "policies": {
+                "continue": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "prior-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "pair-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "prior-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                }
+              }
+            },
+            "spider": {
+              "games": 8,
+              "seeds": 2,
+              "oracle": 0.6875,
+              "policies": {
+                "continue": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "prior-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "pair-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "prior-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                },
+                "direct-learned-gate": {
+                  "points": 0.5625,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 1
+                }
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "games": 20,
+              "seeds": 5,
+              "oracle": 0.625,
+              "policies": {
+                "continue": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 8
+                },
+                "prior-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 8
+                },
+                "pair-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 7
+                },
+                "prior-learned-gate": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 8
+                },
+                "direct": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 1,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.575,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct-learned-gate": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 1,
+                  "forecasts": 3
+                }
+              }
+            },
+            "close": {
+              "games": 20,
+              "seeds": 5,
+              "oracle": 0.625,
+              "policies": {
+                "continue": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "prior-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "pair-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "prior-learned-gate": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "direct": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                },
+                "direct-learned-gate": {
+                  "points": 0.525,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 3
+                }
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "games": 20,
+              "seeds": 10,
+              "oracle": 0.65,
+              "policies": {
+                "continue": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "prior-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "pair-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "prior-learned-gate": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "direct": {
+                  "points": 0.55,
+                  "gains": 0,
+                  "losses": 1,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.6,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 4
+                },
+                "direct-learned-gate": {
+                  "points": 0.55,
+                  "gains": 0,
+                  "losses": 1,
+                  "forecasts": 4
+                }
+              }
+            },
+            "v18": {
+              "games": 20,
+              "seeds": 10,
+              "oracle": 0.6,
+              "policies": {
+                "continue": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "fixed-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "prior-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "pair-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 5
+                },
+                "prior-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 6
+                },
+                "direct": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 0
+                },
+                "direct-80": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                },
+                "direct-learned-gate": {
+                  "points": 0.5,
+                  "gains": 0,
+                  "losses": 0,
+                  "forecasts": 2
+                }
+              }
+            }
+          }
+        }
+      },
+      "audit_sha256": "9779d32d737c6072e76f25f696fb403c31c453a12ba200f41474c06cb0e7a03e",
+      "compared": {
+        "direct/early-three": {
+          "delta_points": -0.0625,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 3,
+          "points": {
+            "direct": 0.525,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "direct": 18529,
+            "early-three": 24764
+          }
+        },
+        "direct/followup-learned": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "direct": 0.525,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "direct": 18529,
+            "followup-learned": 20437
+          }
+        },
+        "direct-learned-gate/early-three": {
+          "delta_points": -0.0625,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 3,
+          "points": {
+            "direct-learned-gate": 0.525,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "direct-learned-gate": 19483,
+            "early-three": 24764
+          }
+        },
+        "direct-learned-gate/followup-learned": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "direct-learned-gate": 0.525,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "direct-learned-gate": 19483,
+            "followup-learned": 20437
+          }
+        },
+        "prior-learned-gate/early-three": {
+          "delta_points": -0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "prior-learned-gate": 0.55,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "prior-learned-gate": 20437,
+            "early-three": 24764
+          }
+        },
+        "prior-learned-gate/followup-learned": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "prior-learned-gate": 0.55,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "prior-learned-gate": 20437,
+            "followup-learned": 20437
+          }
+        },
+        "direct-80/early-three": {
+          "delta_points": -0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "direct-80": 0.55,
+            "early-three": 0.5875
+          },
+          "forecast_ticks": {
+            "direct-80": 19483,
+            "early-three": 24764
+          }
+        },
+        "direct-80/followup-learned": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "direct-80": 0.55,
+            "followup-learned": 0.55
+          },
+          "forecast_ticks": {
+            "direct-80": 19483,
+            "followup-learned": 20437
+          }
+        }
+      }
+    }
+  },
+  "run": "rts-vox-contact-followup-training-v1",
+  "report_version": 31,
+  "index_sha256": "4aca7afc076017bda6422d35754b8cf29efc59477a36a4913b6c4fd6dd6c5762",
+  "verified_controls": 320
+}

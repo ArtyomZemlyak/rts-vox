@@ -5,6 +5,7 @@ import os
 import sys
 from importlib import import_module
 from pathlib import Path
+from statistics import mean
 
 # These are local to the standalone scorer and keep the CPU reference bounded.
 if __name__ == "__main__":
@@ -64,6 +65,33 @@ def load_recorded(path):
     return rows
 
 
+def evaluate(battle, prior, static, gate):
+    row = model.evaluate(battle, prior, static, gate)
+    for name, result in row["policies"].items():
+        offered = result["action"] if name == "direct" else result["checked"]
+        result["offered_outcome"] = battle.orders[offered].outcome
+    return row
+
+
+def summarize(results):
+    summary = model.summarize(results)
+    for name, metrics in summary["policies"].items():
+        bounds = [max(row["baseline"], row["policies"][name]["offered_outcome"]) for row in results]
+        metrics["shortlist_gap"] = mean((row["oracle"] - bound) / 2
+                                        for row, bound in zip(results, bounds, strict=True))
+        metrics["acceptance_gap"] = mean((bound - row["policies"][name]["outcome"]) / 2
+                                         for row, bound in zip(results, bounds, strict=True))
+    summary["strata"] = {}
+    for field in ("family", "deployment", "opponent"):
+        groups = {}
+        for row in results:
+            groups.setdefault(row[field], []).append(row)
+        summary["strata"][field] = {
+            label: model.summarize(rows) for label, rows in sorted(groups.items())
+        }
+    return summary
+
+
 def run_fit(training, recorded_cases, evaluation, prior):
     # Removing a seed here also removes its earlier labels in the historical cohorts.
     groups = sorted({row.seed % 4 for row in recorded_cases})
@@ -82,13 +110,13 @@ def run_fit(training, recorded_cases, evaluation, prior):
             selected = [row for row in recorded_cases if row.family == value]
         else:
             continue
-        held.setdefault(split, []).extend(model.evaluate(row, prior, a, b) for row in selected)
+        held.setdefault(split, []).extend(evaluate(row, prior, a, b) for row in selected)
     if any(len(rows) != len(recorded_cases) for rows in held.values()):
         raise ValueError("Every recorded context needs one prediction per held-out protocol")
-    transfer = [model.evaluate(row, prior, static[0], gate[0]) for row in evaluation]
+    transfer = [evaluate(row, prior, static[0], gate[0]) for row in evaluation]
     return dict(static=static[0], gate=gate[0], timing=timing,
-                held_out={split: model.summarize(rows) for split, rows in held.items()},
-                open_transfer=model.summarize(transfer), predictions=transfer)
+                held_out={split: summarize(rows) for split, rows in held.items()},
+                open_transfer=summarize(transfer), predictions=transfer)
 
 
 def main():
@@ -105,15 +133,16 @@ def main():
     previous = json.loads(ASSETS["previous_fit"].read_bytes())
     if previous["assets"] != {key: digests[key] for key in model.ASSETS}:
         raise ValueError("The previous model used different historical inputs")
-    baseline = [model.evaluate(row, prior, previous["static"], previous["gate"]) for row in evaluation]
+    baseline = [evaluate(row, prior, previous["static"], previous["gate"]) for row in evaluation]
     variants = {"recorded": run_fit(fresh, fresh, evaluation, prior),
                 "combined": run_fit([*historical, *fresh], fresh, evaluation, prior)}
     result = dict(assets=digests, historical_battles=len(historical), recorded_contexts=len(fresh),
-                  baseline=model.summarize(baseline), models=variants)
+                  baseline=summarize(baseline), models=variants)
     Path("contact-followup-training-index.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     points = variants["combined"]["open_transfer"]["policies"]["direct-learned-gate"]["points"]
     print(json.dumps({"combined_followup_points": points, "recorded_contexts": len(fresh),
-                      "open_transfer": {name: variant["open_transfer"] for name, variant in variants.items()}}), flush=True)
+                      "open_transfer": {name: variant["open_transfer"]["policies"]
+                                        for name, variant in variants.items()}}), flush=True)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,158 @@
+{
+  "assets": {
+    "worker": "0fbea460b74dbf30f34bb4d5c2216bf2fb1a67a2235960a1dcf98b0e433322ae",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "scorer": "4ae82e7ed68311af189800b5cf01c696ffb91f7997656b1be9432f43e3517f8b",
+    "followup": "495ade30d58ff92220fa6a529de396c8dc2c6956f5f43c8c5e02dd7dbe0b5956",
+    "reader": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b",
+    "paired": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611"
+  },
+  "delay": 40,
+  "followup_horizon": 80,
+  "summary": {
+    "configurations": 20,
+    "map_starts": 10,
+    "applied_first_orders": 78,
+    "labelled_contexts": 74,
+    "alternatives": 1085,
+    "gains": 152,
+    "losses": 225,
+    "contexts_with_gain": 26,
+    "first_kinds": {
+      "target": 17,
+      "route": 40,
+      "joint": 21
+    },
+    "continuation_points": 0.6148648648648649,
+    "oracle_points": 0.918918918918919
+  },
+  "run": "rts-vox-contact-recorded-followups-v1",
+  "report_version": 30,
+  "index_sha256": "3da274aeaaed375e68cb805ced2dfed385b17717471a3cf8fa8c8a7457abf313",
+  "cpu_seconds": 4322.578125,
+  "by_family": {
+    "open": {
+      "configurations": 4,
+      "map_starts": 2,
+      "applied_first_orders": 16,
+      "labelled_contexts": 16,
+      "alternatives": 270,
+      "gains": 18,
+      "losses": 44,
+      "contexts_with_gain": 3,
+      "first_kinds": {
+        "target": 6,
+        "route": 6,
+        "joint": 4
+      },
+      "continuation_points": 0.5625,
+      "oracle_points": 0.75
+    },
+    "crossing": {
+      "configurations": 4,
+      "map_starts": 2,
+      "applied_first_orders": 14,
+      "labelled_contexts": 10,
+      "alternatives": 136,
+      "gains": 24,
+      "losses": 12,
+      "contexts_with_gain": 4,
+      "first_kinds": {
+        "target": 0,
+        "route": 10,
+        "joint": 4
+      },
+      "continuation_points": 0.6,
+      "oracle_points": 1.0
+    },
+    "ridge": {
+      "configurations": 4,
+      "map_starts": 2,
+      "applied_first_orders": 16,
+      "labelled_contexts": 16,
+      "alternatives": 227,
+      "gains": 32,
+      "losses": 60,
+      "contexts_with_gain": 6,
+      "first_kinds": {
+        "target": 0,
+        "route": 12,
+        "joint": 4
+      },
+      "continuation_points": 0.59375,
+      "oracle_points": 0.9375
+    },
+    "shield": {
+      "configurations": 4,
+      "map_starts": 2,
+      "applied_first_orders": 16,
+      "labelled_contexts": 16,
+      "alternatives": 246,
+      "gains": 54,
+      "losses": 39,
+      "contexts_with_gain": 8,
+      "first_kinds": {
+        "target": 4,
+        "route": 10,
+        "joint": 2
+      },
+      "continuation_points": 0.5625,
+      "oracle_points": 0.9375
+    },
+    "spider": {
+      "configurations": 4,
+      "map_starts": 2,
+      "applied_first_orders": 16,
+      "labelled_contexts": 16,
+      "alternatives": 206,
+      "gains": 24,
+      "losses": 70,
+      "contexts_with_gain": 5,
+      "first_kinds": {
+        "target": 7,
+        "route": 2,
+        "joint": 7
+      },
+      "continuation_points": 0.75,
+      "oracle_points": 1.0
+    }
+  },
+  "by_source": {
+    "difficult": {
+      "configurations": 10,
+      "map_starts": 5,
+      "applied_first_orders": 38,
+      "labelled_contexts": 34,
+      "alternatives": 514,
+      "gains": 27,
+      "losses": 97,
+      "contexts_with_gain": 8,
+      "first_kinds": {
+        "target": 7,
+        "route": 24,
+        "joint": 7
+      },
+      "continuation_points": 0.6470588235294118,
+      "oracle_points": 0.8235294117647058
+    },
+    "ordinary": {
+      "configurations": 10,
+      "map_starts": 5,
+      "applied_first_orders": 40,
+      "labelled_contexts": 40,
+      "alternatives": 571,
+      "gains": 125,
+      "losses": 128,
+      "contexts_with_gain": 18,
+      "first_kinds": {
+        "target": 10,
+        "route": 16,
+        "joint": 14
+      },
+      "continuation_points": 0.5875,
+      "oracle_points": 1.0
+    }
+  }
+}
