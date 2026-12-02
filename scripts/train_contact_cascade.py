@@ -42,9 +42,9 @@ def early_features(states, traces):
     return static, early, distilled
 
 
-def ml_rank(options, weights):
+def ml_rank(options, weights, limit=LIMIT):
     return sorted(options, key=lambda action: (
-        -sum(x * w for x, w in zip(options[action][0], weights, strict=True)), action))[:LIMIT]
+        -sum(x * w for x, w in zip(options[action][0], weights, strict=True)), action))[:limit]
 
 
 def evaluate(static, early, traces, folds, weights):

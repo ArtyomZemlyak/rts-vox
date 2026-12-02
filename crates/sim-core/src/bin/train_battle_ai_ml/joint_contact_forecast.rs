@@ -3,6 +3,7 @@ use super::*;
 const SCREEN_CHECKPOINTS: [u32; 2] = [40, 80];
 const SCREEN_FEATURES: usize = 6 * SCREEN_CHECKPOINTS.len();
 const SCREEN_WIDTH: usize = INTERACTION_FEATURE_COUNT + SCREEN_FEATURES;
+const MIN_GAIN: f64 = 12.0;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -19,6 +20,22 @@ pub(super) struct Settings<'a> {
     limit: usize,
     ranker: Ranker<'a>,
     rounded_scores: bool,
+    stop_gain: Option<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct Work {
+    baseline_ticks: u32,
+    screen_ticks: u32,
+    final_ticks: u32,
+    screened: u32,
+    finalists: u32,
+}
+
+impl Work {
+    pub(super) fn as_array(&self) -> [u32; 5] {
+        [self.baseline_ticks, self.screen_ticks, self.final_ticks, self.screened, self.finalists]
+    }
 }
 
 pub(super) fn settings<'a>(
@@ -27,12 +44,16 @@ pub(super) fn settings<'a>(
     screen: Option<u32>,
     policies: &'a [Vec<i32>],
     weights: Option<&'a [i32]>,
+    stop_gain: Option<u32>,
 ) -> Option<Settings<'a>> {
     let Some(horizon) = horizon else {
-        assert!(limit.is_none() && screen.is_none() && weights.is_none(), "forecast options need --forecast-ticks");
+        assert!(limit.is_none() && screen.is_none() && weights.is_none() && stop_gain.is_none(),
+                "forecast options need --forecast-ticks");
         return None;
     };
-    let rounded_scores = limit.is_some() || screen.is_some();
+    let stop_gain = stop_gain.map(f64::from);
+    assert!(stop_gain.is_none_or(|gain| gain >= MIN_GAIN), "forecast stop gain needs to cover the acceptance margin");
+    let rounded_scores = limit.is_some() || screen.is_some() || stop_gain.is_some();
     let explicit_limit = limit.is_some();
     let limit = limit.unwrap_or(2);
     assert!(horizon > 0 && limit > 0, "contact forecast needs a positive horizon and candidate limit");
@@ -56,7 +77,7 @@ pub(super) fn settings<'a>(
         assert!(weights.is_none() && policies.len() == 1, "static forecast screening needs one weight file");
         Ranker::Static(&policies[0])
     };
-    Some(Settings { horizon, limit, ranker, rounded_scores })
+    Some(Settings { horizon, limit, ranker, rounded_scores, stop_gain })
 }
 
 fn round_metric(value: f64) -> f64 {
@@ -98,17 +119,19 @@ pub(super) fn select(
     state: &RecordedDecision,
     settings: Settings<'_>,
     contexts: &context::ByAction,
-) -> Option<(Plan, BlastRange)> {
+) -> (Option<(Plan, BlastRange)>, Work) {
+    let mut work = Work::default();
     if matches!(settings.ranker, Ranker::Static(weights) if weights.iter().all(|&weight| weight == 0)) {
-        return None;
+        return (None, work);
     }
     let plans = state.contact_options();
     if plans.is_empty() {
-        return None;
+        return (None, work);
     }
     let tick = state.frame.tick();
     let at = |offset| tick.saturating_add(offset).min(state.end);
     let inputs = |plan| contexts.get(&contact_key(plan)).unwrap_or(&[0; context::COUNT]);
+    let baseline_start = original.tick;
     let baseline = if matches!(settings.ranker, Ranker::Learned(_)) {
         Some(SCREEN_CHECKPOINTS.map(|offset| advance_contact_preview(original, at(offset), state.allied)))
     } else {
@@ -117,14 +140,19 @@ pub(super) fn select(
     let end = at(settings.horizon);
     let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
     let control = score(advance_contact_preview(original, end, state.allied).score);
+    work.baseline_ticks = original.tick - baseline_start;
     let mut best: Option<(f64, Plan, BlastRange)> = None;
-    let mut consider = |plan, mut world| {
+    let mut consider = |plan, mut world: BlastRange| {
+        let start = world.tick;
         let gain = score(advance_contact_preview(&mut world, end, state.allied).score) - control;
-        if gain >= 12.0 && best.as_ref().is_none_or(|(previous, selected, _)| {
+        work.final_ticks += world.tick - start;
+        work.finalists += 1;
+        if gain >= MIN_GAIN && best.as_ref().is_none_or(|(previous, selected, _)| {
             gain > *previous || (gain == *previous && contact_key(plan) < contact_key(*selected))
         }) {
             best = Some((gain, plan, world));
         }
+        settings.stop_gain.is_some_and(|margin| gain >= margin)
     };
     match settings.ranker {
         Ranker::All | Ranker::Fixed | Ranker::Static(_) => {
@@ -141,13 +169,16 @@ pub(super) fn select(
             for (plan, world) in ranked.into_iter().filter_map(|(_, _, plan)| {
                 apply_contact_plan(origin(), state, plan).map(|world| (plan, world))
             }).take(settings.limit) {
-                consider(plan, world);
+                if consider(plan, world) {
+                    break;
+                }
             }
         }
         Ranker::Short(_) | Ranker::Learned(_) => {
             let mut screened = Vec::new();
             for plan in plans {
                 let Some(mut world) = apply_contact_plan(origin(), state, plan) else { continue; };
+                let start = world.tick;
                 let score = match settings.ranker {
                     Ranker::Short(offset) => (advance_contact_preview(&mut world, at(offset), state.allied).score
                                                * 1_000_000.0).round_ties_even() as i64,
@@ -155,6 +186,8 @@ pub(super) fn select(
                                                                        baseline.as_ref().expect("learned preview baseline")),
                     _ => unreachable!("early forecast needs a short or learned ranker"),
                 };
+                work.screen_ticks += world.tick - start;
+                work.screened += 1;
                 let key = (Reverse(score), contact_key(plan));
                 let position = screened.partition_point(|(rank, _, _)| *rank < key);
                 if position < settings.limit {
@@ -165,9 +198,11 @@ pub(super) fn select(
                 }
             }
             for (_, plan, world) in screened {
-                consider(plan, world);
+                if consider(plan, world) {
+                    break;
+                }
             }
         }
     }
-    best.map(|(_, plan, world)| (plan, world))
+    (best.map(|(_, plan, world)| (plan, world)), work)
 }

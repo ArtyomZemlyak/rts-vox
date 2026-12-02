@@ -838,6 +838,7 @@ fn contact_trials(
     preview_ticks: Option<u32>,
     checkpoints: &[u32],
     forecast: Option<forecast::Settings<'_>>,
+    forecast_stats: bool,
     include_context: bool,
     mode: DecisionMode,
 ) -> String {
@@ -875,12 +876,14 @@ fn contact_trials(
         text.push('\n');
     };
     if let Some(settings) = forecast {
-        let choice = recorded.as_ref().and_then(|state| {
-            forecast::select(&mut original, &origin, state, settings, &contexts)
-                .map(|(plan, world)| (contact_key(plan), state.features(plan, state.frame.tick()), world))
+        let (choice, work) = recorded.as_ref().map_or_else(Default::default, |state| {
+            let (selected, work) = forecast::select(&mut original, &origin, state, settings, &contexts);
+            let choice = selected.map(|(plan, world)| (contact_key(plan), state.features(plan, state.frame.tick()), world));
+            (choice, work)
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
-        write_row(0, key, features, finish_trial(world, end, allied), "");
+        let measurements = if forecast_stats { format!("\t{:?}", work.as_array()) } else { String::new() };
+        write_row(0, key, features, finish_trial(world, end, allied), &measurements);
         return text;
     }
     if !policies.is_empty() {
@@ -958,6 +961,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned forecast screening tick count"));
     let screen_weights = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-screen-weights="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast screen weights").trim()));
+    let stop_gain = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-stop-gain="))
+        .map(|value| value.parse::<u32>().expect("unsigned forecast stop gain"));
+    let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
             .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
@@ -966,7 +972,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
-    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, &policies, screen_weights.as_deref());
+    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, &policies, screen_weights.as_deref(), stop_gain);
+    assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
     for weights in &policies {
@@ -978,12 +985,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
                 "two contact stages need --after-first-shot and one initial and one late weight file");
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
-        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu")
+        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu" | "--forecast-stats")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
             && !arg.starts_with("--forecast-limit=") && !arg.starts_with("--forecast-screen-ticks=")
             && !arg.starts_with("--forecast-screen-weights=")
+            && !arg.starts_with("--forecast-stop-gain=")
             && !arg.starts_with("--late-weights=")
     }));
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
@@ -998,7 +1006,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast, include_context, mode)
+                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, include_context, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");
@@ -1013,6 +1021,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     if !checkpoints.is_empty() {
         text.push_str("\ttrajectory");
+    }
+    if forecast_stats {
+        text.push_str("\tforecast_work");
     }
     text.push('\n');
     for row in rows {

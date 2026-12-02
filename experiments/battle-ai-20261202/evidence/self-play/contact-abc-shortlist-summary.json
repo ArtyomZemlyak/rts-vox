@@ -1,0 +1,2070 @@
+{
+  "states": 160,
+  "pairs": 1037,
+  "models": {
+    "static": {
+      "family": {
+        "points": 0.65,
+        "baseline": 0.55,
+        "gains": 21,
+        "losses": 0,
+        "actions": {
+          "route": 43,
+          "target": 9,
+          "joint": 3
+        },
+        "oracle": 0.728125,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "crossing": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 17,
+              "target": 2,
+              "joint": 1
+            },
+            "oracle": 0.71875,
+            "planned_forecast_ticks": 15360
+          },
+          "open": {
+            "points": 0.6875,
+            "baseline": 0.5,
+            "gains": 11,
+            "losses": 0,
+            "actions": {
+              "route": 12,
+              "target": 1
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 15360
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 15360
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "joint": 2
+            },
+            "oracle": 0.53125,
+            "planned_forecast_ticks": 15360
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "target": 6,
+              "route": 6
+            },
+            "oracle": 0.734375,
+            "planned_forecast_ticks": 15360
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.6625000000000001,
+        "baseline": 0.55,
+        "gains": 27,
+        "losses": 2,
+        "actions": {
+          "route": 49,
+          "target": 7,
+          "joint": 8
+        },
+        "oracle": 0.74375,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "a": {
+            "points": 0.525,
+            "baseline": 0.525,
+            "gains": 2,
+            "losses": 2,
+            "actions": {
+              "route": 11,
+              "target": 2,
+              "joint": 1
+            },
+            "oracle": 0.675,
+            "planned_forecast_ticks": 19200
+          },
+          "b": {
+            "points": 0.7875000000000001,
+            "baseline": 0.5875,
+            "gains": 12,
+            "losses": 0,
+            "actions": {
+              "route": 14,
+              "target": 3,
+              "joint": 2
+            },
+            "oracle": 0.825,
+            "planned_forecast_ticks": 19200
+          },
+          "c": {
+            "points": 0.66875,
+            "baseline": 0.54375,
+            "gains": 13,
+            "losses": 0,
+            "actions": {
+              "route": 24,
+              "joint": 5,
+              "target": 2
+            },
+            "oracle": 0.7374999999999999,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.634375,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 3,
+        "actions": {
+          "route": 25,
+          "target": 11,
+          "joint": 22
+        },
+        "oracle": 0.696875,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "approach": {
+            "points": 0.65,
+            "baseline": 0.56875,
+            "gains": 7,
+            "losses": 0,
+            "actions": {
+              "route": 20,
+              "target": 1
+            },
+            "oracle": 0.7375,
+            "planned_forecast_ticks": 38400
+          },
+          "close": {
+            "points": 0.61875,
+            "baseline": 0.53125,
+            "gains": 11,
+            "losses": 3,
+            "actions": {
+              "joint": 22,
+              "target": 10,
+              "route": 5
+            },
+            "oracle": 0.65625,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 25,
+        "losses": 1,
+        "actions": {
+          "joint": 7,
+          "route": 43,
+          "target": 9
+        },
+        "oracle": 0.734375,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "rules": {
+            "points": 0.69375,
+            "baseline": 0.6,
+            "gains": 11,
+            "losses": 0,
+            "actions": {
+              "joint": 4,
+              "route": 20,
+              "target": 4
+            },
+            "oracle": 0.76875,
+            "planned_forecast_ticks": 38400
+          },
+          "v18": {
+            "points": 0.61875,
+            "baseline": 0.5,
+            "gains": 14,
+            "losses": 1,
+            "actions": {
+              "route": 23,
+              "target": 5,
+              "joint": 3
+            },
+            "oracle": 0.7,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      }
+    },
+    "forecast-gated": {
+      "family": {
+        "points": 0.6375000000000001,
+        "baseline": 0.55,
+        "gains": 20,
+        "losses": 2,
+        "actions": {
+          "joint": 16,
+          "route": 33,
+          "target": 6
+        },
+        "oracle": 0.7312500000000001,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "crossing": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 10,
+              "target": 3
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 15360
+          },
+          "open": {
+            "points": 0.59375,
+            "baseline": 0.5,
+            "gains": 9,
+            "losses": 2,
+            "actions": {
+              "route": 9,
+              "target": 2,
+              "joint": 4
+            },
+            "oracle": 0.78125,
+            "planned_forecast_ticks": 15360
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "joint": 4
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 15360
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 3
+            },
+            "oracle": 0.5625,
+            "planned_forecast_ticks": 15360
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 8,
+              "target": 1,
+              "joint": 3
+            },
+            "oracle": 0.734375,
+            "planned_forecast_ticks": 15360
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 25,
+        "losses": 2,
+        "actions": {
+          "route": 50,
+          "target": 3,
+          "joint": 8
+        },
+        "oracle": 0.71875,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "a": {
+            "points": 0.525,
+            "baseline": 0.525,
+            "gains": 2,
+            "losses": 2,
+            "actions": {
+              "route": 11,
+              "target": 2
+            },
+            "oracle": 0.6625000000000001,
+            "planned_forecast_ticks": 19200
+          },
+          "b": {
+            "points": 0.7625,
+            "baseline": 0.5875,
+            "gains": 10,
+            "losses": 0,
+            "actions": {
+              "route": 15,
+              "target": 1
+            },
+            "oracle": 0.775,
+            "planned_forecast_ticks": 19200
+          },
+          "c": {
+            "points": 0.66875,
+            "baseline": 0.54375,
+            "gains": 13,
+            "losses": 0,
+            "actions": {
+              "route": 24,
+              "joint": 8
+            },
+            "oracle": 0.71875,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.64375,
+        "baseline": 0.55,
+        "gains": 20,
+        "losses": 2,
+        "actions": {
+          "target": 10,
+          "joint": 14,
+          "route": 30
+        },
+        "oracle": 0.7250000000000001,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "approach": {
+            "points": 0.6437499999999999,
+            "baseline": 0.56875,
+            "gains": 6,
+            "losses": 0,
+            "actions": {
+              "target": 1,
+              "joint": 2,
+              "route": 20
+            },
+            "oracle": 0.73125,
+            "planned_forecast_ticks": 38400
+          },
+          "close": {
+            "points": 0.64375,
+            "baseline": 0.53125,
+            "gains": 14,
+            "losses": 2,
+            "actions": {
+              "joint": 12,
+              "route": 10,
+              "target": 9
+            },
+            "oracle": 0.71875,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 26,
+        "losses": 2,
+        "actions": {
+          "route": 46,
+          "joint": 12,
+          "target": 1
+        },
+        "oracle": 0.7156250000000001,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "rules": {
+            "points": 0.68125,
+            "baseline": 0.6,
+            "gains": 11,
+            "losses": 1,
+            "actions": {
+              "route": 19,
+              "joint": 8,
+              "target": 1
+            },
+            "oracle": 0.7437499999999999,
+            "planned_forecast_ticks": 38400
+          },
+          "v18": {
+            "points": 0.63125,
+            "baseline": 0.5,
+            "gains": 15,
+            "losses": 1,
+            "actions": {
+              "route": 27,
+              "joint": 4
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      }
+    },
+    "direct-pair": {
+      "family": {
+        "points": 0.6312500000000001,
+        "baseline": 0.55,
+        "gains": 17,
+        "losses": 2,
+        "actions": {
+          "joint": 15,
+          "route": 29,
+          "target": 7
+        },
+        "oracle": 0.6937500000000001,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "crossing": {
+            "points": 0.65625,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "joint": 3,
+              "route": 13,
+              "target": 3
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 15360
+          },
+          "open": {
+            "points": 0.59375,
+            "baseline": 0.5,
+            "gains": 7,
+            "losses": 2,
+            "actions": {
+              "joint": 3,
+              "target": 1,
+              "route": 7
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 15360
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "joint": 4
+            },
+            "oracle": 0.796875,
+            "planned_forecast_ticks": 15360
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "joint": 2
+            },
+            "oracle": 0.53125,
+            "planned_forecast_ticks": 15360
+          },
+          "spider": {
+            "points": 0.71875,
+            "baseline": 0.65625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "target": 3,
+              "joint": 3
+            },
+            "oracle": 0.765625,
+            "planned_forecast_ticks": 15360
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.6625000000000001,
+        "baseline": 0.55,
+        "gains": 24,
+        "losses": 2,
+        "actions": {
+          "joint": 14,
+          "route": 38,
+          "target": 5
+        },
+        "oracle": 0.721875,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "a": {
+            "points": 0.55,
+            "baseline": 0.525,
+            "gains": 2,
+            "losses": 2,
+            "actions": {
+              "joint": 5,
+              "route": 7,
+              "target": 1
+            },
+            "oracle": 0.6375000000000001,
+            "planned_forecast_ticks": 19200
+          },
+          "b": {
+            "points": 0.7375,
+            "baseline": 0.5875,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "route": 8,
+              "joint": 3,
+              "target": 2
+            },
+            "oracle": 0.7875000000000001,
+            "planned_forecast_ticks": 19200
+          },
+          "c": {
+            "points": 0.6812499999999999,
+            "baseline": 0.54375,
+            "gains": 14,
+            "losses": 0,
+            "actions": {
+              "route": 23,
+              "joint": 6,
+              "target": 2
+            },
+            "oracle": 0.73125,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 23,
+        "losses": 2,
+        "actions": {
+          "route": 39,
+          "joint": 12,
+          "target": 2
+        },
+        "oracle": 0.734375,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "approach": {
+            "points": 0.6437499999999999,
+            "baseline": 0.56875,
+            "gains": 6,
+            "losses": 0,
+            "actions": {
+              "route": 20,
+              "joint": 2
+            },
+            "oracle": 0.7437499999999999,
+            "planned_forecast_ticks": 38400
+          },
+          "close": {
+            "points": 0.66875,
+            "baseline": 0.53125,
+            "gains": 17,
+            "losses": 2,
+            "actions": {
+              "joint": 10,
+              "route": 19,
+              "target": 2
+            },
+            "oracle": 0.725,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.675,
+        "baseline": 0.55,
+        "gains": 28,
+        "losses": 2,
+        "actions": {
+          "joint": 19,
+          "target": 6,
+          "route": 38
+        },
+        "oracle": 0.7375,
+        "planned_forecast_ticks": 76800,
+        "by_fold": {
+          "rules": {
+            "points": 0.6875,
+            "baseline": 0.6,
+            "gains": 11,
+            "losses": 1,
+            "actions": {
+              "joint": 10,
+              "target": 5,
+              "route": 13
+            },
+            "oracle": 0.76875,
+            "planned_forecast_ticks": 38400
+          },
+          "v18": {
+            "points": 0.6625,
+            "baseline": 0.5,
+            "gains": 17,
+            "losses": 1,
+            "actions": {
+              "joint": 9,
+              "route": 25,
+              "target": 1
+            },
+            "oracle": 0.70625,
+            "planned_forecast_ticks": 38400
+          }
+        }
+      }
+    },
+    "static-one": {
+      "family": {
+        "points": 0.6312500000000001,
+        "baseline": 0.55,
+        "gains": 19,
+        "losses": 1,
+        "actions": {
+          "route": 38,
+          "joint": 4,
+          "target": 3
+        },
+        "oracle": 0.675,
+        "planned_forecast_ticks": 51200,
+        "by_fold": {
+          "crossing": {
+            "points": 0.65625,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 15
+            },
+            "oracle": 0.65625,
+            "planned_forecast_ticks": 10240
+          },
+          "open": {
+            "points": 0.671875,
+            "baseline": 0.5,
+            "gains": 11,
+            "losses": 0,
+            "actions": {
+              "route": 10,
+              "joint": 2
+            },
+            "oracle": 0.796875,
+            "planned_forecast_ticks": 10240
+          },
+          "ridge": {
+            "points": 0.65625,
+            "baseline": 0.53125,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 6
+            },
+            "oracle": 0.703125,
+            "planned_forecast_ticks": 10240
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "joint": 2
+            },
+            "oracle": 0.53125,
+            "planned_forecast_ticks": 10240
+          },
+          "spider": {
+            "points": 0.671875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 6,
+              "target": 3
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 10240
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.6312500000000001,
+        "baseline": 0.55,
+        "gains": 18,
+        "losses": 1,
+        "actions": {
+          "route": 30,
+          "target": 4,
+          "joint": 5
+        },
+        "oracle": 0.665625,
+        "planned_forecast_ticks": 51200,
+        "by_fold": {
+          "a": {
+            "points": 0.5625,
+            "baseline": 0.525,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 6
+            },
+            "oracle": 0.5875,
+            "planned_forecast_ticks": 12800
+          },
+          "b": {
+            "points": 0.6875,
+            "baseline": 0.5875,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 9,
+              "target": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 12800
+          },
+          "c": {
+            "points": 0.6375,
+            "baseline": 0.54375,
+            "gains": 11,
+            "losses": 1,
+            "actions": {
+              "route": 15,
+              "joint": 5,
+              "target": 3
+            },
+            "oracle": 0.69375,
+            "planned_forecast_ticks": 25600
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 16,
+        "losses": 3,
+        "actions": {
+          "route": 20,
+          "target": 3,
+          "joint": 23
+        },
+        "oracle": 0.665625,
+        "planned_forecast_ticks": 51200,
+        "by_fold": {
+          "approach": {
+            "points": 0.63125,
+            "baseline": 0.56875,
+            "gains": 6,
+            "losses": 1,
+            "actions": {
+              "route": 16,
+              "target": 1
+            },
+            "oracle": 0.69375,
+            "planned_forecast_ticks": 25600
+          },
+          "close": {
+            "points": 0.61875,
+            "baseline": 0.53125,
+            "gains": 10,
+            "losses": 2,
+            "actions": {
+              "joint": 23,
+              "route": 4,
+              "target": 2
+            },
+            "oracle": 0.6375,
+            "planned_forecast_ticks": 25600
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 25,
+        "losses": 1,
+        "actions": {
+          "joint": 6,
+          "route": 41,
+          "target": 2
+        },
+        "oracle": 0.7000000000000001,
+        "planned_forecast_ticks": 51200,
+        "by_fold": {
+          "rules": {
+            "points": 0.69375,
+            "baseline": 0.6,
+            "gains": 12,
+            "losses": 1,
+            "actions": {
+              "joint": 4,
+              "route": 18,
+              "target": 2
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 25600
+          },
+          "v18": {
+            "points": 0.61875,
+            "baseline": 0.5,
+            "gains": 13,
+            "losses": 0,
+            "actions": {
+              "route": 23,
+              "joint": 2
+            },
+            "oracle": 0.65,
+            "planned_forecast_ticks": 25600
+          }
+        }
+      }
+    },
+    "static-stop-24": {
+      "family": {
+        "points": 0.65,
+        "baseline": 0.55,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "route": 43,
+          "target": 8,
+          "joint": 4
+        },
+        "oracle": 0.7156250000000001,
+        "planned_forecast_ticks": 69600,
+        "by_fold": {
+          "crossing": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 18,
+              "target": 2
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 12960
+          },
+          "open": {
+            "points": 0.703125,
+            "baseline": 0.5,
+            "gains": 12,
+            "losses": 0,
+            "actions": {
+              "route": 10,
+              "target": 1,
+              "joint": 2
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 13440
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 14400
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "joint": 2
+            },
+            "oracle": 0.53125,
+            "planned_forecast_ticks": 14880
+          },
+          "spider": {
+            "points": 0.671875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "target": 5,
+              "route": 7
+            },
+            "oracle": 0.703125,
+            "planned_forecast_ticks": 13920
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.6625000000000001,
+        "baseline": 0.55,
+        "gains": 28,
+        "losses": 3,
+        "actions": {
+          "route": 51,
+          "target": 7,
+          "joint": 6
+        },
+        "oracle": 0.7312500000000001,
+        "planned_forecast_ticks": 70560,
+        "by_fold": {
+          "a": {
+            "points": 0.5375,
+            "baseline": 0.525,
+            "gains": 3,
+            "losses": 2,
+            "actions": {
+              "route": 12,
+              "target": 1,
+              "joint": 1
+            },
+            "oracle": 0.65,
+            "planned_forecast_ticks": 18240
+          },
+          "b": {
+            "points": 0.7875000000000001,
+            "baseline": 0.5875,
+            "gains": 12,
+            "losses": 0,
+            "actions": {
+              "route": 16,
+              "target": 3
+            },
+            "oracle": 0.8,
+            "planned_forecast_ticks": 17600
+          },
+          "c": {
+            "points": 0.6625,
+            "baseline": 0.54375,
+            "gains": 13,
+            "losses": 1,
+            "actions": {
+              "route": 23,
+              "joint": 5,
+              "target": 3
+            },
+            "oracle": 0.7374999999999999,
+            "planned_forecast_ticks": 34720
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 17,
+        "losses": 4,
+        "actions": {
+          "route": 25,
+          "target": 10,
+          "joint": 23
+        },
+        "oracle": 0.6843750000000001,
+        "planned_forecast_ticks": 69440,
+        "by_fold": {
+          "approach": {
+            "points": 0.6437499999999999,
+            "baseline": 0.56875,
+            "gains": 7,
+            "losses": 1,
+            "actions": {
+              "route": 20,
+              "target": 1
+            },
+            "oracle": 0.725,
+            "planned_forecast_ticks": 35680
+          },
+          "close": {
+            "points": 0.60625,
+            "baseline": 0.53125,
+            "gains": 10,
+            "losses": 3,
+            "actions": {
+              "joint": 23,
+              "target": 9,
+              "route": 5
+            },
+            "oracle": 0.64375,
+            "planned_forecast_ticks": 33760
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 26,
+        "losses": 2,
+        "actions": {
+          "joint": 7,
+          "route": 47,
+          "target": 5
+        },
+        "oracle": 0.728125,
+        "planned_forecast_ticks": 68960,
+        "by_fold": {
+          "rules": {
+            "points": 0.69375,
+            "baseline": 0.6,
+            "gains": 12,
+            "losses": 1,
+            "actions": {
+              "joint": 5,
+              "route": 20,
+              "target": 3
+            },
+            "oracle": 0.76875,
+            "planned_forecast_ticks": 34560
+          },
+          "v18": {
+            "points": 0.61875,
+            "baseline": 0.5,
+            "gains": 14,
+            "losses": 1,
+            "actions": {
+              "route": 27,
+              "target": 2,
+              "joint": 2
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 34400
+          }
+        }
+      }
+    },
+    "static-stop-48": {
+      "family": {
+        "points": 0.65,
+        "baseline": 0.55,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "route": 43,
+          "target": 8,
+          "joint": 4
+        },
+        "oracle": 0.7156250000000001,
+        "planned_forecast_ticks": 69600,
+        "by_fold": {
+          "crossing": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 18,
+              "target": 2
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 12960
+          },
+          "open": {
+            "points": 0.703125,
+            "baseline": 0.5,
+            "gains": 12,
+            "losses": 0,
+            "actions": {
+              "route": 10,
+              "target": 1,
+              "joint": 2
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 13440
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 14400
+          },
+          "shield": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "joint": 2
+            },
+            "oracle": 0.53125,
+            "planned_forecast_ticks": 14880
+          },
+          "spider": {
+            "points": 0.671875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "target": 5,
+              "route": 7
+            },
+            "oracle": 0.703125,
+            "planned_forecast_ticks": 13920
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.6625000000000001,
+        "baseline": 0.55,
+        "gains": 28,
+        "losses": 3,
+        "actions": {
+          "route": 51,
+          "target": 7,
+          "joint": 6
+        },
+        "oracle": 0.7312500000000001,
+        "planned_forecast_ticks": 70560,
+        "by_fold": {
+          "a": {
+            "points": 0.5375,
+            "baseline": 0.525,
+            "gains": 3,
+            "losses": 2,
+            "actions": {
+              "route": 12,
+              "target": 1,
+              "joint": 1
+            },
+            "oracle": 0.65,
+            "planned_forecast_ticks": 18240
+          },
+          "b": {
+            "points": 0.7875000000000001,
+            "baseline": 0.5875,
+            "gains": 12,
+            "losses": 0,
+            "actions": {
+              "route": 16,
+              "target": 3
+            },
+            "oracle": 0.8,
+            "planned_forecast_ticks": 17600
+          },
+          "c": {
+            "points": 0.6625,
+            "baseline": 0.54375,
+            "gains": 13,
+            "losses": 1,
+            "actions": {
+              "route": 23,
+              "joint": 5,
+              "target": 3
+            },
+            "oracle": 0.7374999999999999,
+            "planned_forecast_ticks": 34720
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.625,
+        "baseline": 0.55,
+        "gains": 17,
+        "losses": 4,
+        "actions": {
+          "route": 25,
+          "target": 10,
+          "joint": 23
+        },
+        "oracle": 0.6843750000000001,
+        "planned_forecast_ticks": 69440,
+        "by_fold": {
+          "approach": {
+            "points": 0.6437499999999999,
+            "baseline": 0.56875,
+            "gains": 7,
+            "losses": 1,
+            "actions": {
+              "route": 20,
+              "target": 1
+            },
+            "oracle": 0.725,
+            "planned_forecast_ticks": 35680
+          },
+          "close": {
+            "points": 0.60625,
+            "baseline": 0.53125,
+            "gains": 10,
+            "losses": 3,
+            "actions": {
+              "joint": 23,
+              "target": 9,
+              "route": 5
+            },
+            "oracle": 0.64375,
+            "planned_forecast_ticks": 33760
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 26,
+        "losses": 2,
+        "actions": {
+          "joint": 7,
+          "route": 47,
+          "target": 5
+        },
+        "oracle": 0.728125,
+        "planned_forecast_ticks": 68960,
+        "by_fold": {
+          "rules": {
+            "points": 0.69375,
+            "baseline": 0.6,
+            "gains": 12,
+            "losses": 1,
+            "actions": {
+              "joint": 5,
+              "route": 20,
+              "target": 3
+            },
+            "oracle": 0.76875,
+            "planned_forecast_ticks": 34560
+          },
+          "v18": {
+            "points": 0.61875,
+            "baseline": 0.5,
+            "gains": 14,
+            "losses": 1,
+            "actions": {
+              "route": 27,
+              "target": 2,
+              "joint": 2
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 34400
+          }
+        }
+      }
+    },
+    "static-adaptive-48": {
+      "family": {
+        "points": 0.65,
+        "baseline": 0.55,
+        "gains": 26,
+        "losses": 3,
+        "actions": {
+          "route": 51,
+          "target": 9,
+          "joint": 4
+        },
+        "oracle": 0.734375,
+        "planned_forecast_ticks": 82400,
+        "by_fold": {
+          "crossing": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 19,
+              "target": 2
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 14240
+          },
+          "open": {
+            "points": 0.640625,
+            "baseline": 0.5,
+            "gains": 12,
+            "losses": 2,
+            "actions": {
+              "route": 12,
+              "target": 1,
+              "joint": 2
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 15840
+          },
+          "ridge": {
+            "points": 0.6875,
+            "baseline": 0.53125,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7
+            },
+            "oracle": 0.828125,
+            "planned_forecast_ticks": 17280
+          },
+          "shield": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 19040
+          },
+          "spider": {
+            "points": 0.671875,
+            "baseline": 0.65625,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "target": 6,
+              "route": 8
+            },
+            "oracle": 0.703125,
+            "planned_forecast_ticks": 16000
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.6625000000000001,
+        "baseline": 0.55,
+        "gains": 28,
+        "losses": 3,
+        "actions": {
+          "route": 52,
+          "target": 8,
+          "joint": 7
+        },
+        "oracle": 0.75,
+        "planned_forecast_ticks": 81920,
+        "by_fold": {
+          "a": {
+            "points": 0.5375,
+            "baseline": 0.525,
+            "gains": 3,
+            "losses": 2,
+            "actions": {
+              "route": 12,
+              "target": 1,
+              "joint": 1
+            },
+            "oracle": 0.7,
+            "planned_forecast_ticks": 21920
+          },
+          "b": {
+            "points": 0.7875000000000001,
+            "baseline": 0.5875,
+            "gains": 12,
+            "losses": 0,
+            "actions": {
+              "route": 16,
+              "target": 3
+            },
+            "oracle": 0.825,
+            "planned_forecast_ticks": 19040
+          },
+          "c": {
+            "points": 0.6625,
+            "baseline": 0.54375,
+            "gains": 13,
+            "losses": 1,
+            "actions": {
+              "route": 24,
+              "joint": 6,
+              "target": 4
+            },
+            "oracle": 0.7374999999999999,
+            "planned_forecast_ticks": 40960
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.64375,
+        "baseline": 0.55,
+        "gains": 23,
+        "losses": 4,
+        "actions": {
+          "route": 33,
+          "target": 12,
+          "joint": 23
+        },
+        "oracle": 0.7093750000000001,
+        "planned_forecast_ticks": 81760,
+        "by_fold": {
+          "approach": {
+            "points": 0.6437499999999999,
+            "baseline": 0.56875,
+            "gains": 7,
+            "losses": 1,
+            "actions": {
+              "route": 21,
+              "target": 3
+            },
+            "oracle": 0.7375,
+            "planned_forecast_ticks": 41440
+          },
+          "close": {
+            "points": 0.64375,
+            "baseline": 0.53125,
+            "gains": 16,
+            "losses": 3,
+            "actions": {
+              "joint": 23,
+              "route": 12,
+              "target": 9
+            },
+            "oracle": 0.68125,
+            "planned_forecast_ticks": 40320
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.65625,
+        "baseline": 0.55,
+        "gains": 27,
+        "losses": 3,
+        "actions": {
+          "route": 50,
+          "joint": 8,
+          "target": 6
+        },
+        "oracle": 0.7375,
+        "planned_forecast_ticks": 81120,
+        "by_fold": {
+          "rules": {
+            "points": 0.68125,
+            "baseline": 0.6,
+            "gains": 12,
+            "losses": 2,
+            "actions": {
+              "route": 22,
+              "joint": 5,
+              "target": 3
+            },
+            "oracle": 0.76875,
+            "planned_forecast_ticks": 40640
+          },
+          "v18": {
+            "points": 0.63125,
+            "baseline": 0.5,
+            "gains": 15,
+            "losses": 1,
+            "actions": {
+              "route": 28,
+              "target": 3,
+              "joint": 3
+            },
+            "oracle": 0.70625,
+            "planned_forecast_ticks": 40480
+          }
+        }
+      }
+    }
+  },
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 27.681899999151938,
+      "cuda": 6.389150003087707
+    },
+    "coefficient_parity": true
+  },
+  "weights_sha256": {
+    "static": "de177535594f9aa5c56a82faa6fad0ed5fe84d90ea0a7f6717b15b797dd9ff12",
+    "forecast-gated": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "direct-pair": "3f36cf9c1b0d62797f5a2987003c0222029b1a81a81b349f7e022895fc69ba59"
+  },
+  "index_sha256": {
+    "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+    "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0"
+  },
+  "holdout": {
+    "states": 48,
+    "sha256": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+    "models": {
+      "static": {
+        "total": {
+          "points": 0.6666666666666666,
+          "baseline": 0.5416666666666666,
+          "gains": 7,
+          "losses": 0,
+          "actions": {
+            "route": 13,
+            "joint": 1,
+            "target": 2
+          },
+          "oracle": 0.6875,
+          "planned_forecast_ticks": 22080
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 4
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 7680
+          },
+          "shield": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 7680
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "target": 2
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 6720
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.7708333333333334,
+            "baseline": 0.5833333333333334,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 7,
+              "target": 1
+            },
+            "oracle": 0.7708333333333334,
+            "planned_forecast_ticks": 11040
+          },
+          "v18": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1,
+              "target": 1
+            },
+            "oracle": 0.6041666666666666,
+            "planned_forecast_ticks": 11040
+          }
+        }
+      },
+      "forecast-gated": {
+        "total": {
+          "points": 0.6770833333333333,
+          "baseline": 0.5416666666666666,
+          "gains": 8,
+          "losses": 0,
+          "actions": {
+            "joint": 5,
+            "route": 11,
+            "target": 2
+          },
+          "oracle": 0.7083333333333333,
+          "planned_forecast_ticks": 22080
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 7680
+          },
+          "shield": {
+            "points": 0.71875,
+            "baseline": 0.5625,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "joint": 3,
+              "route": 7
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 7680
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "target": 2
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 6720
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.7708333333333334,
+            "baseline": 0.5833333333333334,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 7,
+              "target": 1
+            },
+            "oracle": 0.7708333333333334,
+            "planned_forecast_ticks": 11040
+          },
+          "v18": {
+            "points": 0.5833333333333334,
+            "baseline": 0.5,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "joint": 3,
+              "route": 4,
+              "target": 1
+            },
+            "oracle": 0.6458333333333334,
+            "planned_forecast_ticks": 11040
+          }
+        }
+      },
+      "direct-pair": {
+        "total": {
+          "points": 0.6041666666666666,
+          "baseline": 0.5416666666666666,
+          "gains": 5,
+          "losses": 0,
+          "actions": {
+            "route": 8,
+            "joint": 2,
+            "target": 2
+          },
+          "oracle": 0.6458333333333333,
+          "planned_forecast_ticks": 22080
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 2
+            },
+            "oracle": 0.5625,
+            "planned_forecast_ticks": 7680
+          },
+          "shield": {
+            "points": 0.75,
+            "baseline": 0.5625,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 7680
+          },
+          "spider": {
+            "points": 0.5625,
+            "baseline": 0.5625,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "target": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 6720
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.6666666666666667,
+            "baseline": 0.5833333333333334,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "target": 1
+            },
+            "oracle": 0.6666666666666667,
+            "planned_forecast_ticks": 11040
+          },
+          "v18": {
+            "points": 0.5416666666666666,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "joint": 2,
+              "route": 3,
+              "target": 1
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 11040
+          }
+        }
+      },
+      "static-one": {
+        "total": {
+          "points": 0.625,
+          "baseline": 0.5416666666666666,
+          "gains": 5,
+          "losses": 0,
+          "actions": {
+            "route": 7,
+            "joint": 3,
+            "target": 2
+          },
+          "oracle": 0.6458333333333333,
+          "planned_forecast_ticks": 14720
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "joint": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 5120
+          },
+          "shield": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "joint": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 5120
+          },
+          "spider": {
+            "points": 0.5625,
+            "baseline": 0.5625,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 1,
+              "target": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 4480
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.6875,
+            "baseline": 0.5833333333333334,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "joint": 1,
+              "target": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 7360
+          },
+          "v18": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "joint": 2,
+              "target": 1
+            },
+            "oracle": 0.6041666666666666,
+            "planned_forecast_ticks": 7360
+          }
+        }
+      },
+      "static-stop-24": {
+        "total": {
+          "points": 0.6666666666666666,
+          "baseline": 0.5416666666666666,
+          "gains": 7,
+          "losses": 0,
+          "actions": {
+            "route": 11,
+            "joint": 3,
+            "target": 2
+          },
+          "oracle": 0.6875,
+          "planned_forecast_ticks": 20160
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "joint": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 7040
+          },
+          "shield": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 6880
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "target": 2
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 6240
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.7708333333333334,
+            "baseline": 0.5833333333333334,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1,
+              "target": 1
+            },
+            "oracle": 0.7708333333333334,
+            "planned_forecast_ticks": 10240
+          },
+          "v18": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2,
+              "target": 1
+            },
+            "oracle": 0.6041666666666666,
+            "planned_forecast_ticks": 9920
+          }
+        }
+      },
+      "static-stop-48": {
+        "total": {
+          "points": 0.6666666666666666,
+          "baseline": 0.5416666666666666,
+          "gains": 7,
+          "losses": 0,
+          "actions": {
+            "route": 11,
+            "joint": 3,
+            "target": 2
+          },
+          "oracle": 0.6875,
+          "planned_forecast_ticks": 20160
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "joint": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 7040
+          },
+          "shield": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 6880
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "target": 2
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 6240
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.7708333333333334,
+            "baseline": 0.5833333333333334,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1,
+              "target": 1
+            },
+            "oracle": 0.7708333333333334,
+            "planned_forecast_ticks": 10240
+          },
+          "v18": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2,
+              "target": 1
+            },
+            "oracle": 0.6041666666666666,
+            "planned_forecast_ticks": 9920
+          }
+        }
+      },
+      "static-adaptive-48": {
+        "total": {
+          "points": 0.6666666666666666,
+          "baseline": 0.5416666666666666,
+          "gains": 7,
+          "losses": 0,
+          "actions": {
+            "route": 11,
+            "joint": 3,
+            "target": 3
+          },
+          "oracle": 0.6875,
+          "planned_forecast_ticks": 24960
+        },
+        "by_family": {
+          "ridge": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 2,
+              "joint": 2
+            },
+            "oracle": 0.625,
+            "planned_forecast_ticks": 8960
+          },
+          "shield": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 3,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1
+            },
+            "oracle": 0.6875,
+            "planned_forecast_ticks": 8320
+          },
+          "spider": {
+            "points": 0.6875,
+            "baseline": 0.5625,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 3,
+              "target": 3
+            },
+            "oracle": 0.75,
+            "planned_forecast_ticks": 7680
+          }
+        },
+        "by_opponent": {
+          "rules": {
+            "points": 0.7708333333333334,
+            "baseline": 0.5833333333333334,
+            "gains": 5,
+            "losses": 0,
+            "actions": {
+              "route": 6,
+              "joint": 1,
+              "target": 1
+            },
+            "oracle": 0.7708333333333334,
+            "planned_forecast_ticks": 12640
+          },
+          "v18": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 0,
+            "actions": {
+              "route": 5,
+              "joint": 2,
+              "target": 2
+            },
+            "oracle": 0.6041666666666666,
+            "planned_forecast_ticks": 12320
+          }
+        }
+      }
+    }
+  },
+  "artifact_sha256": "e708110729a150cb58f4fa0b41908d9c7d539b5591b5c5cbf380d9dbc82438cf"
+}

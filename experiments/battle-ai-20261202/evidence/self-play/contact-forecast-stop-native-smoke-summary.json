@@ -1,0 +1,129 @@
+{
+  "scope": [
+    "ridge",
+    20262867,
+    "close",
+    false,
+    "rules"
+  ],
+  "trace_parity": 6,
+  "results": {
+    "static-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            144,
+            0,
+            302,
+            0,
+            2
+          ]
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            8
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            144,
+            0,
+            286,
+            0,
+            2
+          ]
+        }
+      },
+      "cpu_seconds": 4.75
+    },
+    "gated-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            144,
+            0,
+            302,
+            0,
+            2
+          ]
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            8
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            144,
+            0,
+            286,
+            0,
+            2
+          ]
+        }
+      },
+      "cpu_seconds": 4.90625
+    },
+    "early-stop-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            144,
+            0,
+            159,
+            0,
+            1
+          ]
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            144,
+            0,
+            143,
+            0,
+            1
+          ]
+        }
+      },
+      "cpu_seconds": 3.3125
+    }
+  }
+}
