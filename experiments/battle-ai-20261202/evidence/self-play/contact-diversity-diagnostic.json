@@ -1,0 +1,221 @@
+{
+  "cohorts": {
+    "o": 80,
+    "e": 48
+  },
+  "algorithm": "Start with the largest frozen gated score. For each additional order, maximize its score normalized by the menu score range plus the specified coefficient times its minimum feature-space Euclidean distance to selected orders. Divide distances by twice the maximum distance to the mean feature vector. Forecast horizon is identical within each cohort and uses selective extension wherever the long table is available.",
+  "measurements": {
+    "o": {
+      "2": {
+        "score": {
+          "points": 0.6875,
+          "shortlist_oracle": 0.7,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "diversity-0.1": {
+          "points": 0.6875,
+          "shortlist_oracle": 0.7,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "diversity-0.25": {
+          "points": 0.6875,
+          "shortlist_oracle": 0.7,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "diversity-0.50": {
+          "points": 0.7,
+          "shortlist_oracle": 0.7125,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.71875,
+            "spider": 0.65625
+          }
+        },
+        "diversity-1.0": {
+          "points": 0.7,
+          "shortlist_oracle": 0.7125,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.71875,
+            "spider": 0.65625
+          }
+        }
+      },
+      "3": {
+        "score": {
+          "points": 0.7125,
+          "shortlist_oracle": 0.725,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.1": {
+          "points": 0.725,
+          "shortlist_oracle": 0.7375,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.75
+          }
+        },
+        "diversity-0.25": {
+          "points": 0.725,
+          "shortlist_oracle": 0.7375,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.75
+          }
+        },
+        "diversity-0.50": {
+          "points": 0.725,
+          "shortlist_oracle": 0.7375,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.75
+          }
+        },
+        "diversity-1.0": {
+          "points": 0.71875,
+          "shortlist_oracle": 0.73125,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        }
+      }
+    },
+    "e": {
+      "2": {
+        "score": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.7083333333333334,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.1": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.7083333333333334,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.25": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.7083333333333334,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.50": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.7083333333333334,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-1.0": {
+          "points": 0.65625,
+          "shortlist_oracle": 0.6875,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.6875
+          }
+        }
+      },
+      "3": {
+        "score": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.71875,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.1": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.71875,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.25": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.71875,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-0.50": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.71875,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "diversity-1.0": {
+          "points": 0.6770833333333334,
+          "shortlist_oracle": 0.7083333333333334,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        }
+      }
+    }
+  }
+}

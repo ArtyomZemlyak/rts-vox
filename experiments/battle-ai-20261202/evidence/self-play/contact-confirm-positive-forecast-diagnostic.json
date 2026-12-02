@@ -219,5 +219,76 @@
         }
       }
     }
+  },
+  "comparison_with_ambiguous_alternatives": {
+    "2": {
+      "outnumbered": {
+        "points": 0.6875,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 2,
+        "extra_requested_ticks": 960
+      },
+      "no-armed-lead": {
+        "points": 0.6875,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 3,
+        "extra_requested_ticks": 1440
+      },
+      "still-armed": {
+        "points": 0.7,
+        "improved": 1,
+        "worse": 0,
+        "revisits": 11,
+        "extra_requested_ticks": 5280
+      }
+    },
+    "3": {
+      "outnumbered": {
+        "points": 0.7125,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 2,
+        "extra_requested_ticks": 1120
+      },
+      "no-armed-lead": {
+        "points": 0.7125,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 3,
+        "extra_requested_ticks": 1760
+      },
+      "still-armed": {
+        "points": 0.725,
+        "improved": 1,
+        "worse": 0,
+        "revisits": 21,
+        "extra_requested_ticks": 11520
+      }
+    },
+    "4": {
+      "outnumbered": {
+        "points": 0.75,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 2,
+        "extra_requested_ticks": 1280
+      },
+      "no-armed-lead": {
+        "points": 0.75,
+        "improved": 0,
+        "worse": 0,
+        "revisits": 5,
+        "extra_requested_ticks": 3200
+      },
+      "still-armed": {
+        "points": 0.7625,
+        "improved": 1,
+        "worse": 0,
+        "revisits": 24,
+        "extra_requested_ticks": 15680
+      }
+    }
   }
 }
