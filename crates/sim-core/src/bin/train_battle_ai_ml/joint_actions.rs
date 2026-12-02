@@ -728,11 +728,35 @@ fn apply_contact_plan(world: BlastRange, state: &RecordedDecision, plan: Plan) -
     apply_contact_orders(world, state, &edits)
 }
 
-fn advance_contact_preview(world: &mut BlastRange, end: u32, allied: bool) -> f64 {
+fn advance_contact_preview(world: &mut BlastRange, end: u32, allied: bool) -> MatchOutcome {
     while world.tick < end && both_sides_armed(world) {
         world.step();
     }
-    assess_match(world, allied).score
+    assess_match(world, allied)
+}
+
+fn contact_checkpoints(
+    mut world: BlastRange,
+    tick: u32,
+    end: u32,
+    allied: bool,
+    checkpoints: &[u32],
+) -> (MatchOutcome, String) {
+    if checkpoints.is_empty() {
+        return (finish_trial(world, end, allied), String::new());
+    }
+    let mut measurements = String::from("\t[");
+    let mut outcome = None;
+    for (index, &offset) in checkpoints.iter().enumerate() {
+        let next = advance_contact_preview(&mut world, tick.saturating_add(offset).min(end), allied);
+        let separator = if index == 0 { "" } else { "," };
+        write!(&mut measurements, "{separator}[{},{},{},{},{},{:.6},{:.6},{:.6}]",
+               next.win, next.own_alive, next.opp_alive, next.own_armed, next.opp_armed,
+               next.own_dmg_pct, next.opp_dmg_pct, next.score).unwrap();
+        outcome = Some(next);
+    }
+    measurements.push(']');
+    (outcome.expect("nonempty preview checkpoints"), measurements)
 }
 
 fn select_contact_preview(
@@ -759,12 +783,12 @@ fn select_contact_preview(
         return None;
     }
     let end = tick.saturating_add(horizon).min(state.end);
-    let control = advance_contact_preview(original, end, state.allied);
+    let control = advance_contact_preview(original, end, state.allied).score;
     let mut best: Option<(f64, Plan, BlastRange)> = None;
     for (plan, mut world) in ranked.into_iter().filter_map(|(_, _, plan)| {
         apply_contact_plan(origin(), state, plan).map(|world| (plan, world))
     }).take(LIMIT) {
-        let gain = advance_contact_preview(&mut world, end, state.allied) - control;
+        let gain = advance_contact_preview(&mut world, end, state.allied).score - control;
         if gain >= MARGIN && best.as_ref().is_none_or(|(previous, selected, _)| {
             gain > *previous || (gain == *previous && contact_key(plan) < contact_key(*selected))
         }) {
@@ -849,6 +873,7 @@ fn contact_trials(
     contact_delay: u32,
     policies: &[Vec<i32>],
     preview_ticks: Option<u32>,
+    checkpoints: &[u32],
     forecast_ticks: Option<u32>,
     include_context: bool,
     mode: DecisionMode,
@@ -871,7 +896,7 @@ fn contact_trials(
         .into_iter().flat_map(|state| state.standard_contact_options().into_iter().map(contact_key)).collect();
     let side = if allied { "Allied" } else { "Enemy" };
     let mut text = String::new();
-    let mut write_row = |policy: usize, key: [usize; 3], features: [i64; FEATURE_COUNT], outcome: MatchOutcome| {
+    let mut write_row = |policy: usize, key: [usize; 3], features: [i64; FEATURE_COUNT], outcome: MatchOutcome, trajectory: &str| {
         write!(text, "{}\t{side}\t{tick}\t{key:?}\t{features:?}\t{}\t{:.6}",
                  arena.name, outcome.win, outcome.score).unwrap();
         if policies.len() > 1 {
@@ -883,6 +908,7 @@ fn contact_trials(
         if mode == DecisionMode::ExpandedContact {
             text.push_str(if key == [3, 0, 0] || standard_keys.contains(&key) { "\tstandard" } else { "\texpanded" });
         }
+        text.push_str(trajectory);
         text.push('\n');
     };
     if let Some(horizon) = forecast_ticks {
@@ -891,7 +917,7 @@ fn contact_trials(
                 .map(|(plan, world)| (contact_key(plan), state.features(plan, state.frame.tick()), world))
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
-        write_row(0, key, features, finish_trial(world, end, allied));
+        write_row(0, key, features, finish_trial(world, end, allied), "");
         return text;
     }
     if !policies.is_empty() {
@@ -920,15 +946,18 @@ fn contact_trials(
                 });
                 ([3, 0, 0], [0; FEATURE_COUNT], outcome)
             });
-            write_row(policy, key, features, outcome);
+            write_row(policy, key, features, outcome, "");
         }
         return text;
     }
-    write_row(0, [3, 0, 0], [0; FEATURE_COUNT], finish_trial(original, end, allied));
+    let start = recorded.as_ref().map_or_else(|| original.tick, |state| state.frame.tick());
+    let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints);
+    write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
     if let Some(state) = recorded {
         for plan in state.contact_options() {
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
-                write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), finish_trial(world, end, allied));
+                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints);
+                write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), outcome, &trajectory);
             }
         }
     }
@@ -956,6 +985,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read late contact weights").trim()));
     let preview_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--preview-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact preview tick count"));
+    let checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--preview-checkpoints="))
+        .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned contact preview checkpoint")).collect());
     let forecast_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact forecast tick count"));
     let include_context = late_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
@@ -963,6 +994,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
             .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
     assert!(preview_ticks.is_none_or(|ticks| ticks > 0 && policies.is_empty()),
             "contact previews need a positive tick count and an unweighted action table");
+    assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
+            && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
+            "contact checkpoints need increasing positive offsets and an unweighted action table");
     assert!(forecast_ticks.is_none_or(|ticks| ticks > 0 && policies.len() == 1),
             "contact forecasts need a positive tick count and one weight file");
     for weights in &policies {
@@ -976,6 +1010,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let (mixed, family) = arena_options(flags.filter(|arg| {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
+            && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
             && !arg.starts_with("--late-weights=")
     }));
@@ -991,7 +1026,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, forecast_ticks, include_context, mode)
+                       &policies, preview_ticks, &checkpoints, forecast_ticks, include_context, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");
@@ -1003,6 +1038,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     if mode == DecisionMode::ExpandedContact {
         text.push_str("\tmenu");
+    }
+    if !checkpoints.is_empty() {
+        text.push_str("\ttrajectory");
     }
     text.push('\n');
     for row in rows {

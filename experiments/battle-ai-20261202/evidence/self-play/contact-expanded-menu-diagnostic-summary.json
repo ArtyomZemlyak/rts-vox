@@ -1,0 +1,1559 @@
+{
+  "states": 14,
+  "baseline_points": 0.5357142857142857,
+  "standard_points": 0.75,
+  "expanded_points": 0.8928571428571429,
+  "extra_orders": 64,
+  "extra_orders_beating_standard": {
+    "route": 4,
+    "joint": 2
+  },
+  "states_improved": 3,
+  "checked_standard_rows": 72,
+  "cpu_seconds": 524.671875,
+  "scope": "diagnostic",
+  "by_family": {
+    "ridge": {
+      "states": 4,
+      "baseline_points": 0.625,
+      "standard_points": 0.75,
+      "expanded_points": 1.0,
+      "extra_orders": 20,
+      "extra_orders_beating_standard": {
+        "route": 2,
+        "joint": 1
+      },
+      "states_improved": 2,
+      "checked_standard_rows": 20,
+      "cpu_seconds": 128.953125
+    },
+    "shield": {
+      "states": 6,
+      "baseline_points": 0.5,
+      "standard_points": 0.75,
+      "expanded_points": 0.9166666666666666,
+      "extra_orders": 26,
+      "extra_orders_beating_standard": {
+        "route": 2,
+        "joint": 1
+      },
+      "states_improved": 1,
+      "checked_standard_rows": 30,
+      "cpu_seconds": 142.5
+    },
+    "spider": {
+      "states": 4,
+      "baseline_points": 0.5,
+      "standard_points": 0.75,
+      "expanded_points": 0.75,
+      "extra_orders": 18,
+      "extra_orders_beating_standard": {},
+      "states_improved": 0,
+      "checked_standard_rows": 22,
+      "cpu_seconds": 253.21875
+    }
+  },
+  "cases": [
+    {
+      "family": "ridge",
+      "seed": 20262848,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 80,
+          "baseline": -1,
+          "standard": 0,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                6
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                6
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                3
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                3
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 57.296875,
+      "table": "expanded-ridge-20262848-v18.tsv",
+      "sha256": "3b870fa226c309231dc338c45d80a5d8f39a1a1d7db7db6a30ac092a8c11724f",
+      "checked_standard_rows": 10
+    },
+    {
+      "family": "shield",
+      "seed": 20262794,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                2,
+                1,
+                4
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "baseline": -1,
+          "standard": 0,
+          "expanded": 0,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                17
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": 0
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 37.921875,
+      "table": "expanded-shield-20262794-v18.tsv",
+      "sha256": "977b70d34d739bcf12978c222d2dbdff119f57ae1b78988f46e456da246eb453",
+      "checked_standard_rows": 12
+    },
+    {
+      "family": "spider",
+      "seed": 20262795,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "baseline": -1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                9
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                2
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                9
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                2
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 86.078125,
+      "table": "expanded-spider-20262795-v18.tsv",
+      "sha256": "1072047e5f86689f74c6910593c02e8c47bc7517cad8f982a175f15acdf10651",
+      "checked_standard_rows": 12
+    },
+    {
+      "family": "ridge",
+      "seed": 20262848,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 80,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                6
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                2,
+                0,
+                6
+              ],
+              "menu": "expanded",
+              "win": 1
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "baseline": 0,
+          "standard": 0,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                8
+              ],
+              "menu": "expanded",
+              "win": 1
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 71.65625,
+      "table": "expanded-ridge-20262848-rules.tsv",
+      "sha256": "86a0f69251bdf2902319151c77b70496f3ceae35997c7913d2255cc484492147",
+      "checked_standard_rows": 10
+    },
+    {
+      "family": "shield",
+      "seed": 20262799,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                14
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                5
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "baseline": -1,
+          "standard": -1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                9
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                10
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": 1
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 64.125,
+      "table": "expanded-shield-20262799-rules.tsv",
+      "sha256": "0eaeebe88741294339256ec7482d1c50f8178258dae6eb3b491f5cc2ac8b845a",
+      "checked_standard_rows": 8
+    },
+    {
+      "family": "spider",
+      "seed": 20262800,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "baseline": -1,
+          "standard": -1,
+          "expanded": -1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                7
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                3
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                9
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                3
+              ],
+              "menu": "expanded",
+              "win": -1
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 167.140625,
+      "table": "expanded-spider-20262800-v18.tsv",
+      "sha256": "ff4c86abf48c50fdadb1f5f615bac4136bfb91eafd92b9c4b73d747246ddceba",
+      "checked_standard_rows": 10
+    },
+    {
+      "family": "shield",
+      "seed": 20262844,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "baseline": -1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "menu": "expanded",
+              "win": 0
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "baseline": 1,
+          "standard": 1,
+          "expanded": 1,
+          "actions": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "menu": "standard",
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "menu": "standard",
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                0
+              ],
+              "menu": "standard",
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                13
+              ],
+              "menu": "expanded",
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                11
+              ],
+              "menu": "expanded",
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                1,
+                2
+              ],
+              "menu": "expanded",
+              "win": 0
+            }
+          ]
+        }
+      ],
+      "cpu_seconds": 40.453125,
+      "table": "expanded-shield-20262844-v18.tsv",
+      "sha256": "30cab5e6b6c7c41c44edbd48c3047a7bfa580aabb58bb72eab8aadee7226e33b",
+      "checked_standard_rows": 10
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-menu-diagnostic-v2",
+    "generation": "75468e59f37277334b6a6b3637e879c8feae9d3a018d1dd9188dc9400f51ab76",
+    "report": 30,
+    "artifact_sha256": "1a43766ccf57684cb040af3db8798e5585247801d10f79370281e7e65f30dd4a"
+  }
+}

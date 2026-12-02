@@ -1,0 +1,539 @@
+{
+  "states": 160,
+  "labels": 628,
+  "models": {
+    "full": {
+      "family": {
+        "points": 0.5437500000000001,
+        "baseline": 0.55,
+        "gains": 7,
+        "losses": 10,
+        "actions": {
+          "route": 24,
+          "target": 15,
+          "joint": 14
+        },
+        "by_fold": {
+          "crossing": {
+            "points": 0.515625,
+            "baseline": 0.5625,
+            "gains": 0,
+            "losses": 2,
+            "actions": {
+              "route": 11,
+              "target": 1
+            }
+          },
+          "open": {
+            "points": 0.53125,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "joint": 1,
+              "target": 3,
+              "route": 2
+            }
+          },
+          "ridge": {
+            "points": 0.65625,
+            "baseline": 0.53125,
+            "gains": 4,
+            "losses": 0,
+            "actions": {
+              "route": 8,
+              "joint": 1,
+              "target": 1
+            }
+          },
+          "shield": {
+            "points": 0.390625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 7,
+            "actions": {
+              "joint": 12,
+              "target": 7,
+              "route": 1
+            }
+          },
+          "spider": {
+            "points": 0.625,
+            "baseline": 0.65625,
+            "gains": 0,
+            "losses": 1,
+            "actions": {
+              "target": 3,
+              "route": 2
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.5875,
+        "baseline": 0.55,
+        "gains": 17,
+        "losses": 9,
+        "actions": {
+          "route": 49,
+          "joint": 17,
+          "target": 17
+        },
+        "by_fold": {
+          "a": {
+            "points": 0.5,
+            "baseline": 0.525,
+            "gains": 1,
+            "losses": 2,
+            "actions": {
+              "route": 17,
+              "joint": 3
+            }
+          },
+          "b": {
+            "points": 0.6,
+            "baseline": 0.5875,
+            "gains": 3,
+            "losses": 3,
+            "actions": {
+              "target": 10,
+              "route": 15
+            }
+          },
+          "c": {
+            "points": 0.625,
+            "baseline": 0.54375,
+            "gains": 13,
+            "losses": 4,
+            "actions": {
+              "joint": 14,
+              "route": 17,
+              "target": 7
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.58125,
+        "baseline": 0.55,
+        "gains": 15,
+        "losses": 13,
+        "actions": {
+          "joint": 44,
+          "route": 17,
+          "target": 5
+        },
+        "by_fold": {
+          "approach": {
+            "points": 0.60625,
+            "baseline": 0.56875,
+            "gains": 4,
+            "losses": 1,
+            "actions": {
+              "joint": 2,
+              "route": 15,
+              "target": 5
+            }
+          },
+          "close": {
+            "points": 0.55625,
+            "baseline": 0.53125,
+            "gains": 11,
+            "losses": 12,
+            "actions": {
+              "joint": 42,
+              "route": 2
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.6125,
+        "baseline": 0.55,
+        "gains": 20,
+        "losses": 6,
+        "actions": {
+          "route": 44,
+          "joint": 13,
+          "target": 7
+        },
+        "by_fold": {
+          "rules": {
+            "points": 0.6625,
+            "baseline": 0.6,
+            "gains": 10,
+            "losses": 3,
+            "actions": {
+              "route": 23,
+              "joint": 8,
+              "target": 2
+            }
+          },
+          "v18": {
+            "points": 0.5625,
+            "baseline": 0.5,
+            "gains": 10,
+            "losses": 3,
+            "actions": {
+              "route": 21,
+              "joint": 5,
+              "target": 5
+            }
+          }
+        }
+      }
+    },
+    "family-guard": {
+      "family": {
+        "points": 0.5125000000000001,
+        "baseline": 0.55,
+        "gains": 2,
+        "losses": 10,
+        "actions": {
+          "route": 11,
+          "target": 11,
+          "joint": 13
+        },
+        "by_fold": {
+          "crossing": {
+            "points": 0.515625,
+            "baseline": 0.5625,
+            "gains": 0,
+            "losses": 2,
+            "actions": {
+              "route": 11,
+              "target": 1
+            }
+          },
+          "open": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.53125,
+            "baseline": 0.53125,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "joint": 1
+            }
+          },
+          "shield": {
+            "points": 0.390625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 7,
+            "actions": {
+              "joint": 12,
+              "target": 6
+            }
+          },
+          "spider": {
+            "points": 0.625,
+            "baseline": 0.65625,
+            "gains": 0,
+            "losses": 1,
+            "actions": {
+              "target": 3
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.5593750000000001,
+        "baseline": 0.55,
+        "gains": 11,
+        "losses": 7,
+        "actions": {
+          "route": 22,
+          "joint": 11,
+          "target": 16
+        },
+        "by_fold": {
+          "a": {
+            "points": 0.48750000000000004,
+            "baseline": 0.525,
+            "gains": 1,
+            "losses": 2,
+            "actions": {
+              "route": 10,
+              "joint": 3
+            }
+          },
+          "b": {
+            "points": 0.5750000000000001,
+            "baseline": 0.5875,
+            "gains": 2,
+            "losses": 3,
+            "actions": {
+              "target": 11,
+              "route": 4
+            }
+          },
+          "c": {
+            "points": 0.5874999999999999,
+            "baseline": 0.54375,
+            "gains": 8,
+            "losses": 2,
+            "actions": {
+              "joint": 8,
+              "route": 8,
+              "target": 5
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.5437500000000001,
+        "baseline": 0.55,
+        "gains": 8,
+        "losses": 12,
+        "actions": {
+          "route": 7,
+          "joint": 30
+        },
+        "by_fold": {
+          "approach": {
+            "points": 0.56875,
+            "baseline": 0.56875,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 7
+            }
+          },
+          "close": {
+            "points": 0.51875,
+            "baseline": 0.53125,
+            "gains": 7,
+            "losses": 11,
+            "actions": {
+              "joint": 30
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.596875,
+        "baseline": 0.55,
+        "gains": 17,
+        "losses": 5,
+        "actions": {
+          "route": 37,
+          "target": 6,
+          "joint": 9
+        },
+        "by_fold": {
+          "rules": {
+            "points": 0.6375,
+            "baseline": 0.6,
+            "gains": 8,
+            "losses": 3,
+            "actions": {
+              "route": 22,
+              "target": 2,
+              "joint": 4
+            }
+          },
+          "v18": {
+            "points": 0.55625,
+            "baseline": 0.5,
+            "gains": 9,
+            "losses": 2,
+            "actions": {
+              "route": 15,
+              "joint": 5,
+              "target": 4
+            }
+          }
+        }
+      }
+    },
+    "strict-family-guard": {
+      "family": {
+        "points": 0.5125000000000001,
+        "baseline": 0.55,
+        "gains": 2,
+        "losses": 10,
+        "actions": {
+          "route": 4,
+          "target": 7,
+          "joint": 12
+        },
+        "by_fold": {
+          "crossing": {
+            "points": 0.515625,
+            "baseline": 0.5625,
+            "gains": 0,
+            "losses": 2,
+            "actions": {
+              "route": 4
+            }
+          },
+          "open": {
+            "points": 0.5,
+            "baseline": 0.5,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "target": 1
+            }
+          },
+          "ridge": {
+            "points": 0.53125,
+            "baseline": 0.53125,
+            "gains": 0,
+            "losses": 0,
+            "actions": {}
+          },
+          "shield": {
+            "points": 0.390625,
+            "baseline": 0.5,
+            "gains": 2,
+            "losses": 7,
+            "actions": {
+              "joint": 12,
+              "target": 4
+            }
+          },
+          "spider": {
+            "points": 0.625,
+            "baseline": 0.65625,
+            "gains": 0,
+            "losses": 1,
+            "actions": {
+              "target": 2
+            }
+          }
+        }
+      },
+      "cohort": {
+        "points": 0.565625,
+        "baseline": 0.55,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "route": 8,
+          "joint": 7,
+          "target": 5
+        },
+        "by_fold": {
+          "a": {
+            "points": 0.525,
+            "baseline": 0.525,
+            "gains": 0,
+            "losses": 0,
+            "actions": {
+              "route": 4,
+              "joint": 1
+            }
+          },
+          "b": {
+            "points": 0.6125,
+            "baseline": 0.5875,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "target": 2,
+              "route": 2
+            }
+          },
+          "c": {
+            "points": 0.5625,
+            "baseline": 0.54375,
+            "gains": 3,
+            "losses": 1,
+            "actions": {
+              "joint": 6,
+              "route": 2,
+              "target": 3
+            }
+          }
+        }
+      },
+      "deployment": {
+        "points": 0.5531250000000001,
+        "baseline": 0.55,
+        "gains": 6,
+        "losses": 7,
+        "actions": {
+          "joint": 20
+        },
+        "by_fold": {
+          "approach": {
+            "points": 0.56875,
+            "baseline": 0.56875,
+            "gains": 0,
+            "losses": 0,
+            "actions": {}
+          },
+          "close": {
+            "points": 0.5375,
+            "baseline": 0.53125,
+            "gains": 6,
+            "losses": 7,
+            "actions": {
+              "joint": 20
+            }
+          }
+        }
+      },
+      "opponent": {
+        "points": 0.540625,
+        "baseline": 0.55,
+        "gains": 2,
+        "losses": 3,
+        "actions": {
+          "route": 6,
+          "target": 2,
+          "joint": 5
+        },
+        "by_fold": {
+          "rules": {
+            "points": 0.6,
+            "baseline": 0.6,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 1,
+              "target": 1,
+              "joint": 3
+            }
+          },
+          "v18": {
+            "points": 0.48125,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 2,
+            "actions": {
+              "route": 5,
+              "joint": 2,
+              "target": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "fits": 58,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 655.0049999932526,
+      "cuda": 46.28295000293292
+    },
+    "coefficient_parity": true
+  },
+  "weights_sha256": "a40cb87f84eb4839191a128f1e1366ba49450e22cb9b70443787946958cd6fe3",
+  "index_sha256": {
+    "context-index-a.json": "b377607caf3fa1f9487c09a66993dc224a42ec2a1c16f00e99447b54237c779a",
+    "context-index-b.json": "aff6efd273bc81519bc5e980b4561684ea84e4f8fb0151c312aad1f203a33b3b",
+    "context-labels-index.json": "fb77128404d86f987b6bd8a51b3f91ce1c47a49da1d0d9ba97471c44bbc15223"
+  },
+  "artifact_sha256": "31f408b2cae89d0ec73116662d945b19df7527044be1630decf73c20e9d36841"
+}
