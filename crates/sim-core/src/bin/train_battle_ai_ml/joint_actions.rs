@@ -5,6 +5,8 @@ use std::cmp::Reverse;
 mod context;
 #[path = "joint_contact_forecast.rs"]
 mod forecast;
+#[path = "joint_contact_followup.rs"]
+mod followup;
 
 const PAIRS_PER_STATE: usize = 4;
 const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
@@ -1122,6 +1124,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let followup_delay = flags.clone().find_map(|arg| arg.strip_prefix("--followup-after-order="))
+        .map(|value| value.parse::<u32>().expect("unsigned follow-up delay"));
     let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
     let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
@@ -1203,6 +1207,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
     }
+    if let Some(delay) = followup_delay {
+        assert!(delay > 0 && !forecast_batch && !forecast_stats && !after_shot && !pair_geometry_only
+            && contact_delay == 0 && late_weights.is_none()
+            && mode == DecisionMode::ExpandedContact && pair_specs.is_empty(),
+            "follow-up labels need a positive delay, expanded menu and one first-sight forecast");
+        forecast.expect("follow-up labels need --forecast-ticks").followup_horizon();
+    }
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -1230,6 +1241,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-paired-slot=")
+            && !arg.starts_with("--followup-after-order=")
             && arg.as_str() != "--pair-geometry-only"
             && !arg.starts_with("--late-weights=")
     }));
@@ -1240,6 +1252,20 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, family, mixed);
     assert!(!arenas.is_empty(), "unknown adaptive contact family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    if let Some(delay) = followup_delay {
+        let settings = forecast.expect("validated follow-up settings");
+        let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
+            followup::trials(arena, &model, &opponent, allied, settings, delay)
+        }).collect();
+        let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
+        let mut output = String::from(followup::HEADER);
+        for row in rows {
+            output.push_str(&row);
+        }
+        fs::write(output_path, output).expect("write contact follow-up labels");
+        println!("ADAPTIVE_CONTACT {} {count}", jobs.len());
+        return;
+    }
     if pair_geometry_only {
         let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
             contact_pair_geometry(arena, &model, &opponent, allied, after_shot, contact_delay)

@@ -66,6 +66,14 @@ impl<'a> Settings<'a> {
         self.pair_slot.is_some()
     }
 
+    pub(super) fn followup_horizon(self) -> u32 {
+        assert!(self.limit == 2 && self.horizon >= 2 && self.early_stop.is_none()
+            && self.extension.is_none() && self.diversity.is_none() && self.calibration.is_none()
+            && self.pair_slot.is_none() && matches!(self.ranker, Ranker::Fixed | Ranker::Static(_)),
+            "contact follow-up needs two fixed or static forecasts without extensions");
+        self.horizon / 2
+    }
+
     fn with_paired_slot(self, pair_slot: Option<PairSlot<'a>>) -> Self {
         if let Some(slot) = pair_slot {
             assert!(self.limit == 3 && self.early_stop.is_none() && self.diversity.is_none() && self.calibration.is_none()

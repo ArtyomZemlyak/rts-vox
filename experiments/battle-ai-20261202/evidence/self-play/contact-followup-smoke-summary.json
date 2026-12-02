@@ -1,0 +1,429 @@
+{
+  "cases": [
+    {
+      "family": "shield",
+      "seed": 20263444,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "followup_tick": -1,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ]
+          ],
+          "labels": 0,
+          "oracle": 1
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "followup_tick": -1,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "work": [
+            [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ]
+          ],
+          "labels": 0,
+          "oracle": -1
+        }
+      ],
+      "table": "followup-shield-20263444-rules.tsv",
+      "sha256": "e131c59391397966522225bdcb62efd2a32b82bfa43c3c60e5faeb4dd197c145",
+      "cpu_seconds": {
+        "labels": 7.484375,
+        "early-three": 9.1875
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20263578,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "followup_tick": 100,
+          "actions": [
+            [
+              1,
+              0,
+              15
+            ],
+            [
+              1,
+              0,
+              15
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "work": [
+            [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              240,
+              0,
+              397,
+              0,
+              3
+            ],
+            [
+              240,
+              0,
+              397,
+              0,
+              3
+            ],
+            [
+              240,
+              0,
+              397,
+              0,
+              3
+            ]
+          ],
+          "labels": 13,
+          "oracle": 1
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "followup_tick": -1,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            [
+              160,
+              0,
+              318,
+              0,
+              2
+            ]
+          ],
+          "labels": 0,
+          "oracle": 1
+        }
+      ],
+      "table": "followup-ridge-20263578-v18.tsv",
+      "sha256": "7847801116a0955090db19eacece0fff5e07b44cdd06baf86e45161af7b89a91",
+      "cpu_seconds": {
+        "labels": 50.734375,
+        "early-three": 18.125
+      }
+    }
+  ],
+  "summary": {
+    "states": 4,
+    "first_orders": 1,
+    "followup_deadlines": 1,
+    "labels": 13,
+    "oracle": 0.75,
+    "oracle_gains": 1,
+    "policies": {
+      "early-three": {
+        "points": 0.5,
+        "work_ticks": 2548
+      },
+      "early-two": {
+        "points": 0.5,
+        "work_ticks": 1912
+      },
+      "followup-fixed": {
+        "points": 0.5,
+        "work_ticks": 2071
+      },
+      "followup-learned": {
+        "points": 0.5,
+        "work_ticks": 2071
+      },
+      "followup-pair": {
+        "points": 0.5,
+        "work_ticks": 2071
+      }
+    }
+  },
+  "worker_sha256": "185e7d453cabb763ddbad4b6327e3f035fe1b3e34d2e906e55f8b16d70917241",
+  "smoke_index_sha256": "6981f06708646076ee1eef674377caa22053fd17c8b23d57f47d8c53827db402",
+  "replay_checks": [
+    "side",
+    "first deadline",
+    "first action",
+    "first work",
+    "first-only outcome",
+    "first-only damage score"
+  ],
+  "ridge_allied": {
+    "first_tick": 60,
+    "first_action": [
+      1,
+      0,
+      15
+    ],
+    "followup_tick": 100,
+    "no_followup_outcome": -1,
+    "no_followup_preview_score": -486.678537,
+    "winner_orders": [
+      {
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "preview_score": -486.825252,
+        "outcome": 1,
+        "score": 327.684117
+      },
+      {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "preview_score": -486.689186,
+        "outcome": 1,
+        "score": 327.743492
+      },
+      {
+        "action": [
+          2,
+          1,
+          2
+        ],
+        "preview_score": -486.891511,
+        "outcome": 1,
+        "score": 327.597684
+      }
+    ]
+  }
+}
