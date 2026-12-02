@@ -1,0 +1,9 @@
+# LoopLab checked SHA-256 on these original bytes, including line endings.
+/*-evaluation-v1.json -text whitespace=cr-at-eol
+/approach-opening/*.txt -text whitespace=cr-at-eol
+/close-opening/*.txt -text whitespace=cr-at-eol
+/meta-packs/* -text whitespace=cr-at-eol
+/scoring/*.py -text whitespace=cr-at-eol,-blank-at-eof
+
+# Trailing tab delimiters in phase reports represent empty fields.
+/evidence/ranked-retry/*.tsv whitespace=-blank-at-eol

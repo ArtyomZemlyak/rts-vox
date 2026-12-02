@@ -1,6 +1,8 @@
 use super::*;
 use std::cmp::Reverse;
 
+#[path = "formation_evasion.rs"]
+mod evasion;
 #[path = "formation_positions.rs"]
 mod positions;
 #[path = "formation_plan_search.rs"]
@@ -19,6 +21,11 @@ enum Strategy {
     Right,
     Position,
     Quorum,
+    Brief,
+    AfterVolley,
+    OneDeadline,
+    UntilEditedShot,
+    ReleaseActorsAfterShot,
 }
 
 const STRATEGIES: [Strategy; 6] = [
@@ -32,7 +39,19 @@ const STRATEGIES: [Strategy; 6] = [
 
 impl Strategy {
     fn name(self) -> &'static str {
-        ["base", "focus", "left", "right", "position", "quorum"][self as usize]
+        [
+            "base",
+            "focus",
+            "left",
+            "right",
+            "position",
+            "quorum",
+            "brief",
+            "after-volley",
+            "one-deadline",
+            "until-edited-shot",
+            "release-actors-after-shot",
+        ][self as usize]
     }
 
     fn assigns_positions(self) -> bool {
@@ -57,6 +76,7 @@ struct Route {
     shot: bool,
 }
 
+#[derive(Clone)]
 struct Plan {
     strategy: Strategy,
     routes: Vec<Route>,
@@ -71,18 +91,62 @@ enum Targeting {
     AimCommit,
     FirstVolley { actor: usize, target: usize },
     VolleyPair { actors: [usize; 2], target: usize },
+    CommittedPair { actors: [usize; 2], target: usize },
+    CommittedSalvo([Option<(usize, usize)>; 4]),
+    ScreenedSalvo([Option<(usize, usize)>; 4]),
+    SustainedSalvo([Option<(usize, usize)>; 4]),
+    CooperativeSalvo,
+    ReloadCover { paired: bool, alternate: bool },
+    EvadeRound { reloading_only: bool },
     Focus,
     Spread,
+    AimSpread,
     CounterBattery,
     Exposed,
+    FinishDamaged,
     Coordinated(usize),
+    Screened(usize),
 }
 
-fn under_shield(world: &BlastRange, unit: &UnitObservation) -> bool {
+impl Targeting {
+    fn shared_target(self) -> Option<usize> {
+        match self {
+            Self::FirstVolley { target, .. }
+            | Self::VolleyPair { target, .. }
+            | Self::CommittedPair { target, .. }
+            | Self::Coordinated(target)
+            | Self::Screened(target) => Some(target),
+            Self::CommittedSalvo(assignments)
+            | Self::ScreenedSalvo(assignments)
+            | Self::SustainedSalvo(assignments) => {
+                let mut targets = assignments.into_iter().flatten().map(|(_, target)| target);
+                targets
+                    .next()
+                    .filter(|&first| targets.all(|target| target == first))
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(super) fn under_shield(world: &BlastRange, unit: &UnitObservation) -> bool {
     world.shields.iter().any(|shield| {
         shield.standing()
             && dist_euclid(unit.position, [shield.at[0], shield.at[2]]) <= i64::from(shield.radius)
     })
+}
+
+fn damage_percent(world: &BlastRange, id: usize) -> usize {
+    let unit = &world.units[id];
+    let removed = unit.removed.len();
+    removed * 100 / (sim_core::battle_ai_ml::unit_solid_voxels(unit) + removed).max(1)
+}
+
+fn turret_turn(world: &BlastRange, actor: &UnitObservation, target: &UnitObservation) -> u32 {
+    let dx = i64::from(target.position[0]) - i64::from(actor.position[0]);
+    let dz = i64::from(target.position[1]) - i64::from(actor.position[1]);
+    let turret = world.battle.actors[actor.id].turret.angle;
+    fx::angle::diff(fx::angle::atan2(dz, dx), turret).unsigned_abs()
 }
 
 fn height(range: &BlastRange, unit: &UnitObservation) -> i32 {
@@ -95,17 +159,7 @@ fn fire_line(
     y: i32,
     target: &UnitObservation,
 ) -> bool {
-    if !actor.in_weapon_reach(target) {
-        return false;
-    }
-    let los = terrain_los_features(
-        &range.world,
-        actor.position,
-        y,
-        target.position,
-        height(range, target),
-    );
-    los.los_clear || (actor.kind.artillery() && los.arc_clear)
+    positions::firing_lane(range, actor, y, target, height(range, target), false)
 }
 
 fn flank_route(
@@ -267,7 +321,7 @@ fn plans(
         .collect()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Effects {
     ticks: usize,
     attacks: usize,
@@ -275,9 +329,47 @@ struct Effects {
     multi_move_ticks: usize,
     releases: usize,
     orders: Option<AcceptedOrders>,
+    first_fire: Option<OpeningFireTrace>,
 }
 
 type AcceptedOrders = Vec<(u32, Decision)>;
+
+#[derive(Clone, Copy, Default)]
+struct OpeningTrace {
+    orders: bool,
+    first_fire: bool,
+}
+
+#[derive(Clone, Copy)]
+struct OpeningFireTrace {
+    first_deadline: u32,
+    interval: u32,
+    observed_at: Option<u32>,
+}
+
+enum OpeningStop<'a> {
+    Never,
+    FirstFire,
+    Condition(&'a mut dyn FnMut(&BlastRange) -> bool),
+}
+
+impl OpeningStop<'_> {
+    fn for_fire(enabled: bool) -> Self {
+        if enabled {
+            Self::FirstFire
+        } else {
+            Self::Never
+        }
+    }
+
+    fn should_stop(&mut self, world: &BlastRange) -> bool {
+        match self {
+            Self::Never => false,
+            Self::FirstFire => shots_fired(world),
+            Self::Condition(condition) => condition(world),
+        }
+    }
+}
 
 fn proposed_orders(
     world: &BlastRange,
@@ -307,6 +399,13 @@ fn proposed_orders(
             | Targeting::AimCommit
             | Targeting::FirstVolley { .. }
             | Targeting::VolleyPair { .. }
+            | Targeting::CommittedPair { .. }
+            | Targeting::CommittedSalvo(_)
+            | Targeting::ScreenedSalvo(_)
+            | Targeting::SustainedSalvo(_)
+            | Targeting::CooperativeSalvo
+            | Targeting::ReloadCover { .. }
+            | Targeting::EvadeRound { .. }
     ) {
         return proposals;
     }
@@ -320,6 +419,40 @@ fn proposed_orders(
         .units
         .iter()
         .filter(|enemy| enemy.allied != allied && enemy.armed && enemy.alive);
+    if targeting == Targeting::AimSpread {
+        let mut shooters: Vec<_> = attackers
+            .map(|actor| {
+                let targets: Vec<_> = enemies
+                    .clone()
+                    .filter(|target| fire_line(world, actor, height(world, actor), target))
+                    .collect();
+                (actor, targets)
+            })
+            .filter(|(_, targets)| !targets.is_empty())
+            .collect();
+        shooters.sort_by_key(|(actor, targets)| (targets.len(), actor.id));
+        let mut assigned = vec![0; observation.units.len()];
+        for (actor, targets) in shooters {
+            let target = targets
+                .into_iter()
+                .min_by_key(|target| {
+                    (
+                        under_shield(world, target),
+                        assigned[target.id],
+                        turret_turn(world, actor, target),
+                        actor.ordered_target != Some(target.id),
+                        target.id,
+                    )
+                })
+                .expect("at least one available target");
+            assigned[target.id] += 1;
+            proposals.push(Decision {
+                actor: actor.id,
+                order: AiOrder::Attack(target.id),
+            });
+        }
+        return proposals;
+    }
     if targeting == Targeting::Spread {
         let mut assigned = BTreeMap::<usize, usize>::new();
         let mut attacks = Vec::new();
@@ -346,10 +479,21 @@ fn proposed_orders(
         proposals.extend(attacks);
         return proposals;
     }
+    let screened = matches!(targeting, Targeting::Screened(_));
+    let clear = |actor: &UnitObservation, target: &UnitObservation| {
+        positions::firing_lane(
+            world,
+            actor,
+            height(world, actor),
+            target,
+            height(world, target),
+            screened,
+        )
+    };
     let shooters = |target: &UnitObservation| {
         attackers
             .clone()
-            .filter(|actor| fire_line(world, actor, height(world, actor), target))
+            .filter(|actor| clear(actor, target))
             .count()
     };
     let focused = enemies
@@ -360,11 +504,17 @@ fn proposed_orders(
             let priority = match targeting {
                 Targeting::CounterBattery => enemy.kind.artillery(),
                 Targeting::Exposed => !under_shield(world, enemy),
-                Targeting::Coordinated(id) => enemy.id == id,
+                Targeting::Coordinated(id) | Targeting::Screened(id) => enemy.id == id,
                 _ => false,
+            };
+            let damaged = if targeting == Targeting::FinishDamaged {
+                damage_percent(world, enemy.id)
+            } else {
+                0
             };
             (
                 priority,
+                damaged,
                 *count,
                 *previous_target == Some(enemy.id),
                 partial,
@@ -375,7 +525,7 @@ fn proposed_orders(
     *previous_target = focused.map(|enemy| enemy.id);
     if let Some(target) = focused {
         let attacks: Vec<_> = attackers
-            .filter(|actor| fire_line(world, actor, height(world, actor), target))
+            .filter(|actor| clear(actor, target))
             .map(|actor| Decision {
                 actor: actor.id,
                 order: AiOrder::Attack(target.id),
@@ -391,12 +541,21 @@ fn apply_phase(
     allied: bool,
     proposals: Vec<Decision>,
     effects: &mut Effects,
+    mut tracked_shots: Option<&mut [Option<u32>]>,
 ) -> BlastRange {
     if proposals.is_empty() {
         world.step();
         return world;
     }
     let tick = world.tick;
+    let fired_before = tracked_shots.as_ref().map(|_| {
+        world
+            .battle
+            .actors
+            .iter()
+            .map(|actor| actor.fired)
+            .collect::<Vec<_>>()
+    });
     let mut runtime =
         CommandRuntime::new(world, 1, CONTACT_LIMITS).expect("formation command runtime");
     let changes = runtime
@@ -414,6 +573,9 @@ fn apply_phase(
             >= 2,
     );
     for edit in changes {
+        if let Some((tracked, before)) = tracked_shots.as_deref_mut().zip(fired_before.as_deref()) {
+            tracked[edit.actor].get_or_insert(before[edit.actor]);
+        }
         match edit.order {
             AiOrder::Attack(_) => effects.attacks += 1,
             AiOrder::Move(_) => effects.moves += 1,
@@ -464,6 +626,69 @@ fn continue_aim(
     }
 }
 
+#[derive(Clone, Copy)]
+struct ShotCommitment {
+    actor: usize,
+    target: usize,
+    release_after: u64,
+}
+
+fn continue_salvo(
+    world: &BlastRange,
+    observation: &Observation,
+    assignments: &mut [Option<ShotCommitment>],
+    proposals: &mut Vec<Decision>,
+    screened_routes: Option<&mut Vec<Route>>,
+) {
+    let mut screened_routes = screened_routes;
+    for assignment in assignments {
+        let Some(ShotCommitment {
+            actor,
+            target,
+            release_after,
+        }) = *assignment
+        else {
+            continue;
+        };
+        let actor = &observation.units[actor];
+        let target = &observation.units[target];
+        let active = actor.alive
+            && actor.armed
+            && target.alive
+            && target.armed
+            && u64::from(world.battle.actors[actor.id].fired) < release_after;
+        if active
+            && positions::firing_lane(
+                world,
+                actor,
+                height(world, actor),
+                target,
+                height(world, target),
+                screened_routes.is_some(),
+            )
+        {
+            if let Some(routes) = screened_routes.as_mut() {
+                routes.retain(|route| route.actor != actor.id);
+                proposals.retain(|proposal| proposal.actor != actor.id);
+            }
+            proposals.push(Decision {
+                actor: actor.id,
+                order: AiOrder::Attack(target.id),
+            });
+        } else if !active
+            || !screened_routes
+                .as_ref()
+                .is_some_and(|routes| routes.iter().any(|route| route.actor == actor.id))
+        {
+            if let Some(routes) = screened_routes.as_mut() {
+                routes.retain(|route| route.actor != actor.id);
+                proposals.retain(|proposal| proposal.actor != actor.id);
+            }
+            *assignment = None;
+        }
+    }
+}
+
 fn run_plan(
     world: BlastRange,
     plan: &Plan,
@@ -492,18 +717,39 @@ fn run_opening_until(
 }
 
 fn run_opening_recording(
-    mut world: BlastRange,
+    world: BlastRange,
     plan: &Plan,
     allied: bool,
     cutoff: u32,
     stop_on_fire: bool,
     record_orders: bool,
 ) -> (BlastRange, Effects) {
+    run_opening_traced(
+        world,
+        plan,
+        allied,
+        cutoff,
+        OpeningStop::for_fire(stop_on_fire),
+        OpeningTrace {
+            orders: record_orders,
+            first_fire: false,
+        },
+    )
+}
+
+fn run_opening_traced(
+    mut world: BlastRange,
+    plan: &Plan,
+    allied: bool,
+    cutoff: u32,
+    mut stop: OpeningStop<'_>,
+    trace: OpeningTrace,
+) -> (BlastRange, Effects) {
     let mut effects = Effects {
-        orders: record_orders.then(Vec::new),
+        orders: trace.orders.then(Vec::new),
         ..Effects::default()
     };
-    if plan.strategy == Strategy::Base && !stop_on_fire {
+    if plan.strategy == Strategy::Base && matches!(stop, OpeningStop::Never) && !trace.first_fire {
         while world.tick < cutoff && both_sides_armed(&world) {
             world.step();
         }
@@ -515,8 +761,40 @@ fn run_opening_recording(
         .enemy_ai_observation()
         .expect("formation opening")
         .decision_tick;
+    effects.first_fire = trace.first_fire.then_some(OpeningFireTrace {
+        first_deadline: decision,
+        interval,
+        observed_at: None,
+    });
+    let active_deadlines = match plan.strategy {
+        Strategy::OneDeadline => Some(1),
+        Strategy::UntilEditedShot | Strategy::ReleaseActorsAfterShot => Some(3),
+        _ => None,
+    };
+    let mut release_at = (plan.strategy == Strategy::Brief)
+        .then(|| decision.saturating_add(interval.saturating_mul(2)));
+    let mut edited_shots = matches!(
+        plan.strategy,
+        Strategy::UntilEditedShot | Strategy::ReleaseActorsAfterShot
+    )
+    .then(|| vec![None; world.battle.actors.len()]);
+    let mut released = (plan.strategy == Strategy::ReleaseActorsAfterShot)
+        .then(|| vec![false; world.battle.actors.len()]);
     let mut routes = plan.routes.clone();
+    let wait_for_shot = plan
+        .routes
+        .first()
+        .filter(|_| plan.strategy == Strategy::AfterVolley)
+        .map(|route| (route.actor, world.battle.actors[route.actor].fired));
     let mut prior_shots = (plan.targeting == Targeting::AimCommit).then(|| {
+        world
+            .battle
+            .actors
+            .iter()
+            .map(|actor| actor.fired)
+            .collect::<Vec<_>>()
+    });
+    let mut reload_cover = matches!(plan.targeting, Targeting::ReloadCover { .. }).then(|| {
         world
             .battle
             .actors
@@ -535,6 +813,33 @@ fn run_opening_recording(
         Targeting::VolleyPair { actors, target } => actors.map(|actor| attack(actor, target)),
         _ => [None; 2],
     };
+    let commitments = |orders: [Option<(usize, usize)>; 4], world: &BlastRange| {
+        let shots = if matches!(plan.targeting, Targeting::SustainedSalvo(_)) {
+            2
+        } else {
+            1
+        };
+        orders.map(|entry| {
+            entry.map(|(actor, target)| ShotCommitment {
+                actor,
+                target,
+                release_after: u64::from(world.battle.actors[actor].fired) + shots,
+            })
+        })
+    };
+    let mut committed = match plan.targeting {
+        Targeting::CommittedPair {
+            actors: [a, b],
+            target,
+        } => Some([Some((a, target)), Some((b, target)), None, None]),
+        Targeting::CommittedSalvo(orders)
+        | Targeting::ScreenedSalvo(orders)
+        | Targeting::SustainedSalvo(orders) => Some(orders),
+        _ => None,
+    }
+    .map(|orders| commitments(orders, &world));
+    let mut evasions = matches!(plan.targeting, Targeting::EvadeRound { .. })
+        .then(|| vec![false; world.units.len()]);
     while decision < cutoff && both_sides_armed(&world) {
         while world.tick < decision && both_sides_armed(&world) {
             world.step();
@@ -542,23 +847,68 @@ fn run_opening_recording(
         if !both_sides_armed(&world) {
             break;
         }
-        if stop_on_fire && shots_fired(&world) {
+        if stop.should_stop(&world) {
             return (world, effects);
         }
-        if plan.strategy == Strategy::Base {
+        let unseen = effects
+            .first_fire
+            .as_mut()
+            .filter(|fire| fire.observed_at.is_none());
+        if let Some(fire) = unseen.filter(|_| shots_fired(&world)) {
+            fire.observed_at = Some(world.tick);
+        }
+        if release_at.is_some_and(|release| decision >= release) {
+            edited_shots = None;
+        }
+        if let Some((released, tracked)) = released.as_mut().zip(edited_shots.as_mut()) {
+            for (id, (before, actor)) in tracked.iter_mut().zip(&world.battle.actors).enumerate() {
+                if before.is_some_and(|fired| actor.fired > fired) {
+                    released[id] = true;
+                    *before = None;
+                    effects.releases += 1;
+                }
+            }
+        } else if edited_shots.as_ref().is_some_and(|tracked| {
+            tracked
+                .iter()
+                .zip(&world.battle.actors)
+                .any(|(before, actor)| before.is_some_and(|fired| actor.fired > fired))
+        }) {
+            release_at = Some(decision);
+            edited_shots = None;
+            effects.releases += 1;
+        }
+        if plan.strategy == Strategy::Base || release_at.is_some_and(|release| decision >= release)
+        {
             world.step();
             decision = decision.saturating_add(interval);
             continue;
         }
         let observation = world.enemy_ai_observation().expect("formation decision");
-        if plan.move_while_reloading {
+        if let (Targeting::ReloadCover { paired, alternate }, Some(fired)) =
+            (plan.targeting, &reload_cover)
+        {
+            if let Some((new_routes, cover)) = search::targeting::reload_cover(
+                &world,
+                &observation,
+                allied,
+                paired,
+                alternate,
+                fired,
+            ) {
+                routes = new_routes;
+                committed = Some(commitments(cover, &world));
+                reload_cover = None;
+            }
+        }
+        if plan.move_while_reloading && reload_cover.is_none() {
             routes.retain(|route| {
                 world.battle_reload_until(route.actor).unwrap_or(decision) > decision
             });
         }
         if plan.strategy.assigns_positions() && !routes.is_empty() {
-            let target = match plan.targeting {
-                Targeting::Coordinated(id) => {
+            let target = match plan.targeting.shared_target() {
+                Some(id) => {
                     if observation.units[id].alive && observation.units[id].armed {
                         Some(id)
                     } else {
@@ -566,9 +916,15 @@ fn run_opening_recording(
                         None
                     }
                 }
-                _ => None,
+                None => None,
             };
-            let ready = positions::ready_shooters_for(&world, &observation, allied, target);
+            let ready = positions::ready_shooters_with_cover(
+                &world,
+                &observation,
+                allied,
+                target,
+                matches!(plan.targeting, Targeting::Screened(_)),
+            );
             let loaded = ready
                 .iter()
                 .filter(|&&id| world.battle_reload_until(id).unwrap_or(decision) <= decision)
@@ -587,23 +943,86 @@ fn run_opening_recording(
         }
         routes
             .retain(|route| dist_euclid(observation.units[route.actor].position, route.point) > 40);
+        let active_routes = if wait_for_shot
+            .is_some_and(|(actor, fired)| world.battle.actors[actor].fired == fired)
+        {
+            &[]
+        } else {
+            routes.as_slice()
+        };
+        let targeting = if reload_cover.is_some() && plan.strategy.side().is_some() {
+            Targeting::Focus
+        } else {
+            plan.targeting
+        };
         let mut proposals = proposed_orders(
             &world,
             &observation,
             allied,
-            &routes,
+            active_routes,
             &mut previous_target,
-            plan.targeting,
+            targeting,
         );
+        if plan.targeting == Targeting::CooperativeSalvo {
+            search::targeting::update_salvo(&world, &observation, allied, &mut proposals);
+        }
         proposals.extend(first_volley.iter_mut().filter_map(Option::take));
+        if let Some(assignments) = &mut committed {
+            continue_salvo(
+                &world,
+                &observation,
+                assignments,
+                &mut proposals,
+                matches!(
+                    plan.targeting,
+                    Targeting::ScreenedSalvo(_)
+                        | Targeting::SustainedSalvo(_)
+                        | Targeting::ReloadCover { .. }
+                )
+                .then_some(&mut routes),
+            );
+        }
+        if let (Targeting::EvadeRound { reloading_only }, Some(used)) =
+            (plan.targeting, &mut evasions)
+        {
+            if let Some(order) =
+                evasion::proposals(&world, &observation, allied, reloading_only, used)
+            {
+                used[order.actor] = true;
+                proposals.push(order);
+            }
+        }
         if let Some(ref mut prior) = prior_shots {
             continue_aim(&world, &observation, allied, prior, &mut proposals);
         }
-        world = apply_phase(world, allied, proposals, &mut effects);
+        if let Some(released) = &released {
+            proposals.retain(|order| !released[order.actor]);
+        }
+        let edited_ticks = effects.ticks;
+        world = apply_phase(
+            world,
+            allied,
+            proposals,
+            &mut effects,
+            edited_shots.as_deref_mut(),
+        );
+        if release_at.is_none() && effects.ticks > edited_ticks {
+            release_at = active_deadlines
+                .map(|count| decision.saturating_add(interval.saturating_mul(count)));
+        }
         decision = decision.saturating_add(interval);
     }
     while world.tick < cutoff && both_sides_armed(&world) {
         world.step();
+    }
+    if let Some(fire) = effects
+        .first_fire
+        .as_mut()
+        .filter(|fire| fire.observed_at.is_none())
+    {
+        if shots_fired(&world) {
+            fire.observed_at = Some(world.tick);
+        }
     }
     (world, effects)
 }
@@ -642,12 +1061,21 @@ fn arenas_and_model(
     )
 }
 
+fn opponent_model(flags: &[String]) -> Arc<Tuning> {
+    let Some(index) = flags.iter().position(|arg| arg == "--opponent-model") else {
+        return Arc::new(Tuning::disabled_zero());
+    };
+    let path = flags.get(index + 1).expect("opponent model path");
+    let contents = fs::read_to_string(path).expect("read opponent model");
+    Arc::new(Tuning::from_ron(&contents).expect("parse opponent model"))
+}
+
 pub(super) fn probe(args: &[String]) {
     let output = args.get(3).expect("formation trials TSV");
     let (arenas, model, duration) = arenas_and_model(args, 0, Split::Train);
     let position_plans = args.iter().skip(8).any(|arg| arg == "--position-plans");
     assert!(model.is_active(), "active ML required for formation trials");
-    let rules = Arc::new(Tuning::disabled_zero());
+    let rules = opponent_model(&args[8..]);
     let jobs: Vec<_> = arenas
         .iter()
         .flat_map(|arena| [(arena, true), (arena, false)])
@@ -750,7 +1178,7 @@ pub(super) fn benchmark(args: &[String]) {
             coefficients
         });
     let opening_rules = args.iter().skip(9).any(|arg| arg == "--opening-rules");
-    let rules = Arc::new(Tuning::disabled_zero());
+    let rules = opponent_model(&args[9..]);
     let fixed = STRATEGIES
         .into_iter()
         .find(|strategy| strategy.name() == policy);
@@ -923,6 +1351,146 @@ mod tests {
     }
 
     #[test]
+    fn covering_pair_releases_each_shooter_after_firing_or_losing_its_target() {
+        let units = [
+            ([420, FLOOR, 420], true),
+            ([430, FLOOR, 580], true),
+            ([680, FLOOR, 490], false),
+        ]
+        .into_iter()
+        .map(|(at, allied)| RangeUnitDef {
+            kind: RangeUnitKind::Tank,
+            at,
+            allied,
+            weapon: None,
+        })
+        .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("covering-pair-test".into(), Split::Holdout, layout, 40);
+        let rules = Arc::new(Tuning::disabled_zero());
+        let mut world = restore_match(&arena, Arc::clone(&rules), rules, true);
+        let mut observation = world.enemy_ai_observation().unwrap();
+        let mut pair = [0, 1].map(|actor| {
+            Some(ShotCommitment {
+                actor,
+                target: 2,
+                release_after: 1,
+            })
+        });
+        let mut orders = Vec::new();
+        continue_salvo(&world, &observation, &mut pair, &mut orders, None);
+        assert_eq!(orders.len(), 2);
+        assert!(orders.iter().all(|order| order.order == AiOrder::Attack(2)));
+
+        world.battle.actors[0].fired += 1;
+        orders.clear();
+        continue_salvo(&world, &observation, &mut pair, &mut orders, None);
+        assert_eq!(
+            orders,
+            [Decision {
+                actor: 1,
+                order: AiOrder::Attack(2)
+            }]
+        );
+        assert!(pair[0].is_none() && pair[1].is_some());
+
+        observation.units[2].position = [u16::MAX as i32; 2];
+        orders.clear();
+        continue_salvo(&world, &observation, &mut pair, &mut orders, None);
+        assert!(orders.is_empty());
+        assert!(pair.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn screened_salvo_moves_reserve_into_range_before_committing_its_shot() {
+        let units = [([420, FLOOR, 490], true), ([690, FLOOR, 490], false)]
+            .into_iter()
+            .map(|(at, allied)| RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at,
+                allied,
+                weapon: None,
+            })
+            .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("screened-salvo-test".into(), Split::Holdout, layout, 40);
+        let rules = Arc::new(Tuning::disabled_zero());
+        let mut world = restore_match(&arena, Arc::clone(&rules), rules, true);
+        let mut observation = world.enemy_ai_observation().unwrap();
+        let attack_ranges = observation.units[0].attack_ranges;
+        observation.units[0].attack_ranges.fill(0);
+        let point = [540, 500];
+        let mut routes = vec![Route {
+            actor: 0,
+            point,
+            exposed: 0,
+            travel: 120,
+            shot: true,
+        }];
+        let mut orders = vec![Decision {
+            actor: 0,
+            order: AiOrder::Move(point),
+        }];
+        let mut shots = [Some(ShotCommitment {
+            actor: 0,
+            target: 1,
+            release_after: 2,
+        })];
+
+        continue_salvo(
+            &world,
+            &observation,
+            &mut shots,
+            &mut orders,
+            Some(&mut routes),
+        );
+        assert!(shots[0].is_some());
+        assert_eq!(routes.len(), 1);
+        assert_eq!(orders[0].order, AiOrder::Move(point));
+
+        observation.units[0].attack_ranges = attack_ranges;
+        continue_salvo(
+            &world,
+            &observation,
+            &mut shots,
+            &mut orders,
+            Some(&mut routes),
+        );
+        assert!(routes.is_empty());
+        assert_eq!(
+            orders,
+            [Decision {
+                actor: 0,
+                order: AiOrder::Attack(1)
+            }]
+        );
+
+        world.battle.actors[0].fired += 1;
+        orders.clear();
+        continue_salvo(
+            &world,
+            &observation,
+            &mut shots,
+            &mut orders,
+            Some(&mut routes),
+        );
+        assert!(shots[0].is_some());
+        assert_eq!(orders[0].order, AiOrder::Attack(1));
+
+        world.battle.actors[0].fired += 1;
+        orders.clear();
+        continue_salvo(
+            &world,
+            &observation,
+            &mut shots,
+            &mut orders,
+            Some(&mut routes),
+        );
+        assert!(shots[0].is_none());
+        assert!(orders.is_empty());
+    }
+
+    #[test]
     fn focus_variants_prioritize_reachable_artillery_and_open_targets() {
         let units = [
             (RangeUnitKind::Tank, [420, FLOOR, 490], true),
@@ -957,6 +1525,96 @@ mod tests {
         assert_eq!(target(Targeting::CounterBattery), AiOrder::Attack(2));
         assert_eq!(target(Targeting::Exposed), AiOrder::Attack(2));
         assert_eq!(target(Targeting::Coordinated(3)), AiOrder::Attack(3));
+    }
+
+    #[test]
+    fn fixed_duration_plans_stop_overriding_orders_at_the_requested_deadline() {
+        let units = [true, false]
+            .into_iter()
+            .flat_map(|allied| {
+                [392, 552].map(|z| RangeUnitDef {
+                    kind: RangeUnitKind::Tank,
+                    at: [if allied { 420 } else { 680 }, FLOOR, z],
+                    allied,
+                    weapon: None,
+                })
+            })
+            .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("brief-formation-test".into(), Split::Holdout, layout, 100);
+        let rules = Arc::new(Tuning::disabled_zero());
+        let model = Arc::new(Tuning::disabled_zero().with_mode(BattleAiMode::Hybrid));
+        let origin = || restore_match(&arena, Arc::clone(&model), Arc::clone(&rules), true);
+        let start = origin();
+        let observation = start.enemy_ai_observation().unwrap();
+        let interval = start.enemy_ai_tuning().decision_ticks;
+        let plan = plans(&start, &observation, true, arena.ticks, false)
+            .into_iter()
+            .find(|plan| plan.strategy == Strategy::Left)
+            .unwrap();
+        for (strategy, deadlines) in [(Strategy::OneDeadline, 1), (Strategy::Brief, 2)] {
+            let release = observation.decision_tick + deadlines * interval;
+            let (mut reference, prefix) =
+                run_opening_recording(origin(), &plan, true, release, false, true);
+            while reference.tick < 100 && both_sides_armed(&reference) {
+                reference.step();
+            }
+            let timed = Plan {
+                strategy,
+                ..plan.clone()
+            };
+            let (actual, effects) = run_opening_recording(origin(), &timed, true, 100, false, true);
+            assert!(prefix.moves > 0);
+            assert_eq!(prefix.orders, effects.orders);
+            assert!(reference.snapshot() == actual.snapshot());
+        }
+    }
+
+    #[test]
+    fn after_volley_plan_moves_only_after_the_assigned_actor_fires() {
+        let units = [true, false]
+            .into_iter()
+            .map(|allied| RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [if allied { 420 } else { 680 }, FLOOR, 392],
+                allied,
+                weapon: None,
+            })
+            .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena(
+            "screen-after-volley-test".into(),
+            Split::Holdout,
+            layout,
+            100,
+        );
+        let rules = Arc::new(Tuning::disabled_zero());
+        let origin = || restore_match(&arena, Arc::clone(&rules), Arc::clone(&rules), true);
+        let mut ordinary = origin();
+        while ordinary.tick < 80 && ordinary.battle.actors[0].fired == 0 {
+            ordinary.step();
+        }
+        assert!(ordinary.battle.actors[0].fired > 0);
+        let first = ordinary.enemy_ai_observation().unwrap().decision_tick;
+        let plan = Plan {
+            strategy: Strategy::AfterVolley,
+            routes: vec![Route {
+                actor: 0,
+                point: [420, 562],
+                exposed: 1,
+                travel: 170,
+                shot: false,
+            }],
+            features: [0; INPUTS],
+            targeting: Targeting::Autonomous,
+            move_while_reloading: false,
+        };
+        let (_, effects) = run_opening_recording(origin(), &plan, true, 100, false, true);
+        let accepted = effects.orders.unwrap();
+        assert_eq!(accepted.first().map(|(tick, _)| *tick), Some(first));
+        assert!(accepted
+            .iter()
+            .all(|(_, order)| order.actor == 0 && matches!(order.order, AiOrder::Move(_))));
     }
 
     #[test]

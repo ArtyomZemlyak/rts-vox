@@ -1,0 +1,5 @@
+opening-counterfire=-171
+opening-screen=481
+opening-screen-extended=119
+opening-screen-after-volley=-321
+opening-screen-pair=-198

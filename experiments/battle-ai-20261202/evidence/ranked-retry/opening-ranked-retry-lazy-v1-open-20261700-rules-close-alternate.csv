@@ -1,0 +1,3 @@
+arena,split,side,ml_alive,rules_alive,ml_dmg_pct,rules_dmg_pct,win,score,ml_armed,rules_armed,score_alive,score_armed,score_damage,score_outcome
+generated_open_20261700_00,HOLDOUT,Allied,1,0,0.5113,1.0000,1,338.42,1,0,120.000,50.000,68.424,100.000
+generated_open_20261700_00,HOLDOUT,Enemy,3,0,0.0008,1.0000,1,749.88,3,0,360.000,150.000,139.885,100.000

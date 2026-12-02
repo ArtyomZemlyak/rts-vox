@@ -1,0 +1,1642 @@
+{
+  "states": 18,
+  "fresh": 2,
+  "fits": {
+    "raw/terminal": {
+      "perf_ms": {
+        "cpu": 9.2,
+        "cuda": 5.02
+      },
+      "equal": true,
+      "reports": {
+        "seed": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "opening-screen",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.5,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "seed_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        },
+        "family": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "opening-screen",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "focus",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.3888888888888889,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "family_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        }
+      }
+    },
+    "raw/listwise": {
+      "perf_ms": {
+        "cpu": 23.8,
+        "cuda": 18.84
+      },
+      "equal": true,
+      "reports": {
+        "seed": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "opening-screen",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.5,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "seed_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        },
+        "family": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "focus",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "focus",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "opening-screen",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.3888888888888889,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "family_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        }
+      }
+    },
+    "adaptive/terminal": {
+      "perf_ms": {
+        "cpu": 10.05,
+        "cuda": 4.54
+      },
+      "equal": true,
+      "reports": {
+        "seed": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "right",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "right",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "focus",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.3888888888888889,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "seed_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        },
+        "family": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "base",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "right",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "spread",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "spread",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.2777777777777778,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "family_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        }
+      }
+    },
+    "adaptive/listwise": {
+      "perf_ms": {
+        "cpu": 23.68,
+        "cuda": 18.59
+      },
+      "equal": true,
+      "reports": {
+        "seed": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "focus",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "focus",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "opening-screen",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.5,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "seed_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        },
+        "family": {
+          "rows": [
+            {
+              "key": "approach_shield_20261658_00/Allied",
+              "is_new": false,
+              "opening": "position",
+              "selected": {
+                "physical": "quorum",
+                "incumbent": "left",
+                "learned": "left",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Allied",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "focus",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_crossing_20261625_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "spread",
+                "incumbent": "spread",
+                "learned": "focus",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_open_20261642_00/Enemy",
+              "is_new": false,
+              "opening": "reload-cover-left",
+              "selected": {
+                "physical": "left",
+                "incumbent": "left",
+                "learned": "opening-screen",
+                "oracle": "spread"
+              },
+              "points": {
+                "physical": 0.5,
+                "incumbent": 0.5,
+                "learned": 0.5,
+                "oracle": 1.0
+              },
+              "base": 0.5
+            },
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "opening-screen",
+              "selected": {
+                "physical": "opening-screen-extended",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 0.0,
+                "learned": 0.0,
+                "oracle": 0.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_ridge_20261656_00/Allied",
+              "is_new": false,
+              "opening": "right",
+              "selected": {
+                "physical": "left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "base"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261632_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "focus",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            },
+            {
+              "key": "generated_shield_20261633_00/Enemy",
+              "is_new": false,
+              "opening": "base",
+              "selected": {
+                "physical": "opening-screen",
+                "incumbent": "left",
+                "learned": "opening-screen-extended",
+                "oracle": "right"
+              },
+              "points": {
+                "physical": 1.0,
+                "incumbent": 0.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.3888888888888889,
+            "incumbent": 0.2777777777777778,
+            "learned": 0.5,
+            "oracle": 0.5555555555555556
+          }
+        },
+        "family_new": {
+          "rows": [
+            {
+              "key": "generated_open_20261700_00/Allied",
+              "is_new": true,
+              "opening": "left",
+              "selected": {
+                "physical": "one-left",
+                "incumbent": "salvo-sidestep",
+                "learned": "salvo-sidestep",
+                "oracle": "salvo-sidestep"
+              },
+              "points": {
+                "physical": 0.0,
+                "incumbent": 1.0,
+                "learned": 1.0,
+                "oracle": 1.0
+              },
+              "base": 0.0
+            }
+          ],
+          "points": {
+            "physical": 0.0,
+            "incumbent": 1.0,
+            "learned": 1.0,
+            "oracle": 1.0
+          }
+        }
+      }
+    }
+  }
+}

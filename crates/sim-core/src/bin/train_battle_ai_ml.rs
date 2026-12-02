@@ -30,6 +30,7 @@
 //! - `--probe-plan-search <ml_ron> <report_tsv> <seed> <variants> <horizon> <close|approach> [--mixed-armies]` : Measure opening search branches and their full outcomes.
 //!   Use `--lab <scenario> <horizon>` in place of the procedural arguments or add `--priority-targets` to measure the two extra target preferences.
 //! - `--probe-replan <ml_ron> <report_tsv> <seed> <variants> <horizon> <close|approach> [--mixed-armies] --replan <ticks>` : Measure full outcomes from the first contact.
+//!   Add `--after-opening <plan> --recovery-ticks <offsets>` to measure later responses from a fixed opening, with comma-separated ticks since the match began.
 //! - `--benchmark-plan-search <ml_ron> <short|coefficients> <report_csv> <seed> <variants> <horizon> <close|approach>` : Play the chosen opening plan. Use `--laboratory <horizon>` in place of the procedural arguments for authored maps.
 //!   Short ranking accepts `--replan <ticks>`, `--phase-report <report_tsv>`, `--rules-opening`,
 //!   `--priority-targets`, and `--settle-blocked <ticks>` with optional `--settle-on-abstention`.
@@ -2240,7 +2241,56 @@ fn contact_waypoints_on_axis(
     plan: &[Decision],
     along_range: bool,
 ) -> Vec<ContactWaypoint> {
+    let pattern = if along_range { WaypointPattern::Along } else { WaypointPattern::Across };
+    contact_waypoints_with_pattern(range, observation, plan, pattern)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaypointPattern {
+    Across,
+    Along,
+    Retreat,
+    CoverWithdrawal,
+    Disengage,
+}
+
+fn approaching_fire_line(
+    range: &BlastRange,
+    foe: &UnitObservation,
+    target: &UnitObservation,
+    target_height: i32,
+    target_advances: bool,
+) -> bool {
+    let reach = i64::from(foe.attack_ranges[target.kind.index()]);
+    let speed = |unit: &UnitObservation| {
+        if unit.can_reposition {
+            i64::from(range.units[unit.id].motion.speed.max(0))
+        } else {
+            0
+        }
+    };
+    let advance = (speed(foe) + i64::from(target_advances) * speed(target))
+        * i64::from(range.enemy_ai_tuning().decision_ticks)
+        / i64::from(sim_core::TICKS_PER_SECOND);
+    if reach <= 0 || dist_euclid(foe.position, target.position) > reach + advance {
+        return false;
+    }
+    let height = range.units[foe.id].motion.pos[1].to_int_trunc();
+    let los = terrain_los_features(&range.world, foe.position, height, target.position, target_height);
+    los.los_clear || (foe.kind.artillery() && los.arc_clear)
+}
+
+fn contact_waypoints_with_pattern(
+    range: &BlastRange,
+    observation: &Observation,
+    plan: &[Decision],
+    pattern: WaypointPattern,
+) -> Vec<ContactWaypoint> {
     let tick = observation.decision_tick;
+    let retreat = matches!(
+        pattern,
+        WaypointPattern::Retreat | WaypointPattern::CoverWithdrawal | WaypointPattern::Disengage
+    );
     let ground = |unit: &UnitObservation| {
         range.units[unit.id].motion.pos[1].to_int_trunc()
     };
@@ -2252,32 +2302,80 @@ fn contact_waypoints_on_axis(
         let actor = &observation.units[decision.actor];
         let target = &observation.units[target_id];
         if !actor.can_reposition || !target.armed
-            || (!along_range && !actor.in_weapon_reach(target))
+            || (pattern == WaypointPattern::Across && !actor.in_weapon_reach(target))
         {
+            continue;
+        }
+        let reload = range.battle_reload_until(actor.id).unwrap_or(tick).saturating_sub(tick);
+        if pattern == WaypointPattern::Retreat && reload < range.enemy_ai_tuning().decision_ticks {
             continue;
         }
         let dx = i64::from(target.position[0]) - i64::from(actor.position[0]);
         let dz = i64::from(target.position[1]) - i64::from(actor.position[1]);
         let distance = (dx * dx + dz * dz).isqrt().max(1);
-        let exposure = |at: &UnitObservation, height| {
+        let exposure = |at: &UnitObservation, height, target_advances| {
             observation.units.iter().filter(|unit| {
-                if unit.allied == at.allied || !unit.alive || !unit.armed || !unit.in_weapon_reach(at) {
+                if unit.allied == at.allied || !unit.alive || !unit.armed {
+                    return false;
+                }
+                if pattern == WaypointPattern::Disengage {
+                    return approaching_fire_line(range, unit, at, height, target_advances);
+                }
+                if !unit.in_weapon_reach(at) {
                     return false;
                 }
                 let los = terrain_los_features(&range.world, unit.position, ground(unit), at.position, height);
                 los.los_clear || (unit.kind.artillery() && los.arc_clear)
             }).count()
         };
-        let incoming = exposure(actor, ground(actor));
+        let incoming = exposure(actor, ground(actor), true);
+        if retreat && incoming == 0 {
+            continue;
+        }
         let old_los = terrain_los_features(&range.world, actor.position, ground(actor), target.position, ground(target));
         let clear = old_los.los_clear || (actor.kind.artillery() && old_los.arc_clear);
-        let reload = range.battle_reload_until(actor.id).unwrap_or(tick).saturating_sub(tick);
-        let (axis_x, axis_z) = if along_range { (dx, dz) } else { (-dz, dx) };
-        for step in [96, -96] {
+        let probes: &[(i64, i64, i32)] = match pattern {
+            WaypointPattern::Across => &[(-dz, dx, 96), (-dz, dx, -96)],
+            WaypointPattern::Along => &[(dx, dz, 96), (dx, dz, -96)],
+            WaypointPattern::Retreat | WaypointPattern::CoverWithdrawal => &[
+                (dx, dz, -96),
+                (dx, dz, -144),
+                ((dx - dz) * 181 / 256, (dz + dx) * 181 / 256, -96),
+                ((dx + dz) * 181 / 256, (dz - dx) * 181 / 256, -96),
+            ],
+            WaypointPattern::Disengage => &[
+                (dx, dz, -112),
+                (dx, dz, -176),
+                ((dx - dz) * 181 / 256, (dz + dx) * 181 / 256, -160),
+                ((dx + dz) * 181 / 256, (dz - dx) * 181 / 256, -160),
+                (-dz, dx, -128),
+                (-dz, dx, 128),
+            ],
+        };
+        let shields = if pattern == WaypointPattern::Disengage {
+            range.shields.as_slice()
+        } else {
+            &[]
+        };
+        let probes = probes.iter().map(|&(axis_x, axis_z, step)| {
             let point = [
                 (i64::from(actor.position[0]) + axis_x * i64::from(step) / distance) as i32,
                 (i64::from(actor.position[1]) + axis_z * i64::from(step) / distance) as i32,
             ];
+            (point, step)
+        });
+        let shield_probes = shields.iter().filter(|shield| shield.standing()).filter_map(|shield| {
+            let center = [shield.at[0], shield.at[2]];
+            let offset = std::array::from_fn::<_, 2, _>(|axis| actor.position[axis] - center[axis]);
+            let gap = dist_euclid(actor.position, center).max(1);
+            let radius = i64::from(shield.radius / 2);
+            let point = std::array::from_fn(|axis| {
+                center[axis] + (i64::from(offset[axis]) * radius / gap) as i32
+            });
+            let travel = dist_euclid(actor.position, point);
+            (48..=260).contains(&travel).then_some((point, -(travel as i32)))
+        });
+        for (point, step) in probes.chain(shield_probes) {
             let interior = (48..observation.size[0] as i32 - 48).contains(&point[0])
                 && (48..observation.size[2] as i32 - 48).contains(&point[1]);
             if !interior || observation.units.iter().any(|unit| {
@@ -2287,11 +2385,31 @@ fn contact_waypoints_on_axis(
             }
             let height = ground_top_near(&range.world, point[0], point[1], ground(actor));
             let prospective = UnitObservation { position: point, ..*actor };
-            if (height - ground(actor)).abs() > 12 || !prospective.in_weapon_reach(target) {
+            if (height - ground(actor)).abs() > 12 || (!retreat && !prospective.in_weapon_reach(target)) {
                 continue;
             }
-            let new_los = terrain_los_features(&range.world, point, height, target.position, ground(target));
-            if !(new_los.los_clear || (actor.kind.artillery() && new_los.arc_clear)) {
+            if pattern == WaypointPattern::Disengage
+                && (1..=2).any(|third| {
+                    let at = std::array::from_fn::<_, 2, _>(|axis| {
+                        actor.position[axis] + (point[axis] - actor.position[axis]) * third / 3
+                    });
+                    (ground_top_near(&range.world, at[0], at[1], ground(actor)) - ground(actor)).abs()
+                        > 12
+                })
+            {
+                continue;
+            }
+            if !retreat {
+                let new_los = terrain_los_features(&range.world, point, height, target.position, ground(target));
+                if !(new_los.los_clear || (actor.kind.artillery() && new_los.arc_clear)) {
+                    continue;
+                }
+            }
+            let incoming_after = exposure(&prospective, height, false);
+            let enters_shield = pattern == WaypointPattern::Disengage
+                && incoming_after <= incoming
+                && formation::under_shield(range, &prospective);
+            if retreat && incoming_after >= incoming && !enters_shield {
                 continue;
             }
             let auto_target = observation.units.iter()
@@ -2304,7 +2422,7 @@ fn contact_waypoints_on_axis(
                 .min().unwrap_or(1024);
             waypoints.push(ContactWaypoint {
                 actor: actor.id, target: target.id, kind: actor.kind, step, point, reload, clear, incoming,
-                incoming_after: exposure(&prospective, height), auto_switch: auto_target != Some(target_id),
+                incoming_after, auto_switch: auto_target != Some(target_id),
                 friendly_gap, distance, after_distance: dist_euclid(point, target.position),
             });
         }

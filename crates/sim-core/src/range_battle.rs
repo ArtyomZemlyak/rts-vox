@@ -1740,7 +1740,8 @@ impl BlastRange {
     pub fn battle_reload_until(&self, id: usize) -> Option<u32> {
         self.battle.reload_until(id)
     }
-    pub(crate) fn tactical_aim_wait(
+    /// Estimated delay beyond reload before the turret can aim at the point.
+    pub fn tactical_aim_wait(
         &self,
         battle: &Battle,
         id: usize,
@@ -2049,6 +2050,15 @@ impl BlastRange {
             self.battle.ai.ml_enemy = m;
         }
     }
+    /// Tactical model currently shaping decisions for this side.
+    pub fn battle_ai_ml_tuning(&self, allied: bool) -> &modding::battle_ai_ml::Tuning {
+        if allied {
+            &self.battle.ai.ml_allied
+        } else {
+            &self.battle.ai.ml_enemy
+        }
+    }
+
     /// Sets the tactical [`modding::battle_ai_ml::BattleAiMode`] across both sides using stock weights.
     pub fn set_battle_ai_mode(&mut self, mode: modding::battle_ai_ml::BattleAiMode) {
         let cfg = std::sync::Arc::new(ai::Controller::stock_ml().with_mode(mode));

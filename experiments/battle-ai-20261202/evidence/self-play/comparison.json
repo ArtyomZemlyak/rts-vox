@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "run_id": "rts-vox-battle-meta-self-play-v1",
+  "experiment": {
+    "alpha": 0.05,
+    "arms": {
+      "candidate": {
+        "description": "Три раунда обучения с подкреплением",
+        "node_id": null,
+        "run_id": null
+      },
+      "control": {
+        "description": "Всегда Rules",
+        "node_id": 0,
+        "run_id": null
+      }
+    },
+    "bootstrap_replicates": 2000,
+    "ci": "normal",
+    "contrasts": [
+      {
+        "control": "control",
+        "family": "self-play-deployments",
+        "id": "candidate-control:mean_match_points@meta-all",
+        "metric": "mean_match_points",
+        "test": "meta-all",
+        "treatment": "candidate"
+      },
+      {
+        "control": "control",
+        "family": "self-play-deployments",
+        "id": "candidate-control:mean_match_points@meta-close",
+        "metric": "mean_match_points",
+        "test": "meta-close",
+        "treatment": "candidate"
+      },
+      {
+        "control": "control",
+        "family": "self-play-deployments",
+        "id": "candidate-control:mean_match_points@meta-approach",
+        "metric": "mean_match_points",
+        "test": "meta-approach",
+        "treatment": "candidate"
+      }
+    ],
+    "correction": "holm",
+    "experiment_id": "fit",
+    "hypothesis": "Дисконтированный итог реальных матчей улучшит выбор действия по ходу боя.",
+    "metrics": [
+      {
+        "description": "Доля матчевых очков",
+        "direction": "max",
+        "kind": "mean",
+        "name": "mean_match_points"
+      }
+    ],
+    "notes": null,
+    "primary_metric": "mean_match_points",
+    "question": "Поможет ли самоигра выбирать цели и манёвры по состоянию боя на разных картах?",
+    "question_card_id": "self-play-tactical-switch",
+    "relationships": [
+      {
+        "artifact_sha256": null,
+        "explanation": null,
+        "kind": "scientific_control",
+        "node_generation": 0,
+        "node_id": 0,
+        "run_id": null,
+        "subject_arm": "candidate"
+      }
+    ],
+    "supersedes": null,
+    "tests": [
+      {
+        "description": "20 карт пяти семейств",
+        "label": "meta-all",
+        "test_id": null
+      },
+      {
+        "description": "Десять ближних карт",
+        "label": "meta-close",
+        "test_id": null
+      },
+      {
+        "description": "Десять дальних карт",
+        "label": "meta-approach",
+        "test_id": null
+      }
+    ],
+    "title": "Три раунда обучения с подкреплением",
+    "registration": {
+      "amendment_id": "am1-1005e98e1c",
+      "version": 1,
+      "recorded_at": 1796117911.574323,
+      "at_event_seq": 49,
+      "at_node_count": 2,
+      "author": {
+        "credential": "agent_token",
+        "kind": "agent"
+      },
+      "generation": "79193714ab1c84b2a5c68019f5100dd3bbc49d4d88a990024d8ac7ccd109ab9a",
+      "reason": "pre-registered with the experiment's first candidate"
+    },
+    "superseded": false
+  },
+  "contrasts": [
+    {
+      "control": "control",
+      "family": "self-play-deployments",
+      "id": "candidate-control:mean_match_points@meta-all",
+      "metric": "mean_match_points",
+      "test": "meta-all",
+      "treatment": "candidate",
+      "direction": "max",
+      "status": "computed",
+      "test_id": "qs1-ceb99c66d180727277bd4275501139ad",
+      "delta": 0.1125,
+      "se": 0.07134746334885207,
+      "ci95_low": -0.027338458552041575,
+      "ci95_high": 0.25233845855204157,
+      "p_two_sided": 0.11484374605501618,
+      "n": 40,
+      "clusters": 20,
+      "treatment_value": 0.6125,
+      "control_value": 0.5,
+      "treatment_source": {
+        "run_id": "rts-vox-battle-meta-self-play-v1",
+        "node_id": 2,
+        "node_generation": 0,
+        "upload_id": "pq2-0d88f5f3ff",
+        "source_sha256": "9ea84b683c999d13b92254bc46250a5898b40389445c6ed7dafb540d186a078d",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796118090.0853906,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "meta-all"
+      },
+      "control_source": {
+        "run_id": "rts-vox-battle-meta-self-play-v1",
+        "node_id": 0,
+        "node_generation": 0,
+        "upload_id": "pq1-275ab4eca0",
+        "source_sha256": "9342ff00206aa11af4525964df073c24c9a37c1c9940f509545e49c6de8b0f9e",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796118090.021091,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "meta-all"
+      },
+      "registered_before_result": true,
+      "treatment_protocol_version": 1,
+      "control_protocol_version": null,
+      "same_protocol": null,
+      "p_adjusted": 0.22968749211003237,
+      "family_size": 3,
+      "family_computed": 3,
+      "significant": false
+    },
+    {
+      "control": "control",
+      "family": "self-play-deployments",
+      "id": "candidate-control:mean_match_points@meta-close",
+      "metric": "mean_match_points",
+      "test": "meta-close",
+      "treatment": "candidate",
+      "direction": "max",
+      "status": "computed",
+      "test_id": "qs1-1e74650dbe29aab3f14c8ca5419fd392",
+      "delta": -0.075,
+      "se": 0.09166666666666666,
+      "ci95_low": -0.25466336524950495,
+      "ci95_high": 0.10466336524950494,
+      "p_two_sided": 0.4132533754936404,
+      "n": 20,
+      "clusters": 10,
+      "treatment_value": 0.425,
+      "control_value": 0.5,
+      "treatment_source": {
+        "run_id": "rts-vox-battle-meta-self-play-v1",
+        "node_id": 2,
+        "node_generation": 0,
+        "upload_id": "pq4-7e8b87a01d",
+        "source_sha256": "60f5490aa14c844702495610064ebd9352235895e3ceb2da60dcf1d71015beb0",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796118090.2123168,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "meta-close"
+      },
+      "control_source": {
+        "run_id": "rts-vox-battle-meta-self-play-v1",
+        "node_id": 0,
+        "node_generation": 0,
+        "upload_id": "pq3-8cfa557d59",
+        "source_sha256": "429133ae7729cdfabbcc019571416545295ee984f8834fc5946feaed69cf59de",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796118090.1506693,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "meta-close"
+      },
+      "registered_before_result": true,
+      "treatment_protocol_version": 1,
+      "control_protocol_version": null,
+      "same_protocol": null,
+      "p_adjusted": 0.4132533754936404,
+      "family_size": 3,
+      "family_computed": 3,
+      "significant": false
+    },
+    {
+      "control": "control",
+      "family": "self-play-deployments",
+      "id": "candidate-control:mean_match_points@meta-approach",
+      "metric": "mean_match_points",
+      "test": "meta-approach",
+      "treatment": "candidate",
+      "direction": "max",
+      "status": "computed",
+      "test_id": "qs1-98871abfed84e1fe003de93037694b05",
+      "delta": 0.3,
+      "se": 0.0726483157256779,
+      "ci95_low": 0.15761191764017646,
+      "ci95_high": 0.4423880823598235,
+      "p_two_sided": 3.6357955202995515e-05,
+      "n": 20,
+      "clusters": 10,
+      "treatment_value": 0.8,
+      "control_value": 0.5,
+      "treatment_source": {
+        "run_id": "rts-vox-battle-meta-self-play-v1",
+        "node_id": 2,
+        "node_generation": 0,
+        "upload_id": "pq6-43b0e5bbbc",
+        "source_sha256": "0f86e7eb6556ebe4e45fd20952f79aafe2f9c925410bd5b9521beb1a4843d147",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796118090.3383842,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "meta-approach"
+      },
+      "control_source": {
+        "run_id": "rts-vox-battle-meta-self-play-v1",
+        "node_id": 0,
+        "node_generation": 0,
+        "upload_id": "pq5-6d311877d4",
+        "source_sha256": "5d3d726717f99c6ab24232feb5487eb75bc61cc0e6549dcb968b436dd960adbe",
+        "origin": "agent_upload",
+        "author": {
+          "credential": "agent_token",
+          "kind": "agent"
+        },
+        "recorded_at": 1796118090.2775095,
+        "consistency": "unchecked",
+        "stale": false,
+        "test_label": "meta-approach"
+      },
+      "registered_before_result": true,
+      "treatment_protocol_version": 1,
+      "control_protocol_version": null,
+      "same_protocol": null,
+      "p_adjusted": 0.00010907386560898654,
+      "family_size": 3,
+      "family_computed": 3,
+      "significant": true
+    }
+  ],
+  "computed_by": {
+    "engine": "looplab",
+    "method": "looplab-paired-v1",
+    "ci": "normal approximation, user-clustered (G/(G-1))",
+    "correction": "holm",
+    "alpha": 0.05,
+    "bootstrap_replicates": null,
+    "seed": 0,
+    "computed_at": 1796118090.3556252
+  },
+  "caveats": [
+    "intervals are per contrast (not simultaneous); clusters are users, so training-seed variance is not included"
+  ]
+}

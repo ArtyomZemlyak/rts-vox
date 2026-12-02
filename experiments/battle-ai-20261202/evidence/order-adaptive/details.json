@@ -1,0 +1,295 @@
+[
+  {
+    "mean_match_points": 0.425,
+    "families": {
+      "open": 0.5,
+      "ridge": 0.375,
+      "crossing": 0.25,
+      "shield": 0.5,
+      "spider": 0.5
+    },
+    "opponents": {
+      "rules": 0.5,
+      "stock": 0.35
+    },
+    "deployments": {
+      "close": 0.35,
+      "approach": 0.5
+    },
+    "details": {
+      "stock-open-20261675": {
+        "points": 0.5,
+        "elapsed_seconds": 6.37432550000085,
+        "cpu_seconds": 6.390625
+      },
+      "stock-ridge-20261675": {
+        "points": 0.25,
+        "elapsed_seconds": 3.366184800004703,
+        "cpu_seconds": 3.40625
+      },
+      "stock-crossing-20261675": {
+        "points": 0.0,
+        "elapsed_seconds": 3.6121937000134494,
+        "cpu_seconds": 3.84375
+      },
+      "rules-shield-20261676": {
+        "points": 0.5,
+        "elapsed_seconds": 1.6497341999929631,
+        "cpu_seconds": 1.703125
+      },
+      "rules-spider-20261676": {
+        "points": 0.5,
+        "elapsed_seconds": 9.118718399986392,
+        "cpu_seconds": 9.015625
+      },
+      "stock-shield-20261677": {
+        "points": 0.5,
+        "elapsed_seconds": 8.176455299995723,
+        "cpu_seconds": 8.5625
+      },
+      "stock-spider-20261677": {
+        "points": 0.5,
+        "elapsed_seconds": 13.301969800013467,
+        "cpu_seconds": 13.59375
+      },
+      "rules-open-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 22.498601799990865,
+        "cpu_seconds": 22.65625
+      },
+      "rules-ridge-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 3.5904463000042597,
+        "cpu_seconds": 4.15625
+      },
+      "rules-crossing-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 11.33405109999876,
+        "cpu_seconds": 11.53125
+      }
+    },
+    "suite_score": 0.2675
+  },
+  {
+    "mean_match_points": 0.75,
+    "families": {
+      "open": 0.75,
+      "ridge": 0.75,
+      "crossing": 0.75,
+      "shield": 0.5,
+      "spider": 1.0
+    },
+    "opponents": {
+      "rules": 0.7,
+      "stock": 0.8
+    },
+    "deployments": {
+      "close": 0.8,
+      "approach": 0.7
+    },
+    "details": {
+      "stock-open-20261675": {
+        "points": 0.5,
+        "elapsed_seconds": 94.98603430000367,
+        "cpu_seconds": 96.515625,
+        "opening_terminal_delayed": 3,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 0
+      },
+      "stock-ridge-20261675": {
+        "points": 1.0,
+        "elapsed_seconds": 34.163266199990176,
+        "cpu_seconds": 36.15625,
+        "opening_terminal_delayed": 2,
+        "opening_terminal_checked": 1,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 1
+      },
+      "stock-crossing-20261675": {
+        "points": 1.0,
+        "elapsed_seconds": 38.72132870000496,
+        "cpu_seconds": 38.421875,
+        "opening_terminal_delayed": 0,
+        "opening_terminal_checked": 0,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "rules-shield-20261676": {
+        "points": 0.5,
+        "elapsed_seconds": 23.01436709999689,
+        "cpu_seconds": 24.453125,
+        "opening_terminal_delayed": 4,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "rules-spider-20261676": {
+        "points": 1.0,
+        "elapsed_seconds": 71.11888000000909,
+        "cpu_seconds": 70.28125,
+        "opening_terminal_delayed": 0,
+        "opening_terminal_checked": 0,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "stock-shield-20261677": {
+        "points": 0.5,
+        "elapsed_seconds": 172.2400459000055,
+        "cpu_seconds": 175.828125,
+        "opening_terminal_delayed": 2,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 0
+      },
+      "stock-spider-20261677": {
+        "points": 1.0,
+        "elapsed_seconds": 182.79621650000627,
+        "cpu_seconds": 183.34375,
+        "opening_terminal_delayed": 0,
+        "opening_terminal_checked": 0,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "rules-open-20261678": {
+        "points": 1.0,
+        "elapsed_seconds": 257.58011510000506,
+        "cpu_seconds": 264.234375,
+        "opening_terminal_delayed": 3,
+        "opening_terminal_checked": 1,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 1
+      },
+      "rules-ridge-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 82.83374539999932,
+        "cpu_seconds": 85.96875,
+        "opening_terminal_delayed": 2,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 0
+      },
+      "rules-crossing-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 195.4405107000057,
+        "cpu_seconds": 196.5,
+        "opening_terminal_delayed": 1,
+        "opening_terminal_checked": 1,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      }
+    },
+    "suite_score": 0.525
+  },
+  {
+    "mean_match_points": 0.75,
+    "families": {
+      "open": 0.75,
+      "ridge": 0.75,
+      "crossing": 0.75,
+      "shield": 0.5,
+      "spider": 1.0
+    },
+    "opponents": {
+      "rules": 0.7,
+      "stock": 0.8
+    },
+    "deployments": {
+      "close": 0.8,
+      "approach": 0.7
+    },
+    "details": {
+      "stock-open-20261675": {
+        "points": 0.5,
+        "elapsed_seconds": 141.89543210000556,
+        "cpu_seconds": 143.21875,
+        "opening_terminal_delayed": 3,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 0
+      },
+      "stock-ridge-20261675": {
+        "points": 1.0,
+        "elapsed_seconds": 40.552391599994735,
+        "cpu_seconds": 41.859375,
+        "opening_terminal_delayed": 2,
+        "opening_terminal_checked": 1,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 1
+      },
+      "stock-crossing-20261675": {
+        "points": 1.0,
+        "elapsed_seconds": 38.07598909999069,
+        "cpu_seconds": 38.6875,
+        "opening_terminal_delayed": 0,
+        "opening_terminal_checked": 0,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "rules-shield-20261676": {
+        "points": 0.5,
+        "elapsed_seconds": 29.764241700002458,
+        "cpu_seconds": 31.296875,
+        "opening_terminal_delayed": 4,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "rules-spider-20261676": {
+        "points": 1.0,
+        "elapsed_seconds": 74.17778490000637,
+        "cpu_seconds": 70.796875,
+        "opening_terminal_delayed": 0,
+        "opening_terminal_checked": 0,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "stock-shield-20261677": {
+        "points": 0.5,
+        "elapsed_seconds": 234.55704090000654,
+        "cpu_seconds": 241.984375,
+        "opening_terminal_delayed": 2,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 0
+      },
+      "stock-spider-20261677": {
+        "points": 1.0,
+        "elapsed_seconds": 175.4962996999966,
+        "cpu_seconds": 180.703125,
+        "opening_terminal_delayed": 0,
+        "opening_terminal_checked": 0,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      },
+      "rules-open-20261678": {
+        "points": 1.0,
+        "elapsed_seconds": 325.2555098999874,
+        "cpu_seconds": 319.359375,
+        "opening_terminal_delayed": 3,
+        "opening_terminal_checked": 1,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 1
+      },
+      "rules-ridge-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 120.93745929999568,
+        "cpu_seconds": 130.140625,
+        "opening_terminal_delayed": 2,
+        "opening_terminal_checked": 2,
+        "opening_terminal_equivalent": 1,
+        "opening_terminal_used": 0
+      },
+      "rules-crossing-20261678": {
+        "points": 0.5,
+        "elapsed_seconds": 266.17141249999986,
+        "cpu_seconds": 263.359375,
+        "opening_terminal_delayed": 1,
+        "opening_terminal_checked": 1,
+        "opening_terminal_equivalent": 0,
+        "opening_terminal_used": 0
+      }
+    },
+    "suite_score": 0.525
+  }
+]

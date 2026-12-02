@@ -1,0 +1,431 @@
+{
+  "scopes": [
+    {
+      "deployment": "close",
+      "eligible": {},
+      "family": "open",
+      "opponent": "rules",
+      "scanned": [
+        {
+          "eligible": {},
+          "seed": 20261700
+        },
+        {
+          "eligible": {},
+          "seed": 20261701
+        },
+        {
+          "eligible": {},
+          "seed": 20261702
+        },
+        {
+          "eligible": {},
+          "seed": 20261703
+        },
+        {
+          "eligible": {},
+          "seed": 20261704
+        },
+        {
+          "eligible": {},
+          "seed": 20261705
+        },
+        {
+          "eligible": {},
+          "seed": 20261706
+        },
+        {
+          "eligible": {},
+          "seed": 20261707
+        },
+        {
+          "eligible": {},
+          "seed": 20261708
+        },
+        {
+          "eligible": {},
+          "seed": 20261709
+        },
+        {
+          "eligible": {},
+          "seed": 20261710
+        },
+        {
+          "eligible": {},
+          "seed": 20261711
+        }
+      ],
+      "seed": 20261700
+    },
+    {
+      "deployment": "close",
+      "eligible": {},
+      "family": "ridge",
+      "opponent": "rules",
+      "scanned": [
+        {
+          "eligible": {},
+          "seed": 20261712
+        },
+        {
+          "eligible": {},
+          "seed": 20261713
+        },
+        {
+          "eligible": {},
+          "seed": 20261714
+        },
+        {
+          "eligible": {},
+          "seed": 20261715
+        },
+        {
+          "eligible": {},
+          "seed": 20261716
+        },
+        {
+          "eligible": {},
+          "seed": 20261717
+        },
+        {
+          "eligible": {},
+          "seed": 20261718
+        },
+        {
+          "eligible": {},
+          "seed": 20261719
+        },
+        {
+          "eligible": {},
+          "seed": 20261720
+        },
+        {
+          "eligible": {},
+          "seed": 20261721
+        },
+        {
+          "eligible": {},
+          "seed": 20261722
+        },
+        {
+          "eligible": {},
+          "seed": 20261723
+        }
+      ],
+      "seed": 20261712
+    },
+    {
+      "deployment": "close",
+      "eligible": {},
+      "family": "crossing",
+      "opponent": "rules",
+      "scanned": [
+        {
+          "eligible": {},
+          "seed": 20261724
+        },
+        {
+          "eligible": {},
+          "seed": 20261725
+        },
+        {
+          "eligible": {},
+          "seed": 20261726
+        },
+        {
+          "eligible": {},
+          "seed": 20261727
+        },
+        {
+          "eligible": {},
+          "seed": 20261728
+        },
+        {
+          "eligible": {},
+          "seed": 20261729
+        },
+        {
+          "eligible": {},
+          "seed": 20261730
+        },
+        {
+          "eligible": {},
+          "seed": 20261731
+        },
+        {
+          "eligible": {},
+          "seed": 20261732
+        },
+        {
+          "eligible": {},
+          "seed": 20261733
+        },
+        {
+          "eligible": {},
+          "seed": 20261734
+        },
+        {
+          "eligible": {},
+          "seed": 20261735
+        }
+      ],
+      "seed": 20261724
+    },
+    {
+      "deployment": "close",
+      "eligible": {
+        "Enemy": [
+          "suppression-withdrawal"
+        ]
+      },
+      "family": "shield",
+      "opponent": "stock",
+      "scanned": [
+        {
+          "eligible": {},
+          "seed": 20261736
+        },
+        {
+          "eligible": {},
+          "seed": 20261737
+        },
+        {
+          "eligible": {
+            "Enemy": [
+              "suppression-withdrawal"
+            ]
+          },
+          "seed": 20261738
+        }
+      ],
+      "seed": 20261738
+    },
+    {
+      "deployment": "close",
+      "eligible": {},
+      "family": "spider",
+      "opponent": "stock",
+      "scanned": [
+        {
+          "eligible": {},
+          "seed": 20261748
+        },
+        {
+          "eligible": {},
+          "seed": 20261749
+        },
+        {
+          "eligible": {},
+          "seed": 20261750
+        },
+        {
+          "eligible": {},
+          "seed": 20261751
+        },
+        {
+          "eligible": {},
+          "seed": 20261752
+        },
+        {
+          "eligible": {},
+          "seed": 20261753
+        },
+        {
+          "eligible": {},
+          "seed": 20261754
+        },
+        {
+          "eligible": {},
+          "seed": 20261755
+        },
+        {
+          "eligible": {},
+          "seed": 20261756
+        },
+        {
+          "eligible": {},
+          "seed": 20261757
+        },
+        {
+          "eligible": {},
+          "seed": 20261758
+        },
+        {
+          "eligible": {},
+          "seed": 20261759
+        }
+      ],
+      "seed": 20261748
+    },
+    {
+      "deployment": "approach",
+      "eligible": {
+        "Allied": [
+          "covered-approach",
+          "covered-approach-alt"
+        ]
+      },
+      "family": "open",
+      "opponent": "stock",
+      "scanned": [
+        {
+          "eligible": {},
+          "seed": 20261760
+        },
+        {
+          "eligible": {},
+          "seed": 20261761
+        },
+        {
+          "eligible": {
+            "Allied": [
+              "covered-approach",
+              "covered-approach-alt"
+            ]
+          },
+          "seed": 20261762
+        }
+      ],
+      "seed": 20261762
+    },
+    {
+      "deployment": "approach",
+      "eligible": {
+        "Allied": [
+          "covered-approach",
+          "covered-approach-alt",
+          "disengage-one",
+          "suppression-withdrawal"
+        ],
+        "Enemy": [
+          "covered-approach",
+          "covered-approach-alt"
+        ]
+      },
+      "family": "ridge",
+      "opponent": "stock",
+      "scanned": [
+        {
+          "eligible": {
+            "Allied": [
+              "covered-approach",
+              "covered-approach-alt",
+              "disengage-one",
+              "suppression-withdrawal"
+            ],
+            "Enemy": [
+              "covered-approach",
+              "covered-approach-alt"
+            ]
+          },
+          "seed": 20261772
+        }
+      ],
+      "seed": 20261772
+    },
+    {
+      "deployment": "approach",
+      "eligible": {
+        "Allied": [
+          "covered-approach",
+          "covered-approach-alt"
+        ],
+        "Enemy": [
+          "covered-approach",
+          "covered-approach-alt",
+          "suppression-withdrawal"
+        ]
+      },
+      "family": "crossing",
+      "opponent": "stock",
+      "scanned": [
+        {
+          "eligible": {
+            "Allied": [
+              "covered-approach",
+              "covered-approach-alt"
+            ],
+            "Enemy": [
+              "covered-approach",
+              "covered-approach-alt",
+              "suppression-withdrawal"
+            ]
+          },
+          "seed": 20261784
+        }
+      ],
+      "seed": 20261784
+    },
+    {
+      "deployment": "approach",
+      "eligible": {
+        "Allied": [
+          "covered-approach",
+          "covered-approach-alt",
+          "disengage-one"
+        ],
+        "Enemy": [
+          "covered-approach",
+          "covered-approach-alt",
+          "disengage-one",
+          "suppression-withdrawal"
+        ]
+      },
+      "family": "shield",
+      "opponent": "rules",
+      "scanned": [
+        {
+          "eligible": {
+            "Allied": [
+              "covered-approach",
+              "covered-approach-alt",
+              "disengage-one"
+            ],
+            "Enemy": [
+              "covered-approach",
+              "covered-approach-alt",
+              "disengage-one",
+              "suppression-withdrawal"
+            ]
+          },
+          "seed": 20261796
+        }
+      ],
+      "seed": 20261796
+    },
+    {
+      "deployment": "approach",
+      "eligible": {
+        "Allied": [
+          "covered-approach",
+          "covered-approach-alt",
+          "suppression-withdrawal"
+        ],
+        "Enemy": [
+          "covered-approach",
+          "covered-approach-alt"
+        ]
+      },
+      "family": "spider",
+      "opponent": "rules",
+      "scanned": [
+        {
+          "eligible": {
+            "Allied": [
+              "covered-approach",
+              "covered-approach-alt",
+              "suppression-withdrawal"
+            ],
+            "Enemy": [
+              "covered-approach",
+              "covered-approach-alt"
+            ]
+          },
+          "seed": 20261808
+        }
+      ],
+      "seed": 20261808
+    }
+  ],
+  "selection": "input-only no response plus a terrain route; first sampled seed if absent"
+}
