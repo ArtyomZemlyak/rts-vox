@@ -881,5 +881,83 @@
     }
   ],
   "open_both_opponents_table_sha256": "841d52871842bd763343ae622124e75631072caa29ec6327a0d8c3a7e2e3150d",
-  "open_calibration_veto": false
+  "open_calibration_veto": false,
+  "open_development_gate_diagnostic": {
+    "opponent": "Rules",
+    "samples": {
+      "approach/crossing": {
+        "arenas": 6,
+        "points": 0.75,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "approach/open": {
+        "arenas": 6,
+        "points": 0.7916666666666666,
+        "worst": 0.25,
+        "below_registered_floor": [
+          {
+            "cohort": "P",
+            "seed": 20263056,
+            "points": 0.25
+          }
+        ]
+      },
+      "approach/ridge": {
+        "arenas": 6,
+        "points": 0.5,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "approach/shield": {
+        "arenas": 6,
+        "points": 0.7083333333333334,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "approach/spider": {
+        "arenas": 6,
+        "points": 0.9166666666666666,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "close/crossing": {
+        "arenas": 6,
+        "points": 0.8333333333333334,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "close/open": {
+        "arenas": 6,
+        "points": 0.5416666666666666,
+        "worst": 0.25,
+        "below_registered_floor": [
+          {
+            "cohort": "Q",
+            "seed": 20263091,
+            "points": 0.25
+          }
+        ]
+      },
+      "close/ridge": {
+        "arenas": 6,
+        "points": 0.75,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "close/shield": {
+        "arenas": 6,
+        "points": 0.6666666666666666,
+        "worst": 0.5,
+        "below_registered_floor": []
+      },
+      "close/spider": {
+        "arenas": 6,
+        "points": 0.75,
+        "worst": 0.5,
+        "below_registered_floor": []
+      }
+    },
+    "registered_seed_matches_run": 0
+  }
 }
