@@ -936,7 +936,7 @@ fn contact_trials(
             for (policy, (plan, outcome, work)) in results.into_iter().enumerate() {
                 let (key, features) = plan.zip(recorded.as_ref()).map_or(([3, 0, 0], [0; FEATURE_COUNT]),
                     |(plan, state)| (contact_key(plan), state.features(plan, state.frame.tick())));
-                let measures = if forecast_stats { format!("\t{:?}", work.as_array()) } else { String::new() };
+                let measures = if forecast_stats { work.measurements(settings.extends()) } else { String::new() };
                 write_row(policy, key, features, outcome, &measures);
             }
             return text;
@@ -947,13 +947,7 @@ fn contact_trials(
             (choice, work)
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
-        let mut measurements = String::new();
-        if forecast_stats {
-            write!(&mut measurements, "\t{:?}", work.as_array()).unwrap();
-            if settings.extends() {
-                write!(&mut measurements, "\t{}", work.extended()).unwrap();
-            }
-        }
+        let measurements = if forecast_stats { work.measurements(settings.extends()) } else { String::new() };
         write_row(0, key, features, finish_trial(world, end, allied), &measurements);
         return text;
     }
@@ -1061,7 +1055,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             "contact checkpoints need increasing positive offsets and an unweighted action table");
     assert!(!include_exchange || !checkpoints.is_empty(), "exchange observations need --preview-checkpoints");
     assert!(!forecast_batch || (forecast_ticks.is_some() && policies.len() >= 2 && screen.is_none()
-            && screen_weights.is_none() && extension.is_none()),
+            && screen_weights.is_none()),
             "forecast batch needs at least two static weights and a shared horizon");
     assert!(diversity.is_none() || policies.iter().all(|weights| weights.len() == INTERACTION_FEATURE_COUNT),
             "forecast diversity needs a shared 90-feature ranker for each policy");

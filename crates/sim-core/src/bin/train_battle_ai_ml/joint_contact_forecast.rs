@@ -64,8 +64,12 @@ impl Work {
         [self.baseline_ticks, self.screen_ticks, self.final_ticks, self.screened, self.finalists]
     }
 
-    pub(super) fn extended(&self) -> u32 {
-        self.extended
+    pub(super) fn measurements(&self, include_extended: bool) -> String {
+        if include_extended {
+            format!("\t{:?}\t{}", self.as_array(), self.extended)
+        } else {
+            format!("\t{:?}", self.as_array())
+        }
     }
 }
 
@@ -198,6 +202,10 @@ fn better_choice(gain: f64, plan: Plan, best: Option<(f64, Plan)>) -> bool {
     gain >= MIN_GAIN && best.is_none_or(|(previous, selected)| {
         gain > previous || (gain == previous && contact_key(plan) < contact_key(selected))
     })
+}
+
+fn can_extend(gain: f64, world: &BlastRange) -> bool {
+    (-MIN_GAIN..MIN_GAIN).contains(&gain) && both_sides_armed(world)
 }
 
 fn rank_plans(plans: &[Plan], state: &RecordedDecision, ranker: Ranker<'_>, contexts: &context::ByAction) -> Vec<Plan> {
@@ -351,9 +359,7 @@ pub(super) fn select(
             best_stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, outcome));
             veto_short_choice = settings.calibration.is_some() && quality <= baseline_quality - CALIBRATION_MARGIN;
             uncertain.clear();
-        } else if extension.is_some() && best.is_none() && (-MIN_GAIN..MIN_GAIN).contains(&gain)
-            && both_sides_armed(&world)
-        {
+        } else if extension.is_some() && best.is_none() && can_extend(gain, &world) {
             uncertain.push((plan, world));
         }
         best_stops_search && settings.early_stop.is_some_and(|stop| work.finalists as usize >= stop.min_finalists)
@@ -424,6 +430,8 @@ struct CachedBranch {
     ticks: u32,
     stops_search: bool,
     veto: bool,
+    can_extend: bool,
+    extended: Option<(f64, u32)>,
     world: Option<BlastRange>,
     outcome: Option<MatchOutcome>,
 }
@@ -438,7 +446,8 @@ pub(super) fn select_batch(
 ) -> Vec<(Option<Plan>, MatchOutcome, Work)> {
     let plans = state.contact_options();
     let start = original.tick;
-    let end = state.frame.tick().saturating_add(settings.horizon).min(state.end);
+    let at = |offset| state.frame.tick().saturating_add(offset).min(state.end);
+    let end = at(settings.horizon);
     let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
     let (control, baseline_quality) = if !plans.is_empty() && policies.iter().any(|weights| weights.iter().any(|&w| w != 0)) {
         let (outcome, quality) = final_preview(&mut original, state, end, settings.calibration);
@@ -447,13 +456,14 @@ pub(super) fn select_batch(
         (0.0, 0.0)
     };
     let baseline_ticks = original.tick - start;
-    let mut original = Some(original);
-    let mut baseline = None;
+    let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(&original));
+    let mut extended_control = None;
     let mut branches = BTreeMap::new();
-    policies.iter().map(|weights| {
+    let decisions: Vec<_> = policies.iter().map(|weights| {
         let mut work = Work::default();
         let mut best = None;
         let mut best_stops_search = false;
+        let mut uncertain = Vec::new();
         if !plans.is_empty() && weights.iter().any(|&w| w != 0) {
             work.baseline_ticks = baseline_ticks;
             let settings = Settings { ranker: Ranker::Static(weights), ..settings };
@@ -465,7 +475,9 @@ pub(super) fn select_batch(
                     let gain = score(preview.score) - control;
                     let stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, preview));
                     let veto = settings.calibration.is_some() && quality <= baseline_quality - CALIBRATION_MARGIN;
-                    Some(CachedBranch { gain, ticks: world.tick - start, stops_search, veto, world: Some(world), outcome: None })
+                    let can_extend = extension.is_some() && can_extend(gain, &world);
+                    Some(CachedBranch { gain, ticks: world.tick - start, stops_search, veto, can_extend, extended: None,
+                                        world: Some(world), outcome: None })
                 });
                 let Some(branch) = branch else { return Visit::Reject; };
                 work.final_ticks += branch.ticks;
@@ -473,6 +485,8 @@ pub(super) fn select_batch(
                 if better_choice(branch.gain, plan, best) {
                     best = Some((branch.gain, plan));
                     best_stops_search = branch.stops_search;
+                } else if best.is_none() && branch.can_extend {
+                    uncertain.push(plan);
                 }
                 if best_stops_search && settings.early_stop.is_some_and(|stop| work.finalists as usize >= stop.min_finalists) {
                     Visit::Stop
@@ -481,7 +495,40 @@ pub(super) fn select_batch(
                 }
             });
         }
-        if let Some((_, plan)) = best.filter(|&(_, plan)| !branches[&plan].as_ref().expect("chosen forecast branch").veto) {
+        if let Some((_, plan)) = best {
+            let branch = branches[&plan].as_ref().expect("chosen short forecast branch");
+            return ((!branch.veto).then_some(plan), work);
+        }
+        if let Some(long) = extension.filter(|_| !uncertain.is_empty()) {
+            let (long_control, control_ticks) = *extended_control.get_or_insert_with(|| {
+                let start = original.tick;
+                let outcome = advance_contact_preview(&mut original, long, state.allied);
+                (score(outcome.score), original.tick - start)
+            });
+            work.baseline_ticks += control_ticks;
+            for plan in uncertain {
+                let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("ambiguous forecast branch");
+                let (gain, ticks) = *branch.extended.get_or_insert_with(|| {
+                    let world = branch.world.as_mut().expect("forecast has not been finished");
+                    let start = world.tick;
+                    let outcome = advance_contact_preview(world, long, state.allied);
+                    (score(outcome.score) - long_control, world.tick - start)
+                });
+                work.final_ticks += ticks;
+                work.extended += 1;
+                if better_choice(gain, plan, best) {
+                    best = Some((gain, plan));
+                }
+            }
+        }
+        (best.map(|(_, plan)| plan), work)
+    }).collect();
+
+    // Keep every selected world available until all policies have finished their searches.
+    let mut original = Some(original);
+    let mut baseline = None;
+    decisions.into_iter().map(|(plan, work)| {
+        if let Some(plan) = plan {
             let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("chosen forecast branch");
             let outcome = *branch.outcome.get_or_insert_with(|| {
                 finish_trial(branch.world.take().expect("unused forecast continuation"), state.end, state.allied)

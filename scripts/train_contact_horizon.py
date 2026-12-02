@@ -11,6 +11,7 @@ from statistics import mean
 import numpy as np
 
 import calibrate_contact_forecast as calibration
+from contact_exchange_features import exchange_features, short_exchange
 
 
 contact = calibration.contact
@@ -32,20 +33,11 @@ def extra_checkpoints(indices, use_exchange):
                     state = rows.setdefault((*key, row["side"]), {})
                     action = tuple(json.loads(row["action"]))
                     middle = json.loads(row["forecast_middle"])
-                    exchange = json.loads(row["exchange"])[:3] if use_exchange else []
+                    exchange = short_exchange(row) if use_exchange else []
                     if action in state or len(middle) != len(HORIZONS) or any(len(point) != 8 for point in middle):
                         raise ValueError(f"Malformed intermediate trajectory in {path}")
-                    if use_exchange and (len(exchange) != 3 or any(len(point) != 12 for point in exchange)):
-                        raise ValueError(f"Malformed short exchange observations in {path}")
                     state[action] = middle, exchange
     return rows
-
-
-def exchange_features(points):
-    scales = [4, 4, 80, 80, 8, 8, 8, 8, 1024, 1024, 8, 8]
-    if not points:
-        return np.empty(0)
-    return np.minimum(1, np.array(points) / scales).flatten()
 
 
 def make_dataset(states, traces, extended, middle, weights):

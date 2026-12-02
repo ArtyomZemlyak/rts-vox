@@ -32,11 +32,11 @@ def load_rows(path, batched, expected):
     return result
 
 
-def evaluate(scope, weights, reverse):
+def evaluate(scope, weights, reverse, *, worker=WORKER, threads=1, limit=2, extra_flags=()):
     family, seed, deployment, mixed, opponent, stop = scope
     stem = f"{family}-{seed}-{opponent}"
     arguments = ["--family", family, "--after-first-shot", "--expanded-menu", "--contact-context",
-                 "--forecast-ticks=160", "--forecast-limit=2", "--forecast-stats"]
+                 "--forecast-ticks=160", f"--forecast-limit={limit}", "--forecast-stats", *extra_flags]
     if mixed:
         arguments.append("--mixed-armies")
     if opponent == "v18":
@@ -46,11 +46,11 @@ def evaluate(scope, weights, reverse):
 
     def run(name, arms, batched, index=0):
         path = Path(f"{name}-{stem}.tsv")
-        cmd = [str(WORKER), "--probe-adaptive-contact", str(contact.MODEL), str(path), str(seed), "1",
+        cmd = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(path), str(seed), "1",
                deployment, *arguments, *[f"--weights={weight}" for weight in arms]]
         if batched:
             cmd.append("--forecast-batch")
-        stdout, cpu = contact.run_worker(cmd, name)
+        stdout, cpu = contact.run_worker(cmd, name, threads=threads)
         assert stdout.strip() == f"ADAPTIVE_CONTACT 2 {2 * len(arms)}"
         return load_rows(path, batched, index), cpu
 
@@ -73,6 +73,9 @@ def evaluate(scope, weights, reverse):
     assert ordinary == batch, (stem, [key for key, row in ordinary.items() if batch.get(key) != row])
     result = dict(family=family, seed=seed, deployment=deployment, mixed=mixed, opponent=opponent, early_stop=stop,
                   rows=len(batch), separate_cpu_seconds=separate_cpu, batch_cpu_seconds=batch_cpu)
+    if extra_flags:
+        result["extra_flags"] = extra_flags
+        result["logical_extended_branches"] = sum(int(row.get("forecast_extended", 0)) for row in batch.values())
     Path(f"batch-result-{stem}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(f"Completed {stem} separate={separate_cpu:.2f} batch={batch_cpu:.2f}", flush=True)
     return result

@@ -4,15 +4,18 @@
 import argparse
 import hashlib
 import json
+from itertools import combinations
 from pathlib import Path
 from statistics import mean
 
 import numpy as np
 
+from contact_exchange_features import exchange_features, load_exchange
 import train_contact_expected_pair as contact
 
 
 MIN_CHANGE = .10
+ORDINARY_FEATURES = 22
 MODEL_NAMES = ("heuristic", "calibrated-veto", "calibrated-choice")
 
 
@@ -31,22 +34,39 @@ def terminal_forecast(trace, inputs, weights):
     return float(np.clip(inputs @ weights / contact.phase.WEIGHT_SCALE, -1, 1))
 
 
-def prepare(states, traces):
+def prepare(states, traces, exchanges=None):
     rows = []
     for state in states:
         key = contact.cascade.state_key(state)
         measured = traces[key]
         outcomes = {action: state.baseline + 2 * row[1] for action, row in state.options.items()}
         outcomes[contact.phase.BASE] = state.baseline
-        rows.append({action: (trace, features(trace), outcomes[action]) for action, trace in measured.items()})
+        observed_exchange = exchanges[key] if exchanges is not None else {}
+        if exchanges is not None and observed_exchange.keys() != measured.keys():
+            raise ValueError(f"Exchange observations disagree with forecast actions in {key}")
+        rows.append({action: (trace, np.concatenate((features(trace), exchange_features(observed_exchange.get(action)))),
+                              outcomes[action]) for action, trace in measured.items()})
     return rows
 
 
-def fit(rows, folds, benchmark_cuda):
+def pairwise_examples(actions):
+    transformed = []
+    for trace, inputs, win in actions.values():
+        active = min(trace[-1][3:5]) > 0
+        # A terminated branch has a known contribution and no coefficients.
+        transformed.append((inputs if active else np.zeros_like(inputs),
+                            win if active else win - trace[-1][0], active))
+    return [(left - right, win - other_win)
+            for (left, win, active), (right, other_win, other_active) in combinations(transformed, 2)
+            if active or other_active]
+
+
+def fit(rows, folds, benchmark_cuda, paired=False):
     examples = []
     for index, actions in enumerate(rows):
-        active = [(inputs, win) for trace, inputs, win in actions.values() if min(trace[-1][3:5]) > 0]
-        examples.extend((index, inputs, win, 1 / len(active)) for inputs, win in active)
+        samples = pairwise_examples(actions) if paired else [
+            (inputs, win) for trace, inputs, win in actions.values() if min(trace[-1][3:5]) > 0]
+        examples.extend((index, inputs, win, 1 / len(samples)) for inputs, win in samples)
     if not examples:
         raise ValueError("Calibration needs examples still active at the last checkpoint")
     indices = np.array([row[0] for row in examples])
@@ -54,9 +74,10 @@ def fit(rows, folds, benchmark_cuda):
     wins = np.array([row[2] for row in examples])
     mass = np.array([row[3] for row in examples])
     sample_weights = np.stack([mask[indices] * mass for mask in folds.values()])
-    penalty = np.diag([.25] + [.75] * (inputs.shape[1] - 1))
+    penalty = np.diag([.25] + [.75] * (ORDINARY_FEATURES - 1) + [1.5] * (inputs.shape[1] - ORDINARY_FEATURES))
     (bank,), timing = contact.shortlist.fit([(inputs, sample_weights, wins, penalty)], benchmark_cuda)
-    return bank, dict(timing, active_examples=len(examples))
+    sample_count = "training_pairs" if paired else "active_examples"
+    return bank, {**timing, sample_count: len(examples)}
 
 
 def rejudge(orders, short_pick, legacy, predictions):
@@ -71,6 +92,7 @@ def rejudge(orders, short_pick, legacy, predictions):
 
 def evaluate(states, measurements, traces, extended, folds, bank, rank_weights):
     results = {name: {} for name in MODEL_NAMES}
+    forecast_errors = {}
     for (fold, mask), weights in zip(folds.items(), bank, strict=True):
         if fold == "full":
             continue
@@ -85,6 +107,12 @@ def evaluate(states, measurements, traces, extended, folds, bank, rank_weights):
             original = contact.select_action(orders, short, extended.get(key))
             contenders = [contact.phase.BASE, *orders]
             estimates = {action: terminal_forecast(*actions[action][:2], weights) for action in contenders}
+            pending = [action for action in contenders if min(short[action][-1][3:5]) > 0]
+            if pending:
+                # Weight battles equally even if they have different numbers of active branches.
+                calibrated_mse = mean((estimates[action] - actions[action][2]) ** 2 for action in pending)
+                raw_mse = mean((short[action][-1][0] - actions[action][2]) ** 2 for action in pending)
+                forecast_errors.setdefault(split, []).append((calibrated_mse, raw_mse))
             choices = (original, *rejudge(orders, first, original, estimates))
             for name, choice in zip(MODEL_NAMES, choices, strict=True):
                 actual = choice or contact.phase.BASE
@@ -95,7 +123,8 @@ def evaluate(states, measurements, traces, extended, folds, bank, rank_weights):
                     changed=choice != original, estimate=estimates[actual], control_estimate=estimates[contact.phase.BASE],
                     observed=actions[actual][2], raw_estimate=short[actual][-1][0],
                     active_at_160=min(short[actual][-1][3:5]) > 0))
-    return results
+    return results, {split: dict(states=len(rows), calibrated_mse=mean(value[0] for value in rows),
+                                 raw_mse=mean(value[1] for value in rows)) for split, rows in forecast_errors.items()}
 
 
 def summarize(results):
@@ -120,6 +149,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--diagnostic", type=Path, action="append", default=[])
     parser.add_argument("--prior", type=Path, required=True)
+    parser.add_argument("--exchange", action="store_true")
+    parser.add_argument("--paired", action="store_true", help="fit differences between orders in the same battle")
     parser.add_argument("--benchmark-cuda", action="store_true")
     parser.add_argument("indices", type=Path, nargs="+")
     args = parser.parse_args()
@@ -130,9 +161,9 @@ def main():
     folds = contact.trajectory.fitting_folds(states)
     groups = np.array([state.seed % 4 for state in states])
     folds.update({f"seed-group/{group}": groups != group for group in sorted(set(groups))})
-    rows = prepare(states, traces)
-    bank, timing = fit(rows, folds, args.benchmark_cuda)
-    results = evaluate(states, rows, traces, extended, folds, bank, rank_weights)
+    rows = prepare(states, traces, load_exchange(args.indices) if args.exchange else None)
+    bank, timing = fit(rows, folds, args.benchmark_cuda, args.paired)
+    results, forecast_errors = evaluate(states, rows, traces, extended, folds, bank, rank_weights)
     for index in args.diagnostic:
         held, measured, long = contact.read_states([index], True)
         if {state.seed for state in held} & {state.seed for state in states}:
@@ -141,7 +172,9 @@ def main():
         if split in results[MODEL_NAMES[0]]:
             raise ValueError(f"Repeated diagnostic group {split}")
         test = {f"{split}/holdout": np.zeros(len(held), dtype=bool)}
-        active = evaluate(held, prepare(held, measured), measured, long, test, bank[:1], rank_weights)
+        observations = load_exchange([index]) if args.exchange else None
+        active, errors = evaluate(held, prepare(held, measured, observations), measured, long, test, bank[:1], rank_weights)
+        forecast_errors.update(errors)
         for name, reports in active.items():
             results[name].update(reports)
 
@@ -151,7 +184,8 @@ def main():
         raise ValueError("Calibration weights are out of range")
     path = args.out / "calibration.txt"
     path.write_text(",".join(map(str, coefficients)), encoding="ascii")
-    report = dict(states=len(states), timing=timing, coefficients=coefficients, models=summarize(results),
+    report = dict(states=len(states), timing=timing, exchange=args.exchange, paired=args.paired, coefficients=coefficients,
+                  forecast_errors=forecast_errors, models=summarize(results),
                   digests={str(file): hashlib.sha256(file.read_bytes()).hexdigest()
                            for file in [args.prior, *args.indices, *args.diagnostic, path]})
     (args.out / "fit-index.json").write_text(json.dumps(dict(**report, predictions=results), indent=2), encoding="utf-8")

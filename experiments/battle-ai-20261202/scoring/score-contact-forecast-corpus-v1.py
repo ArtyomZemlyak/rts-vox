@@ -36,7 +36,8 @@ def scopes():
                     yield family, seed, deployment, (roster + approach + index) % 2 == 0, opponent
 
 
-def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=(), worker=WORKER, exchange=False):
+def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=(), worker=WORKER, exchange=False,
+             after_shot=True):
     family, seed, deployment, mixed, opponent = scope
     name = f"{family}-{seed}-{opponent}"
     if delay:
@@ -47,8 +48,10 @@ def evaluate(scope, weights, threads=2, *, delay=0, cohort="o", middle=(), worke
     offsets = (*CHECKPOINTS[:3], *middle, CHECKPOINTS[-1], 4294967295)
     checkpoints = ",".join(map(str, offsets))
     command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
-               deployment, "--family", family, "--after-first-shot", "--expanded-menu", "--contact-context",
+               deployment, "--family", family, "--expanded-menu", "--contact-context",
                f"--preview-checkpoints={checkpoints}"]
+    if after_shot:
+        command.append("--after-first-shot")
     if exchange:
         command.append("--preview-exchange")
     if delay:

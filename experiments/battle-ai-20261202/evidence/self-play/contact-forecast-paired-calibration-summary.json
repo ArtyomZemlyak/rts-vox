@@ -1,0 +1,210 @@
+{
+  "states": 240,
+  "source_indices": {
+    "contact-abc-shortlist-v1/forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "node_0/trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+    "node_0/forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+    "contact-exchange-regressions-v1/diagnostic-index.json": "05a66e95beeee3c3d6f74ce5d07a2f3cdde1dbcab8c7291564a055461ef8aa14"
+  },
+  "models": {
+    "absolute": {
+      "source_sha256": "b6e2749588ebe62951225bba44fc52d6136c11cd977b1013b96b415a571b74ac",
+      "timing": {
+        "device": "cpu",
+        "active_examples": 1231
+      },
+      "coefficients": [
+        -393,
+        1990,
+        -1448,
+        -1555,
+        -141,
+        -1015,
+        2852,
+        -297,
+        1223,
+        -1708,
+        -255,
+        573,
+        -928,
+        443,
+        -839,
+        6000,
+        -2698,
+        5125,
+        -1652,
+        -2970,
+        864,
+        1496
+      ],
+      "forecast_errors": {
+        "family": {
+          "states": 213,
+          "calibrated_mse": 0.5438758848865332,
+          "raw_mse": 0.5485133020344288
+        },
+        "cohort": {
+          "states": 213,
+          "calibrated_mse": 0.5477913352556851,
+          "raw_mse": 0.5485133020344288
+        },
+        "deployment": {
+          "states": 213,
+          "calibrated_mse": 0.5306793220835999,
+          "raw_mse": 0.5485133020344288
+        },
+        "opponent": {
+          "states": 213,
+          "calibrated_mse": 0.5373907683521378,
+          "raw_mse": 0.5485133020344288
+        },
+        "seed-group": {
+          "states": 213,
+          "calibrated_mse": 0.5353057777208582,
+          "raw_mse": 0.5485133020344288
+        },
+        "diagnostic-e": {
+          "states": 40,
+          "calibrated_mse": 0.33862973429300763,
+          "raw_mse": 0.34375
+        },
+        "diagnostic-exchange-regressions": {
+          "states": 6,
+          "calibrated_mse": 0.34841771968148183,
+          "raw_mse": 0.4166666666666667
+        }
+      },
+      "points": {
+        "heuristic": {
+          "family": 0.6833333333333333,
+          "cohort": 0.6833333333333333,
+          "deployment": 0.6833333333333333,
+          "opponent": 0.6833333333333333,
+          "seed-group": 0.6833333333333333,
+          "diagnostic-e": 0.6770833333333333,
+          "diagnostic-exchange-regressions": 0.5
+        },
+        "calibrated-veto": {
+          "family": 0.6833333333333333,
+          "cohort": 0.6833333333333333,
+          "deployment": 0.6833333333333333,
+          "opponent": 0.6833333333333333,
+          "seed-group": 0.6833333333333333,
+          "diagnostic-e": 0.6770833333333333,
+          "diagnostic-exchange-regressions": 0.5833333333333334
+        },
+        "calibrated-choice": {
+          "family": 0.6854166666666666,
+          "cohort": 0.6875,
+          "deployment": 0.6812499999999999,
+          "opponent": 0.6833333333333333,
+          "seed-group": 0.6812499999999999,
+          "diagnostic-e": 0.6770833333333333,
+          "diagnostic-exchange-regressions": 0.5833333333333334
+        }
+      }
+    },
+    "pairwise": {
+      "source_sha256": "f026c06c0aa7eaf66d38ec5ca74469e84f344cbcf195fba7183eaaf23183d79f",
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 4.0562499925727025,
+          "cuda": 1.3237499952083454
+        },
+        "coefficient_parity": true,
+        "training_pairs": 4280
+      },
+      "coefficients": [
+        974,
+        4358,
+        -2572,
+        -4251,
+        -445,
+        2764,
+        -1181,
+        -2640,
+        1980,
+        -871,
+        2674,
+        24,
+        -415,
+        -1712,
+        160,
+        7010,
+        -1974,
+        1401,
+        1913,
+        -3611,
+        467,
+        278
+      ],
+      "forecast_errors": {
+        "family": {
+          "states": 213,
+          "calibrated_mse": 0.5610607285686728,
+          "raw_mse": 0.5485133020344288
+        },
+        "cohort": {
+          "states": 213,
+          "calibrated_mse": 0.536410235949349,
+          "raw_mse": 0.5485133020344288
+        },
+        "deployment": {
+          "states": 213,
+          "calibrated_mse": 0.5213425657789296,
+          "raw_mse": 0.5485133020344288
+        },
+        "opponent": {
+          "states": 213,
+          "calibrated_mse": 0.5344873205486071,
+          "raw_mse": 0.5485133020344288
+        },
+        "seed-group": {
+          "states": 213,
+          "calibrated_mse": 0.5363734951288782,
+          "raw_mse": 0.5485133020344288
+        },
+        "diagnostic-e": {
+          "states": 40,
+          "calibrated_mse": 0.3445296354493127,
+          "raw_mse": 0.34375
+        },
+        "diagnostic-exchange-regressions": {
+          "states": 6,
+          "calibrated_mse": 0.3983371695025315,
+          "raw_mse": 0.4166666666666667
+        }
+      },
+      "points": {
+        "heuristic": {
+          "family": 0.6833333333333333,
+          "cohort": 0.6833333333333333,
+          "deployment": 0.6833333333333333,
+          "opponent": 0.6833333333333333,
+          "seed-group": 0.6833333333333333,
+          "diagnostic-e": 0.6770833333333333,
+          "diagnostic-exchange-regressions": 0.5
+        },
+        "calibrated-veto": {
+          "family": 0.6833333333333333,
+          "cohort": 0.6833333333333333,
+          "deployment": 0.6833333333333333,
+          "opponent": 0.6833333333333333,
+          "seed-group": 0.6833333333333333,
+          "diagnostic-e": 0.6770833333333333,
+          "diagnostic-exchange-regressions": 0.5
+        },
+        "calibrated-choice": {
+          "family": 0.6854166666666666,
+          "cohort": 0.6812499999999999,
+          "deployment": 0.6812499999999999,
+          "opponent": 0.6749999999999999,
+          "seed-group": 0.6791666666666666,
+          "diagnostic-e": 0.65625,
+          "diagnostic-exchange-regressions": 0.5833333333333334
+        }
+      }
+    }
+  }
+}
