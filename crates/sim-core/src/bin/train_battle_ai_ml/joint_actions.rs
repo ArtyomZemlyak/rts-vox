@@ -921,7 +921,7 @@ fn contact_trials(
     checkpoints: &[u32],
     forecast: Option<forecast::Settings<'_>>,
     forecast_stats: bool,
-    forecast_batch: bool,
+    batch_slots: Option<&[Option<forecast::PairSlot<'_>>]>,
     include_context: bool,
     include_exchange: bool,
     mode: DecisionMode,
@@ -960,9 +960,10 @@ fn contact_trials(
         text.push('\n');
     };
     if let Some(settings) = forecast {
-        if forecast_batch {
+        if let Some(slots) = batch_slots {
+            let show_paired_slot = slots.iter().any(Option::is_some);
             let results = match recorded.as_ref() {
-                Some(state) => forecast::select_batch(original, &origin, state, settings, policies, &contexts),
+                Some(state) => forecast::select_batch(original, &origin, state, settings, policies, slots, &contexts),
                 None => {
                     let outcome = finish_trial(original, end, allied);
                     policies.iter().map(|_| (None, outcome, forecast::Work::default())).collect()
@@ -971,7 +972,7 @@ fn contact_trials(
             for (policy, (plan, outcome, work)) in results.into_iter().enumerate() {
                 let (key, features) = plan.zip(recorded.as_ref()).map_or(([3, 0, 0], [0; FEATURE_COUNT]),
                     |(plan, state)| (contact_key(plan), state.features(plan, state.frame.tick())));
-                let measures = if forecast_stats { work.measurements(settings) } else { String::new() };
+                let measures = if forecast_stats { work.measurements(settings, show_paired_slot) } else { String::new() };
                 write_row(policy, key, features, outcome, &measures);
             }
             return text;
@@ -982,7 +983,7 @@ fn contact_trials(
             (choice, work)
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
-        let measurements = if forecast_stats { work.measurements(settings) } else { String::new() };
+        let measurements = if forecast_stats { work.measurements(settings, settings.uses_paired_slot()) } else { String::new() };
         write_row(0, key, features, finish_trial(world, end, allied), &measurements);
         return text;
     }
@@ -1050,10 +1051,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
-    let pair_slot = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-paired-slot="));
+    let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
         DecisionMode::PairedMoveLabels
-    } else if pair_slot.is_some() || flags.clone().any(|arg| arg == "--expanded-menu") {
+    } else if !pair_specs.is_empty() || flags.clone().any(|arg| arg == "--expanded-menu") {
         DecisionMode::ExpandedContact
     } else {
         DecisionMode::Contact
@@ -1095,10 +1096,19 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
-    assert!(pair_slot.is_none() || !forecast_batch, "the paired slot uses one static ranking at a time");
-    let pair_weights = pair_slot.filter(|&value| value != "fixed")
-        .map(|path| parse_vec(fs::read_to_string(path).expect("read paired-slot weights").trim()));
-    let pair_slot = pair_slot.map(|_| pair_weights.as_deref().map_or(forecast::PairSlot::Fixed, forecast::PairSlot::Learned));
+    assert!(pair_specs.is_empty() || (forecast_ticks.is_some() && pair_specs.len() == if forecast_batch { policies.len() } else { 1 }),
+            "paired slots need one entry per forecast policy");
+    let pair_weights: Vec<_> = pair_specs.iter().map(|&spec| match spec {
+        "off" | "fixed" => None,
+        path => Some(parse_vec(fs::read_to_string(path).expect("read paired-slot weights").trim())),
+    }).collect();
+    let pair_slots: Vec<_> = pair_specs.iter().zip(&pair_weights).map(|(&spec, weights)| match spec {
+        "off" => None,
+        "fixed" => Some(forecast::PairSlot::Fixed),
+        _ => Some(forecast::PairSlot::Learned(weights.as_deref().expect("paired-slot coefficients"))),
+    }).collect();
+    let batch_slots = forecast_batch.then_some(pair_slots.as_slice());
+    let pair_slot = if forecast_batch { None } else { pair_slots.first().copied().flatten() };
     assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
             "paired moves are available for unweighted labels only");
     let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
@@ -1118,6 +1128,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let first_policy = if forecast_batch { &policies[..1] } else { &policies };
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot);
+    if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
+        settings.validate_batch_slots(&policies, slots);
+    }
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -1156,7 +1169,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, forecast_batch,
+                       &policies, preview_ticks, &checkpoints, forecast, forecast_stats, batch_slots,
                        include_context, include_exchange, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
@@ -1181,7 +1194,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         if forecast.is_some_and(|settings| settings.extends()) {
             text.push_str("\tforecast_extended");
         }
-        if forecast.is_some_and(|settings| settings.uses_paired_slot()) {
+        if pair_slots.iter().any(Option::is_some) {
             text.push_str("\tforecast_paired_slot");
         }
     }

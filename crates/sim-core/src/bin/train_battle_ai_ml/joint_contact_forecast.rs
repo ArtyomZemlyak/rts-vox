@@ -50,13 +50,33 @@ pub(super) struct Settings<'a> {
     pair_slot: Option<PairSlot<'a>>,
 }
 
-impl Settings<'_> {
+impl<'a> Settings<'a> {
     pub(super) fn extends(self) -> bool {
         self.extension.is_some()
     }
 
     pub(super) fn uses_paired_slot(self) -> bool {
         self.pair_slot.is_some()
+    }
+
+    fn with_paired_slot(self, pair_slot: Option<PairSlot<'a>>) -> Self {
+        if let Some(slot) = pair_slot {
+            assert!(self.limit == 3 && self.early_stop.is_none() && self.diversity.is_none() && self.calibration.is_none()
+                && matches!(self.ranker, Ranker::Static(weights) if weights.len() == INTERACTION_FEATURE_COUNT),
+                "a paired slot needs three static forecasts and shared 90-feature ordinary weights");
+            if let PairSlot::Learned(weights) = slot {
+                assert!(weights.len() == 1 + 2 * INTERACTION_FEATURE_COUNT
+                    && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
+                    "the paired slot needs 181 bounded coefficients");
+            }
+        }
+        Self { pair_slot, ..self }
+    }
+
+    pub(super) fn validate_batch_slots(self, policies: &'a [Vec<i32>], slots: &[Option<PairSlot<'a>>]) {
+        for (weights, &slot) in policies.iter().zip(slots) {
+            Self { ranker: Ranker::Static(weights), ..self }.with_paired_slot(slot);
+        }
     }
 }
 
@@ -76,12 +96,12 @@ impl Work {
         [self.baseline_ticks, self.screen_ticks, self.final_ticks, self.screened, self.finalists]
     }
 
-    pub(super) fn measurements(&self, settings: Settings<'_>) -> String {
+    pub(super) fn measurements(&self, settings: Settings<'_>, show_paired_slot: bool) -> String {
         let mut output = format!("\t{:?}", self.as_array());
         if settings.extends() {
             write!(output, "\t{}", self.extended).unwrap();
         }
-        if settings.uses_paired_slot() {
+        if show_paired_slot {
             write!(output, "\t{:?}", self.paired_slot.unwrap_or([3, 0, 0])).unwrap();
         }
         output
@@ -141,17 +161,8 @@ pub(super) fn settings<'a>(
     assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
-    if let Some(slot) = pair_slot {
-        assert!(limit == 3 && early_stop.is_none() && diversity.is_none() && calibration.is_none()
-            && matches!(ranker, Ranker::Static(weights) if weights.len() == INTERACTION_FEATURE_COUNT),
-            "a paired slot needs three static forecasts and shared 90-feature ordinary weights");
-        if let PairSlot::Learned(weights) = slot {
-            assert!(weights.len() == 1 + 2 * INTERACTION_FEATURE_COUNT
-                && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
-                "the paired slot needs 181 bounded coefficients");
-        }
-    }
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, pair_slot })
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, pair_slot: None }
+        .with_paired_slot(pair_slot))
 }
 
 fn round_metric(value: f64) -> f64 {
@@ -551,6 +562,7 @@ pub(super) fn select_batch(
     state: &RecordedDecision,
     settings: Settings<'_>,
     policies: &[Vec<i32>],
+    pair_slots: &[Option<PairSlot<'_>>],
     contexts: &context::ByAction,
 ) -> Vec<(Option<Plan>, MatchOutcome, Work)> {
     let plans = state.contact_options();
@@ -568,7 +580,7 @@ pub(super) fn select_batch(
     let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(&original));
     let mut extended_control = None;
     let mut branches = BTreeMap::new();
-    let decisions: Vec<_> = policies.iter().map(|weights| {
+    let decisions: Vec<_> = policies.iter().enumerate().map(|(index, weights)| {
         let mut work = Work::default();
         let mut best = None;
         let mut best_stops_search = false;
@@ -576,9 +588,9 @@ pub(super) fn select_batch(
         if !plans.is_empty() && weights.iter().any(|&w| w != 0) {
             work.baseline_ticks = baseline_ticks;
             let settings = Settings { ranker: Ranker::Static(weights), ..settings };
-            visit_ranked(&plans, state, settings, contexts, |plan| {
+            let mut visit = |plan, prepared: Option<BlastRange>| {
                 let branch = branches.entry(plan).or_insert_with(|| {
-                    let mut world = apply_contact_plan(origin(), state, plan)?;
+                    let mut world = prepared.or_else(|| apply_contact_plan(origin(), state, plan))?;
                     let start = world.tick;
                     let (preview, quality) = final_preview(&mut world, state, end, settings.calibration);
                     let gain = score(preview.score) - control;
@@ -602,7 +614,16 @@ pub(super) fn select_batch(
                 } else {
                     Visit::Accept
                 }
-            });
+            };
+            if let Some(slot) = pair_slots.get(index).copied().flatten() {
+                let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot);
+                work.paired_slot = shortlist.last().map(|(plan, _)| contact_key(*plan)).filter(|key| key[0] == 4);
+                for (plan, world) in shortlist {
+                    visit(plan, Some(world));
+                }
+            } else {
+                visit_ranked(&plans, state, settings, contexts, |plan| visit(plan, None));
+            }
         }
         if let Some((_, plan)) = best {
             let branch = branches[&plan].as_ref().expect("chosen short forecast branch");

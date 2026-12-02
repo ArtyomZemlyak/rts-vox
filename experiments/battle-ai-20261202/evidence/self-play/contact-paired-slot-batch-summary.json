@@ -1,0 +1,93 @@
+{
+  "cases": [
+    {
+      "scope": [
+        "shield",
+        20263444,
+        "close",
+        false,
+        "rules"
+      ],
+      "rows": 6,
+      "solo_cpu": 45.90625,
+      "batch_cpu": 26.234375,
+      "checked": {
+        "Allied": {
+          "slot": [
+            4,
+            1,
+            3
+          ],
+          "action": [
+            4,
+            1,
+            3
+          ],
+          "outcome": 1
+        },
+        "Enemy": {
+          "slot": [
+            4,
+            3,
+            16
+          ],
+          "action": [
+            4,
+            3,
+            16
+          ],
+          "outcome": 1
+        }
+      },
+      "extended": 18
+    },
+    {
+      "scope": [
+        "open",
+        20263561,
+        "close",
+        true,
+        "v18"
+      ],
+      "rows": 6,
+      "solo_cpu": 38.421875,
+      "batch_cpu": 21.6875,
+      "checked": {
+        "Allied": {
+          "slot": [
+            4,
+            1,
+            4
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": -1
+        },
+        "Enemy": {
+          "slot": [
+            4,
+            0,
+            15
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1
+        }
+      },
+      "extended": 0
+    }
+  ],
+  "worker_sha256": "6d42e9203c21fe37e0fa85a631a8643d1d129deb99b399be272945c5282049f5",
+  "diagnostic_weights_sha256": "e14427143a4b684c40c96a07d775e1eb141ec8e2447d62de35ab827f38fa72de",
+  "matched_rows": 12,
+  "solo_cpu": 84.328125,
+  "batch_cpu": 47.921875,
+  "speedup": 1.7597000326051515,
+  "timing_source_sha256": "0c36299cd654c7a7595f45a875268aa0312ea2bcbd72902beb3b9c06092e7ad3"
+}

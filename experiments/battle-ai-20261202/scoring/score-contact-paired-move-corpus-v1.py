@@ -23,20 +23,24 @@ def scopes():
                     yield family, seed, (roster + index + distance) % 2 == 0, deployment, opponent
 
 
+def write_report(cases, cohort, output):
+    strata = {field: {key: pairs.summarize([case for case in cases if case[field] == key])
+                      for key in sorted({case[field] for case in cases})}
+              for field in ("family", "deployment", "opponent")}
+    summary = pairs.summarize(cases)
+    report = dict(**summary, cohort=cohort, decision_stage="first-sight",
+                  checkpoints=[40, 80, 160, 320, "terminal"], cases=cases, strata=strata)
+    Path(output).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(summary), flush=True)
+
+
 def main():
     request = json.loads(Path(sys.argv[1]).read_bytes())
     for key, path in ASSETS.items():
         assert hashlib.sha256(path.read_bytes()).hexdigest() == request[key], path
     cases = [pairs.evaluate(family, seed, mixed, deployment=deployment, opponent=opponent)
              for family, seed, mixed, deployment, opponent in scopes()]
-    strata = {field: {key: pairs.summarize([case for case in cases if case[field] == key])
-                      for key in sorted({case[field] for case in cases})}
-              for field in ("family", "deployment", "opponent")}
-    summary = pairs.summarize(cases)
-    report = dict(**summary, cohort="paired-move-corpus-v1", decision_stage="first-sight",
-                  checkpoints=[40, 80, 160, 320, "terminal"], cases=cases, strata=strata)
-    Path("paired-move-corpus-index.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(json.dumps(summary), flush=True)
+    write_report(cases, "paired-move-corpus-v1", "paired-move-corpus-index.json")
 
 
 if __name__ == "__main__":

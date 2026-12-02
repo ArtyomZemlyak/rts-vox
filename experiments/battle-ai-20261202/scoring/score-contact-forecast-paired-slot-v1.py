@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 opening = import_module("score-contact-forecast-opening-v1")
 caps, contact, budget = opening.caps, opening.contact, opening.budget
-WORKER = contact.LAB / "scoring/train_battle_contact_pair_slot_v1.exe"
+WORKER = contact.LAB / "scoring/train_battle_contact_pair_slot_batch_v1.exe"
 FITTED = contact.LAB / "contact-paired-slot-v1/paired-slot.txt"
 PRIOR = caps.early.GATED
 ASSETS = {**opening.ASSETS, "worker": WORKER, "scorer": Path(__file__).resolve(),
@@ -24,15 +24,15 @@ def scopes():
 
 
 def evaluate(scope, zero, fitted=FITTED):
-    prior = f"--weights={PRIOR}"
-    policies = ((f"--weights={zero}",), (), (prior,),
-                (prior, "--forecast-paired-slot=fixed"), (prior, f"--forecast-paired-slot={fitted}"))
-    results = [budget.forecast(scope, mode, (*opening.FLAGS, *flags), worker=WORKER,
-                               statistics=True, threads=2, after_shot=False)
-               for mode, flags in zip(MODES, policies, strict=True)]
+    settings = dict(worker=WORKER, statistics=True, threads=2, after_shot=False)
+    control, control_cpu = budget.forecast(scope, "control", (*opening.FLAGS, f"--weights={zero}"), **settings)
+    fixed, fixed_cpu = budget.forecast(scope, "fixed-three", opening.FLAGS, **settings)
+    slots = ("off", "fixed", fitted)
+    flags = (*opening.FLAGS, *(f"--forecast-paired-slot={slot}" for slot in slots))
+    batch, batch_cpu = budget.forecast(scope, "paired-batch", flags, batch_weights=(PRIOR,) * len(slots), **settings)
     states = []
     for side in ("Allied", "Enemy"):
-        arms = [rows[side] for rows, _ in results]
+        arms = [rows[side] for rows in (control, fixed, *batch)]
         base = arms[0]
         assert base["action"] == contact.BASE and base["work"] == [0] * 5
         for arm in arms:
@@ -47,7 +47,7 @@ def evaluate(scope, zero, fitted=FITTED):
                            extended=[arm["extended"] for arm in arms]))
     family, seed, deployment, mixed, opponent = scope
     case = dict(family=family, seed=seed, deployment=deployment, mixed=mixed, opponent=opponent, states=states,
-                cpu_seconds={mode: cpu for mode, (_, cpu) in zip(MODES, results, strict=True)})
+                cpu_seconds={"control": control_cpu, "fixed-three": fixed_cpu, "paired-batch": batch_cpu})
     path = Path(f"paired-slot-{family}-{seed}-{opponent}.json")
     path.write_text(json.dumps(case, indent=2), encoding="utf-8")
     print(f"Completed {path.stem} cpu_seconds={sum(case['cpu_seconds'].values()):.2f}", flush=True)
