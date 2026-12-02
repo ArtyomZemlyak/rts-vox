@@ -20,6 +20,7 @@ from train_joint_actions import FEATURE_COUNT, FEATURE_SCALE, THRESHOLD, WEIGHT_
 KINDS = ("target", "route", "joint")
 BASE = (3, 0, 0)
 POLICIES = ("shared", "split", "split-regret")
+CONTEXT_FEATURE_COUNT = FEATURE_COUNT + 23
 
 
 @dataclass(frozen=True)
@@ -38,8 +39,13 @@ def load_states(indices):
     states = []
     seen = set()
     cohorts = set()
+    widths = set()
     for path in indices:
         index = json.loads(path.read_bytes())
+        width = index.get("feature_count", FEATURE_COUNT)
+        widths.add(width)
+        if width not in (FEATURE_COUNT, CONTEXT_FEATURE_COUNT) or len(widths) > 1:
+            raise ValueError(f"Unsupported or inconsistent feature width in {path}")
         cohort = index["cohort"]
         if cohort in cohorts:
             raise ValueError(f"Repeated cohort {cohort}")
@@ -60,7 +66,7 @@ def load_states(indices):
                     if (row["arena"] != arena or row["side"] not in groups or len(key) != 3
                             or any(type(v) is not int or v < 0 for v in key)
                             or (key != BASE and key[0] >= len(KINDS)) or win not in {-1, 0, 1}
-                            or not math.isfinite(score) or len(inputs) != FEATURE_COUNT
+                            or not math.isfinite(score) or len(inputs) != width
                             or any(type(v) is not int or abs(v) > FEATURE_SCALE for v in inputs)):
                         raise ValueError(f"Invalid label in {table}")
                     rows = groups[row["side"]]
@@ -93,9 +99,10 @@ def build_batches(states, folds):
     utility = .10 * np.array([row[4] for row in samples])
     turns = np.array([1 / len(states[i].options) for i in index])
     weights = np.array([mask[index] * turns for mask in folds.values()])
-    shared = (x, weights, gain + utility, np.eye(FEATURE_COUNT) * .75)
+    width = x.shape[1]
+    shared = (x, weights, gain + utility, np.eye(width) * .75)
     expanded = np.concatenate([x] + [x * (kind == k)[:, None] for k in range(len(KINDS))], axis=1)
-    diagonal = np.diag(np.repeat([.75, 2.5, 2.5, 2.5], FEATURE_COUNT))
+    diagonal = np.diag(np.repeat([.75, 2.5, 2.5, 2.5], width))
     regret = gain + .75 * np.minimum(gain, 0) + utility
     split = (expanded, np.concatenate((weights, weights)),
              np.repeat(np.stack((gain + utility, regret)), len(weights), axis=0), diagonal)
@@ -118,7 +125,7 @@ def solve_cuda(batch, torch):
 
 def fit(batches, fold_count, solver):
     shared, split = (solver(batch) for batch in batches)
-    split = split.reshape(2, fold_count, len(KINDS) + 1, FEATURE_COUNT)
+    split = split.reshape(2, fold_count, len(KINDS) + 1, shared.shape[-1])
     effective = split[:, :, 0:1, :] + split[:, :, 1:, :]
     matrices = shared, effective[0].reshape(fold_count, -1), effective[1].reshape(fold_count, -1)
     return {name: np.rint(matrix * WEIGHT_SCALE).astype(int).tolist()
@@ -128,8 +135,9 @@ def fit(batches, fold_count, solver):
 def choose(options, weights):
     best = None
     for action, (inputs, _, _) in options.items():
-        offset = 0 if len(weights) == FEATURE_COUNT else FEATURE_COUNT * action[0]
-        score = sum(value * coef for value, coef in zip(inputs, weights[offset:offset + FEATURE_COUNT], strict=True))
+        width = len(inputs)
+        offset = 0 if len(weights) == width else width * action[0]
+        score = sum(value * coef for value, coef in zip(inputs, weights[offset:offset + width], strict=True))
         combo = -score, action
         if score >= THRESHOLD and (best is None or combo < best):
             best = combo

@@ -245,7 +245,7 @@ pub(super) fn firing_lane(
     firing_terrain(world, actor, y, target, target_y, screened).is_some()
 }
 
-pub(super) fn firing_terrain(
+pub(in super::super) fn firing_terrain(
     world: &BlastRange,
     actor: &UnitObservation,
     y: i32,

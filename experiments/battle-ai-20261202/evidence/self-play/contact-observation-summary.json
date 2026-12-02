@@ -1,0 +1,287 @@
+{
+  "states": 80,
+  "alternatives": 309,
+  "feature_count": 72,
+  "cpu_seconds": 137.3125,
+  "looplab": {
+    "run": "rts-vox-contact-context-export-v1",
+    "report": 30,
+    "generation": "a57ec251385096104657d9f9e81c7cdb96709d6393c68204ee95a3a337eea28d"
+  },
+  "indices": {
+    "a": "b377607caf3fa1f9487c09a66993dc224a42ec2a1c16f00e99447b54237c779a",
+    "b": "aff6efd273bc81519bc5e980b4561684ea84e4f8fb0151c312aad1f203a33b3b"
+  },
+  "pointwise": {
+    "states": 80,
+    "labels": 309,
+    "models": {
+      "shared": {
+        "family": {
+          "points": 0.49375,
+          "baseline": 0.55625,
+          "gains": 7,
+          "losses": 13,
+          "actions": {
+            "joint": 16,
+            "route": 21,
+            "target": 11
+          }
+        },
+        "cohort": {
+          "points": 0.5375,
+          "baseline": 0.55625,
+          "gains": 2,
+          "losses": 3,
+          "actions": {
+            "route": 18,
+            "joint": 7,
+            "target": 14
+          }
+        }
+      },
+      "split": {
+        "family": {
+          "points": 0.525,
+          "baseline": 0.55625,
+          "gains": 9,
+          "losses": 13,
+          "actions": {
+            "joint": 18,
+            "target": 16,
+            "route": 21
+          }
+        },
+        "cohort": {
+          "points": 0.53125,
+          "baseline": 0.55625,
+          "gains": 1,
+          "losses": 3,
+          "actions": {
+            "route": 16,
+            "joint": 7,
+            "target": 15
+          }
+        }
+      },
+      "split-regret": {
+        "family": {
+          "points": 0.5,
+          "baseline": 0.55625,
+          "gains": 7,
+          "losses": 13,
+          "actions": {
+            "joint": 16,
+            "target": 16,
+            "route": 20
+          }
+        },
+        "cohort": {
+          "points": 0.5437500000000001,
+          "baseline": 0.55625,
+          "gains": 1,
+          "losses": 2,
+          "actions": {
+            "route": 15,
+            "joint": 4,
+            "target": 16
+          }
+        }
+      }
+    },
+    "timing": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 16.656100000545848,
+        "cuda": 5.153949998202734
+      },
+      "coefficient_parity": true
+    },
+    "index_sha256": "73711d2d14ee3cf672af321fc70af2767a5902d7934e460eebbb9f60f825da27",
+    "weights_sha256": {
+      "shared": "69b3ca7b857eb7521e16c63b5a90caf82bebcdf02d432597c72a3ee5db07b7d9",
+      "split": "19822d1a7c3dc58b7242d13414fcbc91c0f136a912c7bdab8166a0fbb1d7b7f4",
+      "split-regret": "e577b8865e0142fe4c18e972f170dfa4dd22ffa0130209ff30f0f419472bb66e"
+    }
+  },
+  "context-pairwise": {
+    "states": 80,
+    "pairs": 814,
+    "models": {
+      "shared": {
+        "family": {
+          "points": 0.53125,
+          "baseline": 0.55625,
+          "gains": 6,
+          "losses": 9,
+          "actions": {
+            "joint": 15,
+            "route": 15,
+            "target": 11
+          }
+        },
+        "cohort": {
+          "points": 0.525,
+          "baseline": 0.55625,
+          "gains": 3,
+          "losses": 5,
+          "actions": {
+            "route": 18,
+            "joint": 10,
+            "target": 20
+          }
+        }
+      },
+      "split": {
+        "family": {
+          "points": 0.50625,
+          "baseline": 0.55625,
+          "gains": 7,
+          "losses": 13,
+          "actions": {
+            "joint": 18,
+            "target": 16,
+            "route": 14
+          }
+        },
+        "cohort": {
+          "points": 0.525,
+          "baseline": 0.55625,
+          "gains": 3,
+          "losses": 5,
+          "actions": {
+            "joint": 10,
+            "route": 18,
+            "target": 21
+          }
+        }
+      },
+      "split-regret": {
+        "family": {
+          "points": 0.5,
+          "baseline": 0.55625,
+          "gains": 6,
+          "losses": 13,
+          "actions": {
+            "joint": 15,
+            "target": 18,
+            "route": 16
+          }
+        },
+        "cohort": {
+          "points": 0.55625,
+          "baseline": 0.55625,
+          "gains": 2,
+          "losses": 2,
+          "actions": {
+            "joint": 7,
+            "route": 14,
+            "target": 20
+          }
+        }
+      }
+    },
+    "timing": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 32.18219999689609,
+        "cuda": 6.342300002870616
+      },
+      "coefficient_parity": true
+    },
+    "index_sha256": "8a45a489e52d4bebb10358b7970223adb51c30ed35d81bde9e20ba54c4d5aea1",
+    "weights_sha256": {
+      "shared": "8bc4ff19316d96ea624dc8c275c2ad32f79cc3d71939bc516d16c43d87eb1e79",
+      "split": "b5522c9c169216b4cc86aa9b82a969ff83dc59884d200dbbd0b025afe172dd1e",
+      "split-regret": "955bf2af04e9088883434f0353add6ea559f87bcf6604e08630fd26be9c97999"
+    }
+  },
+  "legacy-pairwise": {
+    "states": 80,
+    "pairs": 814,
+    "models": {
+      "shared": {
+        "family": {
+          "points": 0.51875,
+          "baseline": 0.55625,
+          "gains": 4,
+          "losses": 8,
+          "actions": {
+            "joint": 15,
+            "route": 3,
+            "target": 5
+          }
+        },
+        "cohort": {
+          "points": 0.5875,
+          "baseline": 0.55625,
+          "gains": 7,
+          "losses": 2,
+          "actions": {
+            "route": 20,
+            "joint": 10,
+            "target": 9
+          }
+        }
+      },
+      "split": {
+        "family": {
+          "points": 0.53125,
+          "baseline": 0.55625,
+          "gains": 6,
+          "losses": 8,
+          "actions": {
+            "joint": 17,
+            "route": 3,
+            "target": 5
+          }
+        },
+        "cohort": {
+          "points": 0.5875,
+          "baseline": 0.55625,
+          "gains": 7,
+          "losses": 2,
+          "actions": {
+            "joint": 12,
+            "route": 17,
+            "target": 10
+          }
+        }
+      },
+      "split-regret": {
+        "family": {
+          "points": 0.49375,
+          "baseline": 0.55625,
+          "gains": 2,
+          "losses": 8,
+          "actions": {
+            "joint": 9,
+            "route": 5,
+            "target": 10
+          }
+        },
+        "cohort": {
+          "points": 0.5875,
+          "baseline": 0.55625,
+          "gains": 7,
+          "losses": 2,
+          "actions": {
+            "joint": 10,
+            "route": 17,
+            "target": 9
+          }
+        }
+      }
+    },
+    "timing": {
+      "device": "cpu"
+    },
+    "index_sha256": "1c1b1f47f2eed30e05cf60e0c7af9ea76b5b85e9e826f04168c069e6bbe3fe81",
+    "weights_sha256": {
+      "shared": "9ada925e98741978233ab482f3351ba163315d9370d1e563e4d4bf09ffe2dcab",
+      "split": "4bc15f3a8fb997d1de217aacacd4e89df117c76ed1f93cb7ea56f92ddd8876da",
+      "split-regret": "c3ebfad3dedce957f9a7def9825afb530affe3d29af16fcb0f874059050f7167"
+    }
+  },
+  "full_label_cpu_seconds": 997.59375
+}

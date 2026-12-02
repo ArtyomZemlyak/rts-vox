@@ -1,9 +1,13 @@
 use super::*;
 use std::cmp::Reverse;
 
+#[path = "joint_contact_context.rs"]
+mod context;
+
 const PAIRS_PER_STATE: usize = 4;
 const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
 const CONTACT_ACTION_KINDS: usize = 3;
+const CONTEXT_FEATURE_COUNT: usize = FEATURE_COUNT + context::COUNT;
 const SCORE_THRESHOLD: i64 = CONTACT_FEATURE_SCALE * 1000;
 
 #[derive(Clone, Copy)]
@@ -573,10 +577,12 @@ fn adaptive_contact(
     end: u32,
     allied: bool,
     after_shot: bool,
+    delay: u32,
 ) -> Option<u32> {
     let opening = world.enemy_ai_observation()?;
     let mut deadline = opening.decision_tick;
     let interval = world.enemy_ai_tuning().decision_ticks;
+    let mut earliest = None;
     while deadline < end && both_sides_armed(world) {
         while world.tick < deadline && both_sides_armed(world) {
             world.step();
@@ -586,8 +592,13 @@ fn adaptive_contact(
         }
         let Some(observation) = world.enemy_ai_observation() else { break; };
         let contact_ready = !after_shot || world.battle.actors.iter().any(|actor| actor.fired > 0);
-        if contact_ready && clear_contact(world, &observation, allied) {
-            return Some(deadline);
+        if contact_ready && earliest.is_none_or(|tick| deadline >= tick)
+            && clear_contact(world, &observation, allied)
+        {
+            let earliest = *earliest.get_or_insert(deadline.saturating_add(delay));
+            if deadline >= earliest {
+                return Some(deadline);
+            }
         }
         deadline = deadline.saturating_add(interval);
     }
@@ -599,9 +610,13 @@ fn contact_key(plan: Plan) -> [usize; 3] {
     [plan.count_index(), target.unwrap_or(0), route.unwrap_or(0)]
 }
 
-fn adaptive_contact_score(features: &[i64; FEATURE_COUNT], weights: &[i32], plan: Plan) -> i64 {
-    let start = if weights.len() == FEATURE_COUNT { 0 } else { FEATURE_COUNT * plan.count_index() };
-    features.iter().zip(&weights[start..start + FEATURE_COUNT])
+fn adaptive_contact_score(features: &[i64; FEATURE_COUNT], context: &context::Inputs, weights: &[i32], plan: Plan) -> i64 {
+    let width = match weights.len() {
+        FEATURE_COUNT | CONTEXT_FEATURE_COUNT => weights.len(),
+        n => n / CONTACT_ACTION_KINDS,
+    };
+    let start = if weights.len() == width { 0 } else { width * plan.count_index() };
+    features.iter().chain(context).zip(&weights[start..start + width])
         .map(|(&input, &weight)| input * i64::from(weight)).sum()
 }
 
@@ -647,6 +662,7 @@ fn select_contact_preview(
     state: &RecordedDecision,
     weights: &[i32],
     horizon: u32,
+    contexts: &context::ByAction,
 ) -> Option<(Plan, BlastRange)> {
     const LIMIT: usize = 2;
     const MARGIN: f64 = 12.0;
@@ -655,8 +671,9 @@ fn select_contact_preview(
     }
     let tick = state.frame.tick();
     let mut ranked: Vec<_> = state.contact_options().into_iter().map(|plan| {
-        let score = adaptive_contact_score(&state.features(plan, tick), weights, plan);
-        (Reverse(score), contact_key(plan), plan)
+        let key = contact_key(plan);
+        let score = adaptive_contact_score(&state.features(plan, tick), contexts.get(&key).unwrap_or(&[0; context::COUNT]), weights, plan);
+        (Reverse(score), key, plan)
     }).collect();
     ranked.sort_unstable();
     if ranked.is_empty() {
@@ -684,14 +701,16 @@ fn contact_trials(
     opponent: &Arc<Tuning>,
     allied: bool,
     after_shot: bool,
+    contact_delay: u32,
     policies: &[Vec<i32>],
     preview_ticks: Option<u32>,
     forecast_ticks: Option<u32>,
+    include_context: bool,
 ) -> String {
     let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let mut original = origin();
     let match_end = original.tick.saturating_add(arena.ticks);
-    let recorded = adaptive_contact(&mut original, match_end, allied, after_shot).and_then(|tick| {
+    let recorded = adaptive_contact(&mut original, match_end, allied, after_shot, contact_delay).and_then(|tick| {
         RecordedDecision::record(origin(), model, tick, match_end, allied, true).0
     });
     let end = match (recorded.as_ref(), preview_ticks) {
@@ -699,6 +718,9 @@ fn contact_trials(
         _ => match_end,
     };
     let tick = recorded.as_ref().map_or(-1, |state| i64::from(state.frame.tick()));
+    let contexts = recorded.as_ref().filter(|_| include_context)
+        .map_or_else(BTreeMap::new, |state| context::context(&original, state));
+    let inputs = |key| contexts.get(&key).unwrap_or(&[0; context::COUNT]);
     let side = if allied { "Allied" } else { "Enemy" };
     let mut text = String::new();
     let mut write_row = |policy: usize, key: [usize; 3], features: [i64; FEATURE_COUNT], outcome: MatchOutcome| {
@@ -707,11 +729,14 @@ fn contact_trials(
         if policies.len() > 1 {
             write!(text, "\t{policy}").unwrap();
         }
+        if include_context {
+            write!(text, "\t{:?}", inputs(key)).unwrap();
+        }
         text.push('\n');
     };
     if let Some(horizon) = forecast_ticks {
         let choice = recorded.as_ref().and_then(|state| {
-            select_contact_preview(&mut original, &origin, state, &policies[0], horizon)
+            select_contact_preview(&mut original, &origin, state, &policies[0], horizon, &contexts)
                 .map(|(plan, world)| (contact_key(plan), state.features(plan, state.frame.tick()), world))
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
@@ -726,8 +751,9 @@ fn contact_trials(
             let selected = recorded.as_ref().and_then(|state| {
                 let mut ranked: Vec<_> = state.contact_options().into_iter().filter_map(|plan| {
                     let features = state.features(plan, state.frame.tick());
-                    let score = adaptive_contact_score(&features, weights, plan);
-                    (score >= SCORE_THRESHOLD).then_some((Reverse(score), contact_key(plan), plan, features))
+                    let key = contact_key(plan);
+                    let score = adaptive_contact_score(&features, inputs(key), weights, plan);
+                    (score >= SCORE_THRESHOLD).then_some((Reverse(score), key, plan, features))
                 }).collect();
                 ranked.sort_unstable();
                 ranked.into_iter().find_map(|(_, key, plan, features)| {
@@ -766,26 +792,32 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let contact_delay = flags.clone().find_map(|arg| arg.strip_prefix("--contact-delay="))
+        .map_or(0, |value| value.parse::<u32>().expect("unsigned contact delay"));
     let policies: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--weights="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read adaptive contact weights").trim())).collect();
     let preview_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--preview-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact preview tick count"));
     let forecast_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact forecast tick count"));
+    let include_context = flags.clone().any(|arg| arg == "--contact-context")
+        || policies.iter().any(|weights| weights.len() == CONTEXT_FEATURE_COUNT
+            || weights.len() == CONTEXT_FEATURE_COUNT * CONTACT_ACTION_KINDS);
     assert!(preview_ticks.is_none_or(|ticks| ticks > 0 && policies.is_empty()),
             "contact previews need a positive tick count and an unweighted action table");
     assert!(forecast_ticks.is_none_or(|ticks| ticks > 0 && policies.len() == 1),
             "contact forecasts need a positive tick count and one weight file");
     for weights in &policies {
-        assert!(weights.len() == FEATURE_COUNT || weights.len() == FEATURE_COUNT * CONTACT_ACTION_KINDS,
+        assert!([FEATURE_COUNT, CONTEXT_FEATURE_COUNT, FEATURE_COUNT * CONTACT_ACTION_KINDS,
+                 CONTEXT_FEATURE_COUNT * CONTACT_ACTION_KINDS].contains(&weights.len()),
                 "adaptive contact weights need one shared model or one per action kind");
         assert!(weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
                 "adaptive contact weights must be bounded");
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
-        !matches!(arg.as_str(), "--self-play" | "--after-first-shot")
+        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
-            && !arg.starts_with("--forecast-ticks=")
+            && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
     }));
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
         .expect("parse adaptive contact model"));
@@ -795,12 +827,16 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!arenas.is_empty(), "unknown adaptive contact family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
     let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
-        contact_trials(arena, &model, &opponent, allied, after_shot, &policies, preview_ticks, forecast_ticks)
+        contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
+                       &policies, preview_ticks, forecast_ticks, include_context)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");
     if policies.len() > 1 {
         text.push_str("\tpolicy");
+    }
+    if include_context {
+        text.push_str("\tcontext");
     }
     text.push('\n');
     for row in rows {
@@ -895,11 +931,16 @@ mod tests {
         let arena = &arenas[0];
         let model = Arc::new(Tuning::from_ron(include_str!("../../../../../data/battle-ai-ml.ron")).unwrap());
         let ordinary = eval_match(arena, Arc::clone(&model), Arc::clone(&model), true);
-        for after_shot in [false, true] {
+        let mut first_after_shot = None;
+        for (after_shot, delay) in [(false, 0), (true, 0), (true, 40)] {
             let origin = || restore_match(arena, Arc::clone(&model), Arc::clone(&model), true);
             let mut world = origin();
             let end = world.tick + arena.ticks;
-            let tick = adaptive_contact(&mut world, end, true, after_shot).expect("observed contact");
+            let tick = adaptive_contact(&mut world, end, true, after_shot, delay).expect("observed contact");
+            if after_shot {
+                let first = *first_after_shot.get_or_insert(tick);
+                assert!(tick >= first + delay);
+            }
             let control = finish_trial(world, end, true);
             assert_eq!(control.score_parts, ordinary.score_parts);
             assert_eq!(control.win, ordinary.win);
