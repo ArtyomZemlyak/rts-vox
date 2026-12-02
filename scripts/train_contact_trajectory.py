@@ -77,11 +77,11 @@ def fitting_folds(states):
     return folds
 
 
-def fit_preview_batches(states, folds):
+def fit_preview_batches(states, folds, width=WIDTH):
     for x, sample_weight, target, penalty in pairwise.build_batches(states, folds):
         penalty = penalty.copy()
         for index in range(len(penalty)):
-            column = index % WIDTH
+            column = index % width
             if column >= phase.CONTEXT_FEATURE_COUNT:
                 penalty[index, index] += 1.75 if column < interactions.WIDTH else 3.0
         yield x, sample_weight, target, penalty

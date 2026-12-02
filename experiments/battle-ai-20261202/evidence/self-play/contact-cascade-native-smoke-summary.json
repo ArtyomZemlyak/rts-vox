@@ -1,0 +1,162 @@
+{
+  "scope": [
+    "shield",
+    20262862,
+    "close",
+    false,
+    "v18"
+  ],
+  "trace_parity": 12,
+  "results": {
+    "all-160": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            2,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded"
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": 1,
+          "menu": "standard"
+        }
+      },
+      "cpu_seconds": 17.875
+    },
+    "fixed-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 0,
+          "menu": "standard"
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 0,
+          "menu": "standard"
+        }
+      },
+      "cpu_seconds": 7.796875
+    },
+    "static-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded"
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 0,
+          "menu": "standard"
+        }
+      },
+      "cpu_seconds": 8.140625
+    },
+    "heuristic-80-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            2,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded"
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": 1,
+          "menu": "standard"
+        }
+      },
+      "cpu_seconds": 12.921875
+    },
+    "learned-80-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded"
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 0,
+          "menu": "standard"
+        }
+      },
+      "cpu_seconds": 13.46875
+    },
+    "distilled-80-two": {
+      "native": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded"
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 0,
+          "menu": "standard"
+        }
+      },
+      "cpu_seconds": 13.953125
+    }
+  }
+}

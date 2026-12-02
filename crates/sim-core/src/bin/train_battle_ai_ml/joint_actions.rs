@@ -3,6 +3,8 @@ use std::cmp::Reverse;
 
 #[path = "joint_contact_context.rs"]
 mod context;
+#[path = "joint_contact_forecast.rs"]
+mod forecast;
 
 const PAIRS_PER_STATE: usize = 4;
 const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
@@ -759,45 +761,6 @@ fn contact_checkpoints(
     (outcome.expect("nonempty preview checkpoints"), measurements)
 }
 
-fn select_contact_preview(
-    original: &mut BlastRange,
-    origin: &impl Fn() -> BlastRange,
-    state: &RecordedDecision,
-    weights: &[i32],
-    horizon: u32,
-    contexts: &context::ByAction,
-) -> Option<(Plan, BlastRange)> {
-    const LIMIT: usize = 2;
-    const MARGIN: f64 = 12.0;
-    if weights.iter().all(|&weight| weight == 0) {
-        return None;
-    }
-    let tick = state.frame.tick();
-    let mut ranked: Vec<_> = state.contact_options().into_iter().map(|plan| {
-        let key = contact_key(plan);
-        let score = adaptive_contact_score(&state.features(plan, tick), contexts.get(&key).unwrap_or(&[0; context::COUNT]), weights, plan);
-        (Reverse(score), key, plan)
-    }).collect();
-    ranked.sort_unstable();
-    if ranked.is_empty() {
-        return None;
-    }
-    let end = tick.saturating_add(horizon).min(state.end);
-    let control = advance_contact_preview(original, end, state.allied).score;
-    let mut best: Option<(f64, Plan, BlastRange)> = None;
-    for (plan, mut world) in ranked.into_iter().filter_map(|(_, _, plan)| {
-        apply_contact_plan(origin(), state, plan).map(|world| (plan, world))
-    }).take(LIMIT) {
-        let gain = advance_contact_preview(&mut world, end, state.allied).score - control;
-        if gain >= MARGIN && best.as_ref().is_none_or(|(previous, selected, _)| {
-            gain > *previous || (gain == *previous && contact_key(plan) < contact_key(*selected))
-        }) {
-            best = Some((gain, plan, world));
-        }
-    }
-    best.map(|(_, plan, world)| (plan, world))
-}
-
 type ContactChoice = ([usize; 3], [i64; FEATURE_COUNT], context::Inputs, bool, BlastRange);
 
 fn select_staged_contact(
@@ -874,7 +837,7 @@ fn contact_trials(
     policies: &[Vec<i32>],
     preview_ticks: Option<u32>,
     checkpoints: &[u32],
-    forecast_ticks: Option<u32>,
+    forecast: Option<forecast::Settings<'_>>,
     include_context: bool,
     mode: DecisionMode,
 ) -> String {
@@ -911,9 +874,9 @@ fn contact_trials(
         text.push_str(trajectory);
         text.push('\n');
     };
-    if let Some(horizon) = forecast_ticks {
+    if let Some(settings) = forecast {
         let choice = recorded.as_ref().and_then(|state| {
-            select_contact_preview(&mut original, &origin, state, &policies[0], horizon, &contexts)
+            forecast::select(&mut original, &origin, state, settings, &contexts)
                 .map(|(plan, world)| (contact_key(plan), state.features(plan, state.frame.tick()), world))
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
@@ -989,7 +952,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned contact preview checkpoint")).collect());
     let forecast_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact forecast tick count"));
-    let include_context = late_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
+    let forecast_limit = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-limit="))
+        .map(|value| if value == "all" { usize::MAX } else { value.parse().expect("unsigned forecast candidate count") });
+    let screen = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-screen-ticks="))
+        .map(|value| value.parse::<u32>().expect("unsigned forecast screening tick count"));
+    let screen_weights = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-screen-weights="))
+        .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast screen weights").trim()));
+    let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
             .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
     assert!(preview_ticks.is_none_or(|ticks| ticks > 0 && policies.is_empty()),
@@ -997,8 +966,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
-    assert!(forecast_ticks.is_none_or(|ticks| ticks > 0 && policies.len() == 1),
-            "contact forecasts need a positive tick count and one weight file");
+    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, &policies, screen_weights.as_deref());
+    assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
+            "choose either a forecast policy or an unweighted preview table");
     for weights in &policies {
         validate_adaptive_weights(weights);
     }
@@ -1012,6 +982,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
+            && !arg.starts_with("--forecast-limit=") && !arg.starts_with("--forecast-screen-ticks=")
+            && !arg.starts_with("--forecast-screen-weights=")
             && !arg.starts_with("--late-weights=")
     }));
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
@@ -1026,7 +998,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
-                       &policies, preview_ticks, &checkpoints, forecast_ticks, include_context, mode)
+                       &policies, preview_ticks, &checkpoints, forecast, include_context, mode)
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");

@@ -1,0 +1,1907 @@
+{
+  "scope": "e",
+  "states": 48,
+  "checkpoints": [
+    40,
+    80,
+    160
+  ],
+  "baseline": 0.5416666666666666,
+  "curve_points": 0.6875,
+  "heuristics": {
+    "40": {
+      "points": 0.5625,
+      "losses": 0
+    },
+    "80": {
+      "points": 0.5104166666666666,
+      "losses": 2
+    },
+    "160": {
+      "points": 0.6875,
+      "losses": 0
+    }
+  },
+  "cpu_seconds": 615.171875,
+  "terminal_cpu_seconds": 1073.390625,
+  "cases": [
+    {
+      "family": "ridge",
+      "seed": 20262861,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 14.09375,
+      "table": "trajectory-e-ridge-20262861-rules.tsv",
+      "sha256": "2af8c4f172d47137604de5aa80784dce2e78999e51565b8f35e41a08909f73ea",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 26.59375,
+      "terminal_sha256": "d549087e71f2830c39f05f9522a45bacc47f38d9b099f2b9fc8ea23b169dddcc"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262861,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 14.28125,
+      "table": "trajectory-e-ridge-20262861-v18.tsv",
+      "sha256": "a8f3021e8d30da92f923e4966d766a7ee73455d682d20dbaad4ee928cdab2141",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 28.171875,
+      "terminal_sha256": "090220e8fb4769fcaf62118a0b7375817f6f422422b26710ab1aa5d546a50f5f"
+    },
+    {
+      "family": "shield",
+      "seed": 20262862,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                2,
+                0,
+                3
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": 0
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 15.796875,
+      "table": "trajectory-e-shield-20262862-rules.tsv",
+      "sha256": "c9b171d16d8a3e27e9cc57ce54e1d9ff7b6e00be34d0b11cd52c40e9206589a4",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 37.734375,
+      "terminal_sha256": "93b40cd09914f1190aefe2ab325720f8ba3883c92a60d7b6bf336408d436048f"
+    },
+    {
+      "family": "shield",
+      "seed": 20262862,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                2,
+                0,
+                3
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 16.21875,
+      "table": "trajectory-e-shield-20262862-v18.tsv",
+      "sha256": "1f8031f407792117e53a6c9feef3ee353ce60ef12480b662c777ecfdc0a7dea2",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 39.796875,
+      "terminal_sha256": "8cf1ed9bc3987b6341d7f27c88e8235bcca60428cb75e52224160d8eebce0eed"
+    },
+    {
+      "family": "spider",
+      "seed": 20262863,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 44.078125,
+      "table": "trajectory-e-spider-20262863-rules.tsv",
+      "sha256": "9add632a9973c6eb44161c75abc1c0a3ec908f4193e7859579b1b478a3acc6dc",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 46.75,
+      "terminal_sha256": "4529aacaf88a7306a21fe9eb58cf4f8ea4a9357d74e2d37637187abebba305c3"
+    },
+    {
+      "family": "spider",
+      "seed": 20262863,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 55.203125,
+      "table": "trajectory-e-spider-20262863-v18.tsv",
+      "sha256": "eb384bdfffacefc6cc5ddbba503f80c2b93ed4b960606cc0adf74a1e5320c471",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 61.046875,
+      "terminal_sha256": "15eda8f87ed768c0d3e3740e4454def52c106dcc779d1b5ff155a05efb29e3c9"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262864,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 14.03125,
+      "table": "trajectory-e-ridge-20262864-rules.tsv",
+      "sha256": "d11060af161298c67971ac4b2e7d6b84b64d1560f46bbbf2532592f5191eb9c3",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 38.328125,
+      "terminal_sha256": "f7601324ce79c2b80ec075d70b80d42b18feb9a25437732cb63b134391f0b7bf"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262864,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 13.734375,
+      "table": "trajectory-e-ridge-20262864-v18.tsv",
+      "sha256": "9464a57a566f63630e811afacb085361f050de5bbcdd7a87f2096bd2d1360d05",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 36.9375,
+      "terminal_sha256": "8427533ea8aa3bde3953019602ba35ad99536013173b85f56c447415db8125fe"
+    },
+    {
+      "family": "shield",
+      "seed": 20262865,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                3
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                1,
+                0,
+                7
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                7
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                7
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 20.484375,
+      "table": "trajectory-e-shield-20262865-rules.tsv",
+      "sha256": "ca9bd6850e4f430348d593acc49b1d4b90794236e7ad5f500fbd6679f4031db0",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 27.90625,
+      "terminal_sha256": "47105e39d3fdeacec5b6ff6f7b0eee823c0fc3f0abf5f9df8657924ae0f0e600"
+    },
+    {
+      "family": "shield",
+      "seed": 20262865,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                3
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": 0
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                7
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 20.1875,
+      "table": "trajectory-e-shield-20262865-v18.tsv",
+      "sha256": "399176bb17f8cfc6743849788d1ba3a7d14a817483a49dc4eb7a50082b7f3a3b",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 31.078125,
+      "terminal_sha256": "d2184433531168a1b7b29a28d578b44a2670b57659c2537970998409ce64afee"
+    },
+    {
+      "family": "spider",
+      "seed": 20262866,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "win": 0
+            },
+            {
+              "action": [
+                1,
+                0,
+                5
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 47.34375,
+      "table": "trajectory-e-spider-20262866-rules.tsv",
+      "sha256": "24c4f08ca35d36680912904faacb9fee985c9a01435347171f33c7d4bc242965",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 128.328125,
+      "terminal_sha256": "b2846f989a7e970b95ad7f84591ea69454f99662e6acdd36cccbc47b7039b344"
+    },
+    {
+      "family": "spider",
+      "seed": 20262866,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 48.65625,
+      "table": "trajectory-e-spider-20262866-v18.tsv",
+      "sha256": "5771e6b89afe86b6cf73dca827bc5d0ad321a1f51e3000bcea195e3adcb95473",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 100.796875,
+      "terminal_sha256": "eb6f8552cac9a2cbfd01145feadfe04437bc2648361ace1b7c126be1c3489c2a"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262867,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 13.234375,
+      "table": "trajectory-e-ridge-20262867-rules.tsv",
+      "sha256": "2e445a09a61a413d8650be3884680cb52f97aa7f324108fe5e6702cdeb350029",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 16.484375,
+      "terminal_sha256": "65d9eca807722ba65bdedc6cc4d1a4cc0a54604624a86344371ad215737323d7"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262867,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                2,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 13.859375,
+      "table": "trajectory-e-ridge-20262867-v18.tsv",
+      "sha256": "61a1298b4a3896dcb125209c62745acf85e095c11b9f683434ad4311d87d2b63",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 17.125,
+      "terminal_sha256": "29f2c4d35c94cb822ad200554371ea6cfe470f0d401139b376c16319d4866373"
+    },
+    {
+      "family": "shield",
+      "seed": 20262868,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 35.109375,
+      "table": "trajectory-e-shield-20262868-rules.tsv",
+      "sha256": "2cea57bf4ef5ee2bbcaf72b704ac5db3bafcfa854a59636167c72aed24fef4af",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 52.015625,
+      "terminal_sha256": "b11790ada49bedd83cdbcae0777d27c01b11e6a7175f2df1d6ff41fb12e233dc"
+    },
+    {
+      "family": "shield",
+      "seed": 20262868,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                12
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 32.25,
+      "table": "trajectory-e-shield-20262868-v18.tsv",
+      "sha256": "8c902f3b43214196743169192157561ce7f51c64e9dfb6b21f7d77bcd057b8e7",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 61.171875,
+      "terminal_sha256": "29d904a7be127bf51ee604ee910c90d6890c354e58ea355cf57251e5000863ce"
+    },
+    {
+      "family": "spider",
+      "seed": 20262869,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                2,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                3,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 45.640625,
+      "table": "trajectory-e-spider-20262869-rules.tsv",
+      "sha256": "656dd408f2e9454e94bf680d50540e6b34e201cdbd0170b5a19c946b0f227336",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 56.578125,
+      "terminal_sha256": "ef9df7226d87fc1ad0336d33ef38005ea27e8f0d63fbea13ba06f1b239423817"
+    },
+    {
+      "family": "spider",
+      "seed": 20262869,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                0,
+                1,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                15
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                15
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 44.125,
+      "table": "trajectory-e-spider-20262869-v18.tsv",
+      "sha256": "ce4796e58297a67b6f3bcfa5368cd68b1b6dce134b52b695f7ece0a6395943e1",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 59.9375,
+      "terminal_sha256": "9af6335aa8dada3949c12d71bb82d2891ae180175cdd360c83e1772b564bc642"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262870,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 19.15625,
+      "table": "trajectory-e-ridge-20262870-rules.tsv",
+      "sha256": "3574bcbd3e46840aeb08e0ac65244cd24f1cf7d6d986cd264b9ef5799ecdbe4f",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 39.65625,
+      "terminal_sha256": "b8cc91cc9898b74c10a5fffb00dd870d56c50bc4837b7ba1c78e495c80dff356"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262870,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 18.75,
+      "table": "trajectory-e-ridge-20262870-v18.tsv",
+      "sha256": "a18a010d54b3800c47195c93ab925ca6cecf5c66bd19836ed1f79285a0331ed3",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 28.0,
+      "terminal_sha256": "330b541f5485f9fb5e1dd311a58309d5c04c48142d69b1d91a9b1717f45b04f9"
+    },
+    {
+      "family": "shield",
+      "seed": 20262871,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                19
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                19
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 23.0,
+      "table": "trajectory-e-shield-20262871-rules.tsv",
+      "sha256": "279494aa6459a75735a94fd741013d3584b6ca76b0c187b1aea7a3c5597f493b",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 64.09375,
+      "terminal_sha256": "3f46e0046b6194202bf3fcbe09a5f5bd11d9ad84bdf9b7d801f4879872d9a905"
+    },
+    {
+      "family": "shield",
+      "seed": 20262871,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "win": 0
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        }
+      ],
+      "cpu_seconds": 19.96875,
+      "table": "trajectory-e-shield-20262871-v18.tsv",
+      "sha256": "60bdff0bfa44db4cdad4b1f9633c4311c43b05d3383c46fef2be9431d05df8f8",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 46.890625,
+      "terminal_sha256": "506a5b9542e5ccb469b3b6199cc844f22aee7a03c89cf982de9bbee89b9a086c"
+    },
+    {
+      "family": "spider",
+      "seed": 20262872,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 12.171875,
+      "table": "trajectory-e-spider-20262872-rules.tsv",
+      "sha256": "5ebd6f3ea1f486f345ad2eec05c5fa8f278d299340781cd5dde7b349f7053ec1",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 14.109375,
+      "terminal_sha256": "525b07f988d5874c731d1c9847d2146ccb43f790798469c80e92e4a02d04c114"
+    },
+    {
+      "family": "spider",
+      "seed": 20262872,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "win": 1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": 1
+            }
+          ],
+          "ceiling": 1
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "selected": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            },
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "win": -1
+            }
+          ],
+          "ceiling": -1
+        }
+      ],
+      "cpu_seconds": 13.796875,
+      "table": "trajectory-e-spider-20262872-v18.tsv",
+      "sha256": "26f0bc2b9bde754c6605dfea43df7fb4543a0cc7e3082932aa00656f750757d7",
+      "checked_standard_rows": 0,
+      "cohort": "e",
+      "terminal_cpu_seconds": 13.859375,
+      "terminal_sha256": "8cd9ee12dbde8a6c84b154e58342eac39a4cff6d9589909bcb2e37153666241f"
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-trajectory-e-v1",
+    "generation": "b16f6fc15351fb34906a6d38cba514514df5df9306504923c7c1a760b0f71139",
+    "report": 30,
+    "artifact_sha256": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef"
+  }
+}
