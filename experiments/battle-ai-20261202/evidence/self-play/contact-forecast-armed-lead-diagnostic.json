@@ -1,0 +1,1472 @@
+{
+  "spider": {
+    "table": "corpus-spider-20263050-rules.tsv",
+    "sha256": "8e4da708d9605a2bdb8dc98bc2cc629b3609d1ff71464ff2afdf761fba6168c3",
+    "side": "Enemy",
+    "tick": 80,
+    "baseline": -1,
+    "branches": [
+      {
+        "rank": 1,
+        "action": [
+          2,
+          0,
+          0
+        ],
+        "win": -1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 239.818784
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 301.261825
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 532.701867
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 2,
+            "gain": 848.639304
+          }
+        ]
+      },
+      {
+        "rank": 2,
+        "action": [
+          1,
+          0,
+          11
+        ],
+        "win": 1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 239.98453
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 301.352018
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 532.782682
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 2,
+            "gain": 848.619938
+          }
+        ]
+      },
+      {
+        "rank": 3,
+        "action": [
+          1,
+          0,
+          0
+        ],
+        "win": 1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 239.98453
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 301.352018
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 532.782682
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 2,
+            "gain": 848.619938
+          }
+        ]
+      },
+      {
+        "rank": 4,
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "win": -1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": -0.165746
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 61.215174
+          },
+          {
+            "own_armed": 0,
+            "opp_armed": 3,
+            "gain": -1.139531
+          },
+          {
+            "own_armed": 0,
+            "opp_armed": 3,
+            "gain": -1.139531
+          }
+        ]
+      },
+      {
+        "rank": 5,
+        "action": [
+          1,
+          0,
+          1
+        ],
+        "win": -1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": -0.165746
+          },
+          {
+            "own_armed": 1,
+            "opp_armed": 3,
+            "gain": 5.5149
+          },
+          {
+            "own_armed": 1,
+            "opp_armed": 3,
+            "gain": 75.905593
+          },
+          {
+            "own_armed": 0,
+            "opp_armed": 3,
+            "gain": -140.245237
+          }
+        ]
+      },
+      {
+        "rank": 6,
+        "action": [
+          1,
+          0,
+          10
+        ],
+        "win": -1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": -0.165746
+          },
+          {
+            "own_armed": 1,
+            "opp_armed": 3,
+            "gain": 5.46282
+          },
+          {
+            "own_armed": 1,
+            "opp_armed": 3,
+            "gain": 75.972135
+          },
+          {
+            "own_armed": 0,
+            "opp_armed": 3,
+            "gain": -140.148628
+          }
+        ]
+      },
+      {
+        "rank": 7,
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "win": -1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": -0.00355
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 61.467437
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 2,
+            "gain": 608.589261
+          },
+          {
+            "own_armed": 0,
+            "opp_armed": 2,
+            "gain": 218.997576
+          }
+        ]
+      },
+      {
+        "rank": 8,
+        "action": [
+          2,
+          0,
+          2
+        ],
+        "win": -1,
+        "checkpoints": [
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": -0.167521
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 61.273745
+          },
+          {
+            "own_armed": 2,
+            "opp_armed": 3,
+            "gain": 292.295863
+          },
+          {
+            "own_armed": 0,
+            "opp_armed": 3,
+            "gain": -140.29528
+          }
+        ]
+      }
+    ]
+  },
+  "shield": [
+    {
+      "table": "corpus-shield-20263054-rules.tsv",
+      "sha256": "b1e9e70b34293a6462eab09e82d6fdc1c9bb5e7b005c18894df642453a07df18",
+      "side": "Allied",
+      "tick": 20,
+      "baseline": -1,
+      "branches": [
+        {
+          "rank": 1,
+          "action": [
+            2,
+            0,
+            1
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0071
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 1.457232
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": -210.54196
+            }
+          ]
+        },
+        {
+          "rank": 2,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0071
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 1.494662
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 56.194927
+            }
+          ]
+        },
+        {
+          "rank": 3,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "win": 1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.012477
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.079019
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 315.9555
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 1,
+              "gain": 631.596641
+            }
+          ]
+        },
+        {
+          "rank": 4,
+          "action": [
+            1,
+            0,
+            10
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.001775
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 2.861208
+            }
+          ]
+        },
+        {
+          "rank": 5,
+          "action": [
+            1,
+            0,
+            11
+          ],
+          "win": 1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.008318
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.049907
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 315.98813
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 1,
+              "gain": 630.311988
+            }
+          ]
+        },
+        {
+          "rank": 6,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 314.711998
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 1,
+              "gain": 1.945043
+            }
+          ]
+        },
+        {
+          "rank": 7,
+          "action": [
+            0,
+            2,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": -0.162196
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": -0.187149
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.170514
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 1,
+              "gain": -159.261029
+            }
+          ]
+        },
+        {
+          "rank": 8,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.03743
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": -210.479577
+            }
+          ]
+        },
+        {
+          "rank": 9,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "win": 0,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.012477
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.079019
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 315.893117
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 1,
+              "gain": 630.027622
+            }
+          ]
+        },
+        {
+          "rank": 10,
+          "action": [
+            0,
+            1,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "table": "corpus-shield-20263054-v18.tsv",
+      "sha256": "e4921c34e3b47bcffec1412b8d4feaf1fbd386af4827a28726c75e50001279fa",
+      "side": "Allied",
+      "tick": 20,
+      "baseline": -1,
+      "branches": [
+        {
+          "rank": 1,
+          "action": [
+            2,
+            0,
+            1
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0071
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.03743
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": -266.728569
+            }
+          ]
+        },
+        {
+          "rank": 2,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0071
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 0.008318
+            }
+          ]
+        },
+        {
+          "rank": 3,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "win": 1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.012477
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.079019
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 315.9555
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 1,
+              "gain": 575.638864
+            }
+          ]
+        },
+        {
+          "rank": 4,
+          "action": [
+            1,
+            0,
+            10
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.001775
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 0.0
+            }
+          ]
+        },
+        {
+          "rank": 5,
+          "action": [
+            1,
+            0,
+            11
+          ],
+          "win": 1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.008318
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.049907
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 315.91807
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 1,
+              "gain": 578.467041
+            }
+          ]
+        },
+        {
+          "rank": 6,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 313.217336
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 259.435777
+            }
+          ]
+        },
+        {
+          "rank": 7,
+          "action": [
+            0,
+            2,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": -0.162196
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": -0.187149
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.170514
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -50.40863
+            }
+          ]
+        },
+        {
+          "rank": 8,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.03743
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": -266.728569
+            }
+          ]
+        },
+        {
+          "rank": 9,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "win": 0,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.012477
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.079019
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 315.893117
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 1,
+              "gain": 575.584798
+            }
+          ]
+        },
+        {
+          "rank": 10,
+          "action": [
+            0,
+            1,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 1,
+              "gain": 0.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "table": "corpus-shield-20263059-rules.tsv",
+      "sha256": "91263b9109ec1a783329148dc6a2c4ebe12c7dc5201458fb5af6f4d53d2cf9d9",
+      "side": "Allied",
+      "tick": 20,
+      "baseline": -1,
+      "branches": [
+        {
+          "rank": 1,
+          "action": [
+            1,
+            0,
+            2
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": -316.666667
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 3,
+              "gain": -217.033171
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": -216.624069
+            }
+          ]
+        },
+        {
+          "rank": 2,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": -315.222804
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 0.633491
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.010649
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 1,
+              "gain": 0.0
+            }
+          ]
+        },
+        {
+          "rank": 3,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": -315.222804
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 0.633491
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.108103
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 1,
+              "gain": 0.0
+            }
+          ]
+        },
+        {
+          "rank": 4,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 3,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 1,
+              "gain": 0.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "table": "corpus-shield-20263059-v18.tsv",
+      "sha256": "8dd87eb78036942a0c8e7036d10af4bbff7d08687faea5f8221611e3bda04513",
+      "side": "Allied",
+      "tick": 20,
+      "baseline": -1,
+      "branches": [
+        {
+          "rank": 1,
+          "action": [
+            1,
+            0,
+            2
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": -316.664713
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 3,
+              "gain": -432.794427
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 3,
+              "gain": -216.666667
+            }
+          ]
+        },
+        {
+          "rank": 2,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": -0.529482
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.109108
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": 0.0
+            }
+          ]
+        },
+        {
+          "rank": 3,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": -0.529482
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": -0.109108
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": 0.0
+            }
+          ]
+        },
+        {
+          "rank": 4,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "win": -1,
+          "checkpoints": [
+            {
+              "own_armed": 2,
+              "opp_armed": 3,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 2,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 1,
+              "opp_armed": 2,
+              "gain": 0.0
+            },
+            {
+              "own_armed": 0,
+              "opp_armed": 2,
+              "gain": 0.0
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "cohort_o": {
+    "2": {
+      "disabled": {
+        "points": 0.6875,
+        "nominal_ticks": 52320,
+        "early_stops": 0,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "gain-only": {
+        "points": 0.6875,
+        "nominal_ticks": 48800,
+        "early_stops": 22,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "armed-parity": {
+        "points": 0.6875,
+        "nominal_ticks": 49120,
+        "early_stops": 20,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "armed-lead": {
+        "points": 0.6875,
+        "nominal_ticks": 49440,
+        "early_stops": 18,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      },
+      "nonnegative-score": {
+        "points": 0.6875,
+        "nominal_ticks": 49280,
+        "early_stops": 19,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.65625,
+          "spider": 0.65625
+        }
+      }
+    },
+    "3": {
+      "disabled": {
+        "points": 0.7125,
+        "nominal_ticks": 66880,
+        "early_stops": 0,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "gain-only": {
+        "points": 0.7125,
+        "nominal_ticks": 57920,
+        "early_stops": 34,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "armed-parity": {
+        "points": 0.7125,
+        "nominal_ticks": 59680,
+        "early_stops": 25,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "armed-lead": {
+        "points": 0.7125,
+        "nominal_ticks": 60320,
+        "early_stops": 23,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "nonnegative-score": {
+        "points": 0.7125,
+        "nominal_ticks": 60000,
+        "early_stops": 24,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      }
+    },
+    "4": {
+      "disabled": {
+        "points": 0.75,
+        "nominal_ticks": 82400,
+        "early_stops": 0,
+        "by_family": {
+          "crossing": 0.75,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "gain-only": {
+        "points": 0.725,
+        "nominal_ticks": 67200,
+        "early_stops": 39,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "armed-parity": {
+        "points": 0.725,
+        "nominal_ticks": 70400,
+        "early_stops": 30,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "armed-lead": {
+        "points": 0.7375,
+        "nominal_ticks": 71360,
+        "early_stops": 28,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "nonnegative-score": {
+        "points": 0.7375,
+        "nominal_ticks": 70880,
+        "early_stops": 29,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      }
+    }
+  },
+  "nominal_ticks": "Requested offsets including the forecast control. Early battle termination is not deducted.",
+  "native": {
+    "gain_only": {
+      "Allied": {
+        "tick": 60,
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          127,
+          0,
+          318,
+          0,
+          2
+        ],
+        "extended": 0
+      },
+      "Enemy": {
+        "tick": 80,
+        "action": [
+          2,
+          0,
+          0
+        ],
+        "outcome": -1,
+        "menu": "standard",
+        "work": [
+          117,
+          0,
+          159,
+          0,
+          1
+        ],
+        "extended": 0
+      }
+    },
+    "armed_lead": {
+      "Allied": {
+        "tick": 60,
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          127,
+          0,
+          318,
+          0,
+          2
+        ],
+        "extended": 0
+      },
+      "Enemy": {
+        "tick": 80,
+        "action": [
+          1,
+          0,
+          11
+        ],
+        "outcome": 1,
+        "menu": "expanded",
+        "work": [
+          117,
+          0,
+          318,
+          0,
+          2
+        ],
+        "extended": 0
+      }
+    },
+    "batch": {
+      "Allied": {
+        "tick": 60,
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          127,
+          0,
+          318,
+          0,
+          2
+        ],
+        "extended": 0
+      },
+      "Enemy": {
+        "tick": 80,
+        "action": [
+          1,
+          0,
+          11
+        ],
+        "outcome": 1,
+        "menu": "expanded",
+        "work": [
+          117,
+          0,
+          318,
+          0,
+          2
+        ],
+        "extended": 0
+      }
+    }
+  },
+  "runtime_sha256": "84619664b708e8675f044416ab5e00996ac1097eecc64177e18d126eeafd5fb8",
+  "weights_sha256": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f"
+}

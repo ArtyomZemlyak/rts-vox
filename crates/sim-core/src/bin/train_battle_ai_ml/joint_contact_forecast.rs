@@ -15,12 +15,25 @@ enum Ranker<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) struct EarlyStop {
+    pub(super) min_gain: u32,
+    pub(super) require_armed_lead: bool,
+}
+
+impl EarlyStop {
+    fn allows(self, gain: f64, outcome: MatchOutcome) -> bool {
+        gain >= f64::from(self.min_gain)
+            && (!self.require_armed_lead || outcome.own_armed > outcome.opp_armed)
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Settings<'a> {
     horizon: u32,
     limit: usize,
     ranker: Ranker<'a>,
     rounded_scores: bool,
-    stop_gain: Option<f64>,
+    early_stop: Option<EarlyStop>,
     extension: Option<u32>,
 }
 
@@ -56,18 +69,18 @@ pub(super) fn settings<'a>(
     screen: Option<u32>,
     policies: &'a [Vec<i32>],
     weights: Option<&'a [i32]>,
-    stop_gain: Option<u32>,
+    early_stop: Option<EarlyStop>,
     extension: Option<u32>,
 ) -> Option<Settings<'a>> {
     let Some(horizon) = horizon else {
-        assert!(limit.is_none() && screen.is_none() && weights.is_none() && stop_gain.is_none() && extension.is_none(),
+        assert!(limit.is_none() && screen.is_none() && weights.is_none() && early_stop.is_none() && extension.is_none(),
                 "forecast options need --forecast-ticks");
         return None;
     };
-    let stop_gain = stop_gain.map(f64::from);
-    assert!(stop_gain.is_none_or(|gain| gain >= MIN_GAIN), "forecast stop gain needs to cover the acceptance margin");
+    assert!(early_stop.is_none_or(|stop| f64::from(stop.min_gain) >= MIN_GAIN),
+            "forecast stop gain needs to cover the acceptance margin");
     assert!(extension.is_none_or(|long| long > horizon), "extended forecast horizon must exceed the initial horizon");
-    let rounded_scores = limit.is_some() || screen.is_some() || stop_gain.is_some() || extension.is_some();
+    let rounded_scores = limit.is_some() || screen.is_some() || early_stop.is_some() || extension.is_some();
     let explicit_limit = limit.is_some();
     let limit = limit.unwrap_or(2);
     assert!(horizon > 0 && limit > 0, "contact forecast needs a positive horizon and candidate limit");
@@ -91,7 +104,7 @@ pub(super) fn settings<'a>(
         assert!(weights.is_none() && policies.len() == 1, "static forecast screening needs one weight file");
         Ranker::Static(&policies[0])
     };
-    Some(Settings { horizon, limit, ranker, rounded_scores, stop_gain, extension })
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension })
 }
 
 fn round_metric(value: f64) -> f64 {
@@ -187,10 +200,12 @@ pub(super) fn select(
     let mut uncertain = Vec::new();
     let mut consider = |plan, mut world: BlastRange| {
         let start = world.tick;
-        let gain = score(advance_contact_preview(&mut world, end, state.allied).score) - control;
+        let outcome = advance_contact_preview(&mut world, end, state.allied);
+        let gain = score(outcome.score) - control;
         work.final_ticks += world.tick - start;
         work.finalists += 1;
-        if better_choice(gain, plan, best.as_ref().map(|&(gain, plan, _)| (gain, plan))) {
+        let improves = better_choice(gain, plan, best.as_ref().map(|&(gain, plan, _)| (gain, plan)));
+        if improves {
             best = Some((gain, plan, world));
             uncertain.clear();
         } else if extension.is_some() && best.is_none() && (-MIN_GAIN..MIN_GAIN).contains(&gain)
@@ -198,7 +213,7 @@ pub(super) fn select(
         {
             uncertain.push((plan, world));
         }
-        settings.stop_gain.is_some_and(|margin| gain >= margin)
+        improves && settings.early_stop.is_some_and(|stop| stop.allows(gain, outcome))
     };
     match settings.ranker {
         Ranker::All | Ranker::Fixed | Ranker::Static(_) => {
@@ -261,6 +276,7 @@ pub(super) fn select(
 struct CachedBranch {
     gain: f64,
     ticks: u32,
+    stops_search: bool,
     world: Option<BlastRange>,
     outcome: Option<MatchOutcome>,
 }
@@ -296,16 +312,19 @@ pub(super) fn select_batch(
                 let branch = branches.entry(plan).or_insert_with(|| {
                     let mut world = apply_contact_plan(origin(), state, plan)?;
                     let start = world.tick;
-                    let gain = score(advance_contact_preview(&mut world, end, state.allied).score) - control;
-                    Some(CachedBranch { gain, ticks: world.tick - start, world: Some(world), outcome: None })
+                    let preview = advance_contact_preview(&mut world, end, state.allied);
+                    let gain = score(preview.score) - control;
+                    let stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, preview));
+                    Some(CachedBranch { gain, ticks: world.tick - start, stops_search, world: Some(world), outcome: None })
                 });
                 let Some(branch) = branch else { continue; };
                 work.final_ticks += branch.ticks;
                 work.finalists += 1;
-                if better_choice(branch.gain, plan, best) {
+                let improves = better_choice(branch.gain, plan, best);
+                if improves {
                     best = Some((branch.gain, plan));
                 }
-                if work.finalists as usize == settings.limit || settings.stop_gain.is_some_and(|margin| branch.gain >= margin) {
+                if work.finalists as usize == settings.limit || (improves && branch.stops_search) {
                     break;
                 }
             }

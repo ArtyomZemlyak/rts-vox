@@ -986,6 +986,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast screen weights").trim()));
     let stop_gain = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-stop-gain="))
         .map(|value| value.parse::<u32>().expect("unsigned forecast stop gain"));
+    let require_armed_lead = flags.clone().any(|arg| arg == "--forecast-stop-armed-lead");
+    assert!(!require_armed_lead || stop_gain.is_some(), "armed lead needs --forecast-stop-gain");
+    let early_stop = stop_gain.map(|min_gain| forecast::EarlyStop { min_gain, require_armed_lead });
     let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
@@ -1002,7 +1005,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && screen_weights.is_none() && extension.is_none()),
             "forecast batch needs at least two static weights and a shared horizon");
     let first_policy = if forecast_batch { &policies[..1] } else { &policies };
-    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(), stop_gain, extension);
+    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(), early_stop, extension);
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -1015,7 +1018,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
                 "two contact stages need --after-first-shot and one initial and one late weight file");
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
-        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu" | "--forecast-stats" | "--forecast-batch")
+        !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
+            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
