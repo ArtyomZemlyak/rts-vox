@@ -2866,26 +2866,37 @@ fn benchmark_contact_policy(args: &[String]) {
 }
 
 const META_INPUTS: usize = 14;
+const META_OPENING_INPUTS: usize = 22;
 
 #[derive(Clone)]
 struct MetaPolicy {
-    weights: Vec<[i32; META_INPUTS + 1]>,
+    weights: Vec<[i32; META_OPENING_INPUTS + 1]>,
+    feature_count: usize,
 }
 
 impl MetaPolicy {
     fn read(path: &str, action_count: usize) -> Self {
         let coefficients = parse_vec(fs::read_to_string(path).expect("read self-play policy").trim());
-        assert_eq!(coefficients.len(), action_count * (META_INPUTS + 1));
+        let feature_count = [META_INPUTS, META_OPENING_INPUTS]
+            .into_iter()
+            .find(|&count| coefficients.len() == action_count * (count + 1))
+            .expect("self-play coefficient count for the selected packs");
         assert!(coefficients.iter().all(|weight| (-1_000_000..=1_000_000).contains(weight)));
         Self {
+            feature_count,
             weights: coefficients
-                .chunks_exact(META_INPUTS + 1)
-                .map(|row| row.try_into().expect("self-play coefficient row"))
+                .chunks_exact(feature_count + 1)
+                .map(|row| {
+                    let mut padded = [0; META_OPENING_INPUTS + 1];
+                    padded[..feature_count].copy_from_slice(&row[..feature_count]);
+                    padded[META_OPENING_INPUTS] = row[feature_count];
+                    padded
+                })
                 .collect(),
         }
     }
 
-    fn choose(&self, features: &[i8; META_INPUTS], rng: &mut Rng, exploration: i32) -> usize {
+    fn choose(&self, features: &[i8], rng: &mut Rng, exploration: i32) -> usize {
         if exploration > 0 && rng.range(0, 999) < exploration {
             return rng.range(0, self.weights.len() as i32 - 1) as usize;
         }
@@ -2893,13 +2904,74 @@ impl MetaPolicy {
             .iter()
             .enumerate()
             .min_by_key(|(index, row)| {
-                let score = i64::from(row[META_INPUTS]) * 127
+                let score = i64::from(row[META_OPENING_INPUTS]) * 127
                     + row.iter().zip(features).map(|(&w, &x)| i64::from(w) * i64::from(x)).sum::<i64>();
                 (-score, *index)
             })
             .expect("at least one self-play action")
             .0
     }
+}
+
+fn meta_policy_features(
+    range: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    ticks: u32,
+    extended: bool,
+) -> [i8; META_OPENING_INPUTS] {
+    let mut features = [0; META_OPENING_INPUTS];
+    features[..META_INPUTS].copy_from_slice(&meta_features(range, observation, allied, ticks));
+    if !extended {
+        return features;
+    }
+
+    let (own, enemy): (Vec<_>, Vec<_>) = observation
+        .units
+        .iter()
+        .filter(|unit| unit.alive && unit.armed)
+        .partition(|unit| unit.allied == allied);
+    let count = |n: usize| (n * 32).min(127) as i8;
+    let kind = |army: &[&UnitObservation], kind| {
+        count(army.iter().filter(|unit| unit.kind == kind).count())
+    };
+    let height = |unit: &UnitObservation| range.units[unit.id].motion.pos[1].to_int_trunc();
+    let lanes = |army: &[&UnitObservation], foes: &[&UnitObservation]| {
+        let mut clear = 0;
+        let mut blocked = 0;
+        for unit in army {
+            let Some(target) = foes
+                .iter()
+                .min_by_key(|target| dist_euclid(unit.position, target.position))
+            else {
+                continue;
+            };
+            let los = terrain_los_features(
+                &range.world,
+                unit.position,
+                height(unit),
+                target.position,
+                height(target),
+            );
+            let visible = los.los_clear || (unit.kind.artillery() && los.arc_clear);
+            clear += usize::from(visible && unit.in_weapon_reach(target));
+            blocked += usize::from(!visible);
+        }
+        (count(clear), count(blocked))
+    };
+    let (own_clear, own_blocked) = lanes(&own, &enemy);
+    let (enemy_clear, enemy_blocked) = lanes(&enemy, &own);
+    features[META_INPUTS..].copy_from_slice(&[
+        kind(&own, RangeUnitKind::Spider),
+        kind(&enemy, RangeUnitKind::Spider),
+        kind(&own, RangeUnitKind::Strider),
+        kind(&enemy, RangeUnitKind::Strider),
+        own_clear,
+        enemy_clear,
+        own_blocked,
+        enemy_blocked,
+    ]);
+    features
 }
 
 fn meta_features(range: &BlastRange, observation: &Observation, allied: bool, ticks: u32) -> [i8; META_INPUTS] {
@@ -2962,15 +3034,25 @@ struct MetaLeague {
     seed: u64,
     save_trace: bool,
     rules_opening_ticks: u32,
+    opening_only: bool,
 }
 
+type MetaSample = (u32, usize, [i8; META_OPENING_INPUTS]);
+
 impl MetaLeague {
-    fn fight(&self, arena: &SkirmishArena, allied: bool, index: usize) -> (MatchOutcome, String) {
+    fn fight(
+        &self,
+        arena: &SkirmishArena,
+        allied: bool,
+        index: usize,
+        forced_action: Option<usize>,
+    ) -> (MatchOutcome, Vec<MetaSample>) {
         let rules = &self.packs[0];
         let range = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
         let mut rng = Rng::new(self.seed, index as u64);
         let mut samples = Vec::new();
         let mut next_observation = range.tick;
+        let mut committed = false;
         let opening_contact = if self.rules_opening_ticks > 0 {
             let observation = range.enemy_ai_observation().expect("opening observation");
             [
@@ -2982,7 +3064,7 @@ impl MetaLeague {
         };
         let rules_until = range.tick.saturating_add(self.rules_opening_ticks);
         let mut update = |range: &mut BlastRange| {
-            if range.tick < next_observation {
+            if committed || range.tick < next_observation {
                 return;
             }
             let Some(observation) = range.enemy_ai_observation() else {
@@ -2993,9 +3075,17 @@ impl MetaLeague {
                 return;
             }
             next_observation = observation.decision_tick.saturating_add(range.enemy_ai_tuning().decision_ticks);
-            let features = meta_features(range, &observation, allied, arena.ticks);
+            let features = meta_policy_features(
+                range,
+                &observation,
+                allied,
+                arena.ticks,
+                self.learner.feature_count > META_INPUTS,
+            );
             let opening = observation.decision_tick < rules_until;
-            let action = if opening && opening_contact[0] {
+            let action = if let Some(action) = forced_action {
+                action
+            } else if opening && opening_contact[0] {
                 0
             } else {
                 self.learner.choose(&features, &mut rng, self.exploration)
@@ -3004,7 +3094,13 @@ impl MetaLeague {
                 if opening && opening_contact[1] {
                     return 0;
                 }
-                let features = meta_features(range, &observation, !allied, arena.ticks);
+                let features = meta_policy_features(
+                    range,
+                    &observation,
+                    !allied,
+                    arena.ticks,
+                    opponent.feature_count > META_INPUTS,
+                );
                 opponent.choose(&features, &mut rng, self.opponent_exploration)
             });
             let (allies, enemies) = if allied { (action, opponent_action) } else { (opponent_action, action) };
@@ -3014,15 +3110,40 @@ impl MetaLeague {
             if self.save_trace {
                 samples.push((observation.decision_tick, action, features));
             }
+            committed = self.opening_only;
         };
         let outcome = simulate_controlled_match(range, arena.ticks, allied, None, Some(&mut update), None);
-        let mut trace = String::new();
-        let side = if allied { "Allied" } else { "Enemy" };
-        for (tick, action, features) in samples {
-            writeln!(trace, "{}\t{side}\t{tick}\t{action}\t{}\t{features:?}", arena.name, outcome.win).unwrap();
-        }
-        (outcome, trace)
+        (outcome, samples)
     }
+}
+
+fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
+    let actions = league.packs.len();
+    let results: Vec<_> = (0..jobs.len() * actions)
+        .into_par_iter()
+        .map(|row| {
+            let index = row / actions;
+            let action = row % actions;
+            let (arena, allied) = jobs[index];
+            let (outcome, samples) = league.fight(arena, allied, index, Some(action));
+            let [(tick, selected, features)] = samples.as_slice() else {
+                panic!("each meta action must be selected once");
+            };
+            assert_eq!(*selected, action);
+            let side = if allied { "Allied" } else { "Enemy" };
+            let features = &features[..league.learner.feature_count];
+            format!(
+                "{}\t{side}\t{tick}\t{action}\t{}\t{:.6}\t{features:?}\n",
+                arena.name, outcome.win, outcome.score
+            )
+        })
+        .collect();
+    let mut report = String::from("arena\tside\ttick\taction\twin\tscore\tfeatures\n");
+    for row in results {
+        report.push_str(&row);
+    }
+    fs::write(path, report).expect("write self-play action table");
+    println!("META_ACTIONS {} {}", jobs.len(), actions);
 }
 
 fn rollout_meta(args: &[String]) {
@@ -3037,9 +3158,25 @@ fn rollout_meta(args: &[String]) {
     let mut mixed_armies = false;
     let mut rules_opening_ticks = 0;
     let mut baseline_path = None;
+    let mut opening_only = false;
+    let mut action_table = false;
+    let mut family = None;
     for path in &args[9..] {
         if path == "--mixed-armies" {
             mixed_armies = true;
+            continue;
+        }
+        if path == "--meta-opening-only" {
+            opening_only = true;
+            continue;
+        }
+        if path == "--meta-action-table" {
+            action_table = true;
+            opening_only = true;
+            continue;
+        }
+        if let Some(name) = path.strip_prefix("--meta-family=") {
+            family = Some(name);
             continue;
         }
         if let Some(ticks) = path.strip_prefix("--rules-opening-ticks=") {
@@ -3056,22 +3193,32 @@ fn rollout_meta(args: &[String]) {
         packs.push(Arc::new(pack));
     }
     assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
+    assert!(!opening_only || rules_opening_ticks == 0, "a committed opening cannot use a timed Rules opening");
+    assert!(!action_table || trace_path != "-", "the action table needs a TSV output path");
     let learner = MetaPolicy::read(learner_path, packs.len());
     let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, packs.len()));
-    let opponent_exploration = if baseline_path.is_some() { 0 } else { exploration / 2 };
+    let opponent_exploration = if baseline_path.is_some() || action_table { 0 } else { exploration / 2 };
     let league = MetaLeague {
         packs, learner, opponent, exploration, opponent_exploration, seed,
-        save_trace: trace_path != "-", rules_opening_ticks,
+        save_trace: trace_path != "-", rules_opening_ticks, opening_only,
     };
     let split = if league.opponent.is_some() { Split::Train } else { Split::Holdout };
     assert!(baseline_path.is_none() || league.opponent.is_some(), "baseline requires a frozen opponent policy");
-    let mut arenas = procedural_arenas_with_rosters(seed, variants, split, Deployment::Close, None, mixed_armies);
-    arenas.extend(procedural_arenas_with_rosters(seed, variants, split, Deployment::Approach, None, mixed_armies));
+    let mut arenas =
+        procedural_arenas_with_rosters(seed, variants, split, Deployment::Close, family, mixed_armies);
+    arenas.extend(procedural_arenas_with_rosters(
+        seed, variants, split, Deployment::Approach, family, mixed_armies,
+    ));
+    assert!(!arenas.is_empty(), "unknown meta family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    if action_table {
+        write_meta_action_table(&league, &jobs, trace_path);
+        return;
+    }
     let results: Vec<_> = jobs
         .par_iter()
         .enumerate()
-        .map(|(index, (arena, allied))| league.fight(arena, *allied, index))
+        .map(|(index, (arena, allied))| league.fight(arena, *allied, index, None))
         .collect();
     let mut report = String::from(BATTLE_RESULT_HEADER);
     let mut trace = String::from("arena\tside\ttick\taction\treward\tfeatures\n");
@@ -3079,7 +3226,10 @@ fn rollout_meta(args: &[String]) {
         let side = if *allied { "Allied" } else { "Enemy" };
         let split_name = if split == Split::Train { "TRAIN" } else { "HOLDOUT" };
         append_match_result(&mut report, &arena.name, split_name, side, &outcome);
-        trace.push_str(&actions);
+        for (tick, action, features) in actions {
+            let features = &features[..league.learner.feature_count];
+            writeln!(trace, "{}\t{side}\t{tick}\t{action}\t{}\t{features:?}", arena.name, outcome.win).unwrap();
+        }
     }
     fs::write(report_path, report).expect("write self-play matches");
     if league.save_trace {
@@ -3096,11 +3246,12 @@ fn rollout_meta(args: &[String]) {
             opponent_exploration: 0,
             save_trace: false,
             rules_opening_ticks,
+            opening_only,
         };
         let outcomes: Vec<_> = arenas
             .par_iter()
             .enumerate()
-            .map(|(index, arena)| baseline.fight(arena, true, index).0)
+            .map(|(index, arena)| baseline.fight(arena, true, index, None).0)
             .collect();
         let mut csv = String::from("arena,side,win,score\n");
         // Both sides use one deterministic policy, so the opposite view is the inverse result.

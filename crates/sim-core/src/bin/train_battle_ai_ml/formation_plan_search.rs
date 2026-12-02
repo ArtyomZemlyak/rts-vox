@@ -920,6 +920,7 @@ struct SearchOptions {
     cover_confirm_ticks: u32,
     opening_scout: Option<context::OpeningScout>,
     opening_prefilter: Option<(context::OpeningScout, u32)>,
+    opening_prefilter_widen: usize,
     group_opening_durations: bool,
     compare_settled_contact: bool,
     opening_retry: bool,
@@ -1117,7 +1118,7 @@ fn search_match(
                 })
                 .collect::<BTreeMap<_, _>>()
         });
-    let pruned = options
+    let mut pruned = options
         .opening_prefilter
         .filter(|(model, _)| options.group_opening_durations || choices.len() > model.limit + 1)
         .map_or_else(Vec::new, |(model, margin)| {
@@ -1178,6 +1179,21 @@ fn search_match(
             OpeningForecastStats::default(),
         )
     };
+    if first.name == "base" && options.opening_prefilter_widen > 0 {
+        let additional = options.opening_prefilter_widen.min(pruned.len());
+        forecast_stats.initial_widened = additional;
+        if additional > 0 {
+            (world, first, effects) = search_against_opening(
+                (world, first, effects),
+                pruned.drain(..additional),
+                allied,
+                (cutoff, score_tick),
+                ranking,
+                trace,
+                &mut origin,
+            );
+        }
+    }
     if !cover.is_empty() {
         let control = first.name;
         let confirm_tick = cutoff
@@ -3028,18 +3044,34 @@ fn search_phase(
         let (world, effects) = run_branch_traced(opening, &selected, allied, cutoff, false, trace);
         return (world, selected, effects);
     }
-    let simulate = |world, branch: &Branch| {
-        let (mut world, effects) = run_branch_traced(world, branch, allied, cutoff, false, trace);
-        advance_forecast(&mut world, score_tick);
-        (world, effects)
-    };
-    let (mut best, mut best_effects) = simulate(opening, &base);
-    let mut best_branch = base;
+    let (mut baseline, effects) = run_branch_traced(opening, &base, allied, cutoff, false, trace);
+    advance_forecast(&mut baseline, score_tick);
+    search_against_opening(
+        (baseline, base, effects),
+        choices,
+        allied,
+        (cutoff, score_tick),
+        ranking,
+        trace,
+        fork,
+    )
+}
+
+fn search_against_opening(
+    (mut best, mut best_branch, mut best_effects): (BlastRange, Branch, Effects),
+    choices: impl IntoIterator<Item = Branch>,
+    allied: bool,
+    (cutoff, score_tick): (u32, u32),
+    ranking: &Ranking,
+    trace: OpeningTrace,
+    fork: &mut impl FnMut() -> BlastRange,
+) -> (BlastRange, Branch, Effects) {
     let mut best_rank = 0.0;
     let control_score = assess_match(&best, allied).score;
     let control = matches!(ranking, Ranking::Model(_)).then(|| summarize(&best, allied));
     for branch in choices {
-        let (world, effects) = simulate(fork(), &branch);
+        let (mut world, effects) = run_branch_traced(fork(), &branch, allied, cutoff, false, trace);
+        advance_forecast(&mut world, score_tick);
         let delta = assess_match(&world, allied).score - control_score;
         let rank = if let Some(control) = control {
             ranking.score(
@@ -3081,6 +3113,7 @@ struct OpeningFallback<'a> {
 struct OpeningForecastStats {
     reused: usize,
     initial_pruned: usize,
+    initial_widened: usize,
     late_checked: usize,
     late_pruned: usize,
     fired_only: bool,
@@ -5503,6 +5536,14 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
     }
     let scout_args = |flag: &str| scout_args(flags, flag);
     let opening_prefilter = opening_prefilter(flags);
+    let opening_prefilter_widen = flags
+        .windows(2)
+        .find(|pair| pair[0] == "--opening-prefilter-widen")
+        .map_or(0, |pair| {
+            let count = pair[1].parse().expect("additional opening forecasts");
+            assert!((1..=4).contains(&count), "opening widening allows from 1 to 4 extra forecasts");
+            count
+        });
     let fire_recovery_label_report = flags
         .windows(2)
         .find(|pair| pair[0] == "--fire-recovery-label-report")
@@ -5574,6 +5615,7 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
         opening_scout: scout_args("--opening-shortlist")
             .map(|(path, limit)| context::OpeningScout::read(path, limit)),
         opening_prefilter,
+        opening_prefilter_widen,
         group_opening_durations: flags.iter().any(|arg| arg == "--opening-duration-groups"),
         compare_settled_contact: flags.iter().any(|flag| flag == "--settle-contact-compare"),
         opening_retry: flags.iter().any(|arg| arg == "--opening-retry"),
@@ -5702,6 +5744,11 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
         "--opening-duration-groups requires --opening-prefilter"
     );
     assert!(
+        options.opening_prefilter_widen == 0
+            || options.opening_prefilter.is_some() && !opening_only,
+        "--opening-prefilter-widen requires --opening-prefilter and physical forecasts"
+    );
+    assert!(
         !options.opening_pruned_retry_early || options.opening_pruned_retry,
         "--opening-pruned-retry-early requires --opening-pruned-retry"
     );
@@ -5821,6 +5868,9 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
         if options.opening_prefilter.is_some() {
             phases.push_str("\topening_initial_pruned");
         }
+        if options.opening_prefilter_widen > 0 {
+            phases.push_str("\topening_initial_widened");
+        }
         if options.compare_settled_contact {
             phases.push_str("\topening_contact_checked\topening_contact_used");
         }
@@ -5917,6 +5967,9 @@ pub(in super::super) fn benchmark_search(args: &[String]) {
             }
             if options.opening_prefilter.is_some() {
                 write!(phases, "\t{}", replan.opening_forecast.initial_pruned).unwrap();
+            }
+            if options.opening_prefilter_widen > 0 {
+                write!(phases, "\t{}", replan.opening_forecast.initial_widened).unwrap();
             }
             if options.compare_settled_contact {
                 write!(

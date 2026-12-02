@@ -1,0 +1,108 @@
+{
+  "reduced-search-v1": {
+    "run": "rts-vox-v18-reduced-search-v1",
+    "n": 20,
+    "points_delta": -0.15,
+    "p_adjusted": 0.04953461343562675,
+    "groups": {
+      "control": {
+        "points": 0.65,
+        "cpu_seconds": 2167.72,
+        "family_points": {
+          "crossing": 0.5,
+          "open": 0.75,
+          "ridge": 0.75,
+          "shield": 0.5,
+          "spider": 0.75
+        },
+        "deployment_points": {
+          "approach": 0.7,
+          "close": 0.6
+        },
+        "checked": 8,
+        "used": 0
+      },
+      "model": {
+        "points": 0.5,
+        "cpu_seconds": 1345.56,
+        "family_points": {
+          "crossing": 0.5,
+          "open": 0.5,
+          "ridge": 0.5,
+          "shield": 0.5,
+          "spider": 0.5
+        },
+        "deployment_points": {
+          "approach": 0.5,
+          "close": 0.5
+        },
+        "checked": 11,
+        "used": 0
+      }
+    },
+    "changed": [
+      "generated_spider_20262325_00/Allied",
+      "approach_open_20262326_00/Enemy",
+      "approach_ridge_20262327_00/Enemy"
+    ],
+    "ordinary": {
+      "rules": 0.475,
+      "v18": 0.5
+    }
+  },
+  "contact-shortlist-v1": {
+    "run": "rts-vox-v18-contact-shortlist-v1",
+    "n": 20,
+    "points_delta": 0.0,
+    "p_adjusted": 1.0,
+    "groups": {
+      "control": {
+        "points": 0.625,
+        "cpu_seconds": 334.58,
+        "family_points": {
+          "crossing": 0.875,
+          "open": 0.5,
+          "ridge": 0.75,
+          "shield": 0.5,
+          "spider": 0.5
+        },
+        "deployment_points": {
+          "approach": 0.6,
+          "close": 0.65
+        },
+        "forecast_pruned": 0,
+        "forecast_expanded": 0
+      },
+      "model": {
+        "points": 0.625,
+        "cpu_seconds": 274.58,
+        "family_points": {
+          "crossing": 0.875,
+          "open": 0.5,
+          "ridge": 0.75,
+          "shield": 0.5,
+          "spider": 0.5
+        },
+        "deployment_points": {
+          "approach": 0.6,
+          "close": 0.65
+        },
+        "forecast_pruned": 32,
+        "forecast_expanded": 10
+      }
+    },
+    "changed": [],
+    "ordinary": {
+      "rules": 0.5,
+      "v18": 0.5
+    }
+  },
+  "range-response-labels-v1": {
+    "states": 20,
+    "branches": 76,
+    "movement_branches": 10,
+    "movement_improves": 0,
+    "base_points": 0.7,
+    "ceiling": 0.775
+  }
+}
