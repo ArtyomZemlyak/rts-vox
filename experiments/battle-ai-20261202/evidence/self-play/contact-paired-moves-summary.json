@@ -1,0 +1,268 @@
+{
+  "states": 12,
+  "points": {
+    "baseline": 0.5,
+    "ordinary": 0.5833333333333334,
+    "combined": 0.75
+  },
+  "pairs": 75,
+  "improved_states": 3,
+  "oracle_gain": 0.16666666666666663,
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20263401,
+      "mixed": true,
+      "fresh": false,
+      "cpu_seconds": 15.53125,
+      "table": "paired-move-open-20263401.tsv",
+      "sha256": "54d4f9d495502a5426265ca2c3934ed4fb97c8dabaac39bb9087045d0667e44a",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": 0,
+          "pairs": 4,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                4
+              ],
+              "win": 0,
+              "individual": [
+                -1,
+                -1
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 4,
+          "improvements": []
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263411,
+      "mixed": true,
+      "fresh": false,
+      "cpu_seconds": 20.765625,
+      "table": "paired-move-open-20263411.tsv",
+      "sha256": "11f3cd98b9bd9861006fc6bd0c5675854f3a833051e002cec57cc233f2d8a398",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20263444,
+      "mixed": false,
+      "fresh": false,
+      "cpu_seconds": 63.203125,
+      "table": "paired-move-shield-20263444.tsv",
+      "sha256": "18dcc7f2273b9089910605faa231fb79d52dc3c3e4fb2b1af5642c4aadc7a1a6",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 4,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                16
+              ],
+              "win": 0,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                3
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                3,
+                16
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20263454,
+      "mixed": true,
+      "fresh": false,
+      "cpu_seconds": 23.28125,
+      "table": "paired-move-shield-20263454.tsv",
+      "sha256": "bb1a4c9182b56d48f504ed88087d9d461e691463294919c015a86f7702c46db7",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263541,
+      "mixed": false,
+      "fresh": true,
+      "cpu_seconds": 18.0625,
+      "table": "paired-move-open-20263541.tsv",
+      "sha256": "9f08b3451284e68bff9b9e8dfbedb479cf9077d2ae69309a11bc460f4dd0eeca",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20263542,
+      "mixed": true,
+      "fresh": true,
+      "cpu_seconds": 59.40625,
+      "table": "paired-move-shield-20263542.tsv",
+      "sha256": "50a801a861dd66bf675d0b267beddf52fb2df7fb7b11530ebc551b8c14020faf",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": 0,
+          "pairs": 6,
+          "improvements": [
+            {
+              "action": [
+                4,
+                1,
+                3
+              ],
+              "win": 0,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                3,
+                9
+              ],
+              "win": 0,
+              "individual": [
+                -1,
+                -1
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "source": {
+    "looplab_run": "rts-vox-contact-paired-moves-v1",
+    "generation": "668b0c7c8d616e1a0fa367cd958066e1511d1d8025ad2688a2f06af3e2f3bc58",
+    "index_sha256": "cca086f829b5df836b6a23abe69b7cf7496a06d750ae909befb20bef8cc7ce0f",
+    "report_event_seq": 30
+  }
+}
