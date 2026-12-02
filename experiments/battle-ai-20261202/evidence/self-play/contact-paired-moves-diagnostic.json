@@ -1,0 +1,70 @@
+{
+  "family": "shield",
+  "seed": 20263444,
+  "deployment": "close",
+  "opponent": "rules",
+  "mixed": false,
+  "ordinary_rows": 21,
+  "paired_rows": 11,
+  "cpu_seconds": 63.328125,
+  "states": {
+    "Allied": {
+      "tick": 0,
+      "baseline": 1,
+      "ordinary": 1,
+      "combined": 1,
+      "pairs": 4,
+      "improvements": []
+    },
+    "Enemy": {
+      "tick": 0,
+      "baseline": -1,
+      "ordinary": -1,
+      "combined": 1,
+      "pairs": 7,
+      "improvements": [
+        {
+          "action": [
+            4,
+            0,
+            16
+          ],
+          "win": 0,
+          "individual": [
+            -1,
+            -1
+          ]
+        },
+        {
+          "action": [
+            4,
+            1,
+            3
+          ],
+          "win": 1,
+          "individual": [
+            -1,
+            -1
+          ]
+        },
+        {
+          "action": [
+            4,
+            3,
+            16
+          ],
+          "win": 1,
+          "individual": [
+            -1,
+            -1
+          ]
+        }
+      ]
+    }
+  },
+  "digests": {
+    "native_with_pairs": "8a4910fccb9433beb93f333d607378f57e183c25a2cbe043ae6ea8eec5e9f636",
+    "native_ordinary": "b7bc73c13e58864ec76ae2f3268d1a69679262250346e0c0833a5269dfb7d943",
+    "worker": "bdfa0af1dac67f1ad911127d77fa49ae66aa5d0f5d48cefe1b1081357cca5d43"
+  }
+}

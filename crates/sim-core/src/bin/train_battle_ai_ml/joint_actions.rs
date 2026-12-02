@@ -69,6 +69,13 @@ enum DecisionMode {
     Joint,
     Contact,
     ExpandedContact,
+    PairedMoveLabels,
+}
+
+impl DecisionMode {
+    fn expanded(self) -> bool {
+        matches!(self, Self::ExpandedContact | Self::PairedMoveLabels)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,7 +141,7 @@ impl RecordedDecision {
         } else if moves.is_empty() {
             return (None, range);
         }
-        let mut evasive = if mode == DecisionMode::ExpandedContact {
+        let mut evasive = if mode.expanded() {
             contact_waypoints_with_pattern(&range, &observation, &orders, WaypointPattern::Evade)
         } else {
             Vec::new()
@@ -210,7 +217,7 @@ impl RecordedDecision {
         let evasive_start = if adaptive {
             let mut distinct = BTreeSet::new();
             moves.retain(|option| distinct.insert((option.actor, option.point)));
-            if mode == DecisionMode::ExpandedContact {
+            if mode.expanded() {
                 let start = moves.len();
                 evasive.retain(attack_accepted);
                 evasive.sort_by_key(|option| (option.incoming_after, Reverse(option.incoming),
@@ -835,7 +842,7 @@ fn select_staged_contact(
     ranked.sort_unstable();
     ranked.into_iter().find_map(|(_, key, plan, features, inputs)| {
         apply_contact_plan(origin(), &state, plan).map(|world| {
-            let extra = mode == DecisionMode::ExpandedContact && !state.standard_contact_options().contains(&plan);
+            let extra = mode.expanded() && !state.standard_contact_options().contains(&plan);
             (key, features, inputs, extra, world)
         })
     })
@@ -869,7 +876,7 @@ fn staged_contact_trials(
     };
     let outcome = finish_trial(world, end, allied);
     let side = if allied { "Allied" } else { "Enemy" };
-    let menu = if mode == DecisionMode::ExpandedContact { if extra { "\texpanded" } else { "\tstandard" } } else { "" };
+    let menu = if mode.expanded() { if extra { "\texpanded" } else { "\tstandard" } } else { "" };
     format!("{}\t{side}\t{tick}\t{key:?}\t{features:?}\t{}\t{:.6}\t{inputs:?}{menu}\n",
             arena.name, outcome.win, outcome.score)
 }
@@ -905,7 +912,7 @@ fn contact_trials(
     let contexts = recorded.as_ref().filter(|_| include_context)
         .map_or_else(BTreeMap::new, |state| context::context(&original, state));
     let inputs = |key| contexts.get(&key).unwrap_or(&[0; context::COUNT]);
-    let standard_keys: BTreeSet<_> = recorded.as_ref().filter(|_| mode == DecisionMode::ExpandedContact)
+    let standard_keys: BTreeSet<_> = recorded.as_ref().filter(|_| mode.expanded())
         .into_iter().flat_map(|state| state.standard_contact_options().into_iter().map(contact_key)).collect();
     let side = if allied { "Allied" } else { "Enemy" };
     let mut text = String::new();
@@ -918,7 +925,7 @@ fn contact_trials(
         if include_context {
             write!(text, "\t{:?}", inputs(key)).unwrap();
         }
-        if mode == DecisionMode::ExpandedContact {
+        if mode.expanded() {
             text.push_str(if key == [3, 0, 0] || standard_keys.contains(&key) { "\tstandard" } else { "\texpanded" });
         }
         text.push_str(trajectory);
@@ -985,10 +992,31 @@ fn contact_trials(
     let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, include_exchange);
     write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
     if let Some(state) = recorded {
+        let mut accepted_moves = Vec::new();
         for plan in state.contact_options() {
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
                 let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
                 write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), outcome, &trajectory);
+                if mode == DecisionMode::PairedMoveLabels {
+                    if let Plan::Move(index) = plan {
+                        accepted_moves.push(index);
+                    }
+                }
+            }
+        }
+        for (position, &first) in accepted_moves.iter().enumerate() {
+            let left = &state.moves[first];
+            for &second in &accepted_moves[position + 1..] {
+                let right = &state.moves[second];
+                if left.actor == right.actor || left.point == right.point {
+                    continue;
+                }
+                let orders = [Replacement::from(left), Replacement::from(right)];
+                if let Some(world) = apply_contact_orders(origin(), &state, &orders) {
+                    let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
+                    // The linked single-move rows supply both feature vectors.
+                    write_row(0, [4, first.min(second), first.max(second)], [0; FEATURE_COUNT], outcome, &trajectory);
+                }
             }
         }
     }
@@ -1003,7 +1031,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
-    let mode = if flags.clone().any(|arg| arg == "--expanded-menu") {
+    let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
+        DecisionMode::PairedMoveLabels
+    } else if flags.clone().any(|arg| arg == "--expanded-menu") {
         DecisionMode::ExpandedContact
     } else {
         DecisionMode::Contact
@@ -1045,6 +1075,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
+    assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
+            "paired moves are available for unweighted labels only");
     let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
             .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
@@ -1075,7 +1107,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
-            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange")
+            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange" | "--label-paired-moves")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
@@ -1110,7 +1142,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     if include_context {
         text.push_str("\tcontext");
     }
-    if mode == DecisionMode::ExpandedContact {
+    if mode.expanded() {
         text.push_str("\tmenu");
     }
     if !checkpoints.is_empty() {
