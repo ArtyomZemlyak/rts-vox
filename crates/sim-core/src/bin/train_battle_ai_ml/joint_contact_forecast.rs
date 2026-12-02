@@ -4,6 +4,9 @@ const SCREEN_CHECKPOINTS: [u32; 2] = [40, 80];
 const SCREEN_FEATURES: usize = 6 * SCREEN_CHECKPOINTS.len();
 const SCREEN_WIDTH: usize = INTERACTION_FEATURE_COUNT + SCREEN_FEATURES;
 const MIN_GAIN: f64 = 12.0;
+const CALIBRATION_WIDTH: usize = 1 + 3 * 7;
+const CALIBRATION_SCALE: f64 = 10_000.0;
+const CALIBRATION_MARGIN: f64 = 0.1;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -37,6 +40,7 @@ pub(super) struct Settings<'a> {
     early_stop: Option<EarlyStop>,
     extension: Option<u32>,
     diversity: Option<u32>,
+    calibration: Option<&'a [i32]>,
 }
 
 impl Settings<'_> {
@@ -74,10 +78,11 @@ pub(super) fn settings<'a>(
     early_stop: Option<EarlyStop>,
     extension: Option<u32>,
     diversity: Option<u32>,
+    calibration: Option<&'a [i32]>,
 ) -> Option<Settings<'a>> {
     let Some(horizon) = horizon else {
         assert!(limit.is_none() && screen.is_none() && weights.is_none() && early_stop.is_none()
-                && extension.is_none() && diversity.is_none(),
+                && extension.is_none() && diversity.is_none() && calibration.is_none(),
                 "forecast options need --forecast-ticks");
         return None;
     };
@@ -113,11 +118,49 @@ pub(super) fn settings<'a>(
     assert!(diversity.is_none_or(|percent| (1..=100).contains(&percent)
         && matches!(ranker, Ranker::Static(weights) if weights.len() == INTERACTION_FEATURE_COUNT)),
         "forecast diversity needs 1 to 100 percent and one shared 90-feature ranker");
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity })
+    assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
+        && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
+        "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration })
 }
 
 fn round_metric(value: f64) -> f64 {
     (value * 1_000_000.0).round_ties_even() / 1_000_000.0
+}
+
+fn calibrated_outcome(points: [MatchOutcome; 3], weights: &[i32]) -> f64 {
+    let end = points[2];
+    if end.own_armed == 0 || end.opp_armed == 0 {
+        return f64::from(end.win);
+    }
+    let inputs = points.into_iter().flat_map(|point| {
+        [
+            f64::from(point.win),
+            f64::from(point.own_alive - point.opp_alive) / 4.0,
+            f64::from(point.own_armed) / 4.0,
+            f64::from(point.opp_armed) / 4.0,
+            round_metric(point.own_dmg_pct),
+            round_metric(point.opp_dmg_pct),
+            (round_metric(point.score) / 800.0).clamp(-1.0, 1.0),
+        ]
+    });
+    let sum = std::iter::once(1.0).chain(inputs).zip(weights)
+        .map(|(input, &weight)| input * f64::from(weight)).sum::<f64>();
+    (sum / CALIBRATION_SCALE).clamp(-1.0, 1.0)
+}
+
+fn final_preview(
+    world: &mut BlastRange, state: &RecordedDecision, end: u32, weights: Option<&[i32]>,
+) -> (MatchOutcome, f64) {
+    let Some(weights) = weights else { return (advance_contact_preview(world, end, state.allied), 0.0); };
+    let tick = state.frame.tick();
+    let checkpoints = [
+        tick.saturating_add(SCREEN_CHECKPOINTS[0]).min(end),
+        tick.saturating_add(SCREEN_CHECKPOINTS[1]).min(end),
+        end,
+    ];
+    let points = checkpoints.map(|checkpoint| advance_contact_preview(world, checkpoint, state.allied));
+    (points[2], calibrated_outcome(points, weights))
 }
 
 fn screen_features(estimate: MatchOutcome, baseline: MatchOutcome) -> [i64; 6] {
@@ -288,15 +331,17 @@ pub(super) fn select(
     };
     let end = at(settings.horizon);
     let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
-    let control = score(advance_contact_preview(original, end, state.allied).score);
+    let (control, baseline_quality) = final_preview(original, state, end, settings.calibration);
+    let control = score(control.score);
     work.baseline_ticks = original.tick - baseline_start;
     let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(original));
     let mut best: Option<ForecastChoice> = None;
     let mut best_stops_search = false;
+    let mut veto_short_choice = false;
     let mut uncertain = Vec::new();
     let mut consider = |plan, mut world: BlastRange| {
         let start = world.tick;
-        let outcome = advance_contact_preview(&mut world, end, state.allied);
+        let (outcome, quality) = final_preview(&mut world, state, end, settings.calibration);
         let gain = score(outcome.score) - control;
         work.final_ticks += world.tick - start;
         work.finalists += 1;
@@ -304,6 +349,7 @@ pub(super) fn select(
         if improves {
             best = Some((gain, plan, world));
             best_stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, outcome));
+            veto_short_choice = settings.calibration.is_some() && quality <= baseline_quality - CALIBRATION_MARGIN;
             uncertain.clear();
         } else if extension.is_some() && best.is_none() && (-MIN_GAIN..MIN_GAIN).contains(&gain)
             && both_sides_armed(&world)
@@ -353,6 +399,9 @@ pub(super) fn select(
             }
         }
     }
+    if veto_short_choice {
+        return (None, work);
+    }
     if let Some(long) = extension.filter(|_| best.is_none() && !uncertain.is_empty()) {
         let start = original.tick;
         let control = score(advance_contact_preview(original, long, state.allied).score);
@@ -374,6 +423,7 @@ struct CachedBranch {
     gain: f64,
     ticks: u32,
     stops_search: bool,
+    veto: bool,
     world: Option<BlastRange>,
     outcome: Option<MatchOutcome>,
 }
@@ -390,10 +440,11 @@ pub(super) fn select_batch(
     let start = original.tick;
     let end = state.frame.tick().saturating_add(settings.horizon).min(state.end);
     let score = |value| if settings.rounded_scores { round_metric(value) } else { value };
-    let control = if !plans.is_empty() && policies.iter().any(|weights| weights.iter().any(|&w| w != 0)) {
-        score(advance_contact_preview(&mut original, end, state.allied).score)
+    let (control, baseline_quality) = if !plans.is_empty() && policies.iter().any(|weights| weights.iter().any(|&w| w != 0)) {
+        let (outcome, quality) = final_preview(&mut original, state, end, settings.calibration);
+        (score(outcome.score), quality)
     } else {
-        0.0
+        (0.0, 0.0)
     };
     let baseline_ticks = original.tick - start;
     let mut original = Some(original);
@@ -410,10 +461,11 @@ pub(super) fn select_batch(
                 let branch = branches.entry(plan).or_insert_with(|| {
                     let mut world = apply_contact_plan(origin(), state, plan)?;
                     let start = world.tick;
-                    let preview = advance_contact_preview(&mut world, end, state.allied);
+                    let (preview, quality) = final_preview(&mut world, state, end, settings.calibration);
                     let gain = score(preview.score) - control;
                     let stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, preview));
-                    Some(CachedBranch { gain, ticks: world.tick - start, stops_search, world: Some(world), outcome: None })
+                    let veto = settings.calibration.is_some() && quality <= baseline_quality - CALIBRATION_MARGIN;
+                    Some(CachedBranch { gain, ticks: world.tick - start, stops_search, veto, world: Some(world), outcome: None })
                 });
                 let Some(branch) = branch else { return Visit::Reject; };
                 work.final_ticks += branch.ticks;
@@ -429,7 +481,7 @@ pub(super) fn select_batch(
                 }
             });
         }
-        if let Some((_, plan)) = best {
+        if let Some((_, plan)) = best.filter(|&(_, plan)| !branches[&plan].as_ref().expect("chosen forecast branch").veto) {
             let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("chosen forecast branch");
             let outcome = *branch.outcome.get_or_insert_with(|| {
                 finish_trial(branch.world.take().expect("unused forecast continuation"), state.end, state.allied)

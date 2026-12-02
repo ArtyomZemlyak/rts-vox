@@ -1,0 +1,2299 @@
+{
+  "fits": {
+    "abc": {
+      "states": 160,
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 0.6046999915270135,
+          "cuda": 0.5630000086966902
+        },
+        "coefficient_parity": true,
+        "active_examples": 629
+      },
+      "coefficients": [
+        -4083,
+        1633,
+        -1669,
+        744,
+        2095,
+        -2083,
+        5064,
+        115,
+        354,
+        -1353,
+        -510,
+        1098,
+        -1594,
+        3441,
+        -289,
+        5554,
+        -2482,
+        4611,
+        -1039,
+        -5106,
+        1306,
+        1739
+      ],
+      "models": {
+        "heuristic": {
+          "family": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "route": 54,
+              "target": 7,
+              "joint": 6
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6398973950874621,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "cohort": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "route": 54,
+              "target": 7,
+              "joint": 6
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6343417463242615,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "deployment": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "target": 7,
+              "route": 54,
+              "joint": 6
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6148288254669296,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "opponent": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "route": 54,
+              "target": 7,
+              "joint": 6
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6178063387986408,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "seed-group": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "target": 7,
+              "route": 54,
+              "joint": 6
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6346312458377164,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 12,
+              "target": 2
+            },
+            "changed": 0,
+            "by_family": {
+              "ridge": 0.625,
+              "shield": 0.71875,
+              "spider": 0.6875
+            },
+            "active_predictions": 34,
+            "nonterminal_mae": 0.4582910879938934,
+            "raw_nonterminal_mae": 0.29411764705882354
+          },
+          "diagnostic-o": {
+            "points": 0.7125,
+            "baseline": 0.53125,
+            "gains": 19,
+            "losses": 1,
+            "actions": {
+              "joint": 20,
+              "route": 30
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.625,
+              "open": 0.75,
+              "ridge": 0.75,
+              "shield": 0.75,
+              "spider": 0.6875
+            },
+            "active_predictions": 61,
+            "nonterminal_mae": 0.581959578207461,
+            "raw_nonterminal_mae": 0.45901639344262296
+          },
+          "diagnostic-r": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 3
+            },
+            "changed": 0,
+            "by_family": {
+              "ridge": 0.25,
+              "shield": 1.0
+            },
+            "active_predictions": 4,
+            "nonterminal_mae": 0.4282741089934063,
+            "raw_nonterminal_mae": 0.25
+          }
+        },
+        "calibrated-veto": {
+          "family": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "route": 53,
+              "target": 7,
+              "joint": 5
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6371157665554937,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "cohort": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "route": 53,
+              "target": 7,
+              "joint": 5
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6280643905706629,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "deployment": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "target": 7,
+              "route": 53,
+              "joint": 5
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6124004028208866,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "opponent": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "route": 53,
+              "target": 7,
+              "joint": 5
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6149121566902321,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "seed-group": {
+            "points": 0.6687500000000001,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "target": 7,
+              "route": 53,
+              "joint": 5
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.75,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6316664146295693,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 12,
+              "target": 2
+            },
+            "changed": 0,
+            "by_family": {
+              "ridge": 0.625,
+              "shield": 0.71875,
+              "spider": 0.6875
+            },
+            "active_predictions": 34,
+            "nonterminal_mae": 0.4582910879938934,
+            "raw_nonterminal_mae": 0.29411764705882354
+          },
+          "diagnostic-o": {
+            "points": 0.7125,
+            "baseline": 0.53125,
+            "gains": 19,
+            "losses": 1,
+            "actions": {
+              "joint": 20,
+              "route": 30
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.625,
+              "open": 0.75,
+              "ridge": 0.75,
+              "shield": 0.75,
+              "spider": 0.6875
+            },
+            "active_predictions": 61,
+            "nonterminal_mae": 0.581959578207461,
+            "raw_nonterminal_mae": 0.45901639344262296
+          },
+          "diagnostic-r": {
+            "points": 0.75,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 2
+            },
+            "changed": 1,
+            "by_family": {
+              "ridge": 0.5,
+              "shield": 1.0
+            },
+            "active_predictions": 4,
+            "nonterminal_mae": 0.3593352091443125,
+            "raw_nonterminal_mae": 0.0
+          }
+        },
+        "calibrated-choice": {
+          "family": {
+            "points": 0.675,
+            "baseline": 0.55,
+            "gains": 29,
+            "losses": 2,
+            "actions": {
+              "route": 45,
+              "target": 6
+            },
+            "changed": 20,
+            "by_family": {
+              "crossing": 0.78125,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6412738418011839,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "cohort": {
+            "points": 0.675,
+            "baseline": 0.55,
+            "gains": 29,
+            "losses": 2,
+            "actions": {
+              "route": 41,
+              "target": 8
+            },
+            "changed": 23,
+            "by_family": {
+              "crossing": 0.78125,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 119,
+            "nonterminal_mae": 0.6276277279659643,
+            "raw_nonterminal_mae": 0.5378151260504201
+          },
+          "deployment": {
+            "points": 0.675,
+            "baseline": 0.55,
+            "gains": 28,
+            "losses": 2,
+            "actions": {
+              "target": 7,
+              "route": 40,
+              "joint": 5
+            },
+            "changed": 21,
+            "by_family": {
+              "crossing": 0.78125,
+              "open": 0.59375,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.75
+            },
+            "active_predictions": 120,
+            "nonterminal_mae": 0.6300411359141417,
+            "raw_nonterminal_mae": 0.55
+          },
+          "opponent": {
+            "points": 0.6781250000000001,
+            "baseline": 0.55,
+            "gains": 30,
+            "losses": 3,
+            "actions": {
+              "route": 42,
+              "joint": 3,
+              "target": 5
+            },
+            "changed": 21,
+            "by_family": {
+              "crossing": 0.78125,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.734375
+            },
+            "active_predictions": 120,
+            "nonterminal_mae": 0.6214452665888011,
+            "raw_nonterminal_mae": 0.5416666666666666
+          },
+          "seed-group": {
+            "points": 0.675,
+            "baseline": 0.55,
+            "gains": 29,
+            "losses": 2,
+            "actions": {
+              "target": 6,
+              "route": 42,
+              "joint": 2
+            },
+            "changed": 19,
+            "by_family": {
+              "crossing": 0.78125,
+              "open": 0.625,
+              "ridge": 0.6875,
+              "shield": 0.5625,
+              "spider": 0.71875
+            },
+            "active_predictions": 120,
+            "nonterminal_mae": 0.6277880360337875,
+            "raw_nonterminal_mae": 0.5333333333333333
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 4,
+              "route": 7,
+              "target": 2
+            },
+            "changed": 7,
+            "by_family": {
+              "ridge": 0.625,
+              "shield": 0.71875,
+              "spider": 0.6875
+            },
+            "active_predictions": 33,
+            "nonterminal_mae": 0.4658523017236591,
+            "raw_nonterminal_mae": 0.30303030303030304
+          },
+          "diagnostic-o": {
+            "points": 0.7125,
+            "baseline": 0.53125,
+            "gains": 19,
+            "losses": 1,
+            "actions": {
+              "joint": 14,
+              "route": 25
+            },
+            "changed": 15,
+            "by_family": {
+              "crossing": 0.625,
+              "open": 0.75,
+              "ridge": 0.75,
+              "shield": 0.75,
+              "spider": 0.6875
+            },
+            "active_predictions": 63,
+            "nonterminal_mae": 0.5646548103833532,
+            "raw_nonterminal_mae": 0.4444444444444444
+          },
+          "diagnostic-r": {
+            "points": 0.75,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 2
+            },
+            "changed": 1,
+            "by_family": {
+              "ridge": 0.5,
+              "shield": 1.0
+            },
+            "active_predictions": 4,
+            "nonterminal_mae": 0.3593352091443125,
+            "raw_nonterminal_mae": 0.0
+          }
+        }
+      },
+      "digests": {
+        "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\contact-r-failure-diagnostic-v1\\diagnostic-index.json": "2ec36acd3da803c208432f7e1c5a744c7bbd4370b0907ac7af2c2a8779633c2e",
+        "D:\\rts-vox-ml\\contact-abc-calibration-report-v1\\calibration.txt": "c4248d308ba717ed20b6a9ce13672288fadc7766343287308073b8ffa2b7eb0b"
+      },
+      "active_errors": {
+        "family": {
+          "states": 119,
+          "mse": 0.5939246938653566,
+          "raw_mse": 0.6050420168067226
+        },
+        "cohort": {
+          "states": 119,
+          "mse": 0.5944009798751476,
+          "raw_mse": 0.6050420168067226
+        },
+        "deployment": {
+          "states": 119,
+          "mse": 0.5614088587323302,
+          "raw_mse": 0.6050420168067226
+        },
+        "opponent": {
+          "states": 119,
+          "mse": 0.5634214885988339,
+          "raw_mse": 0.6050420168067226
+        },
+        "seed-group": {
+          "states": 119,
+          "mse": 0.5816208247501073,
+          "raw_mse": 0.6050420168067226
+        },
+        "diagnostic-e": {
+          "states": 34,
+          "mse": 0.3981802646629488,
+          "raw_mse": 0.35294117647058826
+        },
+        "diagnostic-o": {
+          "states": 61,
+          "mse": 0.5514305967915858,
+          "raw_mse": 0.5901639344262295
+        },
+        "diagnostic-r": {
+          "states": 4,
+          "mse": 0.18943901045596295,
+          "raw_mse": 0.25
+        }
+      },
+      "diagnostic_replays": {
+        "heuristic": [
+          {
+            "family": "ridge",
+            "seed": 20263128,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              5
+            ],
+            "estimate": 0.5435512290482502,
+            "control_estimate": 0.7322043703481249,
+            "observed": 0.0
+          },
+          {
+            "family": "shield",
+            "seed": 20263134,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              3
+            ],
+            "estimate": 0.5777349111085,
+            "control_estimate": -0.8980274245582501,
+            "observed": 1.0
+          }
+        ],
+        "calibrated-veto": [
+          {
+            "family": "ridge",
+            "seed": 20263128,
+            "side": "Enemy",
+            "action": null,
+            "estimate": 0.7322043703481249,
+            "control_estimate": 0.7322043703481249,
+            "observed": 1
+          },
+          {
+            "family": "shield",
+            "seed": 20263134,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              3
+            ],
+            "estimate": 0.5777349111085,
+            "control_estimate": -0.8980274245582501,
+            "observed": 1.0
+          }
+        ],
+        "calibrated-choice": [
+          {
+            "family": "ridge",
+            "seed": 20263128,
+            "side": "Enemy",
+            "action": null,
+            "estimate": 0.7322043703481249,
+            "control_estimate": 0.7322043703481249,
+            "observed": 1
+          },
+          {
+            "family": "shield",
+            "seed": 20263134,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              3
+            ],
+            "estimate": 0.5777349111085,
+            "control_estimate": -0.8980274245582501,
+            "observed": 1.0
+          }
+        ]
+      }
+    },
+    "abco": {
+      "states": 240,
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 1.1627999920165166,
+          "cuda": 0.6519000162370503
+        },
+        "coefficient_parity": true,
+        "active_examples": 1231
+      },
+      "coefficients": [
+        -393,
+        1990,
+        -1448,
+        -1555,
+        -141,
+        -1015,
+        2852,
+        -297,
+        1223,
+        -1708,
+        -255,
+        573,
+        -928,
+        443,
+        -839,
+        6000,
+        -2698,
+        5125,
+        -1652,
+        -2970,
+        864,
+        1496
+      ],
+      "models": {
+        "heuristic": {
+          "family": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "route": 84,
+              "target": 7,
+              "joint": 26
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6053777697354507,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "cohort": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "route": 84,
+              "target": 7,
+              "joint": 26
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6112788304725882,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "deployment": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "target": 7,
+              "route": 84,
+              "joint": 26
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6106942945415396,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "opponent": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "route": 84,
+              "target": 7,
+              "joint": 26
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.5954136782301208,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "seed-group": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "target": 7,
+              "route": 84,
+              "joint": 26
+            },
+            "changed": 0,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.605770718586266,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 12,
+              "target": 2
+            },
+            "changed": 0,
+            "by_family": {
+              "ridge": 0.625,
+              "shield": 0.71875,
+              "spider": 0.6875
+            },
+            "active_predictions": 34,
+            "nonterminal_mae": 0.41393670963059187,
+            "raw_nonterminal_mae": 0.29411764705882354
+          },
+          "diagnostic-r": {
+            "points": 0.625,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 1,
+            "actions": {
+              "route": 3
+            },
+            "changed": 0,
+            "by_family": {
+              "ridge": 0.25,
+              "shield": 1.0
+            },
+            "active_predictions": 4,
+            "nonterminal_mae": 0.4624744700235,
+            "raw_nonterminal_mae": 0.25
+          }
+        },
+        "calibrated-veto": {
+          "family": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "route": 83,
+              "target": 7,
+              "joint": 25
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6032755198100729,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "cohort": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "route": 83,
+              "target": 7,
+              "joint": 25
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.608087905815516,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "deployment": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "target": 7,
+              "route": 83,
+              "joint": 25
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6085542653143854,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "opponent": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "route": 83,
+              "target": 7,
+              "joint": 25
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.5934635254995215,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "seed-group": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 3,
+            "actions": {
+              "target": 7,
+              "route": 83,
+              "joint": 25
+            },
+            "changed": 2,
+            "by_family": {
+              "crossing": 0.7083333333333334,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6041358017312938,
+            "raw_nonterminal_mae": 0.5111111111111111
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "joint": 5,
+              "route": 12,
+              "target": 2
+            },
+            "changed": 0,
+            "by_family": {
+              "ridge": 0.625,
+              "shield": 0.71875,
+              "spider": 0.6875
+            },
+            "active_predictions": 34,
+            "nonterminal_mae": 0.41393670963059187,
+            "raw_nonterminal_mae": 0.29411764705882354
+          },
+          "diagnostic-r": {
+            "points": 0.75,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 2
+            },
+            "changed": 1,
+            "by_family": {
+              "ridge": 0.5,
+              "shield": 1.0
+            },
+            "active_predictions": 4,
+            "nonterminal_mae": 0.27934411341146875,
+            "raw_nonterminal_mae": 0.0
+          }
+        },
+        "calibrated-choice": {
+          "family": {
+            "points": 0.6854166666666666,
+            "baseline": 0.54375,
+            "gains": 48,
+            "losses": 4,
+            "actions": {
+              "route": 64,
+              "target": 6,
+              "joint": 18
+            },
+            "changed": 37,
+            "by_family": {
+              "crossing": 0.7291666666666667,
+              "open": 0.6666666666666667,
+              "ridge": 0.6875,
+              "shield": 0.625,
+              "spider": 0.71875
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6201981019617576,
+            "raw_nonterminal_mae": 0.5277777777777778
+          },
+          "cohort": {
+            "points": 0.6875,
+            "baseline": 0.54375,
+            "gains": 48,
+            "losses": 3,
+            "actions": {
+              "route": 65,
+              "target": 8,
+              "joint": 14
+            },
+            "changed": 39,
+            "by_family": {
+              "crossing": 0.7291666666666667,
+              "open": 0.6666666666666667,
+              "ridge": 0.7083333333333334,
+              "shield": 0.625,
+              "spider": 0.7083333333333334
+            },
+            "active_predictions": 184,
+            "nonterminal_mae": 0.5947384314011277,
+            "raw_nonterminal_mae": 0.5
+          },
+          "deployment": {
+            "points": 0.6812499999999999,
+            "baseline": 0.54375,
+            "gains": 46,
+            "losses": 4,
+            "actions": {
+              "target": 5,
+              "route": 61,
+              "joint": 22
+            },
+            "changed": 38,
+            "by_family": {
+              "crossing": 0.7291666666666667,
+              "open": 0.6458333333333334,
+              "ridge": 0.6875,
+              "shield": 0.625,
+              "spider": 0.71875
+            },
+            "active_predictions": 181,
+            "nonterminal_mae": 0.6303374420354599,
+            "raw_nonterminal_mae": 0.5359116022099447
+          },
+          "opponent": {
+            "points": 0.6833333333333333,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 4,
+            "actions": {
+              "route": 66,
+              "target": 5,
+              "joint": 18
+            },
+            "changed": 38,
+            "by_family": {
+              "crossing": 0.7291666666666667,
+              "open": 0.65625,
+              "ridge": 0.6875,
+              "shield": 0.625,
+              "spider": 0.71875
+            },
+            "active_predictions": 183,
+            "nonterminal_mae": 0.6046531750091483,
+            "raw_nonterminal_mae": 0.5245901639344263
+          },
+          "seed-group": {
+            "points": 0.6812499999999999,
+            "baseline": 0.54375,
+            "gains": 47,
+            "losses": 4,
+            "actions": {
+              "target": 7,
+              "route": 63,
+              "joint": 17
+            },
+            "changed": 36,
+            "by_family": {
+              "crossing": 0.7291666666666667,
+              "open": 0.6666666666666667,
+              "ridge": 0.6875,
+              "shield": 0.625,
+              "spider": 0.6979166666666667
+            },
+            "active_predictions": 180,
+            "nonterminal_mae": 0.6175908780726681,
+            "raw_nonterminal_mae": 0.5277777777777778
+          },
+          "diagnostic-e": {
+            "points": 0.6770833333333333,
+            "baseline": 0.5416666666666666,
+            "gains": 8,
+            "losses": 0,
+            "actions": {
+              "route": 8,
+              "joint": 3,
+              "target": 2
+            },
+            "changed": 8,
+            "by_family": {
+              "ridge": 0.625,
+              "shield": 0.71875,
+              "spider": 0.6875
+            },
+            "active_predictions": 33,
+            "nonterminal_mae": 0.4203436483322765,
+            "raw_nonterminal_mae": 0.30303030303030304
+          },
+          "diagnostic-r": {
+            "points": 0.75,
+            "baseline": 0.5,
+            "gains": 1,
+            "losses": 0,
+            "actions": {
+              "route": 2
+            },
+            "changed": 1,
+            "by_family": {
+              "ridge": 0.5,
+              "shield": 1.0
+            },
+            "active_predictions": 4,
+            "nonterminal_mae": 0.27934411341146875,
+            "raw_nonterminal_mae": 0.0
+          }
+        }
+      },
+      "digests": {
+        "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+        "D:\\rts-vox-ml\\contact-r-failure-diagnostic-v1\\diagnostic-index.json": "2ec36acd3da803c208432f7e1c5a744c7bbd4370b0907ac7af2c2a8779633c2e",
+        "D:\\rts-vox-ml\\contact-abco-calibration-report-v1\\calibration.txt": "0a2f90e1581bf59683ad0811f1c781a3b91097c5e2b8e888202f7524923e2a85"
+      },
+      "active_errors": {
+        "family": {
+          "states": 180,
+          "mse": 0.5730100845986835,
+          "raw_mse": 0.6
+        },
+        "cohort": {
+          "states": 180,
+          "mse": 0.5823799667882067,
+          "raw_mse": 0.6
+        },
+        "deployment": {
+          "states": 180,
+          "mse": 0.5731642308391628,
+          "raw_mse": 0.6
+        },
+        "opponent": {
+          "states": 180,
+          "mse": 0.5603468857869626,
+          "raw_mse": 0.6
+        },
+        "seed-group": {
+          "states": 180,
+          "mse": 0.5704304494398326,
+          "raw_mse": 0.6
+        },
+        "diagnostic-e": {
+          "states": 34,
+          "mse": 0.3672401029607101,
+          "raw_mse": 0.35294117647058826
+        },
+        "diagnostic-r": {
+          "states": 4,
+          "mse": 0.25528971549992185,
+          "raw_mse": 0.25
+        }
+      },
+      "diagnostic_replays": {
+        "heuristic": [
+          {
+            "family": "ridge",
+            "seed": 20263128,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              5
+            ],
+            "estimate": 0.797204857985875,
+            "control_estimate": 0.93531656846225,
+            "observed": 0.0
+          },
+          {
+            "family": "shield",
+            "seed": 20263134,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              3
+            ],
+            "estimate": 0.5971338857985,
+            "control_estimate": -0.88132403926225,
+            "observed": 1.0
+          }
+        ],
+        "calibrated-veto": [
+          {
+            "family": "ridge",
+            "seed": 20263128,
+            "side": "Enemy",
+            "action": null,
+            "estimate": 0.93531656846225,
+            "control_estimate": 0.93531656846225,
+            "observed": 1
+          },
+          {
+            "family": "shield",
+            "seed": 20263134,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              3
+            ],
+            "estimate": 0.5971338857985,
+            "control_estimate": -0.88132403926225,
+            "observed": 1.0
+          }
+        ],
+        "calibrated-choice": [
+          {
+            "family": "ridge",
+            "seed": 20263128,
+            "side": "Enemy",
+            "action": null,
+            "estimate": 0.93531656846225,
+            "control_estimate": 0.93531656846225,
+            "observed": 1
+          },
+          {
+            "family": "shield",
+            "seed": 20263134,
+            "side": "Enemy",
+            "action": [
+              1,
+              0,
+              3
+            ],
+            "estimate": 0.5971338857985,
+            "control_estimate": -0.88132403926225,
+            "observed": 1.0
+          }
+        ]
+      }
+    }
+  },
+  "replayed_forecasts": [
+    {
+      "table": "corpus-ridge-20263128-v18.tsv",
+      "sha256": "d8748e87a0a9162b620890cb6982691f262dd8362861cc9dd010f63a29138956",
+      "side": "Enemy",
+      "branches": [
+        {
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "terminal_win": 1,
+          "checkpoints": [
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000723,
+              0.000666,
+              269.992013
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000951,
+              0.001502,
+              270.077207
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.002016,
+              0.004051,
+              270.284867
+            ],
+            [
+              1,
+              3,
+              0,
+              3,
+              0,
+              0.003296,
+              1.0,
+              749.538534
+            ]
+          ]
+        },
+        {
+          "action": [
+            2,
+            0,
+            5
+          ],
+          "terminal_win": 0,
+          "checkpoints": [
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000355,
+              0.000685,
+              270.046147
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000951,
+              0.001826,
+              270.122466
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.33369,
+              0.5,
+              293.283427
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.666946,
+              0.518047,
+              -20.845897
+            ]
+          ]
+        },
+        {
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "terminal_win": 1,
+          "checkpoints": [
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000723,
+              0.000666,
+              269.992013
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000951,
+              0.001502,
+              270.077207
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.001914,
+              0.004051,
+              270.299066
+            ],
+            [
+              1,
+              3,
+              1,
+              3,
+              1,
+              0.003486,
+              0.501381,
+              509.705298
+            ]
+          ]
+        },
+        {
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "terminal_win": 0,
+          "checkpoints": [
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000355,
+              0.000685,
+              270.046147
+            ],
+            [
+              1,
+              3,
+              2,
+              3,
+              2,
+              0.000951,
+              0.001826,
+              270.122466
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.33363,
+              0.5,
+              293.291745
+            ],
+            [
+              0,
+              1,
+              1,
+              1,
+              1,
+              0.666862,
+              0.518269,
+              -20.802982
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "table": "corpus-shield-20263134-v18.tsv",
+      "sha256": "fc9a0236482bce4afdb3d9eb645b49f53250f82f300f1e9d8d86d07cd55de7e8",
+      "side": "Enemy",
+      "branches": [
+        {
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "terminal_win": -1,
+          "checkpoints": [
+            [
+              0,
+              3,
+              3,
+              3,
+              3,
+              0.002213,
+              0.002213,
+              0.0
+            ],
+            [
+              0,
+              2,
+              2,
+              2,
+              2,
+              0.336274,
+              0.336334,
+              0.008318
+            ],
+            [
+              -1,
+              1,
+              2,
+              1,
+              2,
+              0.666667,
+              0.338829,
+              -315.897276
+            ],
+            [
+              -1,
+              1,
+              2,
+              1,
+              2,
+              0.679632,
+              0.347711,
+              -316.46886
+            ]
+          ]
+        },
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "terminal_win": 0,
+          "checkpoints": [
+            [
+              0,
+              3,
+              3,
+              3,
+              3,
+              0.002213,
+              0.002213,
+              0.0
+            ],
+            [
+              0,
+              3,
+              3,
+              3,
+              3,
+              0.003892,
+              0.003786,
+              -0.014756
+            ],
+            [
+              0,
+              2,
+              2,
+              2,
+              2,
+              0.334715,
+              0.338829,
+              0.57593
+            ],
+            [
+              0,
+              2,
+              2,
+              2,
+              2,
+              0.346873,
+              0.339331,
+              -1.055827
+            ]
+          ]
+        },
+        {
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "terminal_win": 1,
+          "checkpoints": [
+            [
+              0,
+              3,
+              3,
+              3,
+              3,
+              0.002213,
+              0.002332,
+              0.016635
+            ],
+            [
+              0,
+              2,
+              2,
+              2,
+              2,
+              0.336245,
+              0.33669,
+              0.062383
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.33868,
+              0.666667,
+              315.91807
+            ],
+            [
+              1,
+              2,
+              1,
+              2,
+              1,
+              0.347058,
+              0.66883,
+              315.048109
+            ]
+          ]
+        },
+        {
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "terminal_win": -1,
+          "checkpoints": [
+            [
+              0,
+              3,
+              3,
+              3,
+              3,
+              0.002112,
+              0.002213,
+              0.014199
+            ],
+            [
+              0,
+              3,
+              3,
+              3,
+              3,
+              0.003689,
+              0.003875,
+              0.026066
+            ],
+            [
+              -1,
+              1,
+              2,
+              1,
+              2,
+              0.666667,
+              0.338829,
+              -315.897276
+            ],
+            [
+              -1,
+              1,
+              2,
+              1,
+              2,
+              0.679632,
+              0.347711,
+              -316.46886
+            ]
+          ]
+        }
+      ]
+    }
+  ],
+  "native": {
+    "ridge": {
+      "ordinary": {
+        "Allied": {
+          "tick": 60,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": -1,
+          "menu": "standard",
+          "work": [
+            306,
+            0,
+            637,
+            0,
+            3
+          ],
+          "extended": 1
+        },
+        "Enemy": {
+          "tick": 60,
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "outcome": 0,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            477,
+            0,
+            3
+          ],
+          "extended": 0
+        }
+      },
+      "calibrated": {
+        "Allied": {
+          "tick": 60,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": -1,
+          "menu": "standard",
+          "work": [
+            306,
+            0,
+            637,
+            0,
+            3
+          ],
+          "extended": 1
+        },
+        "Enemy": {
+          "tick": 60,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            160,
+            0,
+            477,
+            0,
+            3
+          ],
+          "extended": 0
+        }
+      },
+      "cpu": [
+        18.75,
+        16.859375
+      ]
+    },
+    "shield": {
+      "ordinary": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            320,
+            0,
+            637,
+            0,
+            3
+          ],
+          "extended": 1
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        }
+      },
+      "calibrated": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            320,
+            0,
+            637,
+            0,
+            3
+          ],
+          "extended": 1
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        }
+      },
+      "cpu": [
+        9.71875,
+        9.6875
+      ]
+    },
+    "batch_matches": 4,
+    "worker_sha256": "76ca3a1ee9576b7ca5364ccfa7265b2809c19816cabed8aaa8893b882220cc06",
+    "calibration_sha256": "0a2f90e1581bf59683ad0811f1c781a3b91097c5e2b8e888202f7524923e2a85"
+  },
+  "manual_gates": {
+    "abc": {
+      "2": {
+        "current": {
+          "points": 0.675,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.6875
+          }
+        },
+        "already-winning": {
+          "points": 0.675,
+          "vetoes": 7,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.675,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.675,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.6875
+          }
+        }
+      },
+      "3": {
+        "current": {
+          "points": 0.66875,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.625,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.71875
+          }
+        },
+        "already-winning": {
+          "points": 0.66875,
+          "vetoes": 8,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.625,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.71875
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.66875,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.625,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.71875
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.66875,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.625,
+            "ridge": 0.6875,
+            "shield": 0.5625,
+            "spider": 0.71875
+          }
+        }
+      }
+    },
+    "o": {
+      "2": {
+        "current": {
+          "points": 0.6875,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "already-winning": {
+          "points": 0.675,
+          "vetoes": 4,
+          "recovered": 0,
+          "lost_improvements": 1,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.6875,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.6875,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        }
+      },
+      "3": {
+        "current": {
+          "points": 0.7125,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.6875
+          }
+        },
+        "already-winning": {
+          "points": 0.7,
+          "vetoes": 5,
+          "recovered": 0,
+          "lost_improvements": 1,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.75,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.7125,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.7125,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.75,
+            "ridge": 0.75,
+            "shield": 0.75,
+            "spider": 0.6875
+          }
+        }
+      }
+    },
+    "e": {
+      "2": {
+        "current": {
+          "points": 0.6770833333333334,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "already-winning": {
+          "points": 0.65625,
+          "vetoes": 3,
+          "recovered": 0,
+          "lost_improvements": 2,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.6770833333333334,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.6770833333333334,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        }
+      },
+      "3": {
+        "current": {
+          "points": 0.6770833333333334,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "already-winning": {
+          "points": 0.65625,
+          "vetoes": 3,
+          "recovered": 0,
+          "lost_improvements": 2,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.6770833333333334,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.6770833333333334,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        }
+      }
+    },
+    "s": {
+      "2": {
+        "current": {
+          "points": 0.6625,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "already-winning": {
+          "points": 0.65,
+          "vetoes": 3,
+          "recovered": 0,
+          "lost_improvements": 1,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.6875,
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.6625,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.6625,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.6875,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        }
+      },
+      "3": {
+        "current": {
+          "points": 0.7,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.8125,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.71875
+          }
+        },
+        "already-winning": {
+          "points": 0.6875,
+          "vetoes": 5,
+          "recovered": 0,
+          "lost_improvements": 1,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.8125,
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.71875
+          }
+        },
+        "loses-own-weapon-while-ahead": {
+          "points": 0.7,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.8125,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.71875
+          }
+        },
+        "loses-own-weapon-with-lead": {
+          "points": 0.7,
+          "vetoes": 0,
+          "recovered": 0,
+          "lost_improvements": 0,
+          "by_family": {
+            "crossing": 0.625,
+            "open": 0.8125,
+            "ridge": 0.6875,
+            "shield": 0.65625,
+            "spider": 0.71875
+          }
+        }
+      }
+    }
+  }
+}
