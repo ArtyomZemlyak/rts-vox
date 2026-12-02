@@ -32,6 +32,12 @@ impl EarlyStop {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum PairSlot<'a> {
+    Fixed,
+    Learned(&'a [i32]),
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Settings<'a> {
     horizon: u32,
     limit: usize,
@@ -41,11 +47,16 @@ pub(super) struct Settings<'a> {
     extension: Option<u32>,
     diversity: Option<u32>,
     calibration: Option<&'a [i32]>,
+    pair_slot: Option<PairSlot<'a>>,
 }
 
 impl Settings<'_> {
     pub(super) fn extends(self) -> bool {
         self.extension.is_some()
+    }
+
+    pub(super) fn uses_paired_slot(self) -> bool {
+        self.pair_slot.is_some()
     }
 }
 
@@ -57,6 +68,7 @@ pub(super) struct Work {
     screened: u32,
     finalists: u32,
     extended: u32,
+    paired_slot: Option<[usize; 3]>,
 }
 
 impl Work {
@@ -64,12 +76,15 @@ impl Work {
         [self.baseline_ticks, self.screen_ticks, self.final_ticks, self.screened, self.finalists]
     }
 
-    pub(super) fn measurements(&self, include_extended: bool) -> String {
-        if include_extended {
-            format!("\t{:?}\t{}", self.as_array(), self.extended)
-        } else {
-            format!("\t{:?}", self.as_array())
+    pub(super) fn measurements(&self, settings: Settings<'_>) -> String {
+        let mut output = format!("\t{:?}", self.as_array());
+        if settings.extends() {
+            write!(output, "\t{}", self.extended).unwrap();
         }
+        if settings.uses_paired_slot() {
+            write!(output, "\t{:?}", self.paired_slot.unwrap_or([3, 0, 0])).unwrap();
+        }
+        output
     }
 }
 
@@ -83,10 +98,11 @@ pub(super) fn settings<'a>(
     extension: Option<u32>,
     diversity: Option<u32>,
     calibration: Option<&'a [i32]>,
+    pair_slot: Option<PairSlot<'a>>,
 ) -> Option<Settings<'a>> {
     let Some(horizon) = horizon else {
         assert!(limit.is_none() && screen.is_none() && weights.is_none() && early_stop.is_none()
-                && extension.is_none() && diversity.is_none() && calibration.is_none(),
+                && extension.is_none() && diversity.is_none() && calibration.is_none() && pair_slot.is_none(),
                 "forecast options need --forecast-ticks");
         return None;
     };
@@ -125,7 +141,17 @@ pub(super) fn settings<'a>(
     assert!(calibration.is_none_or(|weights| horizon == 160 && screen.is_none()
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration })
+    if let Some(slot) = pair_slot {
+        assert!(limit == 3 && early_stop.is_none() && diversity.is_none() && calibration.is_none()
+            && matches!(ranker, Ranker::Static(weights) if weights.len() == INTERACTION_FEATURE_COUNT),
+            "a paired slot needs three static forecasts and shared 90-feature ordinary weights");
+        if let PairSlot::Learned(weights) = slot {
+            assert!(weights.len() == 1 + 2 * INTERACTION_FEATURE_COUNT
+                && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
+                "the paired slot needs 181 bounded coefficients");
+        }
+    }
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration, pair_slot })
 }
 
 fn round_metric(value: f64) -> f64 {
@@ -225,6 +251,82 @@ fn rank_plans(plans: &[Plan], state: &RecordedDecision, ranker: Ranker<'_>, cont
     }).collect();
     ranked.sort_unstable();
     ranked.into_iter().map(|(_, _, plan)| plan).collect()
+}
+
+fn rank_features(state: &RecordedDecision, plan: Plan, contexts: &context::ByAction) -> [i64; INTERACTION_FEATURE_COUNT] {
+    let base = state.features(plan, state.frame.tick());
+    let observed = contexts.get(&contact_key(plan)).unwrap_or(&[0; context::COUNT]);
+    let mut features = [0; INTERACTION_FEATURE_COUNT];
+    for (out, input) in features.iter_mut().zip(base.into_iter().chain(*observed).chain(context::interactions(&base, observed))) {
+        *out = input;
+    }
+    features
+}
+
+fn pair_score(weights: &[i32], left: &[i64; INTERACTION_FEATURE_COUNT], right: &[i64; INTERACTION_FEATURE_COUNT],
+              incumbent: &[i64; INTERACTION_FEATURE_COUNT]) -> i64 {
+    let midpoint = left.iter().zip(right).zip(incumbent).map(|((&a, &b), &other)| (a + b) / 2 - other);
+    let gaps = left.iter().zip(right).map(|(&a, &b)| (a - b).abs() / 2);
+    std::iter::once(CONTACT_FEATURE_SCALE).chain(midpoint).chain(gaps).zip(weights)
+        .map(|(input, &weight)| input * i64::from(weight)).sum()
+}
+
+fn paired_shortlist(
+    plans: &[Plan],
+    state: &RecordedDecision,
+    settings: Settings<'_>,
+    contexts: &context::ByAction,
+    origin: &impl Fn() -> BlastRange,
+    slot: PairSlot<'_>,
+) -> Vec<(Plan, BlastRange)> {
+    let mut parents = BTreeMap::new();
+    let mut ordinary: Vec<_> = rank_plans(plans, state, settings.ranker, contexts).into_iter().filter_map(|plan| {
+        let world = apply_contact_plan(origin(), state, plan);
+        if let Plan::Move(id) = plan {
+            parents.insert(id, world.is_some());
+        }
+        world.map(|world| (plan, world))
+    }).take(settings.limit).collect();
+    let moves: Vec<_> = plans.iter().filter_map(|plan| match plan { Plan::Move(id) => Some(*id), _ => None }).collect();
+    let pair_plans = state.paired_moves(&moves);
+    if pair_plans.is_empty() {
+        return ordinary;
+    }
+    let incumbent = ordinary.get(settings.limit - 1).map_or([0; INTERACTION_FEATURE_COUNT], |(plan, _)| {
+        rank_features(state, *plan, contexts)
+    });
+    let features: BTreeMap<_, _> = match slot {
+        PairSlot::Fixed => BTreeMap::new(),
+        PairSlot::Learned(_) => moves.iter().map(|&id| (id, rank_features(state, Plan::Move(id), contexts))).collect(),
+    };
+    let mut ordered: Vec<_> = pair_plans.into_iter().filter_map(|plan| {
+        let [_, first, second] = contact_key(plan);
+        let score = match slot {
+            PairSlot::Fixed => -((first + second) as i64),
+            PairSlot::Learned(weights) => {
+                let score = pair_score(weights, &features[&first], &features[&second], &incumbent);
+                if score <= 0 {
+                    return None;
+                }
+                score
+            }
+        };
+        Some((Reverse(score), contact_key(plan), plan))
+    }).collect();
+    ordered.sort_unstable();
+    for (_, [_, first, second], plan) in ordered {
+        if ![first, second].into_iter().all(|id| *parents.entry(id).or_insert_with(|| {
+            apply_contact_plan(origin(), state, Plan::Move(id)).is_some()
+        })) {
+            continue;
+        }
+        if let Some(world) = apply_contact_plan(origin(), state, plan) {
+            ordinary.truncate(settings.limit - 1);
+            ordinary.push((plan, world));
+            break;
+        }
+    }
+    ordinary
 }
 
 enum Visit {
@@ -364,8 +466,15 @@ pub(super) fn select(
         }
         best_stops_search && settings.early_stop.is_some_and(|stop| work.finalists as usize >= stop.min_finalists)
     };
-    match settings.ranker {
-        Ranker::All | Ranker::Fixed | Ranker::Static(_) => {
+    match (settings.pair_slot, settings.ranker) {
+        (Some(slot), _) => {
+            let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot);
+            work.paired_slot = shortlist.last().map(|(plan, _)| contact_key(*plan)).filter(|key| key[0] == 4);
+            for (plan, world) in shortlist {
+                consider(plan, world);
+            }
+        }
+        (None, Ranker::All | Ranker::Fixed | Ranker::Static(_)) => {
             visit_ranked(&plans, state, settings, contexts, |plan| {
                 let Some(world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
                 if consider(plan, world) {
@@ -375,7 +484,7 @@ pub(super) fn select(
                 }
             });
         }
-        Ranker::Short(_) | Ranker::Learned(_) => {
+        (None, Ranker::Short(_) | Ranker::Learned(_)) => {
             let mut screened = Vec::new();
             for plan in plans {
                 let Some(mut world) = apply_contact_plan(origin(), state, plan) else { continue; };

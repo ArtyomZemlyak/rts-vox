@@ -69,6 +69,11 @@ def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160
                 extended = int(row.get("forecast_extended", 0))
                 assert 0 <= extended <= work[4]
                 rows[row["side"]]["extended"] = extended
+                if "forecast_paired_slot" in row:
+                    slot = tuple(json.loads(row["forecast_paired_slot"]))
+                    assert slot == contact.BASE or (len(slot) == 3 and slot[0] == 4 and slot[1] < slot[2])
+                    assert action[0] != 4 or action == slot
+                    rows[row["side"]]["paired_slot"] = slot
     assert all(set(rows) == {"Allied", "Enemy"} for rows in policies)
     return (policies if batch_weights else policies[0]), cpu
 

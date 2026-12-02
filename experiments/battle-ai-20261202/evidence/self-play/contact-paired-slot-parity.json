@@ -1,0 +1,426 @@
+{
+  "rows": [
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "ordinary",
+      "side": "Allied",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": 1,
+      "work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "cpu_per_arena": 14.8125
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "ordinary",
+      "side": "Enemy",
+      "action": [
+        1,
+        0,
+        3
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": -1,
+      "work": [
+        184,
+        0,
+        903,
+        0,
+        3
+      ],
+      "cpu_per_arena": 14.8125
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "fixed-pair",
+      "side": "Allied",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        4,
+        0,
+        3
+      ],
+      "win": 1,
+      "work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "cpu_per_arena": 16.140625
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "fixed-pair",
+      "side": "Enemy",
+      "action": [
+        4,
+        0,
+        3
+      ],
+      "slot": [
+        4,
+        0,
+        3
+      ],
+      "win": -1,
+      "work": [
+        184,
+        0,
+        930,
+        0,
+        3
+      ],
+      "cpu_per_arena": 16.140625
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "learned-pair",
+      "side": "Allied",
+      "action": [
+        4,
+        3,
+        9
+      ],
+      "slot": [
+        4,
+        3,
+        9
+      ],
+      "win": 1,
+      "work": [
+        320,
+        0,
+        943,
+        0,
+        3
+      ],
+      "cpu_per_arena": 14.390625
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "learned-pair",
+      "side": "Enemy",
+      "action": [
+        2,
+        0,
+        3
+      ],
+      "slot": [
+        4,
+        12,
+        16
+      ],
+      "win": -1,
+      "work": [
+        184,
+        0,
+        770,
+        0,
+        3
+      ],
+      "cpu_per_arena": 14.390625
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "zero-pair",
+      "side": "Allied",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": 1,
+      "work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "cpu_per_arena": 14.828125
+    },
+    {
+      "seed": 20263444,
+      "opponent": "rules",
+      "arm": "zero-pair",
+      "side": "Enemy",
+      "action": [
+        1,
+        0,
+        3
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": -1,
+      "work": [
+        184,
+        0,
+        903,
+        0,
+        3
+      ],
+      "cpu_per_arena": 14.828125
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "ordinary",
+      "side": "Allied",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": -1,
+      "work": [
+        106,
+        0,
+        314,
+        0,
+        3
+      ],
+      "cpu_per_arena": 11.90625
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "ordinary",
+      "side": "Enemy",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": 1,
+      "work": [
+        106,
+        0,
+        472,
+        0,
+        3
+      ],
+      "cpu_per_arena": 11.90625
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "fixed-pair",
+      "side": "Allied",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        4,
+        0,
+        4
+      ],
+      "win": -1,
+      "work": [
+        106,
+        0,
+        318,
+        0,
+        3
+      ],
+      "cpu_per_arena": 13.40625
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "fixed-pair",
+      "side": "Enemy",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        4,
+        0,
+        4
+      ],
+      "win": 1,
+      "work": [
+        106,
+        0,
+        472,
+        0,
+        3
+      ],
+      "cpu_per_arena": 13.40625
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "learned-pair",
+      "side": "Allied",
+      "action": [
+        4,
+        4,
+        12
+      ],
+      "slot": [
+        4,
+        4,
+        12
+      ],
+      "win": -1,
+      "work": [
+        106,
+        0,
+        350,
+        0,
+        3
+      ],
+      "cpu_per_arena": 13.53125
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "learned-pair",
+      "side": "Enemy",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        4,
+        12,
+        15
+      ],
+      "win": 1,
+      "work": [
+        106,
+        0,
+        472,
+        0,
+        3
+      ],
+      "cpu_per_arena": 13.53125
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "zero-pair",
+      "side": "Allied",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": -1,
+      "work": [
+        106,
+        0,
+        314,
+        0,
+        3
+      ],
+      "cpu_per_arena": 11.84375
+    },
+    {
+      "seed": 20263561,
+      "opponent": "v18",
+      "arm": "zero-pair",
+      "side": "Enemy",
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "slot": [
+        3,
+        0,
+        0
+      ],
+      "win": 1,
+      "work": [
+        106,
+        0,
+        472,
+        0,
+        3
+      ],
+      "cpu_per_arena": 11.84375
+    }
+  ],
+  "all_matched": 16,
+  "known_shield_diagnostic": {
+    "ordinary": {
+      "action": "[1, 0, 3]",
+      "win": "-1",
+      "forecast_work": "[184, 0, 903, 0, 3]"
+    },
+    "fit_to_known_label": {
+      "action": "[4, 3, 16]",
+      "win": "1",
+      "forecast_work": "[184, 0, 930, 0, 3]",
+      "forecast_paired_slot": "[4, 3, 16]"
+    }
+  },
+  "digests": {
+    "worker": "02a2cdcbd99d45e4d56e8eb9c8b867f8bf1239840fa37dc130f824a87c46acb2",
+    "parity": "8502c33c4d3f4945352b5042b8cfa671c9740007f130fcbb9d046a1bef256583",
+    "annotated_repeat": "8a4910fccb9433beb93f333d607378f57e183c25a2cbe043ae6ea8eec5e9f636",
+    "diagnostic_fit_weights": "e14427143a4b684c40c96a07d775e1eb141ec8e2447d62de35ab827f38fa72de",
+    "diagnostic_fitted_tsv": "1310a691e872701cd97e96185711359f01a25f24f80a918751d56fd557eb5540",
+    "diagnostic_prior_tsv": "e850488218e8ea1e3120ba8524d0095febe416230a7faf6825b79f5e4e1ba262"
+  }
+}

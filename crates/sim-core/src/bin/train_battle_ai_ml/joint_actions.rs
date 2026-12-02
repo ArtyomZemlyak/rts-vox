@@ -83,6 +83,7 @@ enum Plan {
     Retarget(usize),
     Move(usize),
     Together(usize, usize),
+    MovePair(usize, usize),
 }
 
 impl Plan {
@@ -91,6 +92,7 @@ impl Plan {
             Self::Retarget(index) => (Some(index), None),
             Self::Move(index) => (None, Some(index)),
             Self::Together(target, route) => (Some(target), Some(route)),
+            Self::MovePair(..) => (None, None),
         }
     }
 
@@ -99,6 +101,7 @@ impl Plan {
             Self::Retarget(_) => 0,
             Self::Move(_) => 1,
             Self::Together(_, _) => 2,
+            Self::MovePair(..) => 4,
         }
     }
 }
@@ -299,6 +302,10 @@ impl RecordedDecision {
     }
 
     fn features(&self, plan: Plan, tick: u32) -> [i64; FEATURE_COUNT] {
+        if matches!(plan, Plan::MovePair(..)) {
+            // A pair's inputs come from its two referenced move rows.
+            return [0; FEATURE_COUNT];
+        }
         let (target, route) = self.options(plan);
         let scale = CONTACT_FEATURE_SCALE;
         let context = [
@@ -398,6 +405,20 @@ impl RecordedDecision {
         });
         choices.extend(expanded_pair);
         choices
+    }
+
+    fn paired_moves(&self, moves: &[usize]) -> Vec<Plan> {
+        let mut pairs = Vec::new();
+        for (position, &first) in moves.iter().enumerate() {
+            let left = &self.moves[first];
+            for &second in &moves[position + 1..] {
+                let right = &self.moves[second];
+                if left.actor != right.actor && left.point != right.point {
+                    pairs.push(Plan::MovePair(first.min(second), first.max(second)));
+                }
+            }
+        }
+        pairs
     }
 }
 
@@ -680,6 +701,9 @@ fn adaptive_contact(
 }
 
 fn contact_key(plan: Plan) -> [usize; 3] {
+    if let Plan::MovePair(first, second) = plan {
+        return [4, first, second];
+    }
     let (target, route) = plan.indices();
     [plan.count_index(), target.unwrap_or(0), route.unwrap_or(0)]
 }
@@ -726,6 +750,10 @@ fn apply_contact_orders(
 }
 
 fn apply_contact_plan(world: BlastRange, state: &RecordedDecision, plan: Plan) -> Option<BlastRange> {
+    if let Plan::MovePair(first, second) = plan {
+        let orders = [Replacement::from(&state.moves[first]), Replacement::from(&state.moves[second])];
+        return apply_contact_orders(world, state, &orders);
+    }
     let (target, route) = state.options(plan);
     let edits = match (target, route) {
         (Some(target), Some(route)) => [Some(target.action), Some(Replacement::from(route))],
@@ -943,7 +971,7 @@ fn contact_trials(
             for (policy, (plan, outcome, work)) in results.into_iter().enumerate() {
                 let (key, features) = plan.zip(recorded.as_ref()).map_or(([3, 0, 0], [0; FEATURE_COUNT]),
                     |(plan, state)| (contact_key(plan), state.features(plan, state.frame.tick())));
-                let measures = if forecast_stats { work.measurements(settings.extends()) } else { String::new() };
+                let measures = if forecast_stats { work.measurements(settings) } else { String::new() };
                 write_row(policy, key, features, outcome, &measures);
             }
             return text;
@@ -954,7 +982,7 @@ fn contact_trials(
             (choice, work)
         });
         let (key, features, world) = choice.unwrap_or(([3, 0, 0], [0; FEATURE_COUNT], original));
-        let measurements = if forecast_stats { work.measurements(settings.extends()) } else { String::new() };
+        let measurements = if forecast_stats { work.measurements(settings) } else { String::new() };
         write_row(0, key, features, finish_trial(world, end, allied), &measurements);
         return text;
     }
@@ -1004,19 +1032,10 @@ fn contact_trials(
                 }
             }
         }
-        for (position, &first) in accepted_moves.iter().enumerate() {
-            let left = &state.moves[first];
-            for &second in &accepted_moves[position + 1..] {
-                let right = &state.moves[second];
-                if left.actor == right.actor || left.point == right.point {
-                    continue;
-                }
-                let orders = [Replacement::from(left), Replacement::from(right)];
-                if let Some(world) = apply_contact_orders(origin(), &state, &orders) {
-                    let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
-                    // The linked single-move rows supply both feature vectors.
-                    write_row(0, [4, first.min(second), first.max(second)], [0; FEATURE_COUNT], outcome, &trajectory);
-                }
+        for plan in state.paired_moves(&accepted_moves) {
+            if let Some(world) = apply_contact_plan(origin(), &state, plan) {
+                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
+                write_row(0, contact_key(plan), state.features(plan, start), outcome, &trajectory);
             }
         }
     }
@@ -1031,9 +1050,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let pair_slot = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-paired-slot="));
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
         DecisionMode::PairedMoveLabels
-    } else if flags.clone().any(|arg| arg == "--expanded-menu") {
+    } else if pair_slot.is_some() || flags.clone().any(|arg| arg == "--expanded-menu") {
         DecisionMode::ExpandedContact
     } else {
         DecisionMode::Contact
@@ -1075,6 +1095,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
+    assert!(pair_slot.is_none() || !forecast_batch, "the paired slot uses one static ranking at a time");
+    let pair_weights = pair_slot.filter(|&value| value != "fixed")
+        .map(|path| parse_vec(fs::read_to_string(path).expect("read paired-slot weights").trim()));
+    let pair_slot = pair_slot.map(|_| pair_weights.as_deref().map_or(forecast::PairSlot::Fixed, forecast::PairSlot::Learned));
     assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
             "paired moves are available for unweighted labels only");
     let include_context = late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
@@ -1093,7 +1117,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             "forecast diversity needs a shared 90-feature ranker for each policy");
     let first_policy = if forecast_batch { &policies[..1] } else { &policies };
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
-                                      early_stop, extension, diversity, calibration.as_deref());
+                                      early_stop, extension, diversity, calibration.as_deref(), pair_slot);
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -1117,6 +1141,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-stop-min-finalists=") && !arg.starts_with("--forecast-diversity=")
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
+            && !arg.starts_with("--forecast-paired-slot=")
             && !arg.starts_with("--late-weights=")
     }));
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
@@ -1155,6 +1180,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         text.push_str("\tforecast_work");
         if forecast.is_some_and(|settings| settings.extends()) {
             text.push_str("\tforecast_extended");
+        }
+        if forecast.is_some_and(|settings| settings.uses_paired_slot()) {
+            text.push_str("\tforecast_paired_slot");
         }
     }
     text.push('\n');

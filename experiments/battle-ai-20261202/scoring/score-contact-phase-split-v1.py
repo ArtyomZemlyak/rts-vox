@@ -80,10 +80,11 @@ def summarize(rows, policy):
     outcomes = [state["outcomes"][policy] for state in rows]
     reference = [state["outcomes"][0] for state in rows]
     actions = [state["actions"][policy] for state in rows]
+    kinds = (*contact.ACTIONS, "baseline", "paired-route")
     return dict(points=mean((win + 1) / 2 for win in outcomes),
                 gains=sum(value > base for value, base in zip(outcomes, reference, strict=True)),
                 losses=sum(value < base for value, base in zip(outcomes, reference, strict=True)),
-                actions=dict(Counter(contact.ACTIONS[action[0]] for action in actions if action != contact.BASE)))
+                actions=dict(Counter(kinds[action[0]] for action in actions if action != contact.BASE)))
 
 
 def paired_by_seed(cases, policy):
