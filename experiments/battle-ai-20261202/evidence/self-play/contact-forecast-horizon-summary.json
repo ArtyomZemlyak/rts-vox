@@ -1,0 +1,1276 @@
+{
+  "states": 16,
+  "baseline": 0.5,
+  "forecasts": {
+    "all": {
+      "160": {
+        "points": 0.71875,
+        "losses": 0
+      },
+      "240": {
+        "points": 0.71875,
+        "losses": 1
+      },
+      "320": {
+        "points": 0.78125,
+        "losses": 0
+      }
+    },
+    "static-two": {
+      "160": {
+        "points": 0.6875,
+        "losses": 0
+      },
+      "240": {
+        "points": 0.6875,
+        "losses": 0
+      },
+      "320": {
+        "points": 0.75,
+        "losses": 0
+      }
+    }
+  },
+  "horizon_points": 0.78125,
+  "cpu_seconds": 335.609375,
+  "cases": [
+    {
+      "family": "shield",
+      "seed": 20262862,
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  2,
+                  0,
+                  3
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              2
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 30.765625,
+      "table": "horizon-shield-20262862-rules.tsv",
+      "sha256": "fd93b976ee6d6bff7c218c7bcef2f4b7ba2c8af78cba4dc94abe1fdaf9495ed5"
+    },
+    {
+      "family": "shield",
+      "seed": 20262862,
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  2,
+                  0,
+                  3
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  3
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  3
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              0,
+              1,
+              0
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              2
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 31.765625,
+      "table": "horizon-shield-20262862-v18.tsv",
+      "sha256": "820d7c1ffdb5d972a45f0030991ebae890d7d97e654ded26edc13601c3accfeb"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262864,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": -1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              8
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              9
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 26.03125,
+      "table": "horizon-ridge-20262864-rules.tsv",
+      "sha256": "2c1d3dd7cf26aac8fb5d3a162dc170b8f1f91518b597e4cd0b59964b466904e7"
+    },
+    {
+      "family": "ridge",
+      "seed": 20262864,
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              8
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              9
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 26.09375,
+      "table": "horizon-ridge-20262864-v18.tsv",
+      "sha256": "d36d1bd20baac1b60a6180c4d4bca0b9fbb758bd670c8672b176a5933f0b41dc"
+    },
+    {
+      "family": "shield",
+      "seed": 20262865,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              7
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 26.375,
+      "table": "horizon-shield-20262865-rules.tsv",
+      "sha256": "cddc4a83c2ae13880e5564b98a85ebb91317f343f78c7e69bb6fa2c8d1592960"
+    },
+    {
+      "family": "shield",
+      "seed": 20262865,
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 0,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 0
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              7
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 28.6875,
+      "table": "horizon-shield-20262865-v18.tsv",
+      "sha256": "10cb95fd08d7c6bd1c965f738311edc0a7d77a93bc1f25b0edf23aea849ad058"
+    },
+    {
+      "family": "spider",
+      "seed": 20262866,
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 83.984375,
+      "table": "horizon-spider-20262866-rules.tsv",
+      "sha256": "66cd07dde8f2231acdc7791c26d2fb6e288e21ea43ec6ce6878a787f5c856b4c"
+    },
+    {
+      "family": "spider",
+      "seed": 20262866,
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "oracle": 1,
+          "selected": {
+            "all": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ],
+            "static-two": [
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "shortlist": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ]
+        }
+      ],
+      "cpu_seconds": 81.90625,
+      "table": "horizon-spider-20262866-v18.tsv",
+      "sha256": "d7352d7933c2e72a97451373c9fe52af83ac0772144556e9555da51a563b33e6"
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-forecast-horizon-v1",
+    "generation": "3d4c3b179b93906c3bbca0d64f41dd2822a73fc06b907b931c112169b4c572c8",
+    "report": 30,
+    "artifact_sha256": "7f8d3af66caa96fd8c4edcd462f137d33ab21afad738bea9be7ceb158d8b4787"
+  }
+}

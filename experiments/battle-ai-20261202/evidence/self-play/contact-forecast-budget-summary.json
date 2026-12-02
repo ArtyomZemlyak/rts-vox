@@ -1,0 +1,2543 @@
+{
+  "states": 40,
+  "policies": {
+    "control": {
+      "points": 0.5625,
+      "gains": 0,
+      "losses": 0,
+      "actions": {},
+      "extra": 0
+    },
+    "legacy": {
+      "points": 0.575,
+      "gains": 3,
+      "losses": 2,
+      "actions": {
+        "route": 10,
+        "joint": 6,
+        "target": 7
+      },
+      "extra": 0
+    },
+    "all-160": {
+      "points": 0.6375,
+      "gains": 3,
+      "losses": 0,
+      "actions": {
+        "route": 17,
+        "joint": 1,
+        "target": 1
+      },
+      "extra": 12
+    },
+    "fixed-two": {
+      "points": 0.625,
+      "gains": 3,
+      "losses": 0,
+      "actions": {
+        "route": 7,
+        "target": 1
+      },
+      "extra": 0
+    },
+    "static-two": {
+      "points": 0.5875,
+      "gains": 1,
+      "losses": 0,
+      "actions": {
+        "route": 7,
+        "target": 3
+      },
+      "extra": 1
+    }
+  },
+  "static_two_points": 0.5875,
+  "cpu_seconds": {
+    "control+legacy": 159.453125,
+    "all-160": 478.140625,
+    "fixed-two": 215.9375,
+    "static-two": 214.46875
+  },
+  "strata": {
+    "open": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 2,
+          "target": 1
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 3
+        },
+        "extra": 3
+      },
+      "fixed-two": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      }
+    },
+    "crossing": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "joint": 2,
+          "route": 2,
+          "target": 2
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.625,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 2,
+          "target": 1
+        },
+        "extra": 1
+      },
+      "fixed-two": {
+        "points": 0.625,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 1,
+          "target": 1
+        },
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "target": 2
+        },
+        "extra": 0
+      }
+    },
+    "ridge": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 2
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 3
+        },
+        "extra": 0
+      },
+      "fixed-two": {
+        "points": 0.5625,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 1
+        },
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 3
+        },
+        "extra": 0
+      }
+    },
+    "shield": {
+      "control": {
+        "points": 0.625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.75,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "joint": 2,
+          "route": 4,
+          "target": 2
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.875,
+        "gains": 2,
+        "losses": 0,
+        "actions": {
+          "route": 6
+        },
+        "extra": 4
+      },
+      "fixed-two": {
+        "points": 0.625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 2
+        },
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 2
+        },
+        "extra": 0
+      }
+    },
+    "spider": {
+      "control": {
+        "points": 0.6875,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.625,
+        "gains": 1,
+        "losses": 1,
+        "actions": {
+          "target": 2,
+          "joint": 2
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.6875,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 3,
+          "joint": 1
+        },
+        "extra": 4
+      },
+      "fixed-two": {
+        "points": 0.8125,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 3
+        },
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.8125,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 2,
+          "target": 1
+        },
+        "extra": 1
+      }
+    },
+    "rules": {
+      "control": {
+        "points": 0.625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.65,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "route": 5,
+          "joint": 3,
+          "target": 3
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.725,
+        "gains": 2,
+        "losses": 0,
+        "actions": {
+          "route": 10
+        },
+        "extra": 6
+      },
+      "fixed-two": {
+        "points": 0.7,
+        "gains": 2,
+        "losses": 0,
+        "actions": {
+          "route": 4
+        },
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {
+          "route": 4,
+          "target": 2
+        },
+        "extra": 1
+      }
+    },
+    "v18": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "extra": 0
+      },
+      "legacy": {
+        "points": 0.5,
+        "gains": 1,
+        "losses": 1,
+        "actions": {
+          "route": 5,
+          "joint": 3,
+          "target": 4
+        },
+        "extra": 0
+      },
+      "all-160": {
+        "points": 0.55,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 7,
+          "joint": 1,
+          "target": 1
+        },
+        "extra": 6
+      },
+      "fixed-two": {
+        "points": 0.55,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 3,
+          "target": 1
+        },
+        "extra": 0
+      },
+      "static-two": {
+        "points": 0.55,
+        "gains": 1,
+        "losses": 0,
+        "actions": {
+          "route": 3,
+          "target": 1
+        },
+        "extra": 0
+      }
+    }
+  },
+  "paired_vs_static_two": {
+    "control": {
+      "delta_points": 0.025,
+      "seeds": 10,
+      "exact_one_sided_p": 0.5
+    },
+    "legacy": {
+      "delta_points": 0.0125,
+      "seeds": 10,
+      "exact_one_sided_p": 0.5
+    },
+    "all-160": {
+      "delta_points": -0.05,
+      "seeds": 10,
+      "exact_one_sided_p": 0.875
+    },
+    "fixed-two": {
+      "delta_points": -0.0375,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0
+    }
+  },
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20262911,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "live-open-20262911-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              12
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              12
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 4.328125,
+        "all-160": 30.78125,
+        "fixed-two": 8.359375,
+        "static-two": 8.015625
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20262911,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "live-open-20262911-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              12
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 4.6875,
+        "all-160": 30.25,
+        "fixed-two": 8.484375,
+        "static-two": 8.234375
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20262912,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "live-crossing-20262912-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 9.5625,
+        "all-160": 23.53125,
+        "fixed-two": 8.9375,
+        "static-two": 9.078125
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20262912,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "live-crossing-20262912-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 9.765625,
+        "all-160": 23.375,
+        "fixed-two": 8.890625,
+        "static-two": 9.03125
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20262913,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "live-ridge-20262913-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 2.890625,
+        "all-160": 9.84375,
+        "fixed-two": 2.890625,
+        "static-two": 4.34375
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20262913,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "live-ridge-20262913-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 3.171875,
+        "all-160": 9.625,
+        "fixed-two": 2.59375,
+        "static-two": 3.875
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20262914,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "live-shield-20262914-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            1,
+            1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 4.125,
+        "all-160": 14.890625,
+        "fixed-two": 4.890625,
+        "static-two": 5.15625
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20262914,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "live-shield-20262914-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            1,
+            1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 4.671875,
+        "all-160": 15.0625,
+        "fixed-two": 5.75,
+        "static-two": 5.65625
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20262915,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "live-spider-20262915-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "outcomes": [
+            0,
+            1,
+            0,
+            0,
+            0
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "expanded"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              12
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 16.953125,
+        "all-160": 47.3125,
+        "fixed-two": 18.640625,
+        "static-two": 18.40625
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20262915,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "live-spider-20262915-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            -1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 10.984375,
+        "all-160": 39.5625,
+        "fixed-two": 12.90625,
+        "static-two": 11.015625
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20262916,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "live-open-20262916-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 2.0625,
+        "all-160": 8.265625,
+        "fixed-two": 3.515625,
+        "static-two": 3.34375
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20262916,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "live-open-20262916-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 2.78125,
+        "all-160": 8.21875,
+        "fixed-two": 3.21875,
+        "static-two": 3.296875
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20262917,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "live-crossing-20262917-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            1,
+            1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 9.890625,
+        "all-160": 29.515625,
+        "fixed-two": 17.25,
+        "static-two": 16.5
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20262917,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "live-crossing-20262917-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 9.78125,
+        "all-160": 27.5625,
+        "fixed-two": 15.90625,
+        "static-two": 15.765625
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20262918,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "live-ridge-20262918-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 80,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            0,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 7.171875,
+        "all-160": 21.953125,
+        "fixed-two": 11.8125,
+        "static-two": 10.84375
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20262918,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "live-ridge-20262918-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 80,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 5.203125,
+        "all-160": 19.984375,
+        "fixed-two": 10.078125,
+        "static-two": 10.03125
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20262919,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "live-shield-20262919-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            -1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 11.09375,
+        "all-160": 15.796875,
+        "fixed-two": 9.078125,
+        "static-two": 9.0625
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20262919,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "live-shield-20262919-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 11.5625,
+        "all-160": 16.625,
+        "fixed-two": 10.0,
+        "static-two": 9.8125
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20262920,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "live-spider-20262920-rules.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 16.0,
+        "all-160": 41.265625,
+        "fixed-two": 25.765625,
+        "static-two": 25.84375
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20262920,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "live-spider-20262920-v18.tsv",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "standard",
+            "standard",
+            "standard"
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 20,
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            1,
+            1
+          ],
+          "menus": [
+            "standard",
+            "standard",
+            "expanded",
+            "standard",
+            "standard"
+          ]
+        }
+      ],
+      "cpu_seconds": {
+        "control+legacy": 12.765625,
+        "all-160": 44.71875,
+        "fixed-two": 26.96875,
+        "static-two": 27.15625
+      }
+    }
+  ],
+  "looplab": {
+    "run": "rts-vox-contact-forecast-budget-v1",
+    "generation": "86560422ee864cfb5e7f2baa41b01a37005779ce1b283913c15be9291a76e9bc",
+    "report": 30,
+    "artifact_sha256": "3ef6a4f59786ebfd7dcb120b30a9d656ba5d499a38f80b56e4095df7db8c89d5"
+  }
+}

@@ -28,13 +28,13 @@ def scopes():
                 yield family, seed, deployment, (index + approach + 1) % 2 == 0, opponent
 
 
-def evaluate(scope, zero):
+def evaluate(scope, zero, forecasts=FORECASTS):
     reference = compare.evaluate(*scope, zero, worker=WORKER, weights={"legacy": budget.LEGACY})
     cpu = {"control+legacy": reference.pop("cpu_seconds")}
     for row in reference["states"]:
         row["menus"] = ["standard", "standard"]
         row["work"] = [[0] * 5, [0] * 5]
-    for mode, flags in FORECASTS.items():
+    for mode, flags in forecasts.items():
         arms, cpu[mode] = budget.forecast(scope, mode, flags, worker=WORKER, statistics=True)
         for row in reference["states"]:
             candidate = arms[row["side"]]
@@ -54,17 +54,17 @@ def evaluate(scope, zero):
     return case
 
 
-def summarize(cases):
+def summarize(cases, modes=MODES):
     rows = [row for case in cases for row in case["states"]]
     return {name: {**phase.summarize(rows, index),
                    "forecast_ticks": sum(sum(row["work"][index][:3]) for row in rows),
                    "branches": sum(row["work"][index][4] for row in rows),
                    "extra": sum(row["menus"][index] == "expanded" for row in rows)}
-            for index, name in enumerate(MODES)}
+            for index, name in enumerate(modes)}
 
 
-def paired(cases, candidate, reference):
-    old, new = MODES.index(reference), MODES.index(candidate)
+def paired(cases, candidate, reference, modes=MODES):
+    old, new = modes.index(reference), modes.index(candidate)
     pairs = [{**case, "states": [{"outcomes": [row["outcomes"][old], row["outcomes"][new]]} for row in case["states"]]}
              for case in cases]
     return phase.paired_by_seed(pairs, 1)
