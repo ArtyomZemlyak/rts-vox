@@ -1,0 +1,5699 @@
+{
+  "states": 80,
+  "baseline": 0.53125,
+  "oracle_first": 0.81875,
+  "oracle_late": 0.825,
+  "oracle_union": 0.84375,
+  "oracle_union_gain": 0.025000000000000022,
+  "stronger_late": 2,
+  "stronger_early": 2,
+  "full_320": {
+    "early": 0.81875,
+    "delay": 0.81875
+  },
+  "models": {
+    "fixed": {
+      "early": 0.71875,
+      "delay": 0.66875,
+      "fallback": 0.7625,
+      "retries": 43
+    },
+    "gated": {
+      "early": 0.7125,
+      "delay": 0.7,
+      "fallback": 0.75,
+      "retries": 29
+    }
+  },
+  "cohort": "s",
+  "delay": 40,
+  "checkpoints": [
+    40,
+    80,
+    160
+  ],
+  "extra_horizon": 320,
+  "early_index_sha256": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+  "cpu_seconds": 1741.609375,
+  "pairs": [
+    {
+      "family": "open",
+      "seed": 20263001,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263001-rules.tsv",
+      "early_sha256": "00cfe7b833d71d9e638d2bdb2936ba3b48d394bd877f0aa4963f1e12be0d0b23",
+      "delay_table": "corpus-open-20263001-rules-delay40.tsv",
+      "delay_sha256": "97fe3871c1394b22240304c9d5ae6b3d7704e5ff30b30462dacf23746052ba1c"
+    },
+    {
+      "family": "open",
+      "seed": 20263001,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263001-v18.tsv",
+      "early_sha256": "00cfe7b833d71d9e638d2bdb2936ba3b48d394bd877f0aa4963f1e12be0d0b23",
+      "delay_table": "corpus-open-20263001-v18-delay40.tsv",
+      "delay_sha256": "97fe3871c1394b22240304c9d5ae6b3d7704e5ff30b30462dacf23746052ba1c"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263002,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263002-rules.tsv",
+      "early_sha256": "5acbbf2cb3de13245fcc232b5862945d1bc95a9494811803aafa99b023f16e8a",
+      "delay_table": "corpus-crossing-20263002-rules-delay40.tsv",
+      "delay_sha256": "c59fa8c625d546eb53cb9c3231c06a2f853d87a81da08cf5e7f23cb636a0c453"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263002,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263002-v18.tsv",
+      "early_sha256": "1e33cd17ce6c84c7dc4ee0f29f2ccd86c2278f17f30347ff0993ab2cf5029996",
+      "delay_table": "corpus-crossing-20263002-v18-delay40.tsv",
+      "delay_sha256": "c59fa8c625d546eb53cb9c3231c06a2f853d87a81da08cf5e7f23cb636a0c453"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263003,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 0,
+            "alternatives": 10,
+            "full_320": 0,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 0,
+            "alternatives": 9,
+            "full_320": 0,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263003-rules.tsv",
+      "early_sha256": "db358703baff14c3243389a341ec7545fe341d39f156f96edbaa4f167879aced",
+      "delay_table": "corpus-ridge-20263003-rules-delay40.tsv",
+      "delay_sha256": "56996981978c97605beffadd53d8a99af6c667db8305c3d951417823691d686e"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263003,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 9,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  1,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263003-v18.tsv",
+      "early_sha256": "105bdbe821e4848f3be4f8efa719c6f317e5170f7b4ab48d2a22f6d2722d3886",
+      "delay_table": "corpus-ridge-20263003-v18-delay40.tsv",
+      "delay_sha256": "2fdea5964404e3ac709b51dd788aa5d7b3af6cd54e82f75195c7a7aa85d56a07"
+    },
+    {
+      "family": "shield",
+      "seed": 20263004,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  16
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263004-rules.tsv",
+      "early_sha256": "4638c2c4f27a44f81b75969945cc06a07addc1a0daec3514146d57523d4d1eed",
+      "delay_table": "corpus-shield-20263004-rules-delay40.tsv",
+      "delay_sha256": "cabf96cbc5978869114c6fbef8f4ec75529ef79a798feef5bba7fe06b75782f9"
+    },
+    {
+      "family": "shield",
+      "seed": 20263004,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  16
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 0,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263004-v18.tsv",
+      "early_sha256": "c0a6206a06afe622112109392ebbbac9fcdcc0c12acc3de8333c348a02b4ee2f",
+      "delay_table": "corpus-shield-20263004-v18-delay40.tsv",
+      "delay_sha256": "ad3c7ab9a42589481137ee29427a7fd7fda9dad7e89843af7a28fe5be7610c57"
+    },
+    {
+      "family": "spider",
+      "seed": 20263005,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 9,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 0,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263005-rules.tsv",
+      "early_sha256": "aeca489a05939f58c24453ac152bdbda9f11e112c748f1350e856a0ed10eb9d8",
+      "delay_table": "corpus-spider-20263005-rules-delay40.tsv",
+      "delay_sha256": "c5df9c5bac7aad82971f86a31bbfb960b6cd50d03cb510bca5dad9a84471cf7d"
+    },
+    {
+      "family": "spider",
+      "seed": 20263005,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 9,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  7
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263005-v18.tsv",
+      "early_sha256": "9f6b5d4059a10ff0d2adbc8b5eb313ffadbe461bbb60f63950c2de4ec55bdd2f",
+      "delay_table": "corpus-spider-20263005-v18-delay40.tsv",
+      "delay_sha256": "e79df81dadd7c4d0d524d45a6eb3a45623ebe340db10561fd0e4f78624f6f6c3"
+    },
+    {
+      "family": "open",
+      "seed": 20263006,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  21
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263006-rules.tsv",
+      "early_sha256": "cfd09f2645681efcba43ac37951bf2ccfbb3028c3d3c11a2fabe80e37ff601b8",
+      "delay_table": "corpus-open-20263006-rules-delay40.tsv",
+      "delay_sha256": "0c6d77915b33cd5d0921cad7fff853226aa97a1a15dd1a978c7ab419b3097948"
+    },
+    {
+      "family": "open",
+      "seed": 20263006,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263006-v18.tsv",
+      "early_sha256": "deb0eb7ce5c3210e6980fb5bbfd3b3a422e414b299ce91c80c086acb9a7397ec",
+      "delay_table": "corpus-open-20263006-v18-delay40.tsv",
+      "delay_sha256": "b61d06b26eb0fe6c015eb06252f7e1dd5bdcb294f3d93f165c5d336602d0f83a"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263007,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": -1,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 0,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 7,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 2,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263007-rules.tsv",
+      "early_sha256": "484ba3620ae9c3b7f80ed9e7ffe02179a078623daec9049243dc5fed62e996d4",
+      "delay_table": "corpus-crossing-20263007-rules-delay40.tsv",
+      "delay_sha256": "97c331a0e874749e7fd74f5005e44025a7e46cce5d65bf74af82f30c7b6a1840"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263007,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 9,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 7,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263007-v18.tsv",
+      "early_sha256": "e6cec6287e427bbf01b0607e6edac2b7117bb6c4c7e3bc58ce54be66b2e6f130",
+      "delay_table": "corpus-crossing-20263007-v18-delay40.tsv",
+      "delay_sha256": "5aa7a1ccb8dd56fbf66eeac96a2f03a7a080c0981115d1d4ab75e3ccddc93c13"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263008,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263008-rules.tsv",
+      "early_sha256": "df20d05b775394e99311d9987451e6f6ff194031a25305d053b6e1a926447ddc",
+      "delay_table": "corpus-ridge-20263008-rules-delay40.tsv",
+      "delay_sha256": "4d4086a2b87fa32871ea045d736fb8125e3a5920122330b41fdd3e51fbac45ad"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263008,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263008-v18.tsv",
+      "early_sha256": "991bd54874fb79eac4aea3dce247e3faa3e36dd9fe2ad06726aa1f6c5e6031dc",
+      "delay_table": "corpus-ridge-20263008-v18-delay40.tsv",
+      "delay_sha256": "81fc47230c1b2a02ee2e0ab1a3708cd222e7cf16b9fc039ed8d3562bdf6d28ab"
+    },
+    {
+      "family": "shield",
+      "seed": 20263009,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 40,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  6
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 40,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  9
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  4,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263009-rules.tsv",
+      "early_sha256": "8773120a1847dc2c76834942eef3045a8dfa14390e771ae32f81513532ca94ba",
+      "delay_table": "corpus-shield-20263009-rules-delay40.tsv",
+      "delay_sha256": "adea6db2caa2376e0905f42512f90f66d0d7f40d2836fc837185abdc65ecec0b"
+    },
+    {
+      "family": "shield",
+      "seed": 20263009,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 40,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  12
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 40,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263009-v18.tsv",
+      "early_sha256": "3d7e91a5d6b7e5ac74981ab42b142504d0c1612069541e2ae26741d0e09a09a3",
+      "delay_table": "corpus-shield-20263009-v18-delay40.tsv",
+      "delay_sha256": "7f24365b07d10ec6719293d1f504d285ba4d9ac0c6d78aaf93daeb8831266116"
+    },
+    {
+      "family": "spider",
+      "seed": 20263010,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 6,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263010-rules.tsv",
+      "early_sha256": "e6926a29d81cdb6abbbf87005d5a97febeac28fc7dc91748389fd0b056b3e7f3",
+      "delay_table": "corpus-spider-20263010-rules-delay40.tsv",
+      "delay_sha256": "93d564d4f53414eae2593da1ebea3dafcdc262879e2ee7f54f66d88454ed37e6"
+    },
+    {
+      "family": "spider",
+      "seed": 20263010,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 6,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  8
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263010-v18.tsv",
+      "early_sha256": "cd8c19cab70c2b4cbe8f5b209521a2aa083dcc0aa4bc34e56a90e2fd2e60e7f5",
+      "delay_table": "corpus-spider-20263010-v18-delay40.tsv",
+      "delay_sha256": "6199e2e965ace0b34922941823f61a1ab2f05f91c011514d38253a375d9b74b0"
+    },
+    {
+      "family": "open",
+      "seed": 20263011,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 0,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263011-rules.tsv",
+      "early_sha256": "e6a36939f73d8e87501219bc163630780b3d809e7093b2e3d45d4e6f8ce9352e",
+      "delay_table": "corpus-open-20263011-rules-delay40.tsv",
+      "delay_sha256": "bc59df9433ce971a2055c8428861c764a137919aab63fa47c0ba274421f6f2a8"
+    },
+    {
+      "family": "open",
+      "seed": 20263011,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 0,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 0,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 0,
+                "shortlist_oracle": 0
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263011-v18.tsv",
+      "early_sha256": "d433342271e3faae1db83f1d213a31c1133f49958d69a0c108f3420fbd634865",
+      "delay_table": "corpus-open-20263011-v18-delay40.tsv",
+      "delay_sha256": "bc59df9433ce971a2055c8428861c764a137919aab63fa47c0ba274421f6f2a8"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263012,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 7,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263012-rules.tsv",
+      "early_sha256": "8c78435b2536a80f311b62cbfb0db18c97df8d1ed5399d004b7ad497e66ed794",
+      "delay_table": "corpus-crossing-20263012-rules-delay40.tsv",
+      "delay_sha256": "cf81a69891c6905c363d32cf189518f727b68b0b94727c403f9b4f5ef9490906"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263012,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 7,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263012-v18.tsv",
+      "early_sha256": "b5e037b184037b7575ec84910432116f4a32f15ac64fc3c25eff028da8cedec7",
+      "delay_table": "corpus-crossing-20263012-v18-delay40.tsv",
+      "delay_sha256": "cf81a69891c6905c363d32cf189518f727b68b0b94727c403f9b4f5ef9490906"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263013,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  12
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263013-rules.tsv",
+      "early_sha256": "60881b2930fd6189bf11be17eb07b5af5e822ecc446e5bd12470cdf13c323740",
+      "delay_table": "corpus-ridge-20263013-rules-delay40.tsv",
+      "delay_sha256": "ffe98c5f565cda0c89ffc8fb3ae2ffa898f1aee782ab475a2f11fb12f19ad89c"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263013,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  12
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263013-v18.tsv",
+      "early_sha256": "60881b2930fd6189bf11be17eb07b5af5e822ecc446e5bd12470cdf13c323740",
+      "delay_table": "corpus-ridge-20263013-v18-delay40.tsv",
+      "delay_sha256": "ae91c0ba714da3237ccae1f783088e92d4709bfee830b7d1481aa66164686e77"
+    },
+    {
+      "family": "shield",
+      "seed": 20263014,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263014-rules.tsv",
+      "early_sha256": "577c6b2c999ef7b00712cf01f96648e9f124277000c7ce0e46a5a736058e2c49",
+      "delay_table": "corpus-shield-20263014-rules-delay40.tsv",
+      "delay_sha256": "9cd65dfa8447243398ad24b24f1a5e9c69bf8539a58bfa3207607a771d9dfec0"
+    },
+    {
+      "family": "shield",
+      "seed": 20263014,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  2
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263014-v18.tsv",
+      "early_sha256": "7012e37308d450f8191f30a19ce869e06269fa097da00f2f275639ccb86a4bfe",
+      "delay_table": "corpus-shield-20263014-v18-delay40.tsv",
+      "delay_sha256": "2dee392ebf94bface22bcfb4071d9725c67f038c86179522b8c74376aad64381"
+    },
+    {
+      "family": "spider",
+      "seed": 20263015,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  1,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  1,
+                  4
+                ],
+                "win": 0,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263015-rules.tsv",
+      "early_sha256": "54fc4f4c51459a73d2dd1dd1acd055a4ec23e7eb9783b9726223d203b5cb5592",
+      "delay_table": "corpus-spider-20263015-rules-delay40.tsv",
+      "delay_sha256": "711e204e6f4b40ed774b17de0457ae705fdc5b9481c566d4bd7b3ddd7dd866db"
+    },
+    {
+      "family": "spider",
+      "seed": 20263015,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  1,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  1,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263015-v18.tsv",
+      "early_sha256": "c5fff7b591dd6609b0e0db44cba8356728d3347dd642c02bf812a97e5b1e05f2",
+      "delay_table": "corpus-spider-20263015-v18-delay40.tsv",
+      "delay_sha256": "29a45babada1fdfc7ed3f6f2a6b42279a8c9b003a2d12196f8c0413b4d38500a"
+    },
+    {
+      "family": "open",
+      "seed": 20263016,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  9
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263016-rules.tsv",
+      "early_sha256": "09ba4a72eeec84f8b09934037b03bb0576b944d5d4cdfcbde6ce7beca67618bd",
+      "delay_table": "corpus-open-20263016-rules-delay40.tsv",
+      "delay_sha256": "0b08400e3f5d572e238393190f6a0f29015a570dcb929c76fbfda2246ab52dc0"
+    },
+    {
+      "family": "open",
+      "seed": 20263016,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 20,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  9
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 11,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 20,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 10,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-open-20263016-v18.tsv",
+      "early_sha256": "dd67b3e38d839cad3357ba0b2dce051480c5ba8851040ddb2b1e33326ae81cec",
+      "delay_table": "corpus-open-20263016-v18-delay40.tsv",
+      "delay_sha256": "1ed8301044b696e3b3f388fca34710fdd5033ab5b2f0e3abc1389fad21c50214"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263017,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 3,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 3,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263017-rules.tsv",
+      "early_sha256": "56be4c69045212bddbae7c6da8c9ecf65d51fe1bfd3fcdd4ff5c43a353afa74c",
+      "delay_table": "corpus-crossing-20263017-rules-delay40.tsv",
+      "delay_sha256": "9611c7c1fccaf75d438494c9ca954243d27fe78aa8855890fe0859a07dd619b4"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263017,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 80,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-crossing-20263017-v18.tsv",
+      "early_sha256": "5e07bb9a09baed252c435e9315d90d5a0f1daef4ac96a43afd75f6f1d77842c4",
+      "delay_table": "corpus-crossing-20263017-v18-delay40.tsv",
+      "delay_sha256": "7d6a4912fc6cdf46ae6ecac562f73bc774f5f9340b6c9a3ad62654ee3e0661e8"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263018,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  2,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 5,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263018-rules.tsv",
+      "early_sha256": "1b0f33060b7a48d4e7ad95eb0033d59367f80f4138a873f69d8df201ea74b52c",
+      "delay_table": "corpus-ridge-20263018-rules-delay40.tsv",
+      "delay_sha256": "9feec9ef308fd3ceb174846a3a2e1fe07497222d72a1534b37514cebdacf3db5"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263018,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 5,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": -1,
+            "alternatives": 8,
+            "full_320": -1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": -1
+          }
+        }
+      ],
+      "early_table": "corpus-ridge-20263018-v18.tsv",
+      "early_sha256": "74bb6b80288bb20dd96f5caab4fa9c606170658dd30f1b6830e3a93ce47a8191",
+      "delay_table": "corpus-ridge-20263018-v18-delay40.tsv",
+      "delay_sha256": "14063a5d0adbc430af233467be97b2304c716399be0c6bb9c0b7d8e854f867e2"
+    },
+    {
+      "family": "shield",
+      "seed": 20263019,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  3
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  3,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 7,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  18
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  2,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263019-rules.tsv",
+      "early_sha256": "d24c00f2ed557776cbcae7aadba9c468fa407cc0db52a08bc0a88ef976fc5d9c",
+      "delay_table": "corpus-shield-20263019-rules-delay40.tsv",
+      "delay_sha256": "3762fd15f655a514b7fc4876d40ad6cda52e5c180f0d9beb83b848c6ff101f1f"
+    },
+    {
+      "family": "shield",
+      "seed": 20263019,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  15
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  3,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 8,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 11,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  0,
+                  3,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-shield-20263019-v18.tsv",
+      "early_sha256": "74dae3cf8d6faf17ec7ff50e29e4ba25ad161dac7eceb0cccd65806e29e96678",
+      "delay_table": "corpus-shield-20263019-v18-delay40.tsv",
+      "delay_sha256": "908d4a3035e4f607a881139a3db90fae405bcce9a1de700305c4a3a2dae9fa86"
+    },
+    {
+      "family": "spider",
+      "seed": 20263020,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  8
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 7,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 9,
+            "full_320": 0,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  8
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": -1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263020-rules.tsv",
+      "early_sha256": "7bfbaf8d15f1994e1dd86fe4aac9b88b5c9cddc4f216950d90acce4c71889ace",
+      "delay_table": "corpus-spider-20263020-rules-delay40.tsv",
+      "delay_sha256": "78ff58e563a5c0e61a522b3d52b4f44623521887f9af35885fd35899e300836e"
+    },
+    {
+      "family": "spider",
+      "seed": 20263020,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "states": [
+        {
+          "side": "Allied",
+          "early": {
+            "tick": 80,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 120,
+            "baseline": 1,
+            "oracle": 1,
+            "alternatives": 5,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "early": {
+            "tick": 60,
+            "baseline": -1,
+            "oracle": 1,
+            "alternatives": 3,
+            "full_320": 1,
+            "policies": {
+              "fixed": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              },
+              "gated": {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1,
+                "shortlist_oracle": 1
+              }
+            }
+          },
+          "delay": {
+            "tick": 100,
+            "baseline": -1,
+            "oracle": 0,
+            "alternatives": 9,
+            "full_320": 0,
+            "policies": {
+              "fixed": {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              },
+              "gated": {
+                "action": [
+                  3,
+                  0,
+                  0
+                ],
+                "win": -1,
+                "shortlist_oracle": -1
+              }
+            }
+          },
+          "fallback": {
+            "fixed": 1,
+            "gated": 1
+          }
+        }
+      ],
+      "early_table": "corpus-spider-20263020-v18.tsv",
+      "early_sha256": "ef82c854db1794b98f65b76a02cda8a7bdc7de380e10ab68ed7be3448519f7e8",
+      "delay_table": "corpus-spider-20263020-v18-delay40.tsv",
+      "delay_sha256": "f42113f6bec4f5730035d3183b37b07317346c25a091827bb470f3f571588ca9"
+    }
+  ],
+  "strata": {
+    "crossing": {
+      "states": 16,
+      "baseline": 0.4375,
+      "oracle_first": 0.75,
+      "oracle_late": 0.75,
+      "oracle_union": 0.75,
+      "oracle_union_gain": 0.0,
+      "stronger_late": 0,
+      "stronger_early": 0,
+      "full_320": {
+        "early": 0.75,
+        "delay": 0.75
+      },
+      "models": {
+        "fixed": {
+          "early": 0.75,
+          "delay": 0.625,
+          "fallback": 0.75,
+          "retries": 6
+        },
+        "gated": {
+          "early": 0.625,
+          "delay": 0.625,
+          "fallback": 0.6875,
+          "retries": 4
+        }
+      }
+    },
+    "open": {
+      "states": 16,
+      "baseline": 0.5625,
+      "oracle_first": 0.875,
+      "oracle_late": 0.875,
+      "oracle_union": 0.875,
+      "oracle_union_gain": 0.0,
+      "stronger_late": 0,
+      "stronger_early": 0,
+      "full_320": {
+        "early": 0.875,
+        "delay": 0.875
+      },
+      "models": {
+        "fixed": {
+          "early": 0.6875,
+          "delay": 0.6875,
+          "fallback": 0.8125,
+          "retries": 12
+        },
+        "gated": {
+          "early": 0.75,
+          "delay": 0.8125,
+          "fallback": 0.875,
+          "retries": 8
+        }
+      }
+    },
+    "ridge": {
+      "states": 16,
+      "baseline": 0.5,
+      "oracle_first": 0.84375,
+      "oracle_late": 0.78125,
+      "oracle_union": 0.84375,
+      "oracle_union_gain": 0.0,
+      "stronger_late": 0,
+      "stronger_early": 1,
+      "full_320": {
+        "early": 0.84375,
+        "delay": 0.78125
+      },
+      "models": {
+        "fixed": {
+          "early": 0.6875,
+          "delay": 0.71875,
+          "fallback": 0.6875,
+          "retries": 6
+        },
+        "gated": {
+          "early": 0.75,
+          "delay": 0.6875,
+          "fallback": 0.75,
+          "retries": 5
+        }
+      }
+    },
+    "shield": {
+      "states": 16,
+      "baseline": 0.53125,
+      "oracle_first": 0.75,
+      "oracle_late": 0.75,
+      "oracle_union": 0.75,
+      "oracle_union_gain": 0.0,
+      "stronger_late": 0,
+      "stronger_early": 0,
+      "full_320": {
+        "early": 0.75,
+        "delay": 0.75
+      },
+      "models": {
+        "fixed": {
+          "early": 0.65625,
+          "delay": 0.59375,
+          "fallback": 0.71875,
+          "retries": 10
+        },
+        "gated": {
+          "early": 0.75,
+          "delay": 0.65625,
+          "fallback": 0.75,
+          "retries": 3
+        }
+      }
+    },
+    "spider": {
+      "states": 16,
+      "baseline": 0.625,
+      "oracle_first": 0.875,
+      "oracle_late": 0.96875,
+      "oracle_union": 1.0,
+      "oracle_union_gain": 0.125,
+      "stronger_late": 2,
+      "stronger_early": 1,
+      "full_320": {
+        "early": 0.875,
+        "delay": 0.9375
+      },
+      "models": {
+        "fixed": {
+          "early": 0.8125,
+          "delay": 0.71875,
+          "fallback": 0.84375,
+          "retries": 9
+        },
+        "gated": {
+          "early": 0.6875,
+          "delay": 0.71875,
+          "fallback": 0.6875,
+          "retries": 9
+        }
+      }
+    },
+    "approach": {
+      "states": 40,
+      "baseline": 0.525,
+      "oracle_first": 0.8,
+      "oracle_late": 0.7875,
+      "oracle_union": 0.8,
+      "oracle_union_gain": 0.0,
+      "stronger_late": 0,
+      "stronger_early": 1,
+      "full_320": {
+        "early": 0.8,
+        "delay": 0.775
+      },
+      "models": {
+        "fixed": {
+          "early": 0.75,
+          "delay": 0.575,
+          "fallback": 0.75,
+          "retries": 22
+        },
+        "gated": {
+          "early": 0.725,
+          "delay": 0.65,
+          "fallback": 0.75,
+          "retries": 17
+        }
+      }
+    },
+    "close": {
+      "states": 40,
+      "baseline": 0.5375,
+      "oracle_first": 0.8375,
+      "oracle_late": 0.8625,
+      "oracle_union": 0.8875,
+      "oracle_union_gain": 0.04999999999999993,
+      "stronger_late": 2,
+      "stronger_early": 1,
+      "full_320": {
+        "early": 0.8375,
+        "delay": 0.8625
+      },
+      "models": {
+        "fixed": {
+          "early": 0.6875,
+          "delay": 0.7625,
+          "fallback": 0.775,
+          "retries": 21
+        },
+        "gated": {
+          "early": 0.7,
+          "delay": 0.75,
+          "fallback": 0.75,
+          "retries": 12
+        }
+      }
+    },
+    "rules": {
+      "states": 40,
+      "baseline": 0.5625,
+      "oracle_first": 0.8125,
+      "oracle_late": 0.8375,
+      "oracle_union": 0.8375,
+      "oracle_union_gain": 0.025000000000000022,
+      "stronger_late": 1,
+      "stronger_early": 0,
+      "full_320": {
+        "early": 0.8125,
+        "delay": 0.825
+      },
+      "models": {
+        "fixed": {
+          "early": 0.725,
+          "delay": 0.6875,
+          "fallback": 0.775,
+          "retries": 21
+        },
+        "gated": {
+          "early": 0.725,
+          "delay": 0.7125,
+          "fallback": 0.75,
+          "retries": 12
+        }
+      }
+    },
+    "v18": {
+      "states": 40,
+      "baseline": 0.5,
+      "oracle_first": 0.825,
+      "oracle_late": 0.8125,
+      "oracle_union": 0.85,
+      "oracle_union_gain": 0.025000000000000022,
+      "stronger_late": 1,
+      "stronger_early": 2,
+      "full_320": {
+        "early": 0.825,
+        "delay": 0.8125
+      },
+      "models": {
+        "fixed": {
+          "early": 0.7125,
+          "delay": 0.65,
+          "fallback": 0.75,
+          "retries": 22
+        },
+        "gated": {
+          "early": 0.7,
+          "delay": 0.6875,
+          "fallback": 0.75,
+          "retries": 17
+        }
+      }
+    }
+  },
+  "run": "rts-vox-contact-forecast-delay-coverage-",
+  "generation": "2371860633a0ad4f7688dceceb688f418db2a29df40d8415c26c72715121a35e",
+  "index_sha256": "93e7a5c934f12233c744575f373e27add3957b7f36a276ea8b3865e01dd141e4",
+  "scorer_sha256": "dfd0ab4b5e68b7aebe8f8295e3374182b1d4b5018e3af4f50b6114538ced98ab",
+  "external_final_report": 30
+}

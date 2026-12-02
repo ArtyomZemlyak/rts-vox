@@ -1,0 +1,357 @@
+{
+  "states": 80,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 11.92849999642931,
+      "cuda": 2.431750006508082
+    },
+    "coefficient_parity": true
+  },
+  "coefficients": [
+    898,
+    -167,
+    505,
+    837,
+    1052,
+    -1312,
+    764,
+    -887,
+    577,
+    -90,
+    748,
+    -329,
+    439,
+    240,
+    -310,
+    723,
+    -191,
+    212,
+    618,
+    336,
+    0,
+    635,
+    0,
+    -26,
+    0,
+    -427,
+    0,
+    0,
+    0,
+    15,
+    0,
+    0,
+    -27,
+    327,
+    486,
+    0,
+    0,
+    0,
+    465,
+    0,
+    0,
+    -630,
+    0,
+    654,
+    -59,
+    335,
+    489,
+    496,
+    757,
+    -404,
+    -315,
+    427,
+    278,
+    -24,
+    -23,
+    247,
+    -903,
+    -250,
+    83,
+    -701,
+    -403,
+    -406,
+    -80,
+    -603,
+    -1137,
+    40,
+    -201,
+    -81,
+    -595,
+    1815,
+    1019,
+    180,
+    24,
+    -1,
+    0,
+    -2,
+    -210,
+    -1,
+    290,
+    265,
+    24,
+    7,
+    -192,
+    22,
+    70,
+    -2,
+    253,
+    40,
+    -108,
+    410
+  ],
+  "models": {
+    "fixed": {
+      "family": {
+        "points": 0.74375,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "joint": 20,
+          "route": 40,
+          "target": 2
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.66875,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      },
+      "deployment": {
+        "points": 0.74375,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "joint": 20,
+          "route": 40,
+          "target": 2
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.66875,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      },
+      "opponent": {
+        "points": 0.74375,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "joint": 20,
+          "route": 40,
+          "target": 2
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.66875,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      },
+      "seed-group": {
+        "points": 0.74375,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "route": 40,
+          "joint": 20,
+          "target": 2
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.66875,
+        "by_family": {
+          "crossing": 0.625,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      }
+    },
+    "early-weights": {
+      "family": {
+        "points": 0.75,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "joint": 22,
+          "route": 37,
+          "target": 3
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.7,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "deployment": {
+        "points": 0.75,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "joint": 22,
+          "route": 37,
+          "target": 3
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.7,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "opponent": {
+        "points": 0.75,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "joint": 22,
+          "route": 37,
+          "target": 3
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.7,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      },
+      "seed-group": {
+        "points": 0.75,
+        "baseline": 0.53125,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "route": 37,
+          "joint": 22,
+          "target": 3
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.7,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.6875
+        }
+      }
+    },
+    "delayed-weights": {
+      "family": {
+        "points": 0.75625,
+        "baseline": 0.53125,
+        "gains": 23,
+        "losses": 1,
+        "actions": {
+          "joint": 23,
+          "route": 39
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.725,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      },
+      "deployment": {
+        "points": 0.7625,
+        "baseline": 0.53125,
+        "gains": 23,
+        "losses": 1,
+        "actions": {
+          "joint": 23,
+          "route": 38
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.73125,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.75
+        }
+      },
+      "opponent": {
+        "points": 0.75625,
+        "baseline": 0.53125,
+        "gains": 23,
+        "losses": 1,
+        "actions": {
+          "joint": 22,
+          "route": 39
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.75,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      },
+      "seed-group": {
+        "points": 0.75625,
+        "baseline": 0.53125,
+        "gains": 23,
+        "losses": 1,
+        "actions": {
+          "route": 37,
+          "joint": 24
+        },
+        "retry_attempts": 30,
+        "late_only_points": 0.73125,
+        "by_family": {
+          "crossing": 0.6875,
+          "open": 0.875,
+          "ridge": 0.75,
+          "shield": 0.75,
+          "spider": 0.71875
+        }
+      }
+    }
+  },
+  "digests": {
+    "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+    "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-delay-coverage-\\nodes\\node_0\\forecast-delay-coverage-index.json": "93e7a5c934f12233c744575f373e27add3957b7f36a276ea8b3865e01dd141e4",
+    "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "D:\\rts-vox-ml\\contact-delay-rank-v1\\delayed-weights.txt": "d6f84a12c70ff3bc04ad6c5716808f97434dfa46a7566be394371eda687f635b"
+  },
+  "matched_controls": {
+    "late-fixed": "same trained early policy, fixed late shortlist when early abstains",
+    "early-weights": "same trained early policy, same weights at both decision stages"
+  }
+}
