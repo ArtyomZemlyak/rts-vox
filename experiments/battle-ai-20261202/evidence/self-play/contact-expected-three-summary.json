@@ -1,0 +1,725 @@
+{
+  "order_types": {
+    "forecast-exchange": {
+      "source_sha256": "78dd724c53b29d2699c5f182efd4ca0163c1261137873773246bf8f879d1750f",
+      "digests": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-exchange-v1\\nodes\\node_0\\forecast-exchange-index.json": "884b4239302133f8a33e2c951527a2e96f4951a676ac6d0aab474bcf89270f65",
+        "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f"
+      },
+      "summary": {
+        "states": 96,
+        "baseline": 0.5520833333333334,
+        "oracle": 0.7552083333333334,
+        "forecast_ceiling": 0.75,
+        "kinds": {
+          "target": {
+            "legal_states": 76,
+            "total_orders": 195,
+            "improvable": 8,
+            "reaches_oracle": 6,
+            "policies": {
+              "fixed": {
+                "selected": 5,
+                "improved": 3,
+                "worsened": 1,
+                "net_points": 1.5,
+                "found": 7
+              },
+              "learned": {
+                "selected": 2,
+                "improved": 0,
+                "worsened": 1,
+                "net_points": -1.0,
+                "found": 0
+              },
+              "fixed-target-slot": {
+                "selected": 8,
+                "improved": 3,
+                "worsened": 1,
+                "net_points": 1.5,
+                "found": 7
+              }
+            }
+          },
+          "route": {
+            "legal_states": 96,
+            "total_orders": 470,
+            "improvable": 23,
+            "reaches_oracle": 23,
+            "policies": {
+              "fixed": {
+                "selected": 31,
+                "improved": 6,
+                "worsened": 0,
+                "net_points": 5.0,
+                "found": 9
+              },
+              "learned": {
+                "selected": 41,
+                "improved": 14,
+                "worsened": 0,
+                "net_points": 11.0,
+                "found": 16
+              },
+              "fixed-target-slot": {
+                "selected": 28,
+                "improved": 10,
+                "worsened": 0,
+                "net_points": 7.0,
+                "found": 14
+              }
+            }
+          },
+          "joint": {
+            "legal_states": 76,
+            "total_orders": 136,
+            "improvable": 13,
+            "reaches_oracle": 11,
+            "policies": {
+              "fixed": {
+                "selected": 3,
+                "improved": 2,
+                "worsened": 0,
+                "net_points": 1.5,
+                "found": 4
+              },
+              "learned": {
+                "selected": 8,
+                "improved": 1,
+                "worsened": 0,
+                "net_points": 1.0,
+                "found": 6
+              },
+              "fixed-target-slot": {
+                "selected": 9,
+                "improved": 3,
+                "worsened": 0,
+                "net_points": 3.0,
+                "found": 5
+              }
+            }
+          }
+        },
+        "policies": {
+          "fixed": {
+            "points": 0.6354166666666667,
+            "shortlist_gap": 0.09895833333333333,
+            "forecast_gap": 0.020833333333333332
+          },
+          "learned": {
+            "points": 0.6666666666666667,
+            "shortlist_gap": 0.057291666666666664,
+            "forecast_gap": 0.03125
+          },
+          "fixed-target-slot": {
+            "points": 0.671875,
+            "shortlist_gap": 0.0625,
+            "forecast_gap": 0.020833333333333332
+          }
+        }
+      }
+    },
+    "forecast-sight-labels": {
+      "source_sha256": "4bb6b06e0b358241fd4188c145552831a133f2782cb01a692c2c615a0c9ec56f",
+      "digests": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-sight-labels-v1\\nodes\\node_0\\forecast-sight-labels-index.json": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+        "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f"
+      },
+      "summary": {
+        "states": 96,
+        "baseline": 0.5520833333333334,
+        "oracle": 0.7864583333333334,
+        "forecast_ceiling": 0.7708333333333334,
+        "kinds": {
+          "target": {
+            "legal_states": 64,
+            "total_orders": 164,
+            "improvable": 7,
+            "reaches_oracle": 4,
+            "policies": {
+              "fixed": {
+                "selected": 4,
+                "improved": 3,
+                "worsened": 0,
+                "net_points": 1.5,
+                "found": 6
+              },
+              "learned": {
+                "selected": 0,
+                "improved": 0,
+                "worsened": 0,
+                "net_points": 0,
+                "found": 0
+              },
+              "fixed-target-slot": {
+                "selected": 5,
+                "improved": 3,
+                "worsened": 0,
+                "net_points": 1.5,
+                "found": 6
+              }
+            }
+          },
+          "route": {
+            "legal_states": 96,
+            "total_orders": 464,
+            "improvable": 27,
+            "reaches_oracle": 27,
+            "policies": {
+              "fixed": {
+                "selected": 46,
+                "improved": 10,
+                "worsened": 0,
+                "net_points": 8.5,
+                "found": 14
+              },
+              "learned": {
+                "selected": 47,
+                "improved": 14,
+                "worsened": 0,
+                "net_points": 11.5,
+                "found": 19
+              },
+              "fixed-target-slot": {
+                "selected": 35,
+                "improved": 7,
+                "worsened": 0,
+                "net_points": 5.0,
+                "found": 13
+              }
+            }
+          },
+          "joint": {
+            "legal_states": 62,
+            "total_orders": 108,
+            "improvable": 12,
+            "reaches_oracle": 11,
+            "policies": {
+              "fixed": {
+                "selected": 2,
+                "improved": 0,
+                "worsened": 0,
+                "net_points": 0.0,
+                "found": 7
+              },
+              "learned": {
+                "selected": 11,
+                "improved": 6,
+                "worsened": 0,
+                "net_points": 4.5,
+                "found": 12
+              },
+              "fixed-target-slot": {
+                "selected": 12,
+                "improved": 6,
+                "worsened": 0,
+                "net_points": 5.0,
+                "found": 7
+              }
+            }
+          }
+        },
+        "policies": {
+          "fixed": {
+            "points": 0.65625,
+            "shortlist_gap": 0.08333333333333333,
+            "forecast_gap": 0.046875
+          },
+          "learned": {
+            "points": 0.71875,
+            "shortlist_gap": 0.03125,
+            "forecast_gap": 0.036458333333333336
+          },
+          "fixed-target-slot": {
+            "points": 0.671875,
+            "shortlist_gap": 0.07291666666666667,
+            "forecast_gap": 0.041666666666666664
+          }
+        }
+      }
+    }
+  },
+  "objective_triple": {
+    "fit_sha256": "3f03d327bf153d3db8b101cb319f6983c6b183586aa793f8d15e22560fc7bbaf",
+    "states": 240,
+    "multi_order_states": 184,
+    "timing": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 2274.0050999855157,
+        "cuda": 154.6319000190124
+      },
+      "coefficient_parity": true
+    },
+    "digests": {
+      "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-exchange-v1\\nodes\\node_0\\forecast-exchange-index.json": "884b4239302133f8a33e2c951527a2e96f4951a676ac6d0aab474bcf89270f65",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-sight-labels-v1\\nodes\\node_0\\forecast-sight-labels-index.json": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+      "D:\\rts-vox-ml\\contact-expected-triple-v1\\expected-three.txt": "0cca4a956ed39454813b31f63c0438837245739ca045e818e0621ec77bedd4db"
+    },
+    "coefficients": [
+      930,
+      -181,
+      654,
+      658,
+      1856,
+      -1321,
+      1247,
+      1417,
+      769,
+      271,
+      105,
+      743,
+      1072,
+      3296,
+      157,
+      1000,
+      513,
+      -197,
+      383,
+      111,
+      0,
+      953,
+      0,
+      97,
+      0,
+      -193,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      816,
+      -169,
+      0,
+      0,
+      0,
+      -81,
+      0,
+      0,
+      -1096,
+      0,
+      417,
+      243,
+      -686,
+      241,
+      2783,
+      1218,
+      -821,
+      -684,
+      472,
+      351,
+      6,
+      0,
+      -34,
+      -225,
+      -711,
+      105,
+      124,
+      645,
+      -748,
+      3697,
+      -1171,
+      -1012,
+      684,
+      313,
+      423,
+      -1263,
+      1568,
+      1258,
+      -775,
+      -70,
+      0,
+      0,
+      36,
+      152,
+      0,
+      121,
+      324,
+      82,
+      4,
+      -184,
+      38,
+      65,
+      1,
+      48,
+      -51,
+      -92,
+      293
+    ],
+    "models": {
+      "fixed-three": {
+        "family": {
+          "points": 0.6645833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.6041666666666667,
+            "ridge": 0.6875,
+            "shield": 0.5520833333333333,
+            "spider": 0.75
+          }
+        },
+        "cohort": {
+          "points": 0.6645833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.6041666666666667,
+            "ridge": 0.6875,
+            "shield": 0.5520833333333333,
+            "spider": 0.75
+          }
+        },
+        "deployment": {
+          "points": 0.6645833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.6041666666666667,
+            "ridge": 0.6875,
+            "shield": 0.5520833333333333,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.6645833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.6041666666666667,
+            "ridge": 0.6875,
+            "shield": 0.5520833333333333,
+            "spider": 0.75
+          }
+        },
+        "seed-group": {
+          "points": 0.6645833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.6041666666666667,
+            "ridge": 0.6875,
+            "shield": 0.5520833333333333,
+            "spider": 0.75
+          }
+        },
+        "diagnostic-x": {
+          "points": 0.6354166666666667,
+          "by_family": {
+            "crossing": 0.65625,
+            "open": 0.5833333333333333,
+            "ridge": 0.6458333333333334,
+            "shield": 0.46875,
+            "spider": 0.84375
+          }
+        },
+        "diagnostic-z": {
+          "points": 0.65625,
+          "by_family": {
+            "crossing": 0.59375,
+            "open": 0.625,
+            "ridge": 0.6458333333333334,
+            "shield": 0.65625,
+            "spider": 0.78125
+          }
+        },
+        "diagnostic-e": {
+          "points": 0.6458333333333333,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.65625
+          }
+        }
+      },
+      "prior-three": {
+        "family": {
+          "points": 0.6833333333333333,
+          "by_family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6666666666666667,
+            "ridge": 0.7083333333333334,
+            "shield": 0.625,
+            "spider": 0.7083333333333334
+          }
+        },
+        "cohort": {
+          "points": 0.6833333333333333,
+          "by_family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6666666666666667,
+            "ridge": 0.7083333333333334,
+            "shield": 0.625,
+            "spider": 0.7083333333333334
+          }
+        },
+        "deployment": {
+          "points": 0.6833333333333333,
+          "by_family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6666666666666667,
+            "ridge": 0.7083333333333334,
+            "shield": 0.625,
+            "spider": 0.7083333333333334
+          }
+        },
+        "opponent": {
+          "points": 0.6833333333333333,
+          "by_family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6666666666666667,
+            "ridge": 0.7083333333333334,
+            "shield": 0.625,
+            "spider": 0.7083333333333334
+          }
+        },
+        "seed-group": {
+          "points": 0.6833333333333333,
+          "by_family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6666666666666667,
+            "ridge": 0.7083333333333334,
+            "shield": 0.625,
+            "spider": 0.7083333333333334
+          }
+        },
+        "diagnostic-x": {
+          "points": 0.6666666666666667,
+          "by_family": {
+            "crossing": 0.6875,
+            "open": 0.6666666666666666,
+            "ridge": 0.6458333333333334,
+            "shield": 0.53125,
+            "spider": 0.8125
+          }
+        },
+        "diagnostic-z": {
+          "points": 0.71875,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "diagnostic-e": {
+          "points": 0.6770833333333333,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        }
+      },
+      "expected-three": {
+        "family": {
+          "points": 0.6833333333333333,
+          "by_family": {
+            "crossing": 0.75,
+            "open": 0.6458333333333334,
+            "ridge": 0.6458333333333334,
+            "shield": 0.625,
+            "spider": 0.75
+          }
+        },
+        "cohort": {
+          "points": 0.65625,
+          "by_family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.625,
+            "ridge": 0.6666666666666667,
+            "shield": 0.59375,
+            "spider": 0.6875
+          }
+        },
+        "deployment": {
+          "points": 0.6895833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.625,
+            "ridge": 0.71875,
+            "shield": 0.625,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.6895833333333333,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.6666666666666667,
+            "ridge": 0.71875,
+            "shield": 0.625,
+            "spider": 0.7083333333333334
+          }
+        },
+        "seed-group": {
+          "points": 0.6625,
+          "by_family": {
+            "crossing": 0.7291666666666667,
+            "open": 0.5833333333333334,
+            "ridge": 0.65625,
+            "shield": 0.625,
+            "spider": 0.71875
+          }
+        },
+        "diagnostic-x": {
+          "points": 0.7135416666666667,
+          "by_family": {
+            "crossing": 0.6875,
+            "open": 0.75,
+            "ridge": 0.6458333333333334,
+            "shield": 0.625,
+            "spider": 0.875
+          }
+        },
+        "diagnostic-z": {
+          "points": 0.7239583333333334,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "diagnostic-e": {
+          "points": 0.65625,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.625
+          }
+        }
+      }
+    },
+    "regularization": 0.02,
+    "blend_75": {
+      "sha256": "53e934fc427c8afd8de5df3a0d7dd5a9287b156d0b58ae636ced725d405fe9a8",
+      "coefficients": [
+        930,
+        -181,
+        654,
+        658,
+        1598,
+        -1356,
+        1163,
+        1002,
+        574,
+        114,
+        6,
+        320,
+        927,
+        2384,
+        7,
+        1075,
+        287,
+        -82,
+        311,
+        125,
+        0,
+        834,
+        0,
+        69,
+        0,
+        -229,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        759,
+        -169,
+        0,
+        0,
+        0,
+        -5,
+        0,
+        0,
+        -1066,
+        0,
+        434,
+        258,
+        -376,
+        292,
+        2267,
+        1124,
+        -821,
+        -684,
+        472,
+        351,
+        6,
+        0,
+        -34,
+        -225,
+        -822,
+        153,
+        -18,
+        418,
+        -662,
+        2892,
+        -1088,
+        -961,
+        630,
+        358,
+        467,
+        -1154,
+        1638,
+        1129,
+        -831,
+        -52,
+        0,
+        0,
+        36,
+        105,
+        0,
+        137,
+        359,
+        75,
+        4,
+        -185,
+        32,
+        66,
+        0,
+        96,
+        -28,
+        -84,
+        322
+      ],
+      "diagnostics": {
+        "forecast-exchange": {
+          "points": 0.7135416666666667,
+          "by_family": {
+            "crossing": 0.6875,
+            "open": 0.75,
+            "ridge": 0.6458333333333334,
+            "shield": 0.625,
+            "spider": 0.875
+          }
+        },
+        "forecast-sight-labels": {
+          "points": 0.71875,
+          "by_family": {
+            "crossing": 0.6875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "trajectory-e": {
+          "points": 0.6770833333333333,
+          "by_family": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        }
+      }
+    }
+  }
+}

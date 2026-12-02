@@ -130,7 +130,7 @@ def fit_on_device(batch, initial, torch, device):
     return np.rint(result * phase.WEIGHT_SCALE).astype(int).tolist()
 
 
-def fit(batch, initial, benchmark_cuda):
+def fit(batch, initial, benchmark_cuda, *, trainer=fit_on_device):
     import torch
 
     torch.set_num_threads(2)
@@ -139,12 +139,12 @@ def fit(batch, initial, benchmark_cuda):
         devices.append("cuda")
     weights, timings = {}, {}
     for device in devices:
-        weights[device] = fit_on_device(batch, initial, torch, device)
+        weights[device] = trainer(batch, initial, torch, device)
         trials = []
         if benchmark_cuda:
             for _ in range(3):
                 start = perf_counter()
-                repeat = fit_on_device(batch, initial, torch, device)
+                repeat = trainer(batch, initial, torch, device)
                 trials.append((perf_counter() - start) * 1000)
                 if repeat != weights[device]:
                     raise ValueError(f"Non-repeatable integer coefficients on {device}")

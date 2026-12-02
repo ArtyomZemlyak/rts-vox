@@ -23,20 +23,20 @@ def scopes():
         yield family, seed + 80, deployment, not mixed, opponent
 
 
-def evaluate(scope, zero):
+def evaluate(scope, zero, *, weights=(PRIOR, FITTED), prefix="late-fit"):
     reference = caps.early.compare.evaluate(*scope, zero, worker=WORKER, weights={"legacy": budget.LEGACY}, threads=2)
     cpu = {"control+legacy": reference.pop("cpu_seconds")}
     fixed, cpu["fixed-contact"] = budget.forecast(scope, "fixed-contact", opening.FLAGS, worker=WORKER,
                                                  statistics=True, threads=2)
     fitted, cpu["batched-learned"] = budget.forecast(scope, "late-weights", (*opening.FLAGS, "--contact-context"),
                                                     worker=WORKER, statistics=True, threads=2,
-                                                    batch_weights=(PRIOR, FITTED))
+                                                    batch_weights=weights)
     for row in reference["states"]:
         arms = [policy[row["side"]] for policy in (fixed, *fitted)]
         row["menus"] = ["standard", "standard"]
         row["work"] = [[0] * 5, [0] * 5]
         row["extended"] = [0, 0]
-        row["decision_ticks"] = [row["tick"]] * len(MODES)
+        row["decision_ticks"] = [row["tick"]] * (2 + len(arms))
         for arm in arms:
             assert arm["tick"] == row["tick"] and arm["work"][4] <= 3
             assert arm["outcome"] in (-1, 0, 1)
@@ -46,7 +46,7 @@ def evaluate(scope, zero):
                               ("work", "work"), ("extended", "extended")):
                 row[dest].append(arm[key])
     case = dict(reference, cpu_seconds=cpu)
-    name = f"late-fit-{scope[0]}-{scope[1]}-{scope[4]}.json"
+    name = f"{prefix}-{scope[0]}-{scope[1]}-{scope[4]}.json"
     Path(name).write_text(json.dumps(case, indent=2), encoding="utf-8")
     print(f"Completed {name} cpu_seconds={sum(cpu.values()):.2f}", flush=True)
     return case
