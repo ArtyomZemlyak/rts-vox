@@ -7,6 +7,7 @@ const MIN_GAIN: f64 = 12.0;
 const CALIBRATION_WIDTH: usize = 1 + 3 * 7;
 const CALIBRATION_SCALE: f64 = 10_000.0;
 const CALIBRATION_MARGIN: f64 = 0.1;
+const PAIR_SLOT_WIDTH: usize = 1 + 2 * INTERACTION_FEATURE_COUNT;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -37,6 +38,12 @@ pub(super) enum PairSlot<'a> {
     Learned(&'a [i32]),
 }
 
+impl PairSlot<'_> {
+    fn uses_geometry(self) -> bool {
+        matches!(self, Self::Learned(weights) if weights.len() == PAIR_SLOT_WIDTH + PAIR_GEOMETRY_FEATURE_COUNT)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Settings<'a> {
     horizon: u32,
@@ -65,9 +72,9 @@ impl<'a> Settings<'a> {
                 && matches!(self.ranker, Ranker::Static(weights) if weights.len() == INTERACTION_FEATURE_COUNT),
                 "a paired slot needs three static forecasts and shared 90-feature ordinary weights");
             if let PairSlot::Learned(weights) = slot {
-                assert!(weights.len() == 1 + 2 * INTERACTION_FEATURE_COUNT
+                assert!((weights.len() == PAIR_SLOT_WIDTH || slot.uses_geometry())
                     && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
-                    "the paired slot needs 181 bounded coefficients");
+                "the paired slot needs 181 bounded coefficients or 193 with geometry");
             }
         }
         Self { pair_slot, ..self }
@@ -275,11 +282,21 @@ fn rank_features(state: &RecordedDecision, plan: Plan, contexts: &context::ByAct
 }
 
 fn pair_score(weights: &[i32], left: &[i64; INTERACTION_FEATURE_COUNT], right: &[i64; INTERACTION_FEATURE_COUNT],
-              incumbent: &[i64; INTERACTION_FEATURE_COUNT]) -> i64 {
+              incumbent: &[i64; INTERACTION_FEATURE_COUNT], geometry: &[i64]) -> i64 {
     let midpoint = left.iter().zip(right).zip(incumbent).map(|((&a, &b), &other)| (a + b) / 2 - other);
     let gaps = left.iter().zip(right).map(|(&a, &b)| (a - b).abs() / 2);
-    std::iter::once(CONTACT_FEATURE_SCALE).chain(midpoint).chain(gaps).zip(weights)
+    std::iter::once(CONTACT_FEATURE_SCALE).chain(midpoint).chain(gaps).chain(geometry.iter().copied()).zip(weights)
         .map(|(input, &weight)| input * i64::from(weight)).sum()
+}
+
+type GeometryByPair = BTreeMap<Plan, [i64; PAIR_GEOMETRY_FEATURE_COUNT]>;
+
+fn observe_pair_geometry(world: &BlastRange, state: &RecordedDecision, plans: &[Plan]) -> GeometryByPair {
+    let moves: Vec<_> = plans.iter().filter_map(|plan| match plan { Plan::Move(id) => Some(*id), _ => None }).collect();
+    state.paired_moves(&moves).into_iter().map(|plan| {
+        let [_, first, second] = contact_key(plan);
+        (plan, pair_geometry(world, &state.moves[first], &state.moves[second]))
+    }).collect()
 }
 
 fn paired_shortlist(
@@ -289,6 +306,7 @@ fn paired_shortlist(
     contexts: &context::ByAction,
     origin: &impl Fn() -> BlastRange,
     slot: PairSlot<'_>,
+    geometry: &GeometryByPair,
 ) -> Vec<(Plan, BlastRange)> {
     let mut parents = BTreeMap::new();
     let mut ordinary: Vec<_> = rank_plans(plans, state, settings.ranker, contexts).into_iter().filter_map(|plan| {
@@ -315,7 +333,8 @@ fn paired_shortlist(
         let score = match slot {
             PairSlot::Fixed => -((first + second) as i64),
             PairSlot::Learned(weights) => {
-                let score = pair_score(weights, &features[&first], &features[&second], &incumbent);
+                let observed: &[i64] = if slot.uses_geometry() { &geometry[&plan] } else { &[] };
+                let score = pair_score(weights, &features[&first], &features[&second], &incumbent, observed);
                 if score <= 0 {
                     return None;
                 }
@@ -441,6 +460,11 @@ pub(super) fn select(
     if plans.is_empty() {
         return (None, work);
     }
+    let geometry = if settings.pair_slot.is_some_and(PairSlot::uses_geometry) {
+        observe_pair_geometry(original, state, &plans)
+    } else {
+        BTreeMap::new()
+    };
     let tick = state.frame.tick();
     let at = |offset| tick.saturating_add(offset).min(state.end);
     let inputs = |plan| contexts.get(&contact_key(plan)).unwrap_or(&[0; context::COUNT]);
@@ -479,7 +503,7 @@ pub(super) fn select(
     };
     match (settings.pair_slot, settings.ranker) {
         (Some(slot), _) => {
-            let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot);
+            let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot, &geometry);
             work.paired_slot = shortlist.last().map(|(plan, _)| contact_key(*plan)).filter(|key| key[0] == 4);
             for (plan, world) in shortlist {
                 consider(plan, world);
@@ -566,6 +590,11 @@ pub(super) fn select_batch(
     contexts: &context::ByAction,
 ) -> Vec<(Option<Plan>, MatchOutcome, Work)> {
     let plans = state.contact_options();
+    let geometry = if pair_slots.iter().flatten().copied().any(PairSlot::uses_geometry) {
+        observe_pair_geometry(&original, state, &plans)
+    } else {
+        BTreeMap::new()
+    };
     let start = original.tick;
     let at = |offset| state.frame.tick().saturating_add(offset).min(state.end);
     let end = at(settings.horizon);
@@ -616,7 +645,7 @@ pub(super) fn select_batch(
                 }
             };
             if let Some(slot) = pair_slots.get(index).copied().flatten() {
-                let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot);
+                let shortlist = paired_shortlist(&plans, state, settings, contexts, origin, slot, &geometry);
                 work.paired_slot = shortlist.last().map(|(plan, _)| contact_key(*plan)).filter(|key| key[0] == 4);
                 for (plan, world) in shortlist {
                     visit(plan, Some(world));

@@ -20,6 +20,7 @@ BASE = forecast.phase.BASE
 SHORTLIST = 3
 CHECKPOINTS = [40, 80, 160, 320, "terminal"]
 WIDTH = 2 * forecast.interactions.WIDTH + 1
+GEOMETRY_WIDTH = 12
 POLICIES = ("fixed-three", "ordinary-three", "fixed-pair-slot", "learned-pair-slot")
 
 
@@ -86,7 +87,7 @@ def features_for_pair(action, orders, incumbent):
     return [forecast.phase.FEATURE_SCALE, *differences, *combined[size:]]
 
 
-def examples(case, cohort, side, orders, prior):
+def examples(case, cohort, side, orders, prior, geometry=None):
     base = orders[BASE].outcome
     ordinary = {action: (order.features,) for action, order in orders.items() if action[0] in range(3)}
     state = forecast.phase.State(cohort, case["family"], case["seed"], case["deployment"], case["opponent"], side, base, ordinary)
@@ -102,13 +103,42 @@ def examples(case, cohort, side, orders, prior):
     standard = replay(ranked)
     prefix = ranked[:SHORTLIST - 1]
     incumbent = ranked[-1] if len(ranked) == SHORTLIST else None
-    alternatives = {action: (features_for_pair(action, orders, incumbent), replay([*prefix, action]))
-                    for action in orders if action[0] == 4}
+    pairs = [action for action in orders if action[0] == 4]
+    if geometry is not None and geometry.keys() != set(pairs):
+        raise ValueError(f"Incomplete paired geometry in {case['table']}/{side}")
+    geometry = geometry or {}
+    alternatives = {action: ([*features_for_pair(action, orders, incumbent), *geometry.get(action, ())],
+                             replay([*prefix, action])) for action in pairs}
     oracle = (max(order.outcome for order in orders.values()) + 1) / 2
     return dict(state=state, fixed=fixed, standard=standard, alternatives=alternatives, oracle=oracle)
 
 
-def load(indices, prior):
+def case_key(case):
+    return tuple(case[field] for field in ("family", "seed", "deployment", "opponent"))
+
+
+def read_geometry(indices):
+    observed = {}
+    for path in indices:
+        index = json.loads(path.read_bytes())
+        for case in index["cases"]:
+            key = case_key(case)
+            if key in observed:
+                raise ValueError(f"Duplicate geometry configuration {key}")
+            sides = {"Allied": {}, "Enemy": {}}
+            for row in case["pairs"]:
+                action = tuple(row["action"])
+                inputs = row["inputs"]
+                if (len(action) != 3 or action[0] != 4 or row["side"] not in sides or action in sides[row["side"]]
+                        or len(inputs) != GEOMETRY_WIDTH or any(type(value) is not int or abs(value) > forecast.phase.FEATURE_SCALE
+                                                                for value in inputs)):
+                    raise ValueError(f"Invalid paired geometry in {path}/{key}/{action}")
+                sides[row["side"]][action] = inputs
+            observed[key] = case["label_sha256"], sides
+    return observed
+
+
+def load(indices, prior, geometry=None):
     battles = []
     seen = set()
     for path in indices:
@@ -118,8 +148,16 @@ def load(indices, prior):
         if len(index["cases"]) * 2 != index["states"]:
             raise ValueError(f"Incomplete paired move index {path}")
         for case in index["cases"]:
+            observations = None
+            if geometry is not None:
+                result = geometry.get(case_key(case))
+                if result is None:
+                    raise ValueError(f"Missing paired geometry for {case['table']}")
+                label_digest, observations = result
+                if case["sha256"] != label_digest:
+                    raise ValueError(f"Paired geometry label digest mismatch in {case['table']}")
             for side, orders in read_table(path.parent / case["table"], case).items():
-                row = examples(case, index["cohort"], side, orders, prior)
+                row = examples(case, index["cohort"], side, orders, prior, observations[side] if observations is not None else None)
                 key = forecast.cascade.state_key(row["state"])
                 if key in seen:
                     raise ValueError(f"Duplicate paired move situation {key}")
@@ -135,12 +173,55 @@ def fit(battles, folds, benchmark_cuda):
         raise ValueError("Training needs accepted paired routes")
     positions = np.asarray([row[0] for row in rows])
     x = np.asarray([row[1] for row in rows]) / forecast.phase.FEATURE_SCALE
+    if x.shape[1] not in (WIDTH, WIDTH + GEOMETRY_WIDTH):
+        raise ValueError("Invalid width for the paired route model")
     target = np.asarray([row[2] for row in rows])
     mass = np.asarray([row[3] for row in rows])
     weights = np.stack([mask[positions] * mass for mask in folds.values()])
-    penalty = np.diag([1.5] + [4.0] * (WIDTH - 1))
+    penalty = np.diag([1.5] + [4.0] * (x.shape[1] - 1))
     (bank,), timing = forecast.shortlist.fit([(x, weights, target, penalty)], benchmark_cuda)
     return bank, dict(timing, examples=len(rows), examples_changing_outcome=int(np.count_nonzero(target)))
+
+
+def fit_expected_on_device(batch, initial, torch, device):
+    inputs, available, rewards, mass = (torch.from_numpy(value).to(device) for value in batch)
+    weights = (torch.as_tensor(initial, dtype=inputs.dtype, device=device) / forecast.phase.WEIGHT_SCALE).requires_grad_()
+    optimizer = torch.optim.Adam([weights], lr=.0125, foreach=False)
+    for _ in range(forecast.STEPS):
+        optimizer.zero_grad(set_to_none=True)
+        logits = torch.einsum("saf,rf->rsa", inputs, weights) / .125
+        distribution = logits.masked_fill(~available, -torch.inf).softmax(dim=-1)
+        expected = (distribution * rewards).sum(dim=-1)
+        loss = -(mass * expected).sum() + .025 * weights.square().sum()
+        loss.backward()
+        optimizer.step()
+    result = weights.detach().cpu().numpy()
+    if not np.isfinite(result).all():
+        raise ValueError(f"Non-finite {device} paired route coefficients")
+    return np.rint(result * forecast.phase.WEIGHT_SCALE).astype(int).tolist()
+
+
+def fit_expected(battles, folds, benchmark_cuda):
+    active = np.array([bool(row["alternatives"]) for row in battles])
+    rows = [row for row, accepted in zip(battles, active, strict=True) if accepted]
+    if not rows:
+        raise ValueError("Training needs accepted paired routes")
+    shape = len(rows), max(len(row["alternatives"]) for row in rows) + 1
+    width = len(next(iter(rows[0]["alternatives"].values()))[0])
+    inputs = np.zeros((*shape, width))
+    available = np.zeros(shape, dtype=bool)
+    rewards = np.zeros(shape)
+    available[:, 0] = True  # Retaining the incumbent gives zero gain and has no coefficients.
+    for state, row in enumerate(rows):
+        for action, (features, (_, points)) in enumerate(row["alternatives"].values(), 1):
+            inputs[state, action] = features
+            available[state, action] = True
+            rewards[state, action] = points - row["standard"][1]
+    mass = np.stack([mask[active] for mask in folds.values()]).astype(float)
+    mass /= np.maximum(1, mass.sum(axis=1, keepdims=True))
+    batch = (inputs / forecast.phase.FEATURE_SCALE, available, rewards, mass)
+    bank, timing = forecast.fit(batch, [[0] * width for _ in folds], benchmark_cuda, trainer=fit_expected_on_device)
+    return bank, dict(timing, examples=int(available.sum()) - len(rows), examples_changing_outcome=int(np.count_nonzero(rewards)))
 
 
 def policies(row, weights):
@@ -188,21 +269,25 @@ def main():
     parser.add_argument("--prior", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--holdout", type=Path, action="append", default=[])
+    parser.add_argument("--geometry", type=Path, action="append", default=[])
+    parser.add_argument("--objective", choices=("regression", "expected"), default="regression")
     parser.add_argument("--benchmark-cuda", action="store_true")
     parser.add_argument("indices", type=Path, nargs="+")
     args = parser.parse_args()
     prior = list(map(int, args.prior.read_text(encoding="ascii").strip().split(",")))
     if len(prior) != forecast.interactions.WIDTH:
         raise ValueError("Expected the native shared shortlist weights")
-    battles = load(args.indices, prior)
+    geometry = read_geometry(args.geometry) if args.geometry else None
+    battles = load(args.indices, prior, geometry)
     states = [row["state"] for row in battles]
     folds = forecast.trajectory.fitting_folds(states)
     groups = np.array([state.seed % 4 for state in states])
     folds.update({f"seed-group/{group}": groups != group for group in sorted(set(groups))})
-    bank, timing = fit(battles, folds, args.benchmark_cuda)
+    trainer = fit_expected if args.objective == "expected" else fit
+    bank, timing = trainer(battles, folds, args.benchmark_cuda)
     predictions = evaluate(battles, folds, bank)
     if args.holdout:
-        held = load(args.holdout, prior)
+        held = load(args.holdout, prior, geometry)
         if {state.seed for state in states} & {row["state"].seed for row in held}:
             raise ValueError("Training and holdout map seeds overlap")
         masks = {"holdout/all": np.zeros(len(held), dtype=bool)}
@@ -217,7 +302,9 @@ def main():
     weights = args.out / "paired-slot.txt"
     weights.write_text(",".join(map(str, coefficients)), encoding="ascii")
     report = dict(states=len(states), timing=timing, coefficients=coefficients, models=models,
-                  digests={str(path): digest(path) for path in (args.prior, *args.indices, *args.holdout, weights)})
+                  digests={str(path): digest(path) for path in (args.prior, *args.indices, *args.holdout, *args.geometry, weights)})
+    if args.objective != "regression":
+        report["objective"] = args.objective
     (args.out / "fit-index.json").write_text(json.dumps(dict(**report, predictions=predictions), indent=2) + "\n", encoding="utf-8")
     print(json.dumps({split: row["policies"] for split, row in models.items()}), flush=True)
     print(json.dumps(timing), flush=True)

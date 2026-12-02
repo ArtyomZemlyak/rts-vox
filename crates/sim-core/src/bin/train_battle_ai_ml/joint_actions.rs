@@ -12,6 +12,7 @@ const CONTACT_ACTION_KINDS: usize = 3;
 const STANDARD_CONTACT_LIMIT: usize = 2;
 const CONTEXT_FEATURE_COUNT: usize = FEATURE_COUNT + context::COUNT;
 const INTERACTION_FEATURE_COUNT: usize = CONTEXT_FEATURE_COUNT + context::INTERACTION_COUNT;
+const PAIR_GEOMETRY_FEATURE_COUNT: usize = 12;
 const SCORE_THRESHOLD: i64 = CONTACT_FEATURE_SCALE * 1000;
 
 #[derive(Clone, Copy)]
@@ -765,6 +766,76 @@ fn apply_contact_plan(world: BlastRange, state: &RecordedDecision, plan: Plan) -
     apply_contact_orders(world, state, &edits)
 }
 
+fn pair_geometry(world: &BlastRange, left: &ContactWaypoint, right: &ContactWaypoint) -> [i64; PAIR_GEOMETRY_FEATURE_COUNT] {
+    let position = |actor: usize| {
+        let pos = world.units[actor].motion.pos;
+        [i64::from(pos[0].to_int_trunc()), i64::from(pos[2].to_int_trunc())]
+    };
+    let distance = |a: [i64; 2], b: [i64; 2]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs();
+    let scale = |value: i64, limit: i64| value.clamp(-limit, limit) * CONTACT_FEATURE_SCALE / limit;
+    let [a, b] = [position(left.actor), position(right.actor)];
+    let [end_a, end_b] = [left.point.map(i64::from), right.point.map(i64::from)];
+    let ab = |a: [i64; 2], b: [i64; 2]| [b[0] - a[0], b[1] - a[1]];
+    let motion_a = ab(a, end_a);
+    let motion_b = ab(b, end_b);
+    let start_gap = distance(a, b);
+    let end_gap = distance(end_a, end_b);
+    let cross_a = distance(a, end_b);
+    let cross_b = distance(b, end_a);
+    let minimum_gap = (0..=4).map(|step| {
+        let along = |start: [i64; 2], motion: [i64; 2]| std::array::from_fn(|axis| start[axis] + step * motion[axis] / 4);
+        distance(along(a, motion_a), along(b, motion_b))
+    }).min().expect("paired path samples");
+    let stride_a = distance(a, end_a);
+    let stride_b = distance(b, end_b);
+    let product = (stride_a * stride_b).max(1);
+    let dot = motion_a[0] * motion_b[0] + motion_a[1] * motion_b[1];
+    let cross = motion_a[0] * motion_b[1] - motion_a[1] * motion_b[0];
+    [
+        scale(start_gap, 256), scale(end_gap, 256), scale(end_gap - start_gap, 160),
+        scale(cross_a.min(cross_b), 256), scale(cross_a.max(cross_b), 256), scale(minimum_gap, 256),
+        scale(stride_a.min(stride_b), 160), scale(stride_a.max(stride_b), 160),
+        scale(dot, product), scale(cross.abs(), product), i64::from(left.target == right.target) * CONTACT_FEATURE_SCALE,
+        scale(distance(position(left.target), position(right.target)), 512),
+    ]
+}
+
+fn contact_pair_geometry(
+    arena: &SkirmishArena,
+    model: &Arc<Tuning>,
+    opponent: &Arc<Tuning>,
+    allied: bool,
+    after_shot: bool,
+    contact_delay: u32,
+) -> String {
+    let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
+    let mut original = origin();
+    let end = original.tick.saturating_add(arena.ticks);
+    let Some(tick) = adaptive_contact(&mut original, end, allied, after_shot, contact_delay) else { return String::new(); };
+    let Some(state) = RecordedDecision::record(origin(), model, tick, end, allied, DecisionMode::ExpandedContact).0 else {
+        return String::new();
+    };
+    let contexts = context::context(&original, &state);
+    let moves: Vec<_> = state.contact_options().into_iter().filter_map(|plan| match plan {
+        Plan::Move(id) => Some(id),
+        _ => None,
+    }).collect();
+    let side = if allied { "Allied" } else { "Enemy" };
+    let mut rows = String::new();
+    for &id in &moves {
+        let plan = Plan::Move(id);
+        let key = contact_key(plan);
+        write!(rows, "{}\t{side}\t{tick}\t{key:?}\t{:?}\t{:?}\t[]\n",
+               arena.name, state.features(plan, tick), contexts[&key]).unwrap();
+    }
+    for plan in state.paired_moves(&moves) {
+        let key = contact_key(plan);
+        let geometry = pair_geometry(&original, &state.moves[key[1]], &state.moves[key[2]]);
+        write!(rows, "{}\t{side}\t{tick}\t{key:?}\t[]\t[]\t{geometry:?}\n", arena.name).unwrap();
+    }
+    rows
+}
+
 fn advance_contact_preview(world: &mut BlastRange, end: u32, allied: bool) -> MatchOutcome {
     while world.tick < end && both_sides_armed(world) {
         world.step();
@@ -1051,6 +1122,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let flags = args.iter().skip(7);
     let self_play = flags.clone().any(|arg| arg == "--self-play");
     let after_shot = flags.clone().any(|arg| arg == "--after-first-shot");
+    let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
     let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
         DecisionMode::PairedMoveLabels
@@ -1134,6 +1206,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
+    assert!(!pair_geometry_only || (mode != DecisionMode::PairedMoveLabels && forecast.is_none()
+        && policies.is_empty() && late_weights.is_none() && preview_ticks.is_none() && checkpoints.is_empty()),
+        "pair geometry exports the observation without forecast or outcome labels");
     for weights in &policies {
         validate_adaptive_weights(weights);
     }
@@ -1155,6 +1230,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-paired-slot=")
+            && arg.as_str() != "--pair-geometry-only"
             && !arg.starts_with("--late-weights=")
     }));
     let model = Arc::new(Tuning::from_ron(&fs::read_to_string(model_path).expect("read adaptive contact model"))
@@ -1164,6 +1240,19 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let arenas = procedural_arenas_with_rosters(seed, variants, Split::Train, deployment, family, mixed);
     assert!(!arenas.is_empty(), "unknown adaptive contact family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
+    if pair_geometry_only {
+        let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
+            contact_pair_geometry(arena, &model, &opponent, allied, after_shot, contact_delay)
+        }).collect();
+        let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
+        let mut output = String::from("arena\tside\ttick\taction\tfeatures\tcontext\tgeometry\n");
+        for row in rows {
+            output.push_str(&row);
+        }
+        fs::write(output_path, output).expect("write paired move geometry");
+        println!("ADAPTIVE_CONTACT {} {count}", jobs.len());
+        return;
+    }
     let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
         if let Some(late) = &late_weights {
             return staged_contact_trials(arena, &model, &opponent, allied, &policies[0], late, mode);
