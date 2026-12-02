@@ -7,6 +7,7 @@ import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
+from statistics import mean
 from tempfile import TemporaryDirectory
 
 import numpy as np
@@ -18,7 +19,8 @@ import train_contact_phase as phase
 
 CHECKPOINTS = [40, 80, 160]
 WIDTH = interactions.WIDTH + 6 * len(CHECKPOINTS)
-POLICIES = ("static", "preview-all", "preview-top-two")
+POLICIES = ("static", "preview-all", "preview-top-two", "heuristic-all", "heuristic-top-two")
+HEURISTIC_MARGIN = 12
 
 
 def load_states(indices):
@@ -85,7 +87,12 @@ def fit_preview_batches(states, folds):
         yield x, sample_weight, target, penalty
 
 
-def evaluate(static, preview, folds, ordinary, dynamic):
+def heuristic_choice(options, traces):
+    best = min(options, key=lambda action: (-traces[action][-1][-1], action), default=None)
+    return best if best is not None and traces[best][-1][-1] - traces[phase.BASE][-1][-1] >= HEURISTIC_MARGIN else None
+
+
+def evaluate(static, preview, traces, folds, ordinary, dynamic):
     rows = {name: {} for name in POLICIES}
     for index, (fold, mask) in enumerate(folds.items()):
         if fold == "full":
@@ -97,13 +104,18 @@ def evaluate(static, preview, folds, ordinary, dynamic):
             ranking = sorted(original.options, key=lambda action: (
                 -sum(value * weight for value, weight in zip(original.options[action][0], ordinary[index], strict=True)), action))
             shortlist = {action: with_preview.options[action] for action in ranking[:2]}
+            scope = original.family, original.seed, original.deployment, original.opponent, original.side
+            measured = traces[scope]
+            oracle_all = max([0, *(values[1] for values in original.options.values())])
+            oracle_shortlist = max([0, *(values[1] for values in shortlist.values())])
             choices = (phase.choose(original.options, ordinary[index]), phase.choose(with_preview.options, dynamic[index]),
-                       phase.choose(shortlist, dynamic[index]))
+                       phase.choose(shortlist, dynamic[index]), heuristic_choice(original.options, measured),
+                       heuristic_choice(shortlist, measured))
             for name, action in zip(POLICIES, choices, strict=True):
                 gain = 0 if action is None else original.options[action][1]
                 rows[name].setdefault(split, []).append(dict(held_out=label, family=original.family, seed=original.seed,
                     deployment=original.deployment, opponent=original.opponent, side=original.side, action=action,
-                    gain=gain, baseline=original.baseline))
+                    gain=gain, baseline=original.baseline, oracle_all=oracle_all, oracle_shortlist=oracle_shortlist))
     return rows
 
 
@@ -121,11 +133,21 @@ def expand_states(states, traces):
     return static, preview
 
 
+def summarize_selection(rows):
+    result = phase.summarize(rows)
+    result["oracle_all"] = result["baseline"] + mean(row["oracle_all"] for row in rows)
+    result["oracle_shortlist"] = result["baseline"] + mean(row["oracle_shortlist"] for row in rows)
+    return result
+
+
+def summarize_by(rows, field):
+    return {label: summarize_selection([row for row in rows if row[field] == label])
+            for label in sorted({row[field] for row in rows})}
+
+
 def summarize_rows(rows):
-    return {name: {split: {**phase.summarize(values), "by_fold": {
-        label: phase.summarize([row for row in values if row["held_out"] == label])
-        for label in sorted({row["held_out"] for row in values})}} for split, values in splits.items()}
-        for name, splits in rows.items()}
+    return {name: {split: {**summarize_selection(values), "by_fold": summarize_by(values, "held_out")}
+                   for split, values in splits.items()} for name, splits in rows.items()}
 
 
 def main():
@@ -147,7 +169,7 @@ def main():
     preview_batch = tuple(fit_preview_batches(preview, folds))
     ordinary, static_timing = phase.fit_device(static_batch, len(folds), args.benchmark_cuda)
     dynamic, dynamic_timing = phase.fit_device(preview_batch, len(folds), args.benchmark_cuda)
-    rows = evaluate(static, preview, folds, ordinary["shared"], dynamic["shared"])
+    rows = evaluate(static, preview, traces, folds, ordinary["shared"], dynamic["shared"])
     summary = summarize_rows(rows)
     args.out.mkdir(parents=True, exist_ok=True)
     weights = args.out / "preview-shared.txt"
@@ -157,12 +179,12 @@ def main():
                   weights_sha256=hashlib.sha256(weights.read_bytes()).hexdigest(),
                   indices_sha256={str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in args.indices})
     if args.holdout:
-        held_rows = evaluate(held_static, held_preview, {"independent/holdout": np.zeros(len(held), dtype=bool)},
+        held_rows = evaluate(held_static, held_preview, held_traces, {"independent/holdout": np.zeros(len(held), dtype=bool)},
                              ordinary["shared"][:1], dynamic["shared"][:1])
         report["holdout"] = dict(states=len(held), sha256=hashlib.sha256(args.holdout.read_bytes()).hexdigest(),
-                                 models={name: {"total": phase.summarize(groups["independent"]),
-                                     "by_family": {family: phase.summarize([r for r in groups["independent"] if r["family"] == family])
-                                                   for family in sorted({s.family for s in held})}}
+                                 models={name: {"total": summarize_selection(groups["independent"]),
+                                                "by_family": summarize_by(groups["independent"], "family"),
+                                                "by_opponent": summarize_by(groups["independent"], "opponent")}
                                          for name, groups in held_rows.items()})
         for name in POLICIES:
             rows[name].update(held_rows[name])

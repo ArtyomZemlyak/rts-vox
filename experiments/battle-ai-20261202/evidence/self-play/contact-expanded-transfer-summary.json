@@ -1,0 +1,4038 @@
+{
+  "states": 48,
+  "baseline": 0.5416666666666666,
+  "ceiling": 0.7604166666666666,
+  "paired_points": 0.5729166666666666,
+  "policies": {
+    "legacy": {
+      "standard": {
+        "points": 0.5104166666666666,
+        "baseline": 0.5416666666666666,
+        "gains": 1,
+        "losses": 3,
+        "actions": {
+          "route": 9,
+          "joint": 8,
+          "target": 3
+        },
+        "extra": 0
+      },
+      "expanded": {
+        "points": 0.53125,
+        "baseline": 0.5416666666666666,
+        "gains": 1,
+        "losses": 2,
+        "actions": {
+          "joint": 17,
+          "route": 9,
+          "target": 2
+        },
+        "extra": 12
+      }
+    },
+    "observed-pairwise": {
+      "standard": {
+        "points": 0.5625,
+        "baseline": 0.5416666666666666,
+        "gains": 2,
+        "losses": 2,
+        "actions": {
+          "joint": 6,
+          "route": 9
+        },
+        "extra": 0
+      },
+      "expanded": {
+        "points": 0.5416666666666666,
+        "baseline": 0.5416666666666666,
+        "gains": 2,
+        "losses": 2,
+        "actions": {
+          "joint": 15,
+          "route": 12
+        },
+        "extra": 14
+      }
+    },
+    "paired-interactions": {
+      "standard": {
+        "points": 0.5625,
+        "baseline": 0.5416666666666666,
+        "gains": 2,
+        "losses": 2,
+        "actions": {
+          "joint": 7,
+          "route": 7
+        },
+        "extra": 0
+      },
+      "expanded": {
+        "points": 0.5729166666666666,
+        "baseline": 0.5416666666666666,
+        "gains": 4,
+        "losses": 3,
+        "actions": {
+          "joint": 12,
+          "route": 15
+        },
+        "extra": 15
+      }
+    }
+  },
+  "strata": {
+    "ridge": {
+      "legacy": {
+        "standard": {
+          "points": 0.5,
+          "baseline": 0.5,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "route": 5,
+            "target": 1
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.5,
+          "baseline": 0.5,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "joint": 7,
+            "route": 5
+          },
+          "extra": 7
+        }
+      },
+      "observed-pairwise": {
+        "standard": {
+          "points": 0.625,
+          "baseline": 0.5,
+          "gains": 2,
+          "losses": 0,
+          "actions": {
+            "route": 5,
+            "joint": 4
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.5,
+          "baseline": 0.5,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "joint": 8,
+            "route": 6
+          },
+          "extra": 7
+        }
+      },
+      "paired-interactions": {
+        "standard": {
+          "points": 0.625,
+          "baseline": 0.5,
+          "gains": 2,
+          "losses": 0,
+          "actions": {
+            "route": 5,
+            "joint": 4
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.625,
+          "baseline": 0.5,
+          "gains": 2,
+          "losses": 0,
+          "actions": {
+            "joint": 6,
+            "route": 7
+          },
+          "extra": 6
+        }
+      }
+    },
+    "shield": {
+      "legacy": {
+        "standard": {
+          "points": 0.46875,
+          "baseline": 0.5625,
+          "gains": 1,
+          "losses": 3,
+          "actions": {
+            "route": 4,
+            "joint": 6,
+            "target": 2
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.53125,
+          "baseline": 0.5625,
+          "gains": 1,
+          "losses": 2,
+          "actions": {
+            "route": 4,
+            "joint": 6,
+            "target": 2
+          },
+          "extra": 3
+        }
+      },
+      "observed-pairwise": {
+        "standard": {
+          "points": 0.5,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 2,
+          "actions": {
+            "joint": 2,
+            "route": 2
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 2,
+          "losses": 2,
+          "actions": {
+            "route": 4,
+            "joint": 5
+          },
+          "extra": 5
+        }
+      },
+      "paired-interactions": {
+        "standard": {
+          "points": 0.5,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 2,
+          "actions": {
+            "joint": 3
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.53125,
+          "baseline": 0.5625,
+          "gains": 1,
+          "losses": 2,
+          "actions": {
+            "joint": 5,
+            "route": 2
+          },
+          "extra": 4
+        }
+      }
+    },
+    "spider": {
+      "legacy": {
+        "standard": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "joint": 2
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "joint": 4
+          },
+          "extra": 2
+        }
+      },
+      "observed-pairwise": {
+        "standard": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "route": 2
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "route": 2,
+            "joint": 2
+          },
+          "extra": 2
+        }
+      },
+      "paired-interactions": {
+        "standard": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 0,
+          "losses": 0,
+          "actions": {
+            "route": 2
+          },
+          "extra": 0
+        },
+        "expanded": {
+          "points": 0.5625,
+          "baseline": 0.5625,
+          "gains": 1,
+          "losses": 1,
+          "actions": {
+            "route": 6,
+            "joint": 1
+          },
+          "extra": 5
+        }
+      }
+    }
+  },
+  "rows": {
+    "legacy": {
+      "standard": [
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 0,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            0,
+            1,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            1,
+            0
+          ],
+          "gain": -1.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        }
+      ],
+      "expanded": [
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 0,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            2,
+            7
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            2,
+            7
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        }
+      ]
+    },
+    "observed-pairwise": {
+      "standard": [
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 1.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 1.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        }
+      ],
+      "expanded": [
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 0,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "gain": 0.5,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 0,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "gain": 0.5,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            2,
+            7
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            2,
+            7
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        }
+      ]
+    },
+    "paired-interactions": {
+      "standard": [
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 1.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 1.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        }
+      ],
+      "expanded": [
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262861,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 0,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 0,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "gain": 0.5,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262862,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 0,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": -0.5,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262863,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262864,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262865,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "gain": 1.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262866,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "gain": -1.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "gain": 1.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "gain": 1.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262867,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            2,
+            7
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262868,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            2,
+            7
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262869,
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "ridge",
+          "seed": 20262870,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "gain": 0.0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "shield",
+          "seed": 20262871,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": 1,
+          "action": [
+            1,
+            0,
+            8
+          ],
+          "gain": 0.0,
+          "extra": true
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "baseline": 1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        },
+        {
+          "family": "spider",
+          "seed": 20262872,
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "baseline": -1,
+          "action": null,
+          "gain": 0,
+          "extra": false
+        }
+      ]
+    }
+  },
+  "looplab": {
+    "run": "rts-vox-contact-expanded-transfer-v1",
+    "generation": "8c890eb14ab4341853d742fc9e092997bc3e77c92819c978bd2938d2263b37c6",
+    "report": 30,
+    "artifact_sha256": "5e5a2ccc0b827e24d25c421f4c5271f72415b4f04201e20e6553e2aacefb8242"
+  },
+  "paired_exact_two_sided_by_seed": {
+    "legacy": {
+      "seeds": 12,
+      "expanded_vs_standard": 1.0,
+      "expanded_vs_stock": 1.0
+    },
+    "observed-pairwise": {
+      "seeds": 12,
+      "expanded_vs_standard": 1.0,
+      "expanded_vs_stock": 1.0
+    },
+    "paired-interactions": {
+      "seeds": 12,
+      "expanded_vs_standard": 1.0,
+      "expanded_vs_stock": 1.0
+    }
+  }
+}

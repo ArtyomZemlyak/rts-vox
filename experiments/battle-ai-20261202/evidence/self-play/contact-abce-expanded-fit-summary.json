@@ -1,0 +1,166 @@
+{
+  "states": 208,
+  "labels": 987,
+  "models": {
+    "shared": {
+      "family": {
+        "points": 0.5673076923076924,
+        "baseline": 0.5480769230769231,
+        "gains": 17,
+        "losses": 15,
+        "actions": {
+          "route": 67,
+          "target": 14,
+          "joint": 24
+        }
+      },
+      "cohort": {
+        "points": 0.5793269230769231,
+        "baseline": 0.5480769230769231,
+        "gains": 17,
+        "losses": 10,
+        "actions": {
+          "route": 67,
+          "joint": 15,
+          "target": 11
+        }
+      },
+      "deployment": {
+        "points": 0.5817307692307693,
+        "baseline": 0.5480769230769231,
+        "gains": 11,
+        "losses": 5,
+        "actions": {
+          "route": 20,
+          "target": 8,
+          "joint": 29
+        }
+      },
+      "opponent": {
+        "points": 0.608173076923077,
+        "baseline": 0.5480769230769231,
+        "gains": 24,
+        "losses": 7,
+        "actions": {
+          "route": 63,
+          "joint": 16,
+          "target": 9
+        }
+      }
+    },
+    "split": {
+      "family": {
+        "points": 0.5745192307692308,
+        "baseline": 0.5480769230769231,
+        "gains": 16,
+        "losses": 15,
+        "actions": {
+          "joint": 32,
+          "route": 63,
+          "target": 16
+        }
+      },
+      "cohort": {
+        "points": 0.5961538461538463,
+        "baseline": 0.5480769230769231,
+        "gains": 23,
+        "losses": 10,
+        "actions": {
+          "joint": 38,
+          "route": 56,
+          "target": 9
+        }
+      },
+      "deployment": {
+        "points": 0.5504807692307693,
+        "baseline": 0.5480769230769231,
+        "gains": 9,
+        "losses": 9,
+        "actions": {
+          "target": 6,
+          "route": 35,
+          "joint": 43
+        }
+      },
+      "opponent": {
+        "points": 0.6346153846153847,
+        "baseline": 0.5480769230769231,
+        "gains": 30,
+        "losses": 6,
+        "actions": {
+          "target": 9,
+          "joint": 18,
+          "route": 67
+        }
+      }
+    },
+    "split-regret": {
+      "family": {
+        "points": 0.5697115384615385,
+        "baseline": 0.5480769230769231,
+        "gains": 19,
+        "losses": 19,
+        "actions": {
+          "route": 74,
+          "target": 20,
+          "joint": 24
+        }
+      },
+      "cohort": {
+        "points": 0.5913461538461539,
+        "baseline": 0.5480769230769231,
+        "gains": 16,
+        "losses": 6,
+        "actions": {
+          "joint": 22,
+          "route": 46,
+          "target": 16
+        }
+      },
+      "deployment": {
+        "points": 0.5649038461538463,
+        "baseline": 0.5480769230769231,
+        "gains": 8,
+        "losses": 6,
+        "actions": {
+          "target": 12,
+          "route": 16,
+          "joint": 38
+        }
+      },
+      "opponent": {
+        "points": 0.625,
+        "baseline": 0.5480769230769231,
+        "gains": 25,
+        "losses": 5,
+        "actions": {
+          "route": 58,
+          "target": 9,
+          "joint": 16
+        }
+      }
+    }
+  },
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 293.595049995929,
+      "cuda": 25.60069999890402
+    },
+    "coefficient_parity": true
+  },
+  "width": 90,
+  "pairwise": true,
+  "artifact_sha256": "6129079e01a2d54c344bf371138f77ee814aedf6ac70c6c60119fe589b712e3d",
+  "weights_sha256": {
+    "shared": "37dfb65b41035ecbbe9e30f71a24818a6d119aa0cefdc5781f04265b06135d4c",
+    "split": "66ceb009adbfaf4b5101379dad96d1a908a510767735e01362dce0d14af09c1c",
+    "split-regret": "ff068d6b9392628eab1bbe514a2f92422ec93ed9c0c8cc48317c58d704ff253d"
+  },
+  "label_index_sha256": {
+    "context-index-a.json": "b377607caf3fa1f9487c09a66993dc224a42ec2a1c16f00e99447b54237c779a",
+    "context-index-b.json": "aff6efd273bc81519bc5e980b4561684ea84e4f8fb0151c312aad1f203a33b3b",
+    "context-labels-index.json": "fb77128404d86f987b6bd8a51b3f91ce1c47a49da1d0d9ba97471c44bbc15223",
+    "context-e-index.json": "4e4beeee5b62ce62b0659918ed53d1b32dc6a1f516f94f565f4f287c2bf564ec"
+  }
+}

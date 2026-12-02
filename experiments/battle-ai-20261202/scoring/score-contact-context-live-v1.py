@@ -29,13 +29,15 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=export.WORKER, weights=WEIGHTS):
-    name = f"{family}-{seed}-{opponent}"
+def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=export.WORKER, weights=WEIGHTS, expanded=False):
+    name = f"{'expanded-' if expanded else ''}{family}-{seed}-{opponent}"
     output = Path(f"live-{name}.tsv")
     arms = (baseline, *weights.values())
     command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(output), str(seed), "1",
                deployment, "--family", family, "--after-first-shot",
                *[f"--weights={weight}" for weight in arms]]
+    if expanded:
+        command.append("--expanded-menu")
     if mixed:
         command.append("--mixed-armies")
     if opponent == "v18":
@@ -66,7 +68,12 @@ def evaluate(family, seed, deployment, mixed, opponent, baseline, *, worker=expo
             assert int(row["tick"]) == tick and (tick > 0 or action == contact.BASE)
             stats = outcomes[policy], row["score"], row["features"], row["context"]
             assert matches.setdefault(action, stats) == stats
-        rows.append(dict(side=side, tick=tick, actions=actions, outcomes=outcomes))
+        results = dict(side=side, tick=tick, actions=actions, outcomes=outcomes)
+        if expanded:
+            menus = [policies[i]["menu"] for i in range(len(arms))]
+            assert menus[0] == "standard" and set(menus) <= {"standard", "expanded"}
+            results["menus"] = menus
+        rows.append(results)
     case = dict(family=family, seed=seed, deployment=deployment, mixed=mixed, opponent=opponent,
                 cpu_seconds=cpu, table=output.name, states=rows)
     Path(f"result-{name}.json").write_text(json.dumps(case, indent=2), encoding="utf-8")
