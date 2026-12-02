@@ -125,6 +125,35 @@ fn test_config() -> ExplosionConfig {
     c
 }
 
+#[test]
+fn stock_battle_controller_defaults_to_rules_until_ml_passes_acceptance() {
+    let layout = skirmish_layout(
+        [640, 128, 640],
+        vec![
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [192, FLOOR, 320],
+                allied: true,
+                weapon: None,
+            },
+            RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [448, FLOOR, 320],
+                allied: false,
+                weapon: None,
+            },
+        ],
+        vec![],
+        vec![],
+    );
+    let range = BlastRange::with_layout(test_config(), layout).unwrap();
+    for allied in [true, false] {
+        let tuning = range.battle_ai_ml_tuning(allied);
+        assert!(!tuning.enabled);
+        assert_eq!(tuning.effective_mode(), BattleAiMode::Rules);
+    }
+}
+
 fn skirmish_layout(
     size: [u32; 3],
     units: Vec<RangeUnitDef>,
@@ -444,6 +473,7 @@ fn battle_ai_ml_preserves_multithread_and_snapshot_determinism() {
     let mut restored =
         BlastRange::restore(test_config(), &snap).expect("restore battle_ai_ml snapshot");
     restored.set_physics_workers(2);
+    assert_eq!(r1.state_hash(), restored.state_hash());
     for _ in 0..60 {
         r1.step();
         restored.step();
@@ -1595,16 +1625,16 @@ fn battle_ai_and_locomotion_modes_and_custom_packs_survive_snapshot_restore_and_
         r
     };
 
-    // Stock Hybrid emits zero policy wrapper bytes (`version != 88`).
+    // The stock Rules default emits zero policy wrapper bytes (`version != 88`).
     let stock_sim = make_ridge_3v3();
     let stock_bytes = stock_sim.snapshot();
     assert_ne!(
         u32::from_le_bytes(stock_bytes[8..12].try_into().unwrap()),
         88,
-        "stock Hybrid must emit zero extra policy envelope bytes"
+        "stock Rules must emit zero extra policy envelope bytes"
     );
 
-    // Test non-stock modes (`Rules`, `Ml`) AND custom per-side `TargetHead` + custom `walking_ml`!
+    // Test non-stock modes (`Hybrid`, `Ml`) AND custom per-side `TargetHead` + custom `walking_ml`!
     let mut custom_ai = Tuning::stock().with_mode(BattleAiMode::Ml);
     custom_ai.los_block_penalty = 1800;
     custom_ai.focus_bonus = 950;
@@ -1622,7 +1652,7 @@ fn battle_ai_and_locomotion_modes_and_custom_packs_survive_snapshot_restore_and_
         let mut live = make_ridge_3v3();
         match case {
             0 => {
-                live.set_battle_ai_mode(BattleAiMode::Rules);
+                live.set_battle_ai_mode(BattleAiMode::Hybrid);
                 live.set_walking_ml_override(Some(Arc::new(
                     crate::blast::motion::stock_walking_ml().with_mode(LocomotionMode::Classical),
                 )));

@@ -162,7 +162,7 @@ fn nearest(state: &State, fraction: f32) -> Option<u32> {
     let last = state.journal.back()?.tick();
     let wanted = replay::tick_at(first, last, fraction);
     let next = state.journal.partition_point(|entry| entry.tick() < wanted);
-    let tick = state.journal[next].tick();
+    let tick = state.journal[next.min(state.journal.len() - 1)].tick();
     Some(match next.checked_sub(1).map(|i| state.journal[i].tick()) {
         Some(prev) if wanted - prev < tick - wanted => prev,
         _ => tick,

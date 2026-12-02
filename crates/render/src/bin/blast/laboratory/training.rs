@@ -129,6 +129,7 @@ pub struct Training {
     spatial_loaded: Option<PathBuf>,
     pending_battle: Option<BattleRequest>,
     child: Option<(Child, PathBuf)>,
+    child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
     looplab_url: Option<String>,
     child_exits: BTreeMap<PathBuf, ExitStatus>,
@@ -201,6 +202,7 @@ impl Training {
             spatial_loaded: None,
             pending_battle: None,
             child: None,
+            child_trainer: None,
             looplab: None,
             looplab_url: None,
             child_exits: BTreeMap::new(),
@@ -248,6 +250,7 @@ impl Training {
         if self.child.is_some() {
             return Err("Дождитесь окончания локального прогона или остановите его".into());
         }
+        self.validate_launch_rules()?;
         let repo = self
             .repo
             .as_ref()
@@ -312,6 +315,7 @@ impl Training {
         self.reset_view(path.clone());
         self.tab = Tab::Curves;
         self.settings = false;
+        self.child_trainer = Some(self.trainers[self.trainer].id.clone());
         self.child = Some((child, path));
         self.stopping = false;
         self.stop_sent = false;
@@ -324,6 +328,7 @@ impl Training {
         if self.looplab.is_some() {
             return Err("Запуск Loop Lab уже выполняется".into());
         }
+        self.validate_launch_rules()?;
         let repo = self
             .repo
             .as_ref()
@@ -336,13 +341,24 @@ impl Training {
             .as_nanos();
         let report = directory.join(format!("launch-{}-{stamp}.json", std::process::id()));
         let log_path = directory.join(format!("launch-{}-{stamp}.log", std::process::id()));
-        let local = repo.join(if cfg!(windows) {
-            "out/looplab-venv/Scripts/python.exe"
-        } else {
-            "out/looplab-venv/bin/python"
+        let python = std::env::var_os("RTS_LOOPLAB_PYTHON").unwrap_or_else(|| {
+            let candidates = if cfg!(windows) {
+                [
+                    "out/looplab-venv/Scripts/python.exe",
+                    ".venv-ml/Scripts/python.exe",
+                ]
+            } else {
+                ["out/looplab-venv/bin/python", ".venv-ml/bin/python"]
+            };
+            candidates
+                .into_iter()
+                .map(|rel| repo.join(rel))
+                .find(|candidate| candidate.is_file())
+                .map(PathBuf::into_os_string)
+                .unwrap_or_else(|| {
+                    OsString::from(if cfg!(windows) { "python" } else { "python3" })
+                })
         });
-        let python = std::env::var_os("RTS_LOOPLAB_PYTHON")
-            .unwrap_or_else(|| local.into_os_string());
         let mut command = Command::new(python);
         command
             .current_dir(repo)
@@ -442,6 +458,7 @@ impl Training {
                     self.selected.caught_up = false;
                 }
                 self.child = None;
+                self.child_trainer = None;
                 self.stopping = false;
                 self.stop_sent = false;
                 self.last_poll = None;
@@ -485,12 +502,17 @@ impl Training {
                 self.last_history = Some(now);
             }
             let external = self.external_root.clone();
-            let selected = (!self.selected.path.as_os_str().is_empty())
-                .then(|| (self.selected.path.clone(), self.selected.cursor));
+            let selected = (!self.selected.path.as_os_str().is_empty()).then(|| {
+                (
+                    self.selected.path.clone(),
+                    self.selected.cursor,
+                    self.selected.manifest.is_none(),
+                )
+            });
             let pinned = self
                 .pinned
                 .as_ref()
-                .map(|run| (run.path.clone(), run.cursor));
+                .map(|run| (run.path.clone(), run.cursor, run.manifest.is_none()));
             if root.is_some() || selected.is_some() || pinned.is_some() {
                 let (sender, receiver) = mpsc::channel();
                 *scan = Some(receiver);
@@ -501,8 +523,12 @@ impl Training {
                             Some(external) => data::history_with_external(&root, &external),
                             None => data::history(&root),
                         }),
-                        selected: selected.map(|(path, offset)| data::read(path, offset, with_log)),
-                        pinned: pinned.map(|(path, offset)| data::read(path, offset, false)),
+                        selected: selected.map(|(path, offset, need_manifest)| {
+                            data::read_delta(path, offset, with_log, need_manifest)
+                        }),
+                        pinned: pinned.map(|(path, offset, need_manifest)| {
+                            data::read_delta(path, offset, false, need_manifest)
+                        }),
                     });
                 });
             }
@@ -643,10 +669,103 @@ impl Training {
         }
     }
 
+    fn effective_parameter_value(&self, name: &str) -> Option<data::Value> {
+        let profile = if self.full { "full" } else { "quick" };
+        match name {
+            "epochs" => Some(data::Value::Integer(i64::from(self.budget_value(0)))),
+            "generations" => None,
+            "population" => Some(data::Value::Integer(i64::from(self.budget_value(2)))),
+            "threads" => Some(data::Value::Integer(i64::from(self.budget_value(3)))),
+            "tune_motor" if self.trainers[self.trainer].id == "navigation" => {
+                Some(data::Value::Bool(self.motor))
+            }
+            _ => {
+                let parameter = self.trainers[self.trainer]
+                    .options
+                    .iter()
+                    .find(|option| option.id == name)?;
+                self.options
+                    .get(name)
+                    .cloned()
+                    .or_else(|| parameter.default_for(profile))
+            }
+        }
+    }
+
+    fn rule_condition_matches(&self, name: &str, condition: &data::RuleMatch) -> bool {
+        let actual = self.effective_parameter_value(name);
+        let present = actual.as_ref().is_some_and(data::Value::is_present);
+        match condition {
+            data::RuleMatch::Predicate {
+                present: expected_present,
+                not,
+            } => {
+                expected_present.is_none_or(|expected| present == expected)
+                    && not
+                        .as_ref()
+                        .is_none_or(|excluded| actual.as_ref() != Some(excluded))
+            }
+            data::RuleMatch::Any(choices) => {
+                actual.as_ref().is_some_and(|value| choices.contains(value))
+            }
+            data::RuleMatch::Exact(expected) => actual.as_ref() == Some(expected),
+        }
+    }
+
+    fn validate_launch_rules(&self) -> Result<(), String> {
+        let trainer = &self.trainers[self.trainer];
+        for rule in &trainer.rules {
+            if !rule
+                .when
+                .iter()
+                .all(|(name, condition)| self.rule_condition_matches(name, condition))
+            {
+                continue;
+            }
+            let mut failed = false;
+            for required in &rule.require {
+                let present = if required == "generations" {
+                    true
+                } else {
+                    self.effective_parameter_value(required)
+                        .as_ref()
+                        .is_some_and(data::Value::is_present)
+                };
+                failed |= !present;
+            }
+            for zero in &rule.require_zero {
+                let is_zero = if zero == "generations" {
+                    match self.budget[1] {
+                        Some(value) => value == 0,
+                        None => self
+                            .budget_default()
+                            .generations
+                            .iter()
+                            .all(|&value| value == 0),
+                    }
+                } else {
+                    self.effective_parameter_value(zero)
+                        .as_ref()
+                        .is_none_or(data::Value::is_zero)
+                };
+                failed |= !is_zero;
+            }
+            if failed {
+                return Err(rule
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "Нарушена зависимость параметров эксперимента".into()));
+            }
+        }
+        Ok(())
+    }
+
     fn parameter_can_adjust(&self, index: usize) -> (bool, bool) {
         let Some(parameter) = self.trainers[self.trainer].options.get(index) else {
             return (false, false);
         };
+        let profile = if self.full { "full" } else { "quick" };
+        let optional = parameter.default_for(profile).is_none();
         let value = self.parameter_value(index);
         match parameter.kind.as_str() {
             "boolean" => (true, true),
@@ -656,8 +775,8 @@ impl Training {
                     _ => None,
                 });
                 (
-                    current.is_some_and(|index| index > 0),
-                    parameter.choices.len() > 1
+                    current.is_some_and(|index| index > 0 || optional),
+                    !parameter.choices.is_empty()
                         && current.is_none_or(|index| index + 1 < parameter.choices.len()),
                 )
             }
@@ -666,7 +785,7 @@ impl Training {
                     return (false, parameter.min.is_some());
                 };
                 (
-                    parameter.min.is_none_or(|min| value > min),
+                    optional || parameter.min.is_none_or(|min| value > min),
                     parameter.max.is_none_or(|max| value < max),
                 )
             }
@@ -678,12 +797,19 @@ impl Training {
         let Some(parameter) = self.trainers[self.trainer].options.get(index) else {
             return;
         };
+        let profile = if self.full { "full" } else { "quick" };
+        let optional = parameter.default_for(profile).is_none();
         let current = self.parameter_value(index);
         let next = match parameter.kind.as_str() {
             "integer" | "number" => {
                 let Some(min) = parameter.min else { return };
                 let max = parameter.max.unwrap_or(f64::INFINITY);
                 let value = match current.as_ref().and_then(data::Value::number) {
+                    Some(value) if optional && direction < 0 && value <= min => {
+                        let id = parameter.id.clone();
+                        self.options.remove(&id);
+                        return;
+                    }
                     Some(value) => (value + parameter.step.unwrap_or(1.) * f64::from(direction))
                         .clamp(min, max),
                     None if direction >= 0 => min,
@@ -708,6 +834,11 @@ impl Training {
                     _ => None,
                 });
                 let next = match current {
+                    Some(0) if optional && direction < 0 => {
+                        let id = parameter.id.clone();
+                        self.options.remove(&id);
+                        return;
+                    }
                     Some(index) => (index as i32 + i32::from(direction))
                         .clamp(0, parameter.choices.len() as i32 - 1) as usize,
                     None if direction >= 0 => 0,
@@ -808,7 +939,10 @@ impl Training {
                 }
             }
             Action::HistoryPage(delta) => {
-                self.history_page = self.history_page.saturating_add_signed(delta as isize)
+                self.history_page = self
+                    .history_page
+                    .saturating_add_signed(delta as isize)
+                    .min(self.history.len().saturating_sub(1) / view::HISTORY_PAGE)
             }
             Action::Pin => {
                 if self
@@ -1071,11 +1205,24 @@ impl Training {
         }
     }
 
-    fn trainer_for(&self, run: &Run) -> Option<&str> {
-        self.history
-            .iter()
-            .find(|entry| entry.path == run.path)
-            .map(|entry| entry.manifest.trainer.as_str())
+    fn manifest_for<'a>(&'a self, run: &'a Run) -> Option<&'a data::Manifest> {
+        run.manifest.as_ref().or_else(|| {
+            self.history
+                .iter()
+                .find(|entry| entry.path == run.path)
+                .map(|entry| &entry.manifest)
+        })
+    }
+
+    fn trainer_for<'a>(&'a self, run: &'a Run) -> Option<&'a str> {
+        self.manifest_for(run)
+            .map(|manifest| manifest.trainer.as_str())
+            .or_else(|| {
+                self.child
+                    .as_ref()
+                    .filter(|(_, path)| *path == run.path)
+                    .and_then(|_| self.child_trainer.as_deref())
+            })
     }
 
     fn comparison_reference(&self) -> Option<&Run> {
@@ -1160,8 +1307,8 @@ impl Training {
 
     fn battle_checkpoint(&self, index: Option<usize>) -> Option<BattleRequest> {
         let run = &self.selected;
-        let entry = self.history.iter().find(|entry| entry.path == run.path)?;
-        if entry.manifest.trainer != "battle" {
+        let manifest = self.manifest_for(run)?;
+        if manifest.trainer != "battle" {
             return None;
         }
         let checkpoint =
@@ -1182,14 +1329,18 @@ impl Training {
         (weights.starts_with(root) && weights.is_file()).then(|| BattleRequest {
             run: run.path.clone(),
             weights,
-            label: format!("{} · {}", view::run_stamp(entry), artifact.0.display()),
+            label: format!(
+                "{} · {}",
+                view::manifest_stamp(&run.path, manifest),
+                artifact.0.display()
+            ),
             follow,
         })
     }
 
     fn motion_checkpoint(&self, run: &Run, index: Option<usize>) -> Option<spatial::Input> {
-        let entry = self.history.iter().find(|entry| entry.path == run.path)?;
-        let model = match entry.manifest.trainer.as_str() {
+        let manifest = self.manifest_for(run)?;
+        let model = match manifest.trainer.as_str() {
             "walking" => "Шаги",
             "navigation" => "Навигация",
             _ => return None,
@@ -1212,7 +1363,7 @@ impl Training {
             weights: Some(weights),
             label: format!(
                 "{model} · {} · {}",
-                view::run_stamp(entry),
+                view::manifest_stamp(&run.path, manifest),
                 artifact.0.display()
             ),
         })
@@ -1264,6 +1415,10 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
         || run.caught_up != delta.caught_up
         || run.activity != delta.activity
         || delta
+            .manifest
+            .as_ref()
+            .is_some_and(|m| run.manifest.as_ref() != Some(m))
+        || delta
             .error
             .as_ref()
             .is_some_and(|e| run.error.as_ref() != Some(e))
@@ -1273,6 +1428,9 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
             path: delta.path,
             ..default()
         };
+    }
+    if let Some(manifest) = delta.manifest {
+        run.manifest = Some(manifest);
     }
     run.cursor = delta.cursor;
     run.caught_up = delta.caught_up;
@@ -2086,5 +2244,100 @@ mod tests {
         .unwrap();
         assert!(message.contains("не завершились"));
         assert!(looplab_launch("not JSON").is_err());
+    }
+
+    #[test]
+    fn optional_parameters_step_back_to_auto_and_prelaunch_rules_reject_invalid_combos() {
+        let mut training = Training::new(TextFont::default());
+        let battle = training
+            .trainers
+            .iter()
+            .position(|trainer| trainer.id == "battle")
+            .unwrap();
+        training.action(Action::Trainer(battle)).unwrap();
+
+        let seed_idx = training.trainers[battle]
+            .options
+            .iter()
+            .position(|option| option.id == "arena_seed")
+            .unwrap();
+        let family_idx = training.trainers[battle]
+            .options
+            .iter()
+            .position(|option| option.id == "arena_family")
+            .unwrap();
+        let deployment_idx = training.trainers[battle]
+            .options
+            .iter()
+            .position(|option| option.id == "deployment")
+            .unwrap();
+        let fit_only_idx = training.trainers[battle]
+            .options
+            .iter()
+            .position(|option| option.id == "fit_only")
+            .unwrap();
+
+        assert_eq!(training.parameter_display(seed_idx), "Авто");
+        assert_eq!(training.parameter_can_adjust(seed_idx), (false, true));
+        training.action(Action::Option(seed_idx, 1)).unwrap();
+        assert_eq!(training.parameter_display(seed_idx), "0");
+        assert_eq!(training.parameter_can_adjust(seed_idx), (true, true));
+        training.action(Action::Option(seed_idx, 1)).unwrap();
+        assert_eq!(training.parameter_display(seed_idx), "1");
+        training.action(Action::Option(seed_idx, -1)).unwrap();
+        assert_eq!(training.parameter_display(seed_idx), "0");
+        training.action(Action::Option(seed_idx, -1)).unwrap();
+        assert_eq!(training.parameter_display(seed_idx), "Авто");
+        assert!(!training.options.contains_key("arena_seed"));
+
+        assert_eq!(training.parameter_display(family_idx), "Авто");
+        training.action(Action::Option(family_idx, 1)).unwrap();
+        assert_eq!(training.parameter_display(family_idx), "ridge");
+        assert!(training.validate_launch_rules().is_err());
+        assert_eq!(training.parameter_can_adjust(family_idx), (true, true));
+        training.action(Action::Option(family_idx, -1)).unwrap();
+        assert_eq!(training.parameter_display(family_idx), "Авто");
+        assert!(training.validate_launch_rules().is_ok());
+
+        training.action(Action::Option(deployment_idx, 1)).unwrap();
+        let err = training.validate_launch_rules().unwrap_err();
+        assert!(err.contains("arena_seed"));
+        training.action(Action::Option(seed_idx, 1)).unwrap();
+        assert!(training.validate_launch_rules().is_ok());
+
+        training.action(Action::Option(fit_only_idx, 1)).unwrap();
+        let err = training.validate_launch_rules().unwrap_err();
+        assert!(err.contains("ноль"));
+        training.budget[1] = Some(0);
+        assert!(training.validate_launch_rules().is_ok());
+    }
+
+    #[test]
+    fn manifest_resolves_for_external_capture_runs_without_history_entry() {
+        let dir = std::env::temp_dir().join(format!("rts-ml-direct-manifest-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("run.json"),
+            r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-12-01T12:00:00+00:00","seed":42,"threads":2,"python":"3"}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("model.ron"), "stub").unwrap();
+        fs::write(
+            dir.join("events.jsonl"),
+            r#"{"type":"artifact","path":"model.ron","label":"Final","stage":"verify","step":1,"kind":"checkpoint"}
+"#,
+        )
+        .unwrap();
+
+        let mut training = Training::new(TextFont::default());
+        assert!(training.history.is_empty());
+        training.reset_view(dir.clone());
+        let delta = data::read_delta(dir.clone(), training.selected.cursor, false, true);
+        assert!(apply(&mut training.selected, delta, false));
+        assert_eq!(training.trainer_for(&training.selected), Some("battle"));
+        let checkpoint = training.battle_checkpoint(None).unwrap();
+        assert_eq!(checkpoint.weights, dir.join("model.ron").canonicalize().unwrap());
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }

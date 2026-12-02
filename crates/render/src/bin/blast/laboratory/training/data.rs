@@ -15,6 +15,30 @@ pub(super) struct Trainer {
     pub full: Profile,
     #[serde(default)]
     pub options: Vec<Parameter>,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Rule {
+    #[serde(default)]
+    pub when: BTreeMap<String, RuleMatch>,
+    #[serde(default)]
+    pub require: Vec<String>,
+    #[serde(default)]
+    pub require_zero: Vec<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum RuleMatch {
+    Predicate {
+        present: Option<bool>,
+        not: Option<Value>,
+    },
+    Any(Vec<Value>),
+    Exact(Value),
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -24,6 +48,7 @@ pub(super) enum Value {
     Integer(i64),
     Number(f64),
     Text(String),
+    List(Vec<String>),
 }
 
 impl Value {
@@ -33,6 +58,7 @@ impl Value {
             Self::Integer(value) => value.to_string(),
             Self::Number(value) => value.to_string(),
             Self::Text(value) => value.clone(),
+            Self::List(items) => serde_json::to_string(items).unwrap_or_default(),
         }
     }
 
@@ -42,6 +68,7 @@ impl Value {
                 let text = format!("{value:.8}");
                 text.trim_end_matches('0').trim_end_matches('.').to_owned()
             }
+            Self::List(items) => items.join(", "),
             _ => self.argument(),
         }
     }
@@ -51,6 +78,25 @@ impl Value {
             Self::Integer(value) => Some(*value as f64),
             Self::Number(value) => Some(*value),
             _ => None,
+        }
+    }
+
+    pub fn is_present(&self) -> bool {
+        match self {
+            Self::Bool(value) => *value,
+            Self::Text(value) => !value.is_empty(),
+            Self::List(items) => !items.is_empty(),
+            Self::Integer(_) | Self::Number(_) => true,
+        }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        match self {
+            Self::Bool(value) => !*value,
+            Self::Integer(value) => *value == 0,
+            Self::Number(value) => *value == 0.0,
+            Self::Text(value) => value.is_empty(),
+            Self::List(items) => items.is_empty(),
         }
     }
 }
@@ -245,6 +291,7 @@ pub(super) struct MatchDetail {
 #[derive(Default)]
 pub(super) struct Run {
     pub path: PathBuf,
+    pub manifest: Option<Manifest>,
     pub cursor: JournalCursor,
     pub caught_up: bool,
     pub activity: Activity,
@@ -418,8 +465,11 @@ impl Run {
 }
 
 fn manifest_entry(path: PathBuf) -> Option<Entry> {
-    let manifest: Manifest =
-        serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
+    let meta = fs::symlink_metadata(path.join("run.json")).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    let manifest: Manifest = serde_json::from_reader(File::open(path.join("run.json")).ok()?).ok()?;
     (manifest.schema == 1).then_some(Entry { path, manifest })
 }
 
@@ -433,8 +483,31 @@ pub(super) fn history_with_external(root: &Path, external: &Path) -> io::Result<
     Ok(entries)
 }
 
+fn skip_external_subdir(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            ".git"
+                | "crates"
+                | "data"
+                | "docs"
+                | "scripts"
+                | "target"
+                | ".venv-ml"
+                | "__pycache__"
+                | "node_modules"
+        )
+    )
+}
+
 fn external_history(root: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
+    match fs::symlink_metadata(root) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => return Ok(entries),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(entries),
+        Err(e) => return Err(e),
+    }
     let mut pending = vec![(root.to_path_buf(), 0_usize)];
     let mut visited = 0_usize;
     while let Some((directory, depth)) = pending.pop() {
@@ -454,7 +527,12 @@ fn external_history(root: &Path) -> io::Result<Vec<Entry>> {
         };
         let mut children: Vec<_> = children
             .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| {
+                entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir() && !kind.is_symlink())
+                    && !skip_external_subdir(&entry.file_name())
+            })
             .collect();
         children.sort_by_key(|entry| entry.file_name());
         pending.extend(children.into_iter().map(|entry| (entry.path(), depth + 1)));
@@ -490,6 +568,7 @@ pub(super) fn history(path: &Path) -> io::Result<Vec<Entry>> {
 
 pub(super) struct Delta {
     pub path: PathBuf,
+    pub manifest: Option<Manifest>,
     pub start: JournalCursor,
     pub cursor: JournalCursor,
     pub restarted: bool,
@@ -500,9 +579,20 @@ pub(super) struct Delta {
     pub error: Option<String>,
 }
 
-pub(super) fn read(path: PathBuf, cursor: JournalCursor, with_log: bool) -> Delta {
+#[cfg(test)]
+fn read(path: PathBuf, cursor: JournalCursor, with_log: bool) -> Delta {
+    read_delta(path, cursor, with_log, cursor.offset == 0)
+}
+
+pub(super) fn read_delta(
+    path: PathBuf,
+    cursor: JournalCursor,
+    with_log: bool,
+    need_manifest: bool,
+) -> Delta {
     let mut delta = Delta {
         path,
+        manifest: None,
         start: cursor,
         cursor,
         restarted: false,
@@ -533,6 +623,9 @@ pub(super) fn read(path: PathBuf, cursor: JournalCursor, with_log: bool) -> Delt
             delta.events.clear();
             delta.error = Some(e.to_string());
         }
+    }
+    if need_manifest || delta.restarted {
+        delta.manifest = manifest_entry(delta.path.clone()).map(|entry| entry.manifest);
     }
     if with_log {
         delta.log = Some(log_tail(&delta.path.join("trainer.log")).unwrap_or_default());
@@ -742,20 +835,34 @@ mod tests {
     #[test]
     fn external_history_discovers_node_local_runs_without_leaving_its_root() {
         let dir = std::env::temp_dir().join(format!("rts-ml-external-{}", std::process::id()));
-        let run = dir.join("runs/research/nodes/node_7/ml-run");
-        fs::create_dir_all(&run).unwrap();
-        fs::write(
-            run.join("run.json"),
-            r#"{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-12-01T00:00:00+00:00","seed":7,"threads":1,"python":"3"}"#,
-        )
-        .unwrap();
-        fs::write(run.join("events.jsonl"), "{\"type\":\"status\",\"status\":\"complete\",\"message\":\"done\"}\n").unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        for node in 0..16_u64 {
+            let base = dir.join(format!("runs/research/nodes/node_{node}"));
+            for obj in 0..150_u32 {
+                fs::create_dir_all(base.join(format!(".git/objects/{obj:03}"))).unwrap();
+            }
+            fs::create_dir_all(base.join("crates/sim-core/src")).unwrap();
+            let run = base.join("ml-run");
+            fs::create_dir_all(&run).unwrap();
+            fs::write(
+                run.join("run.json"),
+                format!(
+                    r#"{{"schema":1,"trainer":"battle","profile":"quick","started_at":"2026-12-01T00:{node:02}:00+00:00","seed":{node},"threads":1,"python":"3"}}"#
+                ),
+            )
+            .unwrap();
+            fs::write(
+                run.join("events.jsonl"),
+                "{\"type\":\"status\",\"status\":\"complete\",\"message\":\"done\"}\n",
+            )
+            .unwrap();
+        }
         fs::create_dir_all(dir.join("native")).unwrap();
         fs::write(dir.join("runs/research/run.json"), "not an RTS manifest").unwrap();
         let entries = history_with_external(&dir.join("native"), &dir.join("runs")).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path, run);
-        assert_eq!(entries[0].manifest.seed, 7);
+        assert_eq!(entries.len(), 16);
+        assert_eq!(entries[0].manifest.seed, 15);
+        assert_eq!(entries[15].manifest.seed, 0);
         fs::remove_dir_all(dir).unwrap();
     }
 }

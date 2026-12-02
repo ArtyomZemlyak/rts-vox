@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "date": "2026-12-02",
+  "source_revision": "a9a19d2f",
+  "seed": 20262001,
+  "variants_per_family": 2,
+  "arenas": 10,
+  "matches_per_arm": 20,
+  "worker_sha256": "740b0e2dcb859ae1b203c9239e979ba4d2d1967c03193387f94db52ecdde9a1b",
+  "command": "scripts/score_battle_ai_ml.py <worker> <model> --expected-arenas 10 --arena-seed 20262001 --variants-per-family 2 --threads 1",
+  "conservative_target_weights": [
+    0,
+    40
+  ],
+  "arms": {
+    "rules": {
+      "model_sha256": "61b3913fe7fcac178c6139cd1534d1c628d6ff36a21449c48fda55bd3a864851",
+      "report": "rules.csv",
+      "families": {
+        "crossing": 0.5,
+        "open": 0.5,
+        "ridge": 0.5,
+        "shield": 0.5,
+        "spider": 0.5
+      },
+      "robust_score": 0.55,
+      "lower_tail_score": 0.5800000000000001,
+      "family_floor_score": 0.495,
+      "worst_family_points": 0.5,
+      "worst_arena_points": 0.5,
+      "worst_third_points": 0.5,
+      "mean_match_points": 0.5,
+      "mean_utility": 0.0,
+      "wins": 8,
+      "draws": 4,
+      "losses": 8
+    },
+    "stock-hybrid": {
+      "model_sha256": "17fd5755388b1da91f9c8314ef3293a550092d44a5ae505d766280f521ce7a68",
+      "report": "stock-hybrid.csv",
+      "families": {
+        "crossing": 0.0,
+        "open": 0.5,
+        "ridge": 0.125,
+        "shield": 0.5,
+        "spider": 0.25
+      },
+      "robust_score": 0.02085678015388072,
+      "lower_tail_score": 0.006651755129517704,
+      "family_floor_score": 0.006651755129517704,
+      "worst_family_points": 0.0,
+      "worst_arena_points": 0.0,
+      "worst_third_points": 0.0,
+      "mean_match_points": 0.275,
+      "mean_utility": -199.6285,
+      "wins": 5,
+      "draws": 1,
+      "losses": 14
+    },
+    "targets-v6": {
+      "model_sha256": "6b4d345dd3fef0c32590332a1ec7e39a7111a3ce6314a15e4dce7b5c4707a061",
+      "report": "targets-v6.csv",
+      "families": {
+        "crossing": 0.0,
+        "open": 0.5,
+        "ridge": 0.125,
+        "shield": 0.75,
+        "spider": 0.25
+      },
+      "robust_score": 0.02622083829388666,
+      "lower_tail_score": 0.008651755129517704,
+      "family_floor_score": 0.008651755129517704,
+      "worst_family_points": 0.0,
+      "worst_arena_points": 0.0,
+      "worst_third_points": 0.0,
+      "mean_match_points": 0.325,
+      "mean_utility": -143.304,
+      "wins": 4,
+      "draws": 5,
+      "losses": 11
+    },
+    "aim-wait-v16": {
+      "model_sha256": "12285daaa6d233a4ac1f312eb879d34b5844a32f2f894e86569248eddcb16c6c",
+      "report": "aim-wait-v16.csv",
+      "families": {
+        "crossing": 0.0,
+        "open": 0.5,
+        "ridge": 0.125,
+        "shield": 0.75,
+        "spider": 0.25
+      },
+      "robust_score": 0.02622083829388666,
+      "lower_tail_score": 0.008651755129517704,
+      "family_floor_score": 0.008651755129517704,
+      "worst_family_points": 0.0,
+      "worst_arena_points": 0.0,
+      "worst_third_points": 0.0,
+      "mean_match_points": 0.325,
+      "mean_utility": -143.304,
+      "wins": 4,
+      "draws": 5,
+      "losses": 11
+    }
+  },
+  "golden_600": {
+    "hash": "46bf3c2f92aa0c5c",
+    "workers": [
+      1,
+      2,
+      4,
+      8
+    ],
+    "all_600_intermediate_hashes_match": true,
+    "combat_load_assertions_passed": true,
+    "release_cli_wall_seconds": 37.449,
+    "release_tick_mean_ms": 48.904,
+    "release_tick_p95_ms": 85.495,
+    "timing_limitation": "Rules-only runtime measurement, not a matched Hybrid performance benchmark."
+  },
+  "decision": "Rules runtime default; learned packs remain explicit experimental overrides",
+  "limitation": "Validation set used for this decision, not an independent final test."
+}

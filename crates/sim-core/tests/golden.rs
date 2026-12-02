@@ -128,7 +128,10 @@ use sim_core::blast::BlastRange;
 // by per-chassis step/straddle caps), and tracked_step_height-derived debris obstacles/bounds
 // cover orders, battle, haul, economy, production, and traffic. All 600 intermediate states
 // agree on workers 1/2/4/8.
-const GOLDEN_600: u64 = 0xe650_bdc8_dc63_43f9;
+// ADR-911: classical Rules is the runtime tactical default pending independent
+// learned-policy acceptance. Stock Hybrid remains an explicit laboratory override.
+// All 600 intermediate states agree on workers 1/2/4/8; combat-load assertions stay.
+const GOLDEN_600: u64 = 0x46bf_3c2f_92aa_0c5c;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

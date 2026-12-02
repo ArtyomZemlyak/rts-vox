@@ -46,7 +46,7 @@ pub fn area(
             Node {
                 width: px(12),
                 flex_shrink: 0.0,
-                border_radius: BorderRadius::all(px(6)),
+                border_radius: BorderRadius::ZERO,
                 ..default()
             },
             BackgroundColor(Color::srgba(0.10, 0.16, 0.22, 0.9)),
@@ -58,7 +58,7 @@ pub fn area(
                     position_type: PositionType::Absolute,
                     left: px(2),
                     right: px(2),
-                    border_radius: BorderRadius::all(px(4)),
+                    border_radius: BorderRadius::ZERO,
                     ..default()
                 },
                 BackgroundColor(theme::MUTED),
@@ -114,9 +114,13 @@ pub fn update(
             pos.y = 0.0;
         }
         let factor = node.inverse_scale_factor();
+        let view = node.size().y * factor;
         let height = (track.size().y * track.inverse_scale_factor()).max(0.0);
+        if view <= 0.0 || height <= 0.0 {
+            continue;
+        }
         let (max, thumb, top) = geometry(
-            node.size().y * factor,
+            view,
             node.content_size().y * factor,
             height,
             pos.y,
@@ -299,6 +303,27 @@ mod tests {
         assert_eq!(
             *app.world().get::<Visibility>(track).unwrap(),
             Visibility::Hidden
+        );
+
+        app.world_mut()
+            .get_mut::<ComputedNode>(viewport)
+            .unwrap()
+            .content_size
+            .y = 400.0;
+        app.world_mut()
+            .get_mut::<ScrollPosition>(viewport)
+            .unwrap()
+            .y = 180.0;
+        app.world_mut()
+            .get_mut::<ComputedNode>(viewport)
+            .unwrap()
+            .size
+            .y = 0.0;
+        app.update();
+        assert_eq!(
+            app.world().get::<ScrollPosition>(viewport).unwrap().y,
+            180.0,
+            "hidden zero-height dock preserves scroll offset"
         );
     }
 }

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -22,10 +23,13 @@ def training_python() -> str:
     configured = os.environ.get("RTS_ML_PYTHON")
     if configured:
         return configured
-    local = Path(__file__).resolve().parent.parent.parent / ".venv-ml" / (
-        "Scripts/python.exe" if os.name == "nt" else "bin/python"
-    )
-    return str(local) if local.is_file() else sys.executable
+    rel = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    here = Path(__file__).resolve()
+    for base in (here.parent.parent, here.parent.parent.parent):
+        local = base / ".venv-ml" / rel
+        if local.is_file():
+            return str(local)
+    return sys.executable
 
 
 def read_rows(path: Path) -> list[dict[str, str]]:
@@ -42,8 +46,18 @@ def finite_mean(rows: list[dict[str, str]], key: str) -> float:
     return sum(values) / len(values)
 
 
-def run_checked(command: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    result = subprocess.run(command, cwd=cwd, text=True, encoding="utf-8", capture_output=True, check=False)
+def run_checked(
+    command: list[str], cwd: Path, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
+    result = subprocess.run(
+        command,
+        cwd=cwd,
+        env=env,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        check=False,
+    )
     if result.returncode != 0:
         raise RuntimeError(
             f"Проверка завершилась с кодом {result.returncode}: "
@@ -64,7 +78,13 @@ def score(args) -> dict:
     elif args.trainer == "navigation":
         if not args.base_ron:
             raise ValueError("Для navigation нужен --base-ron")
-        command.extend([str(args.base_ron.resolve()), str(report)])
+        command = [
+            str(worker),
+            "--benchmark",
+            str(args.base_ron.resolve()),
+            str(model),
+            str(report),
+        ]
     elif args.trainer == "battle" and args.arena_seed is None:
         command.append(str(report))
     elif args.trainer == "battle":
@@ -87,7 +107,12 @@ def score(args) -> dict:
         ]
     else:
         raise ValueError(f"Неизвестный тренер: {args.trainer}")
-    completed = run_checked(command, Path.cwd())
+    env = {
+        **os.environ,
+        "RTS_ML_THREADS": str(args.threads),
+        "RAYON_NUM_THREADS": str(args.threads),
+    }
+    completed = run_checked(command, Path.cwd(), env=env)
     measured = {}
     extra = {}
     if args.trainer == "battle" and args.arena_seed is not None:
@@ -96,10 +121,15 @@ def score(args) -> dict:
         metric = measured.get("family_floor_score")
         metric_name = "battle_family_floor"
     elif args.trainer == "battle":
-        import score_battle_ai_ml
+        scorer_path = Path(__file__).resolve().with_name("score_battle_ai_ml.py")
+        spec = importlib.util.spec_from_file_location("_host_score_battle_ai_ml", scorer_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Не удалось загрузить модуль {scorer_path}")
+        battle_scorer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(battle_scorer)
 
         rows = [row for row in read_rows(report) if row["split"] in {"HOLDOUT", "HOLDOUT_UNSEEN"}]
-        measured = score_battle_ai_ml.summarize(rows)
+        measured = battle_scorer.summarize(rows)
         metric = measured["robust_score"]
         metric_name = "battle_holdout_robust"
     else:

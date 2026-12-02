@@ -822,7 +822,7 @@ fn sight(sim: &BlastRange, actor: usize, c: &TargetScore) -> &'static str {
         if model.los.los_clear {
             return "открыт";
         }
-        if model.los.arc_clear && sim.units[actor].kind.artillery() {
+        if model.los.arc_clear && sim.units.get(actor).is_some_and(|u| u.kind.artillery()) {
             return "дуга";
         }
         return "закрыт";

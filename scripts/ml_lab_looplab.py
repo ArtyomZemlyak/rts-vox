@@ -118,6 +118,7 @@ def build_task(
             "scripts/ml_lab_host_score.py",
             "scripts/score_battle_ai_ml.py",
             "data/walking-ml.ron",
+            "data/battle-ai-ml.ron",
             "crates/**",
         ],
         "references": [{"name": worker.name, "path": str(worker), "mount": True}],
@@ -160,7 +161,18 @@ def fit(args) -> dict:
     run_dir = workdir / "ml-run"
     if run_dir.exists():
         raise engine.ExperimentError("ml-run уже существует; не перезапускаю обучение поверх старого артефакта")
-    worker = args.worker or worker_path(workdir, entry)
+    mounted_worker = worker_path(workdir, entry)
+    if args.worker is not None:
+        worker = args.worker
+    elif mounted_worker.is_file():
+        worker = mounted_worker
+    elif os.environ.get("LOOPLAB_EVAL_WORKDIR"):
+        raise engine.ExperimentError(
+            f"LoopLab не смонтировал фиксированный worker {mounted_worker.name}; "
+            "кандидатский target/sim-test не используется как fallback"
+        )
+    else:
+        worker = worker_path(workdir / "target" / "sim-test", entry)
     command = [
         sys.executable,
         str(workdir / "scripts" / "ml-lab.py"),
@@ -234,6 +246,12 @@ def start(args) -> tuple[dict, int]:
         validation_seed=args.validation_seed,
         host_dir=host,
     )
+    worker_exe = Path(task["references"][0]["path"])
+    if not args.dry_run and not worker_exe.is_file():
+        raise RuntimeError(
+            f"Не найден собранный Rust-воркер {worker_exe.name} в {worker_exe.parent}; "
+            f"соберите его через scripts/cargo-local.ps1 build --jobs 2 --profile sim-test -p sim-core --bin {worker_exe.stem}"
+        )
     key = f"rts-vox:{resolved['trainer']}:{uuid.uuid4().hex}"
     api = looplab_api(args)
     from looplab.harness import composite
@@ -314,18 +332,22 @@ def main() -> int:
     score_parser.add_argument("--threads", type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     try:
-        if args.command in {"task", "start"}:
+        if args.command == "task":
             resolved = resolve_experiment(args)
-            task = build_task(resolved, engine.load_catalog(), repo=args.repo.resolve(),
-                              worker_root=args.worker_root, validation_seed=args.validation_seed,
-                              host_dir=args.host_dir)
-            if args.command == "task":
-                result, code = {"task": task, "experiment": portable_experiment(resolved)}, 0
-                if args.out:
-                    write_json(args.out, result)
-            else:
-                result, code = start(args)
-                write_json(args.launch_report, result)
+            task = build_task(
+                resolved,
+                engine.load_catalog(),
+                repo=args.repo.resolve(),
+                worker_root=args.worker_root,
+                validation_seed=args.validation_seed,
+                host_dir=args.host_dir,
+            )
+            result, code = {"task": task, "experiment": portable_experiment(resolved)}, 0
+            if args.out:
+                write_json(args.out, result)
+        elif args.command == "start":
+            result, code = start(args)
+            write_json(args.launch_report, result)
         elif args.command == "fit":
             result, code = fit(args), 0
         else:
@@ -334,8 +356,15 @@ def main() -> int:
             result, code = ml_lab_host_score.score(args), 0
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         return code
-    except (ImportError, engine.ExperimentError, OSError, RuntimeError, ValueError, KeyError, IndexError) as error:
-        print(json.dumps({"status": "failed", "error": str(error)}, ensure_ascii=False), file=sys.stderr)
+    except Exception as error:
+        failure = {"status": "failed", "error": str(error)}
+        report_path = getattr(args, "launch_report", None)
+        if report_path is not None:
+            try:
+                write_json(report_path, failure)
+            except OSError:
+                pass
+        print(json.dumps(failure, ensure_ascii=False), file=sys.stderr)
         return 1
 
 

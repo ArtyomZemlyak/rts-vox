@@ -7585,8 +7585,9 @@ impl BlastRange {
     }
     fn save_policy_overrides(&self, b: &mut fx::blob::Blob) {
         let stock_ai = ai::Controller::stock_ml();
-        let allied_diff = *self.battle.ai.ml_allied != **stock_ai;
-        let enemy_diff = *self.battle.ai.ml_enemy != **stock_ai;
+        let default_ai = ai::Controller::default_ml();
+        let allied_diff = self.battle.ai.ml_allied.as_ref() != default_ai.as_ref();
+        let enemy_diff = self.battle.ai.ml_enemy.as_ref() != default_ai.as_ref();
         let walking_diff = self
             .walking_ml_override
             .as_ref()
@@ -7717,6 +7718,7 @@ impl BlastRange {
             return None;
         }
         let stock_ai = ai::Controller::stock_ml();
+        let default_ai = ai::Controller::default_ml();
         let load_ai =
             |s: &mut fx::blob::Scan| -> Option<std::sync::Arc<modding::battle_ai_ml::Tuning>> {
                 use modding::battle_ai_ml::{BattleAiMode, RawLayer, Tuning, TGT_HID, TGT_IN, TGT_OUT};
@@ -7730,7 +7732,7 @@ impl BlastRange {
                     0 => {
                         let mode = parse_mode(s.u8())?;
                         let decoded = stock_ai.with_mode(mode);
-                        if decoded == **stock_ai {
+                        if decoded == **default_ai {
                             return None;
                         }
                         Some(std::sync::Arc::new(decoded))

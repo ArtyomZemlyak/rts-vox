@@ -139,17 +139,24 @@ fn heading(p: &mut ChildSpawnerCommands, t: &Training, label: impl Into<String>)
     text(p, t, label, 15., theme::LAVENDER);
 }
 
-pub(super) fn run_stamp(entry: &Entry) -> String {
-    let stamp = &entry.manifest.started_at;
+pub(super) fn manifest_stamp(
+    path: &std::path::Path,
+    manifest: &super::data::Manifest,
+) -> String {
+    let stamp = &manifest.started_at;
     let formatted = stamp
         .get(..16)
         .map(|stamp| format!("{} UTC", stamp.replace('T', " ")))
         .unwrap_or_else(|| stamp.clone());
-    if entry.path.file_name().is_some_and(|name| name == "ml-run") {
+    if path.file_name().is_some_and(|name| name == "ml-run") {
         format!("{formatted} · Loop Lab")
     } else {
         formatted
     }
+}
+
+pub(super) fn run_stamp(entry: &Entry) -> String {
+    manifest_stamp(&entry.path, &entry.manifest)
 }
 
 fn trainer_name<'a>(t: &'a Training, id: &'a str) -> &'a str {
@@ -157,10 +164,6 @@ fn trainer_name<'a>(t: &'a Training, id: &'a str) -> &'a str {
         .iter()
         .find(|trainer| trainer.id == id)
         .map_or(id, |trainer| trainer.name.as_str())
-}
-
-fn entry<'a>(t: &'a Training, path: &std::path::Path) -> Option<&'a Entry> {
-    t.history.iter().find(|entry| entry.path == path)
 }
 
 fn title(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -1266,13 +1269,19 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         return;
     }
     p.spawn(row()).with_children(|p| {
-        let run = entry(t, &t.selected.path);
-        let label = run
-            .map(|entry| trainer_name(t, &entry.manifest.trainer))
+        let label = t
+            .trainer_for(&t.selected)
+            .map(|trainer| trainer_name(t, trainer))
             .unwrap_or("Прогон обучения");
         text(p, t, label, 21., theme::TEXT);
-        if let Some(run) = run {
-            text(p, t, run_stamp(run), 12., theme::MUTED);
+        if let Some(manifest) = t.manifest_for(&t.selected) {
+            text(
+                p,
+                t,
+                manifest_stamp(&t.selected.path, manifest),
+                12.,
+                theme::MUTED,
+            );
         }
         spacer(p);
         let pinned = t
@@ -1343,15 +1352,18 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         compare_match(p, t, source);
         return;
     }
-    let a = entry(t, &t.selected.path);
+    let a = t
+        .manifest_for(&t.selected)
+        .map(|manifest| (t.selected.path.as_path(), manifest));
     let b = t
         .pinned
         .as_ref()
         .filter(|run| run.path != t.selected.path)
-        .and_then(|run| entry(t, &run.path));
-    let eligible = a
-        .zip(b)
-        .filter(|(a, b)| a.manifest.trainer == b.manifest.trainer);
+        .and_then(|run| {
+            t.manifest_for(run)
+                .map(|manifest| (run.path.as_path(), manifest))
+        });
+    let eligible = a.zip(b).filter(|(a, b)| a.1.trainer == b.1.trainer);
     p.spawn(row()).with_children(|p| {
         heading(p, t, "Проверочные сценарии");
         spacer(p);
@@ -1375,28 +1387,29 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         compare_picker(p, t, a, short);
         return;
     }
-    let (a, b) = eligible.unwrap();
+    let ((a_path, a_manifest), (b_path, b_manifest)) = eligible.unwrap();
     p.spawn(row()).with_children(|p| {
-        for (role, run, color) in [("A", a, theme::CYAN), ("B", b, theme::AMBER)] {
-            let stamp = run
-                .manifest
+        for (role, path, manifest, color) in [
+            ("A", a_path, a_manifest, theme::CYAN),
+            ("B", b_path, b_manifest, theme::AMBER),
+        ] {
+            let stamp = manifest
                 .started_at
                 .get(..19)
                 .map(|value| format!("{} UTC", value.replace('T', " ")))
-                .unwrap_or_else(|| run_stamp(run));
+                .unwrap_or_else(|| manifest_stamp(path, manifest));
             text(p, t, format!("{role} · {stamp}"), 13., color);
         }
     });
-    let same_worker = a
-        .manifest
+    let same_worker = a_manifest
         .worker_sha256
         .as_ref()
-        .is_some_and(|hash| b.manifest.worker_sha256.as_ref() == Some(hash));
+        .is_some_and(|hash| b_manifest.worker_sha256.as_ref() == Some(hash));
     if !same_worker {
         text(
             p,
             t,
-            if a.manifest.worker_sha256.is_some() && b.manifest.worker_sha256.is_some() {
+            if a_manifest.worker_sha256.is_some() && b_manifest.worker_sha256.is_some() {
                 "Версии симулятора различаются и могут влиять на разницу."
             } else {
                 "Версия симулятора известна лишь для части прогонов."
@@ -1405,7 +1418,7 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             theme::AMBER,
         );
     }
-    if a.manifest.base_sha256 != b.manifest.base_sha256 {
+    if a_manifest.base_sha256 != b_manifest.base_sha256 {
         text(
             p,
             t,
@@ -1462,7 +1475,7 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             metric == CompareMetric::Score,
             true,
         );
-        let extra = match a.manifest.trainer.as_str() {
+        let extra = match a_manifest.trainer.as_str() {
             "battle" => Some(("Исходы, %", CompareMetric::Outcomes)),
             "navigation" => Some(("Прибытие", CompareMetric::Arrivals)),
             _ => None,
@@ -1637,8 +1650,13 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     }
 }
 
-fn compare_picker(p: &mut ChildSpawnerCommands, t: &Training, a: Option<&Entry>, short: bool) {
-    let Some(a) = a else {
+fn compare_picker(
+    p: &mut ChildSpawnerCommands,
+    t: &Training,
+    a: Option<(&std::path::Path, &super::data::Manifest)>,
+    short: bool,
+) {
+    let Some((a_path, a_manifest)) = a else {
         text(
             p,
             t,
@@ -1652,7 +1670,7 @@ fn compare_picker(p: &mut ChildSpawnerCommands, t: &Training, a: Option<&Entry>,
         .history
         .iter()
         .enumerate()
-        .filter(|(_, entry)| entry.path != a.path && entry.manifest.trainer == a.manifest.trainer)
+        .filter(|(_, entry)| entry.path != a_path && entry.manifest.trainer == a_manifest.trainer)
         .collect();
     if items.is_empty() {
         text(
@@ -1667,7 +1685,7 @@ fn compare_picker(p: &mut ChildSpawnerCommands, t: &Training, a: Option<&Entry>,
     text(
         p,
         t,
-        format!("Эталон B для «{}»", trainer_name(t, &a.manifest.trainer)),
+        format!("Эталон B для «{}»", trainer_name(t, &a_manifest.trainer)),
         14.,
         theme::TEXT,
     );
@@ -2215,9 +2233,9 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         .as_ref()
         .filter(|run| run.path != t.selected.path)
         .filter(|run| {
-            entry(t, &run.path)
-                .zip(entry(t, &t.selected.path))
-                .is_none_or(|(a, b)| a.manifest.trainer == b.manifest.trainer)
+            t.trainer_for(run)
+                .zip(t.trainer_for(&t.selected))
+                .is_none_or(|(a, b)| a == b)
         });
     let reference = comparison
         .and_then(|run| run.stages.iter().find(|other| other.id == stage.id))
@@ -2425,7 +2443,9 @@ fn chart(
         }
     }
     let x = |step| 99. * step as f32 / span as f32;
-    let y = |value: f64| ((limits.1 - value) / (limits.1 - limits.0).max(0.001) * 98.) as f32;
+    let y = |value: f64| {
+        (((limits.1 - value) / (limits.1 - limits.0).max(0.001) * 98.) as f32).clamp(0., 98.)
+    };
     let latest_step = primary
         .iter()
         .map(|(step, _)| *step)
@@ -2501,7 +2521,7 @@ fn chart(
                     } else {
                         short_number(value)
                     },
-                    11.,
+                    12.,
                     theme::MUTED,
                 );
             }
@@ -2619,7 +2639,7 @@ fn chart(
         ..row()
     })
     .with_children(|p| {
-        text(p, t, "0", 11., theme::MUTED);
+        text(p, t, "0", 12., theme::MUTED);
         text(
             p,
             t,
@@ -2631,10 +2651,10 @@ fn chart(
             } else {
                 "Замер"
             },
-            11.,
+            12.,
             theme::MUTED,
         );
-        text(p, t, span.to_string(), 11., theme::MUTED);
+        text(p, t, span.to_string(), 12., theme::MUTED);
     });
     let key = (stage.id.clone(), selected_step);
     p.spawn((
@@ -3193,8 +3213,7 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
 
 fn reports(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     let run = &t.selected;
-    if let Some(entry) = entry(t, &run.path) {
-        let m = &entry.manifest;
+    if let Some(m) = t.manifest_for(run) {
         let versions = m
             .packages
             .iter()
@@ -3332,6 +3351,6 @@ fn reports(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         .iter()
         .skip(run.log.len().saturating_sub(if short { 4 } else { 8 }))
     {
-        text(p, t, line, 11., theme::MUTED);
+        text(p, t, line, 12., theme::MUTED);
     }
 }

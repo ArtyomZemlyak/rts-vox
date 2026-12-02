@@ -330,12 +330,28 @@ impl State {
             && self.min_support_delta == 0
     }
 
+    fn same_terrain_knobs(
+        a: &modding::walking_terrain::Tuning,
+        b: &modding::walking_terrain::Tuning,
+    ) -> bool {
+        let key = |c: &modding::walking_terrain::Capability| {
+            (c.step_pct, c.max_step_cm, c.sole_ready_pct, c.min_support_pct)
+        };
+        [a.biped, a.multiped, a.spider].map(|c| key(&c))
+            == [b.biped, b.multiped, b.spider].map(|c| key(&c))
+    }
+
     pub fn apply_to_sim(&self, sim: &mut BlastRange, trace_active: bool) {
         let ml_ovr = (!self.is_stock_tuning()).then(|| Arc::new(self.build_ml_tuning()));
         let wt_ovr = self.build_terrain_tuning();
-        if ml_ovr.is_some() || wt_ovr.is_some() {
-            sim.apply_full_walking_overrides(wt_ovr, ml_ovr, None, None, None, None);
-        } else {
+        let had_wt_ovr = sim
+            .units
+            .iter()
+            .any(|u| !Self::same_terrain_knobs(u.motion.active_walking_terrain(), &self.stock_terrain));
+        if ml_ovr.is_some() || wt_ovr.is_some() || had_wt_ovr {
+            sim.apply_full_walking_overrides(wt_ovr, ml_ovr.clone(), None, None, None, None);
+        }
+        if ml_ovr.is_none() {
             sim.set_walking_ml_override(None);
         }
         sim.set_locomotion_trace(trace_active);
@@ -2529,5 +2545,32 @@ mod tests {
             issues.len(),
             issues.join("\n")
         );
+    }
+
+    #[test]
+    fn resetting_locomotion_tuning_restores_stock_walking_terrain_on_live_units() {
+        let mut lab = Laboratory::new(true);
+        let idx = lab
+            .experiments
+            .iter()
+            .position(|e| e.id == "walk-boulders")
+            .unwrap();
+        experiments::select(&mut lab, idx).unwrap();
+        let (mut sim, _) = lab.prepare().unwrap();
+        let stock = lab.locomotion.stock_terrain;
+
+        lab.locomotion.step_scale_pct = 150;
+        lab.locomotion.sole_ready_delta = -10;
+        lab.locomotion.apply_to_sim(&mut sim, false);
+        assert!(sim.units.iter().all(|u| {
+            !State::same_terrain_knobs(u.motion.active_walking_terrain(), &stock)
+        }));
+
+        lab.locomotion.reset_tuning_to_stock();
+        assert!(lab.locomotion.is_stock_tuning());
+        lab.locomotion.apply_to_sim(&mut sim, false);
+        assert!(sim.units.iter().all(|u| {
+            State::same_terrain_knobs(u.motion.active_walking_terrain(), &stock)
+        }));
     }
 }
