@@ -1,0 +1,406 @@
+{
+  "20263056": {
+    "cohort": "P",
+    "opponent": "rules",
+    "deployment": "approach",
+    "mixed": false,
+    "windows": {
+      "line-of-sight": {
+        "cpu": 28.3125,
+        "sides": {
+          "Allied": {
+            "tick": 0,
+            "control": -1,
+            "alternatives": 8,
+            "improvements": [
+              {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  0,
+                  1,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  1
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  2
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "Enemy": {
+            "tick": 0,
+            "control": -1,
+            "alternatives": 8,
+            "improvements": [
+              {
+                "action": [
+                  1,
+                  0,
+                  5
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  5
+                ],
+                "win": 1
+              }
+            ]
+          }
+        }
+      },
+      "first-shots": {
+        "cpu": 34.40625,
+        "sides": {
+          "Allied": {
+            "tick": 60,
+            "control": -1,
+            "alternatives": 9,
+            "improvements": [
+              {
+                "action": [
+                  0,
+                  2,
+                  0
+                ],
+                "win": 0
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "Enemy": {
+            "tick": 60,
+            "control": -1,
+            "alternatives": 9,
+            "improvements": [
+              {
+                "action": [
+                  1,
+                  0,
+                  4
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  15
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1
+              }
+            ]
+          }
+        }
+      },
+      "late": {
+        "cpu": 38.15625,
+        "sides": {
+          "Allied": {
+            "tick": 100,
+            "control": -1,
+            "alternatives": 11,
+            "improvements": []
+          },
+          "Enemy": {
+            "tick": 100,
+            "control": -1,
+            "alternatives": 11,
+            "improvements": [
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  18
+                ],
+                "win": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    "native_first_sight": {
+      "cpu": 9.65625,
+      "sides": {
+        "Allied": {
+          "win": 1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "tick": 0,
+          "work": [
+            320,
+            0,
+            957,
+            0,
+            3
+          ]
+        },
+        "Enemy": {
+          "win": 1,
+          "action": [
+            2,
+            0,
+            5
+          ],
+          "tick": 0,
+          "work": [
+            320,
+            0,
+            957,
+            0,
+            3
+          ]
+        }
+      }
+    },
+    "tables": {
+      "first-sight-forecast-20263056.tsv": "5360ba380f70085c8499de727e4941a483adc07e922c11550dd438becc28d69c",
+      "open-approach-20263056-first-shots.tsv": "9c4624afcdcdb52f8ec6920cf9e1ff9bb361b8d5c8a7ce75ed1fe4f4c44e291e",
+      "open-approach-20263056-late.tsv": "3da8ffccffef4bd36d3a4af9cd469deb5839fc0032554b0230853a3acb4d3c5a",
+      "open-approach-20263056-line-of-sight.tsv": "fe83625a1f819ba7340c3d9e3e4a3b513efd957621b9a73fa889522785ddb84d"
+    }
+  },
+  "20263166": {
+    "cohort": "T",
+    "opponent": "rules",
+    "deployment": "approach",
+    "mixed": false,
+    "windows": {
+      "line-of-sight": {
+        "cpu": 30.21875,
+        "sides": {
+          "Allied": {
+            "tick": 0,
+            "control": -1,
+            "alternatives": 8,
+            "improvements": [
+              {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1
+              }
+            ]
+          },
+          "Enemy": {
+            "tick": 0,
+            "control": -1,
+            "alternatives": 8,
+            "improvements": [
+              {
+                "action": [
+                  0,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  0,
+                  1,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  1,
+                  0,
+                  0
+                ],
+                "win": 1
+              },
+              {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1
+              }
+            ]
+          }
+        }
+      },
+      "first-shots": {
+        "cpu": 26.609375,
+        "sides": {
+          "Allied": {
+            "tick": 60,
+            "control": -1,
+            "alternatives": 8,
+            "improvements": []
+          },
+          "Enemy": {
+            "tick": 60,
+            "control": -1,
+            "alternatives": 8,
+            "improvements": [
+              {
+                "action": [
+                  2,
+                  0,
+                  4
+                ],
+                "win": 1
+              }
+            ]
+          }
+        }
+      },
+      "late": {
+        "cpu": 33.5,
+        "sides": {
+          "Allied": {
+            "tick": 100,
+            "control": -1,
+            "alternatives": 11,
+            "improvements": []
+          },
+          "Enemy": {
+            "tick": 100,
+            "control": -1,
+            "alternatives": 11,
+            "improvements": []
+          }
+        }
+      }
+    },
+    "native_first_sight": {
+      "cpu": 10.5,
+      "sides": {
+        "Allied": {
+          "win": 1,
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "tick": 0,
+          "work": [
+            320,
+            0,
+            957,
+            0,
+            3
+          ]
+        },
+        "Enemy": {
+          "win": -1,
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "tick": 0,
+          "work": [
+            320,
+            0,
+            957,
+            0,
+            3
+          ]
+        }
+      }
+    },
+    "tables": {
+      "first-sight-forecast-20263166.tsv": "d4d9085ff3b592e9831cf1757ba4782477d631790ee2875abb112fb82f9c7011",
+      "open-approach-20263166-first-shots.tsv": "0e100f5496d45c0b05dea114d6b6c8fdccf7935d23dd2a6f8879b1bcf2cd7f97",
+      "open-approach-20263166-late.tsv": "4b8250dfdd6c8f80098927ac60439ba7e53345aa1f4e561f5564aee0b7240925",
+      "open-approach-20263166-line-of-sight.tsv": "47ef91ab54ea689099e16c7d71fdfadd869bd9df37b5acfab145dbb1d61a035b"
+    }
+  }
+}

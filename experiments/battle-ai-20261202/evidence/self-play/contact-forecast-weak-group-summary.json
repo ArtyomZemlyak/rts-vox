@@ -1,0 +1,2602 @@
+{
+  "states": 80,
+  "eligible": 11,
+  "baseline": 0.49375,
+  "forecast_points": {
+    "selective-320": 0.6375,
+    "180": 0.6125,
+    "220": 0.6125,
+    "260": 0.6375
+  },
+  "changed": {
+    "180": {
+      "gains": 0,
+      "losses": 2
+    },
+    "220": {
+      "gains": 0,
+      "losses": 2
+    },
+    "260": {
+      "gains": 0,
+      "losses": 0
+    }
+  },
+  "cohort": "w",
+  "checkpoints": [
+    40,
+    80,
+    160
+  ],
+  "extra_horizon": 320,
+  "middle": [
+    180,
+    220,
+    260
+  ],
+  "cpu_seconds": 1218.53125,
+  "strata": {
+    "open": {
+      "states": 40,
+      "eligible": 10,
+      "baseline": 0.5,
+      "forecast_points": {
+        "selective-320": 0.7,
+        "180": 0.65,
+        "220": 0.65,
+        "260": 0.7
+      },
+      "changed": {
+        "180": {
+          "gains": 0,
+          "losses": 2
+        },
+        "220": {
+          "gains": 0,
+          "losses": 2
+        },
+        "260": {
+          "gains": 0,
+          "losses": 0
+        }
+      }
+    },
+    "ridge": {
+      "states": 40,
+      "eligible": 1,
+      "baseline": 0.4875,
+      "forecast_points": {
+        "selective-320": 0.575,
+        "180": 0.575,
+        "220": 0.575,
+        "260": 0.575
+      },
+      "changed": {
+        "180": {
+          "gains": 0,
+          "losses": 0
+        },
+        "220": {
+          "gains": 0,
+          "losses": 0
+        },
+        "260": {
+          "gains": 0,
+          "losses": 0
+        }
+      }
+    },
+    "rules": {
+      "states": 40,
+      "eligible": 5,
+      "baseline": 0.4875,
+      "forecast_points": {
+        "selective-320": 0.6125,
+        "180": 0.5875,
+        "220": 0.5875,
+        "260": 0.6125
+      },
+      "changed": {
+        "180": {
+          "gains": 0,
+          "losses": 1
+        },
+        "220": {
+          "gains": 0,
+          "losses": 1
+        },
+        "260": {
+          "gains": 0,
+          "losses": 0
+        }
+      }
+    },
+    "v18": {
+      "states": 40,
+      "eligible": 6,
+      "baseline": 0.5,
+      "forecast_points": {
+        "selective-320": 0.6625,
+        "180": 0.6375,
+        "220": 0.6375,
+        "260": 0.6625
+      },
+      "changed": {
+        "180": {
+          "gains": 0,
+          "losses": 1
+        },
+        "220": {
+          "gains": 0,
+          "losses": 1
+        },
+        "260": {
+          "gains": 0,
+          "losses": 0
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263281,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 32.890625,
+      "table": "corpus-open-20263281-rules.tsv",
+      "sha256": "bc223d08ad36c65a677ecf425fcc1dfb66987588f28603aba2ee196ce062f304"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263281,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 32.953125,
+      "table": "corpus-open-20263281-v18.tsv",
+      "sha256": "bc223d08ad36c65a677ecf425fcc1dfb66987588f28603aba2ee196ce062f304"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263282,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 69.59375,
+      "table": "corpus-ridge-20263282-rules.tsv",
+      "sha256": "debe19704bfe021539d0c1ef5dd9db5b4be6267b26af8c72a99575194124c54d"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263282,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 69.296875,
+      "table": "corpus-ridge-20263282-v18.tsv",
+      "sha256": "5190f34bbac12950d4de04de1b6dbf2674a08d503fa0c0a816d3b6d863f7d850"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263283,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 9.953125,
+      "table": "corpus-open-20263283-rules.tsv",
+      "sha256": "ae86d303c405e81192d7dc0ecc4d03c895f939bd8fde4de9138179c5b6723db6"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263283,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 10.234375,
+      "table": "corpus-open-20263283-v18.tsv",
+      "sha256": "6580bbcfe23ddf64f33ef5e6d7c0803676c699c331dfb8f401137b552244efe3"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263284,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 34.71875,
+      "table": "corpus-ridge-20263284-rules.tsv",
+      "sha256": "3e0ce59b661f525daca57a77b131e83292ab1fa8c05e4ca825f0f82c7d8f8d27"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263284,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 25.171875,
+      "table": "corpus-ridge-20263284-v18.tsv",
+      "sha256": "5cc925ee5c8661e4e1885b37b5505df8e491a35896ffd5f89c7292413dbb1e4d"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263285,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 26.171875,
+      "table": "corpus-open-20263285-rules.tsv",
+      "sha256": "62251e1aab485385b01163c1a095872fcbd265bfce95d56b1d71fd74bfbfb284"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263285,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 26.265625,
+      "table": "corpus-open-20263285-v18.tsv",
+      "sha256": "62251e1aab485385b01163c1a095872fcbd265bfce95d56b1d71fd74bfbfb284"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263286,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 42.796875,
+      "table": "corpus-ridge-20263286-rules.tsv",
+      "sha256": "9c4e39b9a69d78827229e44ec70a7d1e210876fba0f292e3dc838fc75a460bd9"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263286,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 38.390625,
+      "table": "corpus-ridge-20263286-v18.tsv",
+      "sha256": "8abc6d769f4eccc611f9ef9a83b46d4f70ac7372cd76a0edc83cb2ba88166e86"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263287,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 7.09375,
+      "table": "corpus-open-20263287-rules.tsv",
+      "sha256": "138c8e69c80773897c0b7a73daa82273b20908183abfa258b55be37be8fed0e2"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263287,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 7.171875,
+      "table": "corpus-open-20263287-v18.tsv",
+      "sha256": "138c8e69c80773897c0b7a73daa82273b20908183abfa258b55be37be8fed0e2"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263288,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 33.375,
+      "table": "corpus-ridge-20263288-rules.tsv",
+      "sha256": "a24f11af3d6e2834eddd27d3f7ff7b7e950bb041b0d094acd0b35fd94122700e"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263288,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 30.890625,
+      "table": "corpus-ridge-20263288-v18.tsv",
+      "sha256": "b76d582de45a34ec8703edff33232e43d789d513cd7a18996cb9fa07cabb0225"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263289,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 33.390625,
+      "table": "corpus-open-20263289-rules.tsv",
+      "sha256": "62dc0c050174ea5f1b30b48f886a7475081e1d439e47b21423aa3f13ae8b29cf"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263289,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 32.5625,
+      "table": "corpus-open-20263289-v18.tsv",
+      "sha256": "064ba0925821e59b1ea65195d61ebbb6e23e8523c0d77aea7ed3363aed19731f"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263290,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 64.53125,
+      "table": "corpus-ridge-20263290-rules.tsv",
+      "sha256": "a183a11e04ad96acae5d35b002cf82367d651b62af96b2d1dae7890f34f934f1"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263290,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 64.640625,
+      "table": "corpus-ridge-20263290-v18.tsv",
+      "sha256": "74e459c6a1d8eb3790946e9ed747032c27d9d73c33c8a6bcbd7b64d984873ba5"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263291,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 7.734375,
+      "table": "corpus-open-20263291-rules.tsv",
+      "sha256": "a10843db4d8adcd86bcb87c99243f7610538738b0cc10c561181827c30c3ef75"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263291,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 8.234375,
+      "table": "corpus-open-20263291-v18.tsv",
+      "sha256": "a10843db4d8adcd86bcb87c99243f7610538738b0cc10c561181827c30c3ef75"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263292,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 35.71875,
+      "table": "corpus-ridge-20263292-rules.tsv",
+      "sha256": "149b8175c713a2b7b028d2ff9a39eba259d419d6594532b2ee6abe19185ae2bc"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263292,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 27.953125,
+      "table": "corpus-ridge-20263292-v18.tsv",
+      "sha256": "73840c2702fd3f1abc81d3d4003eeb7130f513bc9d425a856b70f14cec7e3383"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263293,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 42.21875,
+      "table": "corpus-open-20263293-rules.tsv",
+      "sha256": "63369648f327540313a020857353cf75959a568f8b4bddb166fdb5d7c6fa2f4e"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263293,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 42.125,
+      "table": "corpus-open-20263293-v18.tsv",
+      "sha256": "63369648f327540313a020857353cf75959a568f8b4bddb166fdb5d7c6fa2f4e"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263294,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 27.65625,
+      "table": "corpus-ridge-20263294-rules.tsv",
+      "sha256": "9b4daa812b9628cd062f33518ba5e85c99bd965eb18bb66f029fe23db9054bc9"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263294,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 27.96875,
+      "table": "corpus-ridge-20263294-v18.tsv",
+      "sha256": "f7f1226b1bf06834a845d417fa53e682488de26914933190944cf115c8bd9d9d"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263295,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 8.890625,
+      "table": "corpus-open-20263295-rules.tsv",
+      "sha256": "b6087079a7ebdf57931d70b00db95afe6d8a8653a587bc6bb8bfc951fe7bbab9"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263295,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 9.21875,
+      "table": "corpus-open-20263295-v18.tsv",
+      "sha256": "b6087079a7ebdf57931d70b00db95afe6d8a8653a587bc6bb8bfc951fe7bbab9"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263296,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 46.15625,
+      "table": "corpus-ridge-20263296-rules.tsv",
+      "sha256": "6e4d8174968a0178ad3259375773b5f9cf0f107f79150454a4949db7eaf8a66d"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263296,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 39.5625,
+      "table": "corpus-ridge-20263296-v18.tsv",
+      "sha256": "f147ce47cfd14ffd0e788a178137aca726aab4737f9f5321fb10ca2ca544111e"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263297,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 10.65625,
+      "table": "corpus-open-20263297-rules.tsv",
+      "sha256": "c9f4100c68c63616565628e97157d85f8019864cac80c6155c095b540fc8444d"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263297,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 11.421875,
+      "table": "corpus-open-20263297-v18.tsv",
+      "sha256": "be0a3a8bd66f43763ec9cc72ffbb47119afcc0922173b5742a0b599d74484c49"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263298,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 69.859375,
+      "table": "corpus-ridge-20263298-rules.tsv",
+      "sha256": "71da506819ed08473a7e4d1fb5c7fe31aa0fd4b23b2ab5e3fb030464c95f600e"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263298,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 62.015625,
+      "table": "corpus-ridge-20263298-v18.tsv",
+      "sha256": "51cbf2d898fbd903a5312f9347d84e72b5b62cb3a1381512336371db5777fce2"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263299,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "cpu_seconds": 6.96875,
+      "table": "corpus-open-20263299-rules.tsv",
+      "sha256": "2073fc008eb0f241f33b90778863944bcac9708bc3eb3b96fae8effd345fa791"
+    },
+    {
+      "cohort": "w",
+      "family": "open",
+      "seed": 20263299,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "cpu_seconds": 7.484375,
+      "table": "corpus-open-20263299-v18.tsv",
+      "sha256": "2073fc008eb0f241f33b90778863944bcac9708bc3eb3b96fae8effd345fa791"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263300,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "cpu_seconds": 25.609375,
+      "table": "corpus-ridge-20263300-rules.tsv",
+      "sha256": "f002cad520e593c74fe5d443358019932fa548afdcaa46eb98251ce690a2221d"
+    },
+    {
+      "cohort": "w",
+      "family": "ridge",
+      "seed": 20263300,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "cpu_seconds": 8.984375,
+      "table": "corpus-ridge-20263300-v18.tsv",
+      "sha256": "b976ecdc3636525fe703dabf274f1416bd01b5d2a3949229d175849600643a8e"
+    }
+  ],
+  "comparisons": [
+    {
+      "family": "open",
+      "seed": 20263281,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263281,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263282,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263282,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263283,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263283,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263284,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263284,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263285,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263285,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263286,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263286,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263287,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263287,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263288,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263288,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263289,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263289,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263290,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263290,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263291,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263291,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263292,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263292,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263293,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263293,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263294,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263294,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263295,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": -1,
+            "220": -1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263295,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": -1,
+            "220": -1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263296,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263296,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263297,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263297,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": true,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263298,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263298,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263299,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263299,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263300,
+      "opponent": "rules",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": 0,
+          "eligible": false,
+          "wins": {
+            "selective-320": 0,
+            "180": 0,
+            "220": 0,
+            "260": 0
+          }
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263300,
+      "opponent": "v18",
+      "rows": [
+        {
+          "side": "Allied",
+          "baseline": 1,
+          "eligible": false,
+          "wins": {
+            "selective-320": 1,
+            "180": 1,
+            "220": 1,
+            "260": 1
+          }
+        },
+        {
+          "side": "Enemy",
+          "baseline": -1,
+          "eligible": false,
+          "wins": {
+            "selective-320": -1,
+            "180": -1,
+            "220": -1,
+            "260": -1
+          }
+        }
+      ]
+    }
+  ],
+  "points_180": 0.6125,
+  "run": "rts-vox-contact-forecast-weak-group-v1",
+  "generation": "4cd2937e546ed3c81f2806dc8fa5092bce3366dab3b56e64b9047390eb63f699",
+  "index_sha256": "c9f4ef2f5122c0cb3be55b2f2c4850b04595068cee867eb6a5b2a12344ea67f6",
+  "scorer_sha256": "266459b491704923dfea2d66fb9574948dc0bd5866318162b066a6901f4edb87",
+  "external_final_report": 30,
+  "horizon_fit": {
+    "states": 80,
+    "timing": {
+      "device": "cpu",
+      "warmed_median_ms": {
+        "cpu": 0.2707499952521175,
+        "cuda": 1.2558999878820032
+      },
+      "coefficient_parity": true,
+      "eligible": 18
+    },
+    "cost": 0.05,
+    "exchange": false,
+    "horizons": [
+      180,
+      220,
+      260
+    ],
+    "weights": [
+      [
+        -468,
+        509,
+        148,
+        -218,
+        -478,
+        0,
+        103,
+        236,
+        509,
+        261,
+        402,
+        83,
+        -825,
+        -656,
+        330,
+        -629,
+        -3,
+        89,
+        113,
+        -537,
+        -719,
+        -118,
+        0,
+        0,
+        0,
+        0,
+        113,
+        0,
+        -84,
+        -43,
+        880,
+        107,
+        -826,
+        -933,
+        1117,
+        1259,
+        226,
+        -74,
+        34,
+        -11,
+        -125,
+        183,
+        218,
+        46
+      ],
+      [
+        -501,
+        514,
+        150,
+        -240,
+        -504,
+        0,
+        104,
+        238,
+        514,
+        264,
+        390,
+        70,
+        -839,
+        -669,
+        333,
+        -651,
+        -6,
+        70,
+        97,
+        -538,
+        -727,
+        -125,
+        0,
+        0,
+        0,
+        0,
+        115,
+        0,
+        -86,
+        -44,
+        868,
+        102,
+        -832,
+        -934,
+        1127,
+        1263,
+        219,
+        -73,
+        35,
+        -11,
+        -122,
+        181,
+        216,
+        46
+      ],
+      [
+        -82,
+        12,
+        4,
+        -56,
+        -65,
+        0,
+        1,
+        6,
+        12,
+        9,
+        -30,
+        -31,
+        -35,
+        -31,
+        8,
+        -56,
+        -7,
+        -48,
+        -40,
+        -4,
+        -21,
+        -16,
+        0,
+        0,
+        0,
+        0,
+        5,
+        0,
+        -4,
+        -2,
+        -31,
+        -13,
+        -15,
+        -3,
+        25,
+        8,
+        -17,
+        3,
+        0,
+        2,
+        8,
+        -5,
+        -5,
+        -1
+      ]
+    ],
+    "digests": {
+      "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-weak-group-v1\\nodes\\node_0\\forecast-weak-group-index.json": "c9f4ef2f5122c0cb3be55b2f2c4850b04595068cee867eb6a5b2a12344ea67f6"
+    },
+    "models": {
+      "current": {
+        "family": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        },
+        "deployment": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        },
+        "opponent": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        },
+        "seed-group": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        }
+      },
+      "small-180": {
+        "family": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 11,
+          "extra_requested_ticks": 580
+        },
+        "deployment": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 11,
+          "extra_requested_ticks": 580
+        },
+        "opponent": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 11,
+          "extra_requested_ticks": 580
+        },
+        "seed-group": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 11,
+          "extra_requested_ticks": 580
+        }
+      },
+      "active-180": {
+        "family": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 18,
+          "extra_requested_ticks": 1000
+        },
+        "deployment": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 18,
+          "extra_requested_ticks": 1000
+        },
+        "opponent": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 18,
+          "extra_requested_ticks": 1000
+        },
+        "seed-group": {
+          "points": 0.6125,
+          "gains": 0,
+          "losses": 2,
+          "advanced": 18,
+          "extra_requested_ticks": 1000
+        }
+      },
+      "learned": {
+        "family": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        },
+        "deployment": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        },
+        "opponent": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        },
+        "seed-group": {
+          "points": 0.6375,
+          "gains": 0,
+          "losses": 0,
+          "advanced": 0,
+          "extra_requested_ticks": 0
+        }
+      }
+    }
+  },
+  "ranking_fits": {
+    "contact-abco-transfer-w-v1": {
+      "states": 240,
+      "weights_sha256": {
+        "gated-two": "611cb3b8bb61d6ffbe1dc835cf7700db1c47a8d61f0eb70509643c2cc0900040",
+        "expected-pair-two": "8a7e879fbc2c65745f5e762dbce9ccedca848c97335f480d6181d8316880d589"
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-weak-group-v1\\nodes\\node_0\\forecast-weak-group-index.json": "c9f4ef2f5122c0cb3be55b2f2c4850b04595068cee867eb6a5b2a12344ea67f6"
+      },
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 1164.4235999847297,
+          "cuda": 150.79700000933371
+        },
+        "coefficient_parity": true
+      },
+      "points": {
+        "fixed-two": {
+          "family": 0.6270833333333333,
+          "cohort": 0.6270833333333333,
+          "deployment": 0.6270833333333333,
+          "opponent": 0.6270833333333333,
+          "diagnostic-e": 0.59375,
+          "diagnostic-w": 0.5625
+        },
+        "gated-two": {
+          "family": 0.6625,
+          "cohort": 0.6666666666666666,
+          "deployment": 0.6333333333333333,
+          "opponent": 0.6708333333333333,
+          "diagnostic-e": 0.65625,
+          "diagnostic-w": 0.5750000000000001
+        },
+        "expected-pair-two": {
+          "family": 0.6458333333333333,
+          "cohort": 0.6499999999999999,
+          "deployment": 0.6583333333333333,
+          "opponent": 0.6729166666666666,
+          "diagnostic-e": 0.625,
+          "diagnostic-w": 0.625
+        }
+      },
+      "family_points": {
+        "fixed-two": {
+          "family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.5625,
+            "ridge": 0.6458333333333334,
+            "shield": 0.53125,
+            "spider": 0.6875
+          },
+          "diagnostic-e": {
+            "ridge": 0.5,
+            "shield": 0.625,
+            "spider": 0.65625
+          },
+          "diagnostic-w": {
+            "open": 0.55,
+            "ridge": 0.575
+          }
+        },
+        "gated-two": {
+          "family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.625,
+            "ridge": 0.6458333333333334,
+            "shield": 0.59375,
+            "spider": 0.7395833333333334
+          },
+          "diagnostic-e": {
+            "ridge": 0.625,
+            "shield": 0.65625,
+            "spider": 0.6875
+          },
+          "diagnostic-w": {
+            "open": 0.625,
+            "ridge": 0.525
+          }
+        },
+        "expected-pair-two": {
+          "family": {
+            "crossing": 0.6875,
+            "open": 0.6041666666666667,
+            "ridge": 0.6458333333333334,
+            "shield": 0.5729166666666666,
+            "spider": 0.71875
+          },
+          "diagnostic-e": {
+            "ridge": 0.625,
+            "shield": 0.625,
+            "spider": 0.625
+          },
+          "diagnostic-w": {
+            "open": 0.675,
+            "ridge": 0.575
+          }
+        }
+      },
+      "coefficients": {
+        "gated-two": [
+          510,
+          184,
+          538,
+          634,
+          255,
+          -1461,
+          1010,
+          447,
+          124,
+          -491,
+          -127,
+          -429,
+          648,
+          -102,
+          -505,
+          785,
+          -284,
+          421,
+          -163,
+          -94,
+          0,
+          249,
+          0,
+          287,
+          0,
+          -49,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          -117,
+          -75,
+          0,
+          0,
+          0,
+          -73,
+          0,
+          0,
+          -805,
+          0,
+          242,
+          177,
+          325,
+          70,
+          575,
+          722,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -860,
+          -59,
+          -60,
+          -101,
+          -354,
+          453,
+          -340,
+          -736,
+          -3,
+          138,
+          -37,
+          125,
+          2121,
+          562,
+          -691,
+          198,
+          0,
+          0,
+          28,
+          336,
+          -2,
+          335,
+          594,
+          18,
+          10,
+          -268,
+          71,
+          119,
+          0,
+          300,
+          -211,
+          -68,
+          243
+        ],
+        "expected-pair-two": [
+          510,
+          184,
+          538,
+          634,
+          1403,
+          -1520,
+          1385,
+          1899,
+          869,
+          188,
+          -7,
+          -39,
+          1542,
+          2325,
+          -482,
+          693,
+          657,
+          143,
+          391,
+          -155,
+          0,
+          779,
+          0,
+          368,
+          0,
+          419,
+          0,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          240,
+          85,
+          0,
+          0,
+          0,
+          -552,
+          0,
+          0,
+          -1537,
+          0,
+          133,
+          594,
+          -681,
+          212,
+          2325,
+          1376,
+          -851,
+          -454,
+          644,
+          648,
+          11,
+          -6,
+          -403,
+          -314,
+          -1078,
+          -147,
+          -271,
+          544,
+          -1209,
+          3599,
+          -282,
+          -1844,
+          -784,
+          -585,
+          450,
+          -242,
+          1937,
+          996,
+          -904,
+          527,
+          0,
+          0,
+          28,
+          920,
+          -3,
+          439,
+          986,
+          -5,
+          9,
+          -163,
+          123,
+          14,
+          2,
+          284,
+          -460,
+          -110,
+          535
+        ]
+      }
+    },
+    "contact-abcow-fit-v1": {
+      "states": 320,
+      "weights_sha256": {
+        "gated-two": "9969b2ab86499dd0214086dbecff9f624764bd9fc88e028860396e6810b16ef0",
+        "expected-pair-two": "b24cb11c0314a36b31ca335daa5ebf1f0b02aef0eb765a7765a84ebb0560be18"
+      },
+      "index_sha256": {
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-ab-v1\\nodes\\node_0\\trajectory-index.json": "a7ab39075cf22ac56f9052f43e560afda6cc795139860bcaa1abab73975b5ed1",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-c-v1\\nodes\\node_0\\trajectory-index.json": "c982123a469e8f5c9ce93a13479dffee42624afec7bccabec5e96508c8a56bb0",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-corpus-v1\\nodes\\node_0\\forecast-corpus-index.json": "ba0cd97578e9c42984c71873c73b849aa515fb29fc1c699d69ab2a8326219033",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-weak-group-v1\\nodes\\node_0\\forecast-weak-group-index.json": "c9f4ef2f5122c0cb3be55b2f2c4850b04595068cee867eb6a5b2a12344ea67f6",
+        "D:\\rts-vox-ml\\runs\\rts-vox-contact-trajectory-e-v1\\nodes\\node_0\\trajectory-index.json": "22add6813332f4b2c77f81e427923e6d4cff351cf64df33c4d622e8b7031ceef"
+      },
+      "timing": {
+        "device": "cuda",
+        "warmed_median_ms": {
+          "cpu": 1610.0614000170026,
+          "cuda": 142.74500001920387
+        },
+        "coefficient_parity": true
+      },
+      "points": {
+        "fixed-two": {
+          "family": 0.6109375,
+          "cohort": 0.6109375,
+          "deployment": 0.6109375,
+          "opponent": 0.6109375,
+          "diagnostic-e": 0.59375
+        },
+        "gated-two": {
+          "family": 0.6328125,
+          "cohort": 0.646875,
+          "deployment": 0.6265625,
+          "opponent": 0.6484375,
+          "diagnostic-e": 0.6770833333333333
+        },
+        "expected-pair-two": {
+          "family": 0.646875,
+          "cohort": 0.6390625,
+          "deployment": 0.6625,
+          "opponent": 0.6671875,
+          "diagnostic-e": 0.625
+        }
+      },
+      "family_points": {
+        "fixed-two": {
+          "family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.5568181818181818,
+            "ridge": 0.6136363636363636,
+            "shield": 0.53125,
+            "spider": 0.6875
+          },
+          "diagnostic-e": {
+            "ridge": 0.5,
+            "shield": 0.625,
+            "spider": 0.65625
+          }
+        },
+        "gated-two": {
+          "family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6022727272727273,
+            "ridge": 0.5965909090909092,
+            "shield": 0.59375,
+            "spider": 0.71875
+          },
+          "diagnostic-e": {
+            "ridge": 0.625,
+            "shield": 0.71875,
+            "spider": 0.6875
+          }
+        },
+        "expected-pair-two": {
+          "family": {
+            "crossing": 0.7083333333333334,
+            "open": 0.6477272727272727,
+            "ridge": 0.625,
+            "shield": 0.5520833333333333,
+            "spider": 0.71875
+          },
+          "diagnostic-e": {
+            "ridge": 0.625,
+            "shield": 0.625,
+            "spider": 0.625
+          }
+        }
+      },
+      "coefficients": {
+        "gated-two": [
+          662,
+          -152,
+          252,
+          785,
+          341,
+          -1551,
+          1018,
+          193,
+          28,
+          -225,
+          -95,
+          -233,
+          423,
+          -197,
+          -291,
+          551,
+          -275,
+          336,
+          20,
+          -232,
+          0,
+          236,
+          0,
+          293,
+          0,
+          -6,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          4,
+          -49,
+          0,
+          0,
+          0,
+          100,
+          0,
+          0,
+          -816,
+          0,
+          70,
+          210,
+          295,
+          -25,
+          380,
+          664,
+          -536,
+          -300,
+          579,
+          664,
+          8,
+          -4,
+          -384,
+          -252,
+          -737,
+          16,
+          -95,
+          -75,
+          -243,
+          350,
+          -355,
+          -631,
+          -87,
+          114,
+          -82,
+          -158,
+          1900,
+          657,
+          -643,
+          169,
+          0,
+          0,
+          35,
+          323,
+          -1,
+          395,
+          666,
+          81,
+          7,
+          -316,
+          84,
+          187,
+          0,
+          249,
+          -354,
+          -90,
+          131
+        ],
+        "expected-pair-two": [
+          662,
+          -152,
+          252,
+          785,
+          826,
+          -1665,
+          1570,
+          989,
+          966,
+          891,
+          545,
+          570,
+          555,
+          3174,
+          -66,
+          781,
+          557,
+          -726,
+          279,
+          -271,
+          0,
+          934,
+          0,
+          308,
+          0,
+          287,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          131,
+          216,
+          0,
+          0,
+          0,
+          -149,
+          0,
+          0,
+          -1474,
+          0,
+          8,
+          421,
+          -778,
+          -613,
+          738,
+          668,
+          -536,
+          -300,
+          579,
+          664,
+          8,
+          -4,
+          -384,
+          -252,
+          -673,
+          -77,
+          -1042,
+          -432,
+          -833,
+          2587,
+          -225,
+          -1511,
+          -948,
+          -710,
+          857,
+          -545,
+          1716,
+          1138,
+          -606,
+          529,
+          0,
+          0,
+          35,
+          1019,
+          -1,
+          501,
+          1297,
+          137,
+          7,
+          -242,
+          119,
+          113,
+          1,
+          273,
+          -445,
+          -116,
+          739
+        ]
+      }
+    }
+  }
+}

@@ -30,12 +30,14 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160, threads=1):
+def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160, threads=1, after_shot=True):
     family, seed, deployment, mixed, opponent = scope
     name = f"{mode}-{family}-{seed}-{opponent}"
     raw = Path(f"forecast-{name}.tsv")
     command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
-               deployment, "--family", family, "--after-first-shot", "--expanded-menu", f"--forecast-ticks={horizon}", *flags]
+               deployment, "--family", family, "--expanded-menu", f"--forecast-ticks={horizon}", *flags]
+    if after_shot:
+        command.append("--after-first-shot")
     if statistics:
         command.append("--forecast-stats")
     if mixed:
