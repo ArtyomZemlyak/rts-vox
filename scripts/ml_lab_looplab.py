@@ -8,14 +8,23 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 import uuid
 
 import ml_lab_engine as engine
 
 ROOT = Path(__file__).resolve().parent.parent
 EXPERIMENT_FILE = "looplab-experiment.json"
+EDITABLE_NAME = "rts-vox"
+SCORE_MODEL = "looplab-model.ron"
+SCORE_SUBJECT = f"{EDITABLE_NAME}/{SCORE_MODEL}"
+SEED_EXCLUDE = ("target/**", "**/*.exe", "**/*.pdb", "out/**")
+REPORT_OVERVIEW_FIELDS = (
+    "summary", "objective", "recommendation", "key_findings", "evidence", "limitations", "next_steps",
+)
 
 
 def digest(path: Path) -> str:
@@ -67,6 +76,7 @@ def build_task(
     worker_root: Path | None = None,
     validation_seed: int | None = None,
     host_dir: Path | None = None,
+    score_only: bool = False,
 ) -> dict:
     trainer = resolved["trainer"]
     if trainer not in {"walking", "navigation", "battle"}:
@@ -97,52 +107,67 @@ def build_task(
         "role": "training",
         "command": [
             python,
-            "scripts/ml_lab_looplab.py",
+            f"{EDITABLE_NAME}/scripts/ml_lab_looplab.py",
             "fit",
             "--experiment",
-            EXPERIMENT_FILE,
+            f"{EDITABLE_NAME}/{EXPERIMENT_FILE}",
+            "--repo-root",
+            EDITABLE_NAME,
         ],
         "timeout": 7200,
         "expect": {"files": ["ml-run/model.ron"]},
         "gpus": 1 if needs_gpu else 0,
     }
-    return {
-        "goal": (
+    if score_only:
+        goal = f"Compare ready-made {trainer} models with the fixed RTS scorer."
+        surface = [SCORE_MODEL]
+    else:
+        goal = (
             f"Улучшить {trainer} в rts-vox через измеренные эксперименты. "
             f"Создайте {EXPERIMENT_FILE} со schema=1, trainer={trainer!r}, profile и parameters. "
             "Меняйте только разрешённые файлы. Не меняйте scorer, worker и протокол журнала. "
             "Используйте run_progress, result_notices и публикуйте интерпретацию после измерения. "
             "Не называйте встроенную проверку независимым финальным тестом."
-        ),
-        "direction": "max",
-        "repo": str(repo.resolve()),
-        "seed_mode": "tracked",
-        "edit_surface": [
+        )
+        surface = [
             EXPERIMENT_FILE,
             "scripts/" + entry["script"],
             "scripts/quant_screlu.py",
             "scripts/ml_lab_catalog.json",
             "data/*.ron",
             "data/units/*.ron",
-        ],
-        "protect": [
-            "scripts/ml-lab.py",
-            "scripts/ml_lab_engine.py",
-            "scripts/ml_lab_events.py",
-            "scripts/ml_lab_looplab.py",
-            "scripts/ml_lab_host_score.py",
-            "scripts/score_battle_ai_ml.py",
-            "data/walking-ml.ron",
-            "data/battle-ai-ml.ron",
-            "crates/**",
-        ],
-        "references": [{"name": worker.name, "path": str(worker), "mount": True}],
+        ]
+    return {
+        "goal": goal,
+        "direction": "max",
+        "editables": [{
+            "name": EDITABLE_NAME,
+            "path": str(repo.resolve()),
+            "surface": surface,
+            "seed_mode": "tracked",
+            "seed_exclude": list(SEED_EXCLUDE),
+            "hardlink_readonly": True,
+            "protect": [
+                "scripts/ml-lab.py",
+                "scripts/ml_lab_engine.py",
+                "scripts/ml_lab_events.py",
+                "scripts/ml_lab_looplab.py",
+                "scripts/ml_lab_host_score.py",
+                "scripts/score_battle_ai_ml.py",
+                "data/walking-ml.ron",
+                "data/battle-ai-ml.ron",
+                "crates/**",
+            ],
+        }],
+        # Only fit needs the worker inside the node. The fixed host scorer
+        # already reads the worker from its external absolute path.
+        "references": [{"name": worker.name, "path": str(worker), "mount": not score_only}],
         "cmd": {
-            "stages": [fit_stage],
+            "stages": [] if score_only else [fit_stage],
             "metric": {
                 "kind": "stdout_json",
                 "key": "metric",
-                "subject_glob": ["ml-run/model.ron"],
+                "subject_glob": [SCORE_SUBJECT if score_only else "ml-run/model.ron"],
             },
             "host_scorer": {
                 "command": score,
@@ -155,14 +180,41 @@ def build_task(
     }
 
 
-def fit(args) -> dict:
-    workdir = Path.cwd().resolve()
+def start_task(composite, api, *, task: dict, key: str, settings: dict, dry_run: bool) -> dict:
+    """Retry only a schema refusal at preflight, before any run is started."""
+    editable = task["editables"][0]
+    compatible = {k: v for k, v in editable.items() if k != "hardlink_readonly"}
+    oldest = {k: v for k, v in compatible.items() if k != "seed_exclude"}
+    for spec, optional in (
+        (editable, ("seed_exclude", "hardlink_readonly")),
+        (compatible, ("seed_exclude",)),
+        (oldest, ()),
+    ):
+        result = composite.start_run(
+            api, task={**task, "editables": [spec]}, key=key, settings=settings, dry_run=dry_run,
+        )
+        if result.get("ok") and spec is not editable:
+            return {**result, "omitted_editable_fields": sorted(editable.keys() - spec.keys())}
+        steps = result.get("steps", [])
+        if result.get("ok") or not steps or steps[-1].get("step") != "preflight":
+            return result
+        errors = json.dumps([result.get("message"), result.get("field_errors")]).lower()
+        if not any(field in errors for field in optional) or not any(
+            reason in errors for reason in ("unknown", "unexpected", "extra", "unrecognized")
+        ):
+            return result
+    return result
+
+
+def fit(args, repo_root: Path | None = None) -> dict:
+    workspace = Path.cwd().resolve()
+    workdir = (workspace / repo_root).resolve() if repo_root else workspace
     resolved = engine.normalize_experiment(engine.load_experiment(args.experiment), engine.load_catalog())
     entry = engine.load_catalog()[resolved["trainer"]]
-    run_dir = workdir / "ml-run"
+    run_dir = workspace / "ml-run"
     if run_dir.exists():
         raise engine.ExperimentError("ml-run уже существует; не перезапускаю обучение поверх старого артефакта")
-    mounted_worker = worker_path(workdir, entry)
+    mounted_worker = worker_path(workspace, entry)
     if args.worker is not None:
         worker = args.worker
     elif mounted_worker.is_file():
@@ -218,7 +270,7 @@ def materialize_host(repo: Path, configured: Path | None = None) -> Path:
     return directory
 
 
-def looplab_api(args):
+def import_looplab():
     try:
         from looplab.harness.mcp_server import HarnessAPI
     except ModuleNotFoundError:
@@ -228,11 +280,137 @@ def looplab_api(args):
             raise RuntimeError("Установите looplab[ui] или задайте RTS_LOOPLAB_REPO") from None
         sys.path.insert(0, str(candidate.resolve()))
         from looplab.harness.mcp_server import HarnessAPI
+    return HarnessAPI
+
+
+def looplab_api(args):
+    HarnessAPI = import_looplab()
     url = args.url or os.environ.get("LOOPLAB_HARNESS_URL", "http://127.0.0.1:8765")
     api = HarnessAPI(url, os.environ.get("LOOPLAB_HARNESS_TOKEN", ""), request_dir=args.request_dir)
     if not args.url and not os.environ.get("LOOPLAB_HARNESS_URL") and not os.environ.get("LOOPLAB_HARNESS_TOKEN"):
         api.autostart_root = args.run_root.resolve()
     return api
+
+
+def submit_eval_arms(composite, api, run_id, generation, *, key, arms, experiment_id=None,
+                     experiment=None, dry_run=False):
+    if not isinstance(arms, list) or not arms:
+        raise ValueError("Provide a non-empty list of evaluation arms")
+    if experiment is not None:
+        registered_id = experiment["experiment_id"]
+        if experiment_id is not None and experiment_id != registered_id:
+            raise ValueError("Experiment IDs differ")
+        experiment_id = registered_id
+    prepared = []
+    names = set()
+    for arm in arms:
+        name = arm["arm"].strip()
+        if not name or name in names:
+            raise ValueError(f"Empty or duplicate arm name: {name!r}")
+        names.add(name)
+        idea = dict(arm.get("idea") or {})
+        idea.setdefault("operator", "draft")
+        idea.setdefault("rationale", f"Evaluate {name}")
+        params = dict(idea.get("params") or {})
+        params.update(arm=name)
+        if experiment_id is not None:
+            params["experiment_id"] = experiment_id
+        prepared.append({**arm, "arm": name, "idea": {**idea, "params": params}, "job_role": "score"})
+    native = getattr(composite, "submit_eval_arms", None)
+    if native is not None:
+        return native(api, run_id, generation, key=key, arms=prepared, experiment=experiment, dry_run=dry_run)
+
+    submitted = []
+    for index, arm in enumerate(prepared):
+        body = {k: arm[k] for k in ("files", "code", "deleted", "code_from", "parent_id") if k in arm}
+        result = composite.submit_experiment(
+            api, run_id, generation, key=f"{key}:arm:{arm['arm']}", idea=arm["idea"],
+            experiment=experiment if index == 0 else None, job_role="score", dry_run=dry_run, **body,
+        )
+        if not result.get("ok"):
+            return {**result, "submitted_arms": submitted}
+        submitted.append({"arm": arm["arm"], "steps": result.get("steps", [])})
+    return {"ok": True, "submitted_arms": submitted, "dry_run": dry_run}
+
+
+def upload_per_query_slices(composite, api, run_id, generation, *, node_id, action_id, rows,
+                            metrics, query_key="id", cluster_key=None, experiment_id=None,
+                            arm=None, dry_run=False):
+    options = dict(node_id=node_id, metrics=metrics, query_key=query_key, cluster_key=cluster_key,
+                   experiment_id=experiment_id, arm=arm, dry_run=dry_run)
+    native = getattr(composite, "upload_per_query_slices", None)
+    if native is not None:
+        return native(
+            api, run_id, generation, action_id=action_id, rows=rows, slice_key="family", **options,
+        )
+    if not rows or not metrics:
+        raise ValueError("Provide per-query rows and at least one metric")
+    cohorts = {"all": rows}
+    for row in rows:
+        raw_family = row.get("family")
+        family = str(raw_family).strip() if raw_family is not None else ""
+        if family and family != "all":
+            cohorts.setdefault(family, []).append(row)
+
+    uploaded = []
+    with tempfile.TemporaryDirectory(prefix="rts-looplab-slices-") as workdir:
+        path = Path(workdir) / "slice.json"
+        for label, subset in cohorts.items():
+            columns = {query_key: [str(row[query_key]) for row in subset]}
+            if cluster_key:
+                columns[cluster_key] = [str(row[cluster_key]) for row in subset]
+            columns.update({metric: [float(row[metric]) for row in subset] for metric in metrics})
+            path.write_text(json.dumps(columns, allow_nan=False), encoding="utf-8")
+            result = composite.upload_per_query(
+                api, run_id, generation, action_id=f"{action_id}:{label}",
+                path=str(path), test_label=label, **options,
+            )
+            # The older uploader also returns raw HTTP receipts.
+            ok = result.get("ok")
+            status = result.get("status")
+            if not (ok if ok is not None else isinstance(status, int) and 200 <= status < 300):
+                return {**result, "ok": False, "uploaded_slices": uploaded}
+            uploaded.append(label)
+    return {"ok": True, "uploaded_slices": uploaded, "dry_run": dry_run}
+
+
+def finalize_campaign(composite, api, run_id, generation, *, key, report, dry_run=False):
+    native = getattr(composite, "finalize_campaign", None)
+    if native is not None:
+        return native(api, run_id, generation, key=key, report=report, dry_run=dry_run)
+    overview = dict(report.get("campaign_overview") or {})
+    overview.update({field: report[field] for field in REPORT_OVERVIEW_FIELDS if field in report})
+    return composite.finish_run(
+        api, run_id, generation, key=key,
+        report={**report, "campaign_overview": overview}, dry_run=dry_run,
+    )
+
+
+def wait_for_looplab(run_dir: Path, target: str, executable: str = "looplab") -> tuple[dict, int]:
+    command = [executable, "wait"]
+    try:
+        help_result = subprocess.run(
+            [*command, "--help"], capture_output=True, encoding="utf-8", check=False,
+        )
+    except FileNotFoundError:
+        help_result = None
+    if help_result is not None and help_result.returncode == 0:
+        if re.search(r"--run-dir\b", help_result.stdout) and re.search(r"--target\b", help_result.stdout):
+            command.extend(["--run-dir", str(run_dir), "--target", target])
+        elif re.search(r"--node\b", help_result.stdout):
+            command.extend([str(run_dir), "--node", target])
+        else:
+            raise RuntimeError("LoopLab wait has no supported target option")
+        completed = subprocess.run(command, capture_output=True, encoding="utf-8", check=False)
+        if not completed.stdout.strip():
+            raise RuntimeError(completed.stderr.strip() or f"LoopLab wait exited {completed.returncode}")
+        return json.loads(completed.stdout), completed.returncode
+
+    import_looplab()
+    from looplab.harness.external_attempts import wait_for_target
+
+    result = wait_for_target(run_dir, node_id=int(target))
+    return result, int(bool(result.get("timed_out")))
 
 
 def start(args) -> tuple[dict, int]:
@@ -246,6 +424,7 @@ def start(args) -> tuple[dict, int]:
         worker_root=args.worker_root,
         validation_seed=args.validation_seed,
         host_dir=host,
+        score_only=args.score_only,
     )
     worker_exe = Path(task["references"][0]["path"])
     if not args.dry_run and not worker_exe.is_file():
@@ -257,8 +436,8 @@ def start(args) -> tuple[dict, int]:
     api = looplab_api(args)
     from looplab.harness import composite
 
-    launched = composite.start_run(
-        api,
+    launched = start_task(
+        composite, api,
         task=task,
         key=key,
         settings={"max_nodes": args.max_nodes, "eval_parallel": 1},
@@ -266,7 +445,7 @@ def start(args) -> tuple[dict, int]:
     )
     result = {"status": "validated" if args.dry_run else "started", "launch": launched}
     code = 0 if launched.get("ok") else 1
-    if code == 0 and not args.dry_run:
+    if code == 0 and not args.dry_run and not args.score_only:
         needs_gpu = resolved["parameters"].get("qat_device") == "cuda"
         submitted = composite.submit_experiment(
             api,
@@ -274,17 +453,17 @@ def start(args) -> tuple[dict, int]:
             launched["generation"],
             key=f"{key}:initial",
             idea={"operator": "improve", "rationale": "Начальная постановка из ML-панели rts-vox"},
-            files={EXPERIMENT_FILE: json.dumps(portable_experiment(resolved), ensure_ascii=False, indent=2)},
+            files={f"{EDITABLE_NAME}/{EXPERIMENT_FILE}": json.dumps(portable_experiment(resolved), ensure_ascii=False, indent=2)},
             job_role="fit",
             resources={"gpus": 1 if needs_gpu else 0},
         )
         result["submission"] = submitted
         result["status"] = "submitted" if submitted.get("ok") else "started"
         code = 0 if submitted.get("ok") else 1
-        if code == 0 and args.open:
-            import webbrowser
+    if code == 0 and not args.dry_run and args.open:
+        import webbrowser
 
-            webbrowser.open(launched["ui_url"])
+        webbrowser.open(launched["ui_url"])
     return result, code
 
 
@@ -293,6 +472,35 @@ def write_json(path: Path, data: dict) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
+
+
+def add_connection_options(parser):
+    parser.add_argument("--url")
+    parser.add_argument("--run-root", type=Path, default=ROOT / "out" / "looplab" / "runs")
+    parser.add_argument("--request-dir", type=Path, default=ROOT / "out" / "looplab" / "harness-requests")
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def sidecar_action(args) -> dict:
+    api = looplab_api(args)
+    from looplab.harness import composite
+
+    run = (composite, api, args.run_id, args.generation)
+    if args.command == "eval-arms":
+        return submit_eval_arms(
+            *run, key=args.key, arms=read_json(args.arms), experiment_id=args.experiment_id,
+            experiment=read_json(args.experiment) if args.experiment else None, dry_run=args.dry_run,
+        )
+    if args.command == "upload-slices":
+        return upload_per_query_slices(
+            *run, node_id=args.node_id, action_id=args.key, rows=read_json(args.rows),
+            metrics=read_json(args.metrics), query_key=args.query_key, cluster_key=args.cluster_key,
+            experiment_id=args.experiment_id, arm=args.arm, dry_run=args.dry_run,
+        )
+    return finalize_campaign(*run, key=args.key, report=read_json(args.report), dry_run=args.dry_run)
 
 
 def main() -> int:
@@ -311,18 +519,44 @@ def main() -> int:
         sub.add_argument("--worker-root", type=Path)
         sub.add_argument("--host-dir", type=Path)
         sub.add_argument("--validation-seed", type=int)
+        sub.add_argument("--score-only", action="store_true", help=f"Score existing {SCORE_SUBJECT} models")
         if name == "task":
             sub.add_argument("--out", type=Path)
         else:
-            sub.add_argument("--url")
-            sub.add_argument("--run-root", type=Path, default=ROOT / "out" / "looplab" / "runs")
-            sub.add_argument("--request-dir", type=Path, default=ROOT / "out" / "looplab" / "harness-requests")
+            add_connection_options(sub)
             sub.add_argument("--launch-report", type=Path, default=ROOT / "out" / "looplab" / "last-launch.json")
             sub.add_argument("--max-nodes", type=int, choices=range(1, 65), default=4)
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--open", action="store_true")
+    for name in ("eval-arms", "upload-slices", "finalize"):
+        sub = subs.add_parser(name)
+        sub.add_argument("run_id")
+        sub.add_argument("--generation", required=True)
+        sub.add_argument("--key", required=True, help="Stable idempotency key for this operation")
+        sub.add_argument("--dry-run", action="store_true")
+        add_connection_options(sub)
+        if name == "eval-arms":
+            sub.add_argument("--arms", required=True, type=Path,
+                             help=f"JSON list of arms with files mapping {SCORE_SUBJECT} to its RON text")
+            sub.add_argument("--experiment", type=Path, help="JSON experiment registration")
+            sub.add_argument("--experiment-id", help="Associate arms with an existing experiment")
+        elif name == "upload-slices":
+            sub.add_argument("--node-id", required=True, type=int)
+            sub.add_argument("--rows", required=True, type=Path, help="JSON rows with ID, family and metric values")
+            sub.add_argument("--metrics", required=True, type=Path, help="JSON mapping metric names to directions/specs")
+            sub.add_argument("--query-key", default="id")
+            sub.add_argument("--cluster-key")
+            sub.add_argument("--experiment-id")
+            sub.add_argument("--arm")
+        else:
+            sub.add_argument("--report", required=True, type=Path, help="JSON campaign report")
+    wait_parser = subs.add_parser("wait")
+    wait_parser.add_argument("--run-dir", required=True, type=Path)
+    wait_parser.add_argument("--target", required=True)
+    wait_parser.add_argument("--looplab", default="looplab", help="LoopLab CLI executable")
     fit_parser = subs.add_parser("fit")
     fit_parser.add_argument("--experiment", type=Path, required=True)
+    fit_parser.add_argument("--repo-root", type=Path)
     fit_parser.add_argument("--worker", type=Path)
     score_parser = subs.add_parser("score")
     score_parser.add_argument("model", type=Path)
@@ -344,6 +578,7 @@ def main() -> int:
                 worker_root=args.worker_root,
                 validation_seed=args.validation_seed,
                 host_dir=args.host_dir,
+                score_only=args.score_only,
             )
             result, code = {"task": task, "experiment": portable_experiment(resolved)}, 0
             if args.out:
@@ -352,11 +587,16 @@ def main() -> int:
             result, code = start(args)
             write_json(args.launch_report, result)
         elif args.command == "fit":
-            result, code = fit(args), 0
-        else:
+            result, code = fit(args, args.repo_root), 0
+        elif args.command == "score":
             import ml_lab_host_score
 
             result, code = ml_lab_host_score.score(args), 0
+        elif args.command == "wait":
+            result, code = wait_for_looplab(args.run_dir, args.target, args.looplab)
+        else:
+            result = sidecar_action(args)
+            code = 0 if result.get("ok") else 1
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         return code
     except Exception as error:

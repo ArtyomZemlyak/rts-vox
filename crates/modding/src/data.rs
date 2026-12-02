@@ -11,11 +11,16 @@
 
 use crate::{MatDef, PartTag, Registry, RegistryError};
 use serde::Deserialize;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+
+const MAX_RON_FILE: usize = 1 << 20;
 
 #[derive(Debug)]
 pub enum LoadError {
     Io(String, std::io::Error),
+    TooBig(String, usize),
     Ron(String, String),
     Registry(String, RegistryError),
     Vox(String, crate::vox::VoxError),
@@ -34,6 +39,7 @@ impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LoadError::Io(w, e) => write!(f, "{w}: {e}"),
+            LoadError::TooBig(w, limit) => write!(f, "{w}: file exceeds {limit} bytes"),
             LoadError::Ron(w, e) => write!(f, "{w}: разбор RON: {e}"),
             LoadError::Registry(w, e) => write!(f, "{w}: реестр: {e:?}"),
             LoadError::Vox(w, e) => write!(f, "{w}: разбор .vox: {e:?}"),
@@ -102,18 +108,73 @@ pub struct Pack {
 /// Разрешить путь из данных внутри пака. Ни `..`, ни корня, ни
 /// префикса диска.
 fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, LoadError> {
-    let r = Path::new(rel);
-    for c in r.components() {
-        match c {
-            Component::Normal(_) => {}
-            _ => return Err(LoadError::Escape(rel.to_string())),
-        }
+    // Apply the same rules on every host, including Windows path syntax in
+    // manifests inspected on Unix. Reject Win32's trailing dot/space aliases.
+    let portable = rel.replace('\\', "/");
+    let path = Path::new(&portable);
+    if rel.is_empty()
+        || rel.contains([':', '\0'])
+        || portable.split('/').any(|part| part.ends_with(['.', ' ']))
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(LoadError::Escape(rel.to_owned()));
     }
-    Ok(root.join(r))
+    contained_path(root, &root.join(path))
 }
 
-fn read_file(p: &Path) -> Result<Vec<u8>, LoadError> {
-    std::fs::read(p).map_err(|e| LoadError::Io(p.display().to_string(), e))
+fn path_io(path: &Path, error: io::Error) -> LoadError {
+    LoadError::Io(path.display().to_string(), error)
+}
+
+fn contained_path(root: &Path, path: &Path) -> Result<PathBuf, LoadError> {
+    let resolved = path.canonicalize().map_err(|e| path_io(path, e))?;
+    if resolved.starts_with(root) {
+        Ok(resolved)
+    } else {
+        Err(LoadError::Escape(path.display().to_string()))
+    }
+}
+
+fn optional_path(root: &Path, name: &str) -> Result<Option<PathBuf>, LoadError> {
+    let path = root.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(_) => contained_path(root, &path).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(path_io(&path, e)),
+    }
+}
+
+fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, LoadError> {
+    let not_file = || {
+        path_io(
+            path,
+            io::Error::new(io::ErrorKind::InvalidInput, "expected a regular file"),
+        )
+    };
+    // Reject special files before open, which can block on a FIFO.
+    if !path.metadata().map_err(|e| path_io(path, e))?.is_file() {
+        return Err(not_file());
+    }
+    let file = File::open(path).map_err(|e| path_io(path, e))?;
+    let metadata = file.metadata().map_err(|e| path_io(path, e))?;
+    if !metadata.is_file() {
+        return Err(not_file());
+    }
+    let too_big = || LoadError::TooBig(path.display().to_string(), limit);
+    if metadata.len() > limit as u64 {
+        return Err(too_big());
+    }
+    // The file may grow after metadata was read. Keep the read bounded too.
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| path_io(path, e))?;
+    if bytes.len() > limit {
+        return Err(too_big());
+    }
+    Ok(bytes)
 }
 
 /// Загрузить пак из каталога.
@@ -127,9 +188,10 @@ pub fn load_pack(dir: &Path) -> Result<Pack, LoadError> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| dir.display().to_string());
 
-    let mats_path = dir.join("materials.ron");
-    let materials = if mats_path.exists() {
-        let text = String::from_utf8_lossy(&read_file(&mats_path)?).into_owned();
+    let root = dir.canonicalize().map_err(|e| path_io(dir, e))?;
+    let materials = if let Some(mats_path) = optional_path(&root, "materials.ron")? {
+        let bytes = read_file(&mats_path, MAX_RON_FILE)?;
+        let text = String::from_utf8_lossy(&bytes);
         let f: MaterialsFile = ron::from_str(&text)
             .map_err(|e| LoadError::Ron(mats_path.display().to_string(), e.to_string()))?;
         f.materials
@@ -137,9 +199,8 @@ pub fn load_pack(dir: &Path) -> Result<Pack, LoadError> {
         Vec::new()
     };
 
-    let units_dir = dir.join("units");
     let mut ron_files: Vec<PathBuf> = Vec::new();
-    if units_dir.is_dir() {
+    if let Some(units_dir) = optional_path(&root, "units")?.filter(|p| p.is_dir()) {
         let rd = std::fs::read_dir(&units_dir)
             .map_err(|e| LoadError::Io(units_dir.display().to_string(), e))?;
         for e in rd {
@@ -155,11 +216,12 @@ pub fn load_pack(dir: &Path) -> Result<Pack, LoadError> {
     let mut units = Vec::new();
     for p in ron_files {
         let where_ = p.display().to_string();
-        let text = String::from_utf8_lossy(&read_file(&p)?).into_owned();
+        let bytes = read_file(&contained_path(&root, &p)?, MAX_RON_FILE)?;
+        let text = String::from_utf8_lossy(&bytes);
         let def: UnitDef =
             ron::from_str(&text).map_err(|e| LoadError::Ron(where_.clone(), e.to_string()))?;
-        let model_path = safe_join(dir, &def.model)?;
-        let bytes = read_file(&model_path)?;
+        let model_path = safe_join(&root, &def.model)?;
+        let bytes = read_file(&model_path, crate::vox::MAX_FILE)?;
         let vm = crate::vox::read(&bytes)
             .map_err(|e| LoadError::Vox(model_path.display().to_string(), e))?;
         units.push(build_unit(&where_, def, vm)?);
@@ -269,6 +331,143 @@ pub fn merge_materials(packs: &[Pack]) -> Result<Registry, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "rts-vox-pack-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn pack_checks_file_sizes_before_decoding() {
+        let dir = TestDir::new();
+        let materials = dir.0.join("materials.ron");
+        fs::write(&materials, "(materials: [])").unwrap();
+        assert!(load_pack(&dir.0).unwrap().materials.is_empty());
+        assert_eq!(read_file(&materials, 15).unwrap(), b"(materials: [])");
+        File::options()
+            .write(true)
+            .open(materials)
+            .unwrap()
+            .set_len(MAX_RON_FILE as u64 + 1)
+            .unwrap();
+        assert!(matches!(
+            load_pack(&dir.0),
+            Err(LoadError::TooBig(_, MAX_RON_FILE))
+        ));
+
+        fs::remove_file(dir.0.join("materials.ron")).unwrap();
+        fs::create_dir(dir.0.join("units")).unwrap();
+        fs::write(
+            dir.0.join("units/tank.ron"),
+            include_bytes!("../../../data/units/tank.ron"),
+        )
+        .unwrap();
+        let model = dir.0.join("units/tank.vox");
+        fs::write(&model, include_bytes!("../../../data/units/tank.vox")).unwrap();
+        assert_eq!(load_pack(&dir.0).unwrap().units.len(), 1);
+        File::options()
+            .write(true)
+            .open(model)
+            .unwrap()
+            .set_len(crate::vox::MAX_FILE as u64 + 1)
+            .unwrap();
+        assert!(matches!(
+            load_pack(&dir.0),
+            Err(LoadError::TooBig(_, crate::vox::MAX_FILE))
+        ));
+    }
+
+    #[test]
+    fn manifest_paths_reject_traversal_and_windows_aliases() {
+        let dir = TestDir::new();
+        let root = dir.0.canonicalize().unwrap();
+        for path in [
+            "",
+            "../x.vox",
+            r"..\x.vox",
+            "/x.vox",
+            r"C:x.vox",
+            r"C:\x.vox",
+            r"\\host\share\x.vox",
+            "x.vox:stream",
+            "x\0.vox",
+            "dir/.. /x.vox",
+        ] {
+            assert!(
+                matches!(safe_join(&root, path), Err(LoadError::Escape(_))),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn pack_directories_and_models_cannot_resolve_outside_root() {
+        let dir = TestDir::new();
+        let pack = dir.0.join("pack");
+        let outside = dir.0.join("pack-neighbor");
+        fs::create_dir(&pack).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("tank.vox"), b"outside").unwrap();
+        let link = pack.join("units");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let result = std::process::Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        let root = pack.canonicalize().unwrap();
+        assert!(matches!(
+            safe_join(&root, "units/tank.vox"),
+            Err(LoadError::Escape(_))
+        ));
+        assert!(matches!(load_pack(&pack), Err(LoadError::Escape(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_file_symlinks_must_stay_inside_root() {
+        let dir = TestDir::new();
+        let pack = dir.0.join("pack");
+        fs::create_dir(&pack).unwrap();
+        let materials = pack.join("materials.ron");
+        let inside = pack.join("inside.ron");
+        fs::write(&inside, "(materials: [])").unwrap();
+        std::os::unix::fs::symlink(inside, &materials).unwrap();
+        assert!(load_pack(&pack).unwrap().materials.is_empty());
+        fs::remove_file(&materials).unwrap();
+        let outside = dir.0.join("outside.ron");
+        fs::write(&outside, "(materials: [])").unwrap();
+        std::os::unix::fs::symlink(outside, &materials).unwrap();
+        assert!(matches!(load_pack(&pack), Err(LoadError::Escape(_))));
+    }
 
     #[test]
     fn weapon_paths_load_from_data_and_invalid_geometry_is_refused() {

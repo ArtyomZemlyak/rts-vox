@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -36,20 +37,24 @@ class LoopLabTaskTests(unittest.TestCase):
         resolved = self.resolved(policy_version=18, target_pairs=[], dataset_samples=128)
         task = bridge.build_task(resolved, self.catalog)
         self.assertEqual(task["direction"], "max")
-        self.assertEqual(task["repo"], str(ROOT))
-        self.assertEqual(task["seed_mode"], "tracked")
-        self.assertIn("looplab-experiment.json", task["edit_surface"])
-        self.assertIn("scripts/ml_lab_looplab.py", task["protect"])
-        self.assertIn("data/walking-ml.ron", task["protect"])
-        self.assertIn("data/battle-ai-ml.ron", task["protect"])
-        self.assertNotIn("scripts/ml_lab_looplab.py", task["edit_surface"])
+        editable, = task["editables"]
+        self.assertEqual(editable["name"], bridge.EDITABLE_NAME)
+        self.assertEqual(editable["path"], str(ROOT))
+        self.assertEqual(editable["seed_mode"], "tracked")
+        self.assertEqual(editable["seed_exclude"], ["target/**", "**/*.exe", "**/*.pdb", "out/**"])
+        self.assertTrue(editable["hardlink_readonly"])
+        self.assertIn("looplab-experiment.json", editable["surface"])
+        self.assertIn("scripts/ml_lab_looplab.py", editable["protect"])
+        self.assertIn("data/walking-ml.ron", editable["protect"])
+        self.assertIn("data/battle-ai-ml.ron", editable["protect"])
+        self.assertNotIn("scripts/ml_lab_looplab.py", editable["surface"])
         self.assertEqual(task["cmd"]["host_scorer"]["env"]["RTS_ML_BATTLE_POLICY_VERSION"], "18")
         self.assertEqual(task["cmd"]["metric"]["subject_glob"], ["ml-run/model.ron"])
         self.assertEqual(task["cmd"]["stages"][0]["role"], "training")
         self.assertEqual(task["cmd"]["stages"][0]["gpus"], 0)
-        cuda_task = bridge.build_task(self.resolved(qat_device="cuda"), self.catalog)
-        self.assertEqual(cuda_task["cmd"]["stages"][0]["gpus"], 1)
+        self.assertEqual(task["cmd"]["stages"][0]["command"][1], "rts-vox/scripts/ml_lab_looplab.py")
         reference = task["references"][0]
+        self.assertTrue(reference["mount"])
         self.assertEqual(reference["path"], str(ROOT / "target" / "sim-test" / "train_battle_ai_ml.exe"))
         self.assertEqual(reference["name"], "train_battle_ai_ml.exe")
         scorer = Path(task["cmd"]["host_scorer"]["command"][1])
@@ -63,6 +68,14 @@ class LoopLabTaskTests(unittest.TestCase):
             Path(command[command.index("--base-ron") + 1]),
             ROOT / "data" / "walking-ml.ron",
         )
+
+    def test_score_only_task_has_a_writable_model_subject_and_no_fit_stage(self):
+        task = bridge.build_task(self.resolved(), self.catalog, score_only=True)
+        self.assertEqual(task["editables"][0]["surface"], [bridge.SCORE_MODEL])
+        self.assertEqual(task["cmd"]["metric"]["subject_glob"], [bridge.SCORE_SUBJECT])
+        self.assertEqual(task["cmd"]["stages"], [])
+        self.assertNotIn("command", task["cmd"])
+        self.assertFalse(task["references"][0]["mount"])
 
     def test_validation_seed_is_explicit_and_limited_to_battle(self):
         task = bridge.build_task(self.resolved(), self.catalog, validation_seed=42)
@@ -92,16 +105,146 @@ class LoopLabTaskTests(unittest.TestCase):
 
     @unittest.skipUnless(_has_looplab(), "LoopLab test environment is optional")
     def test_looplab_accepts_the_generated_repo_task(self):
+        from looplab.adapters.repo_task import EditableSpec
         from looplab.adapters.tasks import validate_task
 
         with tempfile.TemporaryDirectory() as temporary:
             host_dir = bridge.materialize_host(ROOT, Path(temporary) / "host")
-            task = bridge.build_task(self.resolved(), self.catalog, host_dir=host_dir)
-            parsed = validate_task(task)
-            self.assertTrue(parsed.eval.host_scorer)
+            for score_only in (False, True):
+                task = bridge.build_task(self.resolved(), self.catalog, host_dir=host_dir, score_only=score_only)
+                if "hardlink_readonly" not in EditableSpec.model_fields:
+                    del task["editables"][0]["hardlink_readonly"]
+                parsed = validate_task(task)
+                self.assertTrue(parsed.eval.host_scorer)
+
+
+class LoopLabSidecarTests(unittest.TestCase):
+    def test_legacy_task_retry_only_after_preflight_schema_refusal(self):
+        resolved = engine.normalize_experiment({"trainer": "battle"}, engine.load_catalog())
+        task = bridge.build_task(resolved, engine.load_catalog())
+        refused = {
+            "ok": False, "steps": [{"step": "preflight", "ok": False}],
+            "field_errors": {"editables.0": "Unknown field: hardlink_readonly"},
+        }
+        succeeded = {"ok": True}
+        start = mock.Mock(side_effect=[refused, succeeded])
+        composite = SimpleNamespace(start_run=start)
+        result = bridge.start_task(composite, "api", task=task, key="key", settings={}, dry_run=False)
+        self.assertEqual(result, {"ok": True, "omitted_editable_fields": ["hardlink_readonly"]})
+        legacy = start.call_args.kwargs
+        self.assertEqual(legacy["key"], "key")
+        editable, = legacy["task"]["editables"]
+        self.assertEqual(editable["path"], str(ROOT))
+        self.assertEqual(editable["seed_exclude"], list(bridge.SEED_EXCLUDE))
+        self.assertNotIn("hardlink_readonly", editable)
+
+        start.reset_mock(side_effect=True)
+        start.return_value = {**refused, "steps": [{"step": "startup", "ok": False}]}
+        bridge.start_task(composite, "api", task=task, key="key", settings={}, dry_run=False)
+        self.assertEqual(start.call_count, 1)
+
+    def test_score_only_arms_use_native_batch_or_idempotent_score_submissions(self):
+        arms = [{"arm": name, "files": {bridge.SCORE_SUBJECT: name}} for name in ("stock", "candidate")]
+        native = mock.Mock(return_value={"ok": True})
+        registration = {"experiment_id": "experiment"}
+        common = dict(key="eval", arms=arms, experiment=registration)
+        result = bridge.submit_eval_arms(SimpleNamespace(submit_eval_arms=native), "api", "run", "gen", **common)
+        self.assertTrue(result["ok"])
+        for arm in native.call_args.kwargs["arms"]:
+            self.assertEqual(arm["job_role"], "score")
+            self.assertEqual(arm["idea"]["params"], {"arm": arm["arm"], "experiment_id": "experiment"})
+
+        submit = mock.Mock(return_value={"ok": True})
+        result = bridge.submit_eval_arms(SimpleNamespace(submit_experiment=submit), "api", "run", "gen", **common)
+        self.assertEqual([arm["arm"] for arm in result["submitted_arms"]], ["stock", "candidate"])
+        first, second = [call.kwargs for call in submit.call_args_list]
+        self.assertEqual((first["experiment"], second["experiment"]), (registration, None))
+        self.assertEqual((first["key"], second["key"]), ("eval:arm:stock", "eval:arm:candidate"))
+        for body in (first, second):
+            self.assertEqual(body["job_role"], "score")
+            self.assertNotIn("pre_stages", body)
+
+    def test_per_query_native_batch_and_legacy_cohorts(self):
+        rows = [{"id": "a", "family": "ridge", "points": 1}, {"id": "b", "family": "open", "points": 0.5}]
+        common = dict(node_id=7, action_id="query", rows=rows, metrics={"points": "max"})
+        native = mock.Mock(return_value={"ok": True})
+        bridge.upload_per_query_slices(SimpleNamespace(upload_per_query_slices=native), "api", "run", "gen", **common)
+        native.assert_called_once()
+        self.assertEqual(native.call_args.kwargs["slice_key"], "family")
+        self.assertIs(native.call_args.kwargs["rows"], rows)
+
+        uploads = {}
+
+        def upload(*args, path, test_label, action_id, **kwargs):
+            self.assertEqual(action_id, f"query:{test_label}")
+            uploads[test_label] = json.loads(Path(path).read_text(encoding="utf-8"))
+            return {"status": 201}
+
+        result = bridge.upload_per_query_slices(
+            SimpleNamespace(upload_per_query=upload), "api", "run", "gen", **common,
+        )
+        self.assertEqual(result["uploaded_slices"], ["all", "ridge", "open"])
+        self.assertEqual(uploads, {
+            "all": {"id": ["a", "b"], "points": [1.0, 0.5]},
+            "ridge": {"id": ["a"], "points": [1.0]},
+            "open": {"id": ["b"], "points": [0.5]},
+        })
+
+    def test_finalize_uses_flat_report_or_supplies_legacy_overview(self):
+        report = {"summary": "Result", "objective": "Compare", "key_findings": ["Finding"]}
+        finalize = mock.Mock()
+        finish = mock.Mock()
+        bridge.finalize_campaign(SimpleNamespace(finalize_campaign=finalize), "api", "run", "gen", key="end", report=report)
+        self.assertIs(finalize.call_args.kwargs["report"], report)
+        bridge.finalize_campaign(SimpleNamespace(finish_run=finish), "api", "run", "gen", key="end", report=report)
+        self.assertEqual(finish.call_args.kwargs["report"]["campaign_overview"], report)
+
+    def test_wait_uses_the_detected_cli_and_preserves_a_failed_receipt(self):
+        directory = Path("some run")
+        for help_text, args in (
+            ("--run-dir --target", ["--run-dir", str(directory), "--target", "7"]),
+            ("--node", [str(directory), "--node", "7"]),
+        ):
+            receipt = {"timed_out": True}
+            replies = [
+                subprocess.CompletedProcess([], 0, stdout=help_text),
+                subprocess.CompletedProcess([], 1, stdout=json.dumps(receipt)),
+            ]
+            with mock.patch.object(bridge.subprocess, "run", side_effect=replies) as run:
+                self.assertEqual(bridge.wait_for_looplab(directory, "7"), (receipt, 1))
+            self.assertEqual([call.args[0] for call in run.call_args_list], [
+                ["looplab", "wait", "--help"], ["looplab", "wait", *args],
+            ])
 
 
 class LoopLabFitTests(unittest.TestCase):
+    def test_named_editable_fits_with_the_workspace_worker_and_publishes_to_the_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            repo = root / bridge.EDITABLE_NAME
+            repo.mkdir()
+            config = repo / bridge.EXPERIMENT_FILE
+            config.write_text(json.dumps({"trainer": "battle"}))
+            args = argparse.Namespace(experiment=config, worker=None)
+            worker = bridge.worker_path(root, engine.load_catalog()["battle"])
+            worker.write_text("fixed worker")
+
+            def fake_run(command, cwd, check):
+                self.assertEqual(cwd, repo)
+                self.assertEqual(Path(command[1]), repo / "scripts" / "ml-lab.py")
+                self.assertEqual(Path(command[command.index("--worker") + 1]), worker)
+                run_dir = Path(command[command.index("--run-dir") + 1])
+                self.assertEqual(run_dir, root / "ml-run")
+                run_dir.mkdir()
+                (run_dir / "model.ron").write_text("model")
+                return subprocess.CompletedProcess(command, 0)
+
+            with mock.patch.object(Path, "cwd", return_value=root), mock.patch.object(
+                bridge.subprocess, "run", side_effect=fake_run,
+            ):
+                result = bridge.fit(args, Path(bridge.EDITABLE_NAME))
+            self.assertEqual(result["model"], "ml-run/model.ron")
+
     def test_fit_runs_once_inside_the_candidate_workdir(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

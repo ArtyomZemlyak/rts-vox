@@ -17,16 +17,19 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ml_lab_events as lab
-from score_battle_ai_ml import PROCEDURAL_FAMILIES, summarize
+from score_battle_ai_ml import PROCEDURAL_FAMILIES, paired_results, summarize
 
 TGT_IN, TGT_HID, TGT_OUT = 24, 20, 4
 LAYER_SIZES = (TGT_HID * TGT_IN, TGT_HID, TGT_OUT * TGT_HID, TGT_OUT)
 PARAMETER_COUNT = sum(LAYER_SIZES) + 8
+STOCK_MODEL = Path("data/battle-ai-ml.ron")
+DEFAULT_CANDIDATE = Path("out/battle-ai-ml/battle-ai-ml.ron")
 
 
 def evolution_positions(head):
@@ -451,9 +454,70 @@ def fine_tune_maneuver_trials(parameters, paths, epochs, device, policy_version)
     return result
 
 
+def candidate_output(repo: Path, requested: Path, promote: bool) -> Path:
+    stock = repo / STOCK_MODEL
+
+    def is_stock(path: Path) -> bool:
+        return path.resolve() == stock.resolve() or (
+            path.exists() and stock.exists() and path.samefile(stock)
+        )
+
+    candidate = repo / requested
+    if is_stock(candidate) and promote:
+        candidate = repo / DEFAULT_CANDIDATE
+    if is_stock(candidate):
+        raise ValueError("Stock is reserved for --promote-to-stock after holdout verification")
+    return candidate
+
+
+def benchmark_rows(worker: Path, repo: Path, model: Path, report: Path) -> list[dict]:
+    subprocess.run([str(worker), "--benchmark", str(model), str(report)], cwd=repo, check=True)
+    with report.open(encoding="utf-8", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def promote_to_stock(worker: Path, repo: Path, candidate: Path, allow_regression: bool) -> None:
+    stock = repo / STOCK_MODEL
+    candidate_bytes = candidate.read_bytes()
+    stock_bytes = stock.read_bytes()
+    with tempfile.TemporaryDirectory(prefix=".battle-promotion-", dir=stock.parent) as temporary:
+        folder = Path(temporary)
+        # Evaluate the exact bytes that may be installed and the current stock snapshot.
+        staged = folder / "candidate.ron"
+        baseline = folder / "stock.ron"
+        staged.write_bytes(candidate_bytes)
+        baseline.write_bytes(stock_bytes)
+
+        def holdout(model: Path) -> dict:
+            rows = benchmark_rows(worker, repo, model, model.with_suffix(".csv"))
+            return paired_results(row for row in rows if row["split"] == "HOLDOUT")
+
+        candidate_matches = holdout(staged)
+        stock_matches = holdout(baseline)
+        if candidate_matches.keys() != stock_matches.keys():
+            raise RuntimeError("Candidate and stock holdout arenas differ")
+
+        def points(matches: dict) -> int:
+            # Doubled match points: win=2, draw=1, loss=0.
+            return sum(outcome + 1 for sides in matches.values() for outcome, _ in sides.values())
+
+        holdout_points = points(candidate_matches)
+        stock_holdout_points = points(stock_matches)
+        if holdout_points < stock_holdout_points and not allow_regression:
+            raise RuntimeError(
+                f"Holdout regression: candidate={holdout_points / 2:g}, stock={stock_holdout_points / 2:g}"
+            )
+        if stock.read_bytes() != stock_bytes:
+            raise RuntimeError("Stock changed during holdout verification")
+        staged.replace(stock)
+    print(f"Promoted battle model: holdout={holdout_points / 2:g}, stock={stock_holdout_points / 2:g}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out-ron", type=Path, default=Path("data/battle-ai-ml.ron"))
+    parser.add_argument("--out-ron", type=Path, default=DEFAULT_CANDIDATE)
+    parser.add_argument("--promote-to-stock", action="store_true", help="Install the candidate after paired holdout verification")
+    parser.add_argument("--allow-holdout-regression", action="store_true", help="Allow a lower holdout match-point total when promoting")
     parser.add_argument("--gens", type=int)
     parser.add_argument("--fit-only", action="store_true", help="Export fitted weights without a league benchmark")
     parser.add_argument("--popsize", type=int, default=12)
@@ -485,6 +549,8 @@ def main() -> None:
     parser.add_argument("--variants-per-family", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--rust-bin", type=Path)
     args = parser.parse_args()
+    if args.allow_holdout_regression and not args.promote_to_stock:
+        parser.error("--allow-holdout-regression requires --promote-to-stock")
     if args.fit_only and args.gens not in (None, 0):
         parser.error("--fit-only does not run evolution")
     if args.gens is None:
@@ -503,6 +569,10 @@ def main() -> None:
         parser.error("A seeded arena suite is required for this deployment or selection")
 
     repo = Path(__file__).resolve().parent.parent
+    try:
+        out_path = candidate_output(repo, args.out_ron, args.promote_to_stock)
+    except ValueError as error:
+        parser.error(str(error))
     worker_name = "train_battle_ai_ml.exe" if os.name == "nt" else "train_battle_ai_ml"
     worker_exe = args.rust_bin.resolve() if args.rust_bin else repo / "target" / "sim-test" / worker_name
     if not worker_exe.exists():
@@ -573,23 +643,23 @@ def main() -> None:
         x0_int = fine_tune_maneuver_trials(
             x0_int, args.maneuver_trials, args.maneuver_epochs, args.qat_device, args.policy_version,
         )
-    out_path = repo / args.out_ron
-    targets = [out_path]
-    if lab.run_directory() is None and out_path == repo / "data/battle-ai-ml.ron":
-        targets.append(repo / "out" / "battle-ai-ml" / "battle-ai-ml.ron")
-
     def save_checkpoint(vec: np.ndarray, generation: int, stage="league") -> None:
         payload = ",".join(str(int(round(v))) for v in vec)
-        for target in targets:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            proc.stdin.write(f"SAVE {target} {payload}\n")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".battle-checkpoint-", dir=out_path.parent) as temporary:
+            checkpoint = Path(temporary) / "model.ron"
+            proc.stdin.write(f"SAVE {checkpoint} {payload}\n")
             proc.stdin.flush()
             reply = proc.stdout.readline().strip()
             if not reply.startswith("SAVED "):
                 raise RuntimeError(f"Battle checkpoint failed: {reply}")
+            if lab.run_directory() is not None:
+                journal_checkpoint = Path(temporary) / "journal.ron"
+                shutil.copyfile(checkpoint, journal_checkpoint)
+                journal_checkpoint.replace(out_path.with_name(f"checkpoint-{generation:04d}.ron"))
+            checkpoint.replace(out_path)
         if lab.run_directory() is not None:
             checkpoint = out_path.with_name(f"checkpoint-{generation:04d}.ron")
-            shutil.copyfile(out_path, checkpoint)
             lab.artifact(checkpoint, "Веса лидера", stage, generation, "checkpoint")
 
     if args.fit_only:
@@ -597,7 +667,11 @@ def main() -> None:
             save_checkpoint(x0_int, 0, stage="checkpoint")
         finally:
             proc.stdin.close()
-            proc.wait()
+            status = proc.wait()
+        if status != 0:
+            raise RuntimeError("Battle weights worker failed")
+        if args.promote_to_stock:
+            promote_to_stock(worker_exe, repo, out_path, args.allow_holdout_regression)
         return
 
     import cma
@@ -748,9 +822,10 @@ def main() -> None:
         lab.artifact(out_path, "Итоговые веса", kind="checkpoint")
         lab.stage("verify", "Отдельная проверка против правил, включая незнакомые арены", 2)
         report = out_path.with_name("benchmark-comparison.csv")
-        subprocess.run([str(worker_exe), "--benchmark", str(out_path), str(report)], cwd=repo, check=True)
-        with report.open(encoding="utf-8", newline="") as stream:
-            rows = list(csv.DictReader(stream))
+        with tempfile.TemporaryDirectory(prefix=".battle-report-", dir=report.parent) as temporary:
+            staged_report = Path(temporary) / report.name
+            rows = benchmark_rows(worker_exe, repo, out_path, staged_report)
+            staged_report.replace(report)
         for step, split in enumerate(("TRAIN", "HOLDOUT"), 1):
             subset = [row for row in rows if row["split"] == split]
             lab.metrics("verify", step, **{f"{split.lower()}_score": sum(float(r["score"]) for r in subset) / len(subset),
@@ -765,6 +840,8 @@ def main() -> None:
                          arena=row["arena"], side=row["side"], outcome=int(row["win"]), score=float(row["score"]),
                          split=split, details=details)
         lab.artifact(report, "Проверка по аренам: обучение и holdout", "verify")
+    if args.promote_to_stock:
+        promote_to_stock(worker_exe, repo, out_path, args.allow_holdout_regression)
 
 
 if __name__ == "__main__":

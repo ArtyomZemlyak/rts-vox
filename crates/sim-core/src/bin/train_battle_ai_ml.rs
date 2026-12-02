@@ -1152,6 +1152,7 @@ fn run_benchmark(arenas: &[SkirmishArena], ml_path: &str, csv_path: &str, openin
         println!("OPENING_POLICY rules={standard} learned={}", results.len() - standard);
     }
     for ((arena, side_name, _), (out, _)) in jobs.into_iter().zip(results) {
+        assert!(!out.failed, "Battle benchmark rollout failed for {}/{side_name}", arena.name);
         let sp = match arena.split {
             Split::Train => "TRAIN",
             Split::Holdout => "HOLDOUT",

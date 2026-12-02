@@ -3,12 +3,58 @@ use super::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::math::Rot2;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::time::Real;
 use bevy::ui::FocusPolicy;
+use std::time::Duration;
+
+const TERRAIN_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
+const TERRAIN_ROWS_PER_FRAME: u32 = 8;
+
 #[derive(Component, Default)]
 pub struct MiniMap {
-    generation: Option<u64>,
-    side: u32,
+    published: Option<TerrainKey>,
+    next_refresh: Duration,
+    pending: Option<TerrainBuild>,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TerrainKey {
+    generation: u64,
+    side: u32,
+    revision: u64,
+}
+
+impl MiniMap {
+    fn refresh(&mut self, sim: &BlastRange, key: TerrainKey, now: Duration) -> Option<Vec<u8>> {
+        let new_texture = self.published.is_none_or(|old| {
+            old.generation != key.generation || old.side != key.side
+        });
+        if new_texture {
+            self.pending = None;
+        } else if self.pending.is_none()
+            && (self.published == Some(key) || now < self.next_refresh)
+        {
+            return None;
+        }
+
+        // Finish the in-flight sweep even during sustained edits. Keep the
+        // starting revision so later edits schedule a follow-up sweep.
+        let build = self.pending.get_or_insert_with(|| TerrainBuild::new(key));
+        let rows = if new_texture {
+            key.side * 3
+        } else {
+            TERRAIN_ROWS_PER_FRAME
+        };
+        if !build.advance(sim, rows) {
+            return None;
+        }
+        let build = self.pending.take().unwrap();
+        self.published = Some(build.key);
+        self.next_refresh = now + TERRAIN_REFRESH_COOLDOWN;
+        Some(build.pixels)
+    }
+}
+
 #[derive(Component)]
 pub struct MiniRoot;
 #[derive(Component)]
@@ -295,21 +341,57 @@ pub fn update_view(
     }
     *previous = (pixels, heading);
 }
-fn build_terrain_pixels(sim: &BlastRange, side: u32) -> Vec<u8> {
-    let size = sim.size();
-    let total = (side * side) as usize;
-    if size[0] == 0 || size[1] == 0 || size[2] == 0 || total == 0 {
-        return vec![0; total * 4];
+struct TerrainBuild {
+    key: TerrainKey,
+    row: u32,
+    raw_heights: Vec<f32>,
+    surfaces: Vec<([u8; 3], bool)>,
+    heights: Vec<f32>,
+    pixels: Vec<u8>,
+}
+
+impl TerrainBuild {
+    fn new(key: TerrainKey) -> Self {
+        let total = (key.side * key.side) as usize;
+        Self {
+            key,
+            row: 0,
+            raw_heights: vec![0.0; total],
+            surfaces: vec![([0; 3], false); total],
+            heights: vec![0.0; total],
+            pixels: Vec::with_capacity(total * 4),
+        }
     }
-    const SOIL: [u8; 3] = [34, 44, 54];
-    const TURF: [u8; 3] = [24, 50, 38];
-    const FOREST: [u8; 3] = [18, 56, 34];
-    const ROCK: [u8; 3] = [48, 58, 68];
-    const WATER: [u8; 3] = [10, 48, 92];
-    const CONCRETE: [u8; 3] = [68, 82, 94];
-    let mut raw_heights = vec![0.0_f32; total];
-    let mut surfaces = vec![(SOIL, false); total];
-    for gz in 0..side {
+
+    fn advance(&mut self, sim: &BlastRange, budget: u32) -> bool {
+        let side = self.key.side;
+        let size = sim.size();
+        if size.contains(&0) {
+            self.pixels.resize((side * side * 4) as usize, 0);
+            return true;
+        }
+        let end = (self.row + budget).min(side * 3);
+        for row in self.row..end {
+            if row < side {
+                self.sample_row(sim, size, row);
+            } else if row < 2 * side {
+                self.smooth_row(row - side);
+            } else {
+                self.shade_row(row - 2 * side);
+            }
+        }
+        self.row = end;
+        end == side * 3
+    }
+
+    fn sample_row(&mut self, sim: &BlastRange, size: [u32; 3], gz: u32) {
+        let side = self.key.side;
+        const SOIL: [u8; 3] = [34, 44, 54];
+        const TURF: [u8; 3] = [24, 50, 38];
+        const FOREST: [u8; 3] = [18, 56, 34];
+        const ROCK: [u8; 3] = [48, 58, 68];
+        const WATER: [u8; 3] = [10, 48, 92];
+        const CONCRETE: [u8; 3] = [68, 82, 94];
         let wz0 = (gz * size[2] / side).min(size[2] - 1);
         let wz1 = (((gz + 1) * size[2] / side).saturating_sub(1)).clamp(wz0, size[2] - 1);
         let wz_mid = (wz0 + wz1) / 2;
@@ -369,12 +451,13 @@ fn build_terrain_pixels(sim: &BlastRange, side: u32) -> Vec<u8> {
                 SOIL
             };
             let idx = (gz * side + gx) as usize;
-            raw_heights[idx] = ground_h;
-            surfaces[idx] = (base, has_water);
+            self.raw_heights[idx] = ground_h;
+            self.surfaces[idx] = (base, has_water);
         }
     }
-    let mut heights = vec![0.0_f32; total];
-    for gz in 0..side {
+
+    fn smooth_row(&mut self, gz: u32) {
+        let side = self.key.side;
         let z0 = gz.saturating_sub(1);
         let z1 = (gz + 1).min(side - 1);
         for gx in 0..side {
@@ -384,28 +467,29 @@ fn build_terrain_pixels(sim: &BlastRange, side: u32) -> Vec<u8> {
             let mut cnt = 0.0_f32;
             for zz in z0..=z1 {
                 for xx in x0..=x1 {
-                    sum += raw_heights[(zz * side + xx) as usize];
+                    sum += self.raw_heights[(zz * side + xx) as usize];
                     cnt += 1.0;
                 }
             }
-            heights[(gz * side + gx) as usize] = sum / cnt;
+            self.heights[(gz * side + gx) as usize] = sum / cnt;
         }
     }
-    let sun = Vec3::new(-0.5, 0.8, -0.3).normalize();
-    let mut pixels = Vec::with_capacity(total * 4);
-    for gz in 0..side {
+
+    fn shade_row(&mut self, gz: u32) {
+        let side = self.key.side;
+        let sun = Vec3::new(-0.5, 0.8, -0.3).normalize();
         let z_prev = gz.saturating_sub(1);
         let z_next = (gz + 1).min(side - 1);
         for gx in 0..side {
             let x_prev = gx.saturating_sub(1);
             let x_next = (gx + 1).min(side - 1);
             let idx = (gz * side + gx) as usize;
-            let h = heights[idx];
-            let (base, is_water) = surfaces[idx];
-            let hx_prev = heights[(gz * side + x_prev) as usize];
-            let hx_next = heights[(gz * side + x_next) as usize];
-            let hz_prev = heights[(z_prev * side + gx) as usize];
-            let hz_next = heights[(z_next * side + gx) as usize];
+            let h = self.heights[idx];
+            let (base, is_water) = self.surfaces[idx];
+            let hx_prev = self.heights[(gz * side + x_prev) as usize];
+            let hx_next = self.heights[(gz * side + x_next) as usize];
+            let hz_prev = self.heights[(z_prev * side + gx) as usize];
+            let hz_next = self.heights[(z_next * side + gx) as usize];
             let normal = Vec3::new(hx_prev - hx_next, 2.0, hz_prev - hz_next).normalize_or_zero();
             let mut l = (0.66 + 0.24 * normal.dot(sun)).clamp(0.48, 0.88);
             if !is_water {
@@ -417,23 +501,30 @@ fn build_terrain_pixels(sim: &BlastRange, side: u32) -> Vec<u8> {
                 }
             }
             let grey = (f32::from(base[0]) + f32::from(base[1]) + f32::from(base[2])) / 3.0;
-            pixels.extend(base.map(|v| ((f32::from(v) * 0.40 + grey * 0.60) * l).round().clamp(0.0, 255.0) as u8));
-            pixels.push(255);
+            self.pixels.extend(base.map(|v| {
+                ((f32::from(v) * 0.40 + grey * 0.60) * l).round().clamp(0.0, 255.0) as u8
+            }));
+            self.pixels.push(255);
         }
     }
-    pixels
 }
 
 pub fn update_terrain(
     scene: Res<Scene>,
+    time: Res<Time<Real>>,
     scale: Option<Res<UiScale>>,
     mut images: ResMut<Assets<Image>>,
     mut maps: Query<(&mut MiniMap, &mut ImageNode)>,
 ) {
     let side = texture_side(scale.as_ref().map_or(1.0, |s| s.0));
+    let key = TerrainKey {
+        generation: scene.generation,
+        side,
+        revision: scene.sim.world.mutation_epoch(),
+    };
     for (mut map, mut image) in &mut maps {
-        if map.generation != Some(scene.generation) || map.side != side {
-            let pixels = build_terrain_pixels(&scene.sim, side);
+        let has_texture = map.published.is_some();
+        if let Some(pixels) = map.refresh(&scene.sim, key, time.elapsed()) {
             let texture = Image::new(
                 Extent3d {
                     width: side,
@@ -445,13 +536,11 @@ pub fn update_terrain(
                 TextureFormat::Rgba8UnormSrgb,
                 RenderAssetUsages::default(),
             );
-            if map.generation.is_some() && images.contains(&image.image) {
+            if has_texture && images.contains(&image.image) {
                 *images.get_mut(&image.image).unwrap() = texture;
             } else {
                 image.image = images.add(texture);
             }
-            map.generation = Some(scene.generation);
-            map.side = side;
         }
     }
 }
@@ -592,6 +681,110 @@ fn destination(cursor: Vec2, size: [u32; 3]) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn terrain_fixture() -> BlastRange {
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../../../data/fixture-drive.ron")).unwrap();
+        layout.size = [640, 256, 640];
+        layout.course = None;
+        layout.ready = None;
+        layout.shields.clear();
+        layout.unit_yaws.clear();
+        layout.units.clear();
+        layout.gun = [64, 16, 64];
+        layout.target = [560, 16, 560];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [639, 639];
+        layout.blocks = vec![
+            modding::range::RangeBlock {
+                min: [0; 3], max: [640, 256, 640], material: 0,
+            },
+            modding::range::RangeBlock {
+                min: [0; 3], max: [640, 16, 640], material: 1,
+            },
+        ];
+        BlastRange::with_layout(config(false, false), layout).unwrap()
+    }
+
+    fn terrain_key(sim: &BlastRange) -> TerrainKey {
+        TerrainKey { generation: 1, side: 16, revision: sim.world.mutation_epoch() }
+    }
+
+    #[test]
+    fn committed_terrain_edit_refreshes_pixels_after_cooldown_in_bounded_rows() {
+        let mut sim = terrain_fixture();
+        let mut map = MiniMap::default();
+        let before = map.refresh(&sim, terrain_key(&sim), Duration::ZERO).unwrap();
+        // Dig down the sample column at the midpoint of the first pixel.
+        for y in 0..16 {
+            sim.world.queue_dig(19, y, 19);
+        }
+        sim.world.flush();
+        let edited = terrain_key(&sim);
+        assert!(edited.revision > map.published.unwrap().revision);
+        let due = TERRAIN_REFRESH_COOLDOWN;
+        assert!(map.refresh(&sim, edited, due - Duration::from_millis(1)).is_none());
+        assert!(map.pending.is_none());
+        let frames = (edited.side * 3).div_ceil(TERRAIN_ROWS_PER_FRAME);
+        for _ in 1..frames {
+            assert!(map.refresh(&sim, edited, due).is_none());
+        }
+        let after = map.refresh(&sim, edited, due).unwrap();
+        assert_ne!(before, after);
+        assert_eq!(map.published.unwrap().revision, edited.revision);
+    }
+
+    #[test]
+    fn unchanged_terrain_never_starts_another_sweep() {
+        let mut sim = terrain_fixture();
+        let mut map = MiniMap::default();
+        let key = terrain_key(&sim);
+        assert!(map.refresh(&sim, key, Duration::ZERO).is_some());
+        for second in 1..10 {
+            sim.world.flush(); // A flush without voxel mutations does not dirty the map.
+            assert!(map.refresh(&sim, terrain_key(&sim), Duration::from_secs(second)).is_none());
+            assert!(map.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn burst_edits_share_one_sweep_and_edits_during_it_schedule_one_follow_up() {
+        let mut sim = terrain_fixture();
+        let mut map = MiniMap::default();
+        let initial = terrain_key(&sim);
+        assert!(map.refresh(&sim, initial, Duration::ZERO).is_some());
+        for x in 12..20 {
+            let y = sim.world.column_ceiling(x, 19) - 1;
+            sim.world.queue_dig(x, y, 19);
+            sim.world.flush();
+            assert!(map.refresh(&sim, terrain_key(&sim), Duration::from_millis(x.into())).is_none());
+            assert!(map.pending.is_none());
+        }
+        let first = terrain_key(&sim);
+        assert!(first.revision > initial.revision);
+        let due = TERRAIN_REFRESH_COOLDOWN;
+        assert!(map.refresh(&sim, first, due).is_none());
+        let y = sim.world.column_ceiling(20, 19) - 1;
+        sim.world.queue_dig(20, y, 19);
+        sim.world.flush();
+        let latest = terrain_key(&sim);
+        assert!(latest.revision > first.revision);
+        let frames = (first.side * 3).div_ceil(TERRAIN_ROWS_PER_FRAME);
+        for _ in 2..frames {
+            assert!(map.refresh(&sim, latest, due).is_none());
+        }
+        assert!(map.refresh(&sim, latest, due).is_some());
+        assert_eq!(map.published.unwrap().revision, first.revision);
+        assert!(map.refresh(&sim, latest, due).is_none());
+        assert!(map.pending.is_none());
+        for _ in 1..frames {
+            assert!(map.refresh(&sim, latest, due * 2).is_none());
+        }
+        assert!(map.refresh(&sim, latest, due * 2).is_some());
+        assert!(map.refresh(&sim, latest, due * 3).is_none());
+        assert!(map.pending.is_none());
+    }
+
     #[test]
     fn detached_markers_follow_publication_and_hide_removed_generation_slots() {
         use super::super::super::ui_snapshot::UiSnapshot;
