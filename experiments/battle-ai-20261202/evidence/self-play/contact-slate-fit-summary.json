@@ -1,0 +1,2153 @@
+{
+  "run": "rts-vox-contact-slate-v1",
+  "report_version": 31,
+  "index_sha256": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+  "assets": {
+    "scorer": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "audit": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "sight": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+    "proposal": "ec3071fd9cb47b878eb9cbe11f1c6a32eb5783ae896334510daf5a4ef30e02ce"
+  },
+  "training": 128,
+  "difficult": 48,
+  "reports": {
+    "family": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0,
+          "wins_over_ordinary": 4,
+          "losses_to_ordinary": 13
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4,
+          "wins_over_ordinary": 0,
+          "losses_to_ordinary": 0
+        },
+        "ridge-slate": {
+          "points": 0.7734375,
+          "gains": 14,
+          "losses": 6,
+          "wins_over_ordinary": 9,
+          "losses_to_ordinary": 10,
+          "changed_slates": 112
+        },
+        "expected-slate": {
+          "points": 0.7578125,
+          "gains": 12,
+          "losses": 6,
+          "wins_over_ordinary": 6,
+          "losses_to_ordinary": 9,
+          "changed_slates": 86
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9583333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7857142857142857,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.703125,
+                "gains": 2,
+                "losses": 4
+              },
+              "expected-slate": {
+                "points": 0.703125,
+                "gains": 2,
+                "losses": 4
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.725,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.675,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.675,
+                "gains": 2,
+                "losses": 1
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.8541666666666666,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8235294117647058,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.7720588235294118,
+                "gains": 6,
+                "losses": 3
+              },
+              "expected-slate": {
+                "points": 0.7279411764705882,
+                "gains": 3,
+                "losses": 3
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8916666666666667,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.775,
+                "gains": 8,
+                "losses": 3
+              },
+              "expected-slate": {
+                "points": 0.7916666666666666,
+                "gains": 9,
+                "losses": 3
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "expected-slate": {
+                "points": 0.78125,
+                "gains": 5,
+                "losses": 3
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8359375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.75,
+                "gains": 8,
+                "losses": 3
+              },
+              "expected-slate": {
+                "points": 0.734375,
+                "gains": 7,
+                "losses": 3
+              }
+            }
+          }
+        }
+      },
+      "both_controls_oracle": 0.796875
+    },
+    "cohort": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0,
+          "wins_over_ordinary": 4,
+          "losses_to_ordinary": 13
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4,
+          "wins_over_ordinary": 0,
+          "losses_to_ordinary": 0
+        },
+        "ridge-slate": {
+          "points": 0.77734375,
+          "gains": 14,
+          "losses": 4,
+          "wins_over_ordinary": 9,
+          "losses_to_ordinary": 8,
+          "changed_slates": 116
+        },
+        "expected-slate": {
+          "points": 0.79296875,
+          "gains": 16,
+          "losses": 3,
+          "wins_over_ordinary": 6,
+          "losses_to_ordinary": 2,
+          "changed_slates": 112
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9583333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.8541666666666666,
+                "gains": 5,
+                "losses": 2
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7857142857142857,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.703125,
+                "gains": 1,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.725,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.675,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.675,
+                "gains": 2,
+                "losses": 1
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.875,
+                "gains": 4,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8235294117647058,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.7647058823529411,
+                "gains": 5,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.7647058823529411,
+                "gains": 5,
+                "losses": 2
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8916666666666667,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.7916666666666666,
+                "gains": 9,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.825,
+                "gains": 11,
+                "losses": 1
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.84375,
+                "gains": 8,
+                "losses": 1
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8359375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.7578125,
+                "gains": 8,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.7421875,
+                "gains": 8,
+                "losses": 2
+              }
+            }
+          }
+        }
+      },
+      "both_controls_oracle": 0.796875
+    },
+    "deployment": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0,
+          "wins_over_ordinary": 4,
+          "losses_to_ordinary": 13
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4,
+          "wins_over_ordinary": 0,
+          "losses_to_ordinary": 0
+        },
+        "ridge-slate": {
+          "points": 0.74609375,
+          "gains": 12,
+          "losses": 6,
+          "wins_over_ordinary": 5,
+          "losses_to_ordinary": 8,
+          "changed_slates": 114
+        },
+        "expected-slate": {
+          "points": 0.75390625,
+          "gains": 10,
+          "losses": 5,
+          "wins_over_ordinary": 3,
+          "losses_to_ordinary": 5,
+          "changed_slates": 84
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9583333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8125,
+                "gains": 4,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.8125,
+                "gains": 3,
+                "losses": 3
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7857142857142857,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.7857142857142857,
+                "gains": 3,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.765625,
+                "gains": 4,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.734375,
+                "gains": 2,
+                "losses": 1
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.725,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.6,
+                "gains": 0,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.6,
+                "gains": 0,
+                "losses": 1
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7291666666666666,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8235294117647058,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.7426470588235294,
+                "gains": 5,
+                "losses": 4
+              },
+              "expected-slate": {
+                "points": 0.7573529411764706,
+                "gains": 4,
+                "losses": 2
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8916666666666667,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.75,
+                "gains": 6,
+                "losses": 3
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.7734375,
+                "gains": 6,
+                "losses": 4
+              },
+              "expected-slate": {
+                "points": 0.7890625,
+                "gains": 4,
+                "losses": 2
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8359375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.71875,
+                "gains": 6,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.71875,
+                "gains": 6,
+                "losses": 3
+              }
+            }
+          }
+        }
+      },
+      "both_controls_oracle": 0.796875
+    },
+    "opponent": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0,
+          "wins_over_ordinary": 4,
+          "losses_to_ordinary": 13
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4,
+          "wins_over_ordinary": 0,
+          "losses_to_ordinary": 0
+        },
+        "ridge-slate": {
+          "points": 0.79296875,
+          "gains": 15,
+          "losses": 3,
+          "wins_over_ordinary": 7,
+          "losses_to_ordinary": 4,
+          "changed_slates": 112
+        },
+        "expected-slate": {
+          "points": 0.828125,
+          "gains": 19,
+          "losses": 2,
+          "wins_over_ordinary": 9,
+          "losses_to_ordinary": 1,
+          "changed_slates": 89
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9583333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.9375,
+                "gains": 5,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.9375,
+                "gains": 5,
+                "losses": 0
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.71875,
+                "gains": 2,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.796875,
+                "gains": 4,
+                "losses": 1
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.725,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.675,
+                "gains": 2,
+                "losses": 1
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.8541666666666666,
+                "gains": 3,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8235294117647058,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.7647058823529411,
+                "gains": 5,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.7867647058823529,
+                "gains": 6,
+                "losses": 2
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8916666666666667,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.825,
+                "gains": 10,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.875,
+                "gains": 13,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.828125,
+                "gains": 7,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.859375,
+                "gains": 8,
+                "losses": 0
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8359375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.7578125,
+                "gains": 8,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.796875,
+                "gains": 11,
+                "losses": 2
+              }
+            }
+          }
+        }
+      },
+      "both_controls_oracle": 0.796875
+    },
+    "seed-group": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0,
+          "wins_over_ordinary": 4,
+          "losses_to_ordinary": 13
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4,
+          "wins_over_ordinary": 0,
+          "losses_to_ordinary": 0
+        },
+        "ridge-slate": {
+          "points": 0.7734375,
+          "gains": 12,
+          "losses": 3,
+          "wins_over_ordinary": 7,
+          "losses_to_ordinary": 7,
+          "changed_slates": 116
+        },
+        "expected-slate": {
+          "points": 0.765625,
+          "gains": 12,
+          "losses": 3,
+          "wins_over_ordinary": 3,
+          "losses_to_ordinary": 3,
+          "changed_slates": 93
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9583333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.8125,
+                "gains": 4,
+                "losses": 2
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7857142857142857,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.734375,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.725,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.675,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.6,
+                "gains": 0,
+                "losses": 1
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8235294117647058,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.7720588235294118,
+                "gains": 5,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 2
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8916666666666667,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.775,
+                "gains": 7,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.7833333333333333,
+                "gains": 8,
+                "losses": 1
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-slate": {
+                "points": 0.8203125,
+                "gains": 6,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.8203125,
+                "gains": 6,
+                "losses": 1
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8359375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.7265625,
+                "gains": 6,
+                "losses": 2
+              },
+              "expected-slate": {
+                "points": 0.7109375,
+                "gains": 6,
+                "losses": 2
+              }
+            }
+          }
+        }
+      },
+      "both_controls_oracle": 0.796875
+    },
+    "difficult": {
+      "games": 48,
+      "seeds": 12,
+      "oracle": 0.65625,
+      "policies": {
+        "fixed-three": {
+          "points": 0.5625,
+          "gains": 0,
+          "losses": 0,
+          "wins_over_ordinary": 1,
+          "losses_to_ordinary": 3
+        },
+        "ordinary-three": {
+          "points": 0.59375,
+          "gains": 3,
+          "losses": 1,
+          "wins_over_ordinary": 0,
+          "losses_to_ordinary": 0
+        },
+        "ridge-slate": {
+          "points": 0.6041666666666666,
+          "gains": 3,
+          "losses": 1,
+          "wins_over_ordinary": 2,
+          "losses_to_ordinary": 2,
+          "changed_slates": 46
+        },
+        "expected-slate": {
+          "points": 0.625,
+          "gains": 5,
+          "losses": 1,
+          "wins_over_ordinary": 2,
+          "losses_to_ordinary": 0,
+          "changed_slates": 41
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.5,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "open": {
+            "games": 12,
+            "seeds": 3,
+            "oracle": 0.5,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.6875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 12,
+            "seeds": 3,
+            "oracle": 0.7083333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.6666666666666666,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "spider": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.9375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.875,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.6,
+            "policies": {
+              "fixed-three": {
+                "points": 0.525,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.525,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.575,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.525,
+                "gains": 1,
+                "losses": 1
+              }
+            }
+          },
+          "close": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.6964285714285714,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5892857142857143,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6428571428571429,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.6964285714285714,
+                "gains": 4,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 24,
+            "seeds": 12,
+            "oracle": 0.625,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6041666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "expected-slate": {
+                "points": 0.6041666666666666,
+                "gains": 1,
+                "losses": 1
+              }
+            }
+          },
+          "v18": {
+            "games": 24,
+            "seeds": 12,
+            "oracle": 0.6875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5208333333333334,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6041666666666666,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.625,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-slate": {
+                "points": 0.6458333333333334,
+                "gains": 4,
+                "losses": 0
+              }
+            }
+          }
+        }
+      },
+      "both_controls_oracle": 0.6041666666666666
+    }
+  },
+  "weights": {
+    "ridge-slate": [
+      2,
+      60,
+      -181,
+      52,
+      69,
+      73,
+      0,
+      0,
+      0,
+      0,
+      -15,
+      15,
+      33,
+      -152,
+      -17,
+      108,
+      -166,
+      484,
+      100,
+      31,
+      -187,
+      52,
+      78,
+      -42,
+      84,
+      -3,
+      0,
+      23,
+      0,
+      49,
+      0,
+      -24,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -429,
+      -109,
+      0,
+      0,
+      0,
+      352,
+      0,
+      0,
+      62,
+      0,
+      -3,
+      51,
+      28,
+      13,
+      315,
+      150,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      5,
+      -20,
+      -334,
+      -191,
+      -143,
+      7,
+      21,
+      14,
+      -210,
+      147,
+      149,
+      256,
+      44,
+      98,
+      62,
+      168,
+      0,
+      0,
+      0,
+      -38,
+      0,
+      237,
+      -85,
+      10,
+      0,
+      0,
+      21,
+      0,
+      0,
+      -1,
+      65,
+      48,
+      -45,
+      0,
+      0,
+      0,
+      0,
+      20,
+      -18,
+      37,
+      -66,
+      21,
+      272,
+      -203,
+      231,
+      -110,
+      162,
+      81,
+      282,
+      -62,
+      158,
+      -415,
+      -1,
+      0,
+      -12,
+      0,
+      2,
+      0,
+      16,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -66,
+      125,
+      0,
+      0,
+      0,
+      73,
+      0,
+      0,
+      36,
+      -6,
+      -17,
+      -27,
+      -228,
+      140,
+      309,
+      -97,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      -22,
+      252,
+      249,
+      3,
+      7,
+      36,
+      49,
+      -240,
+      139,
+      166,
+      -23,
+      133,
+      118,
+      30,
+      -185,
+      0,
+      0,
+      0,
+      38,
+      0,
+      -45,
+      51,
+      11,
+      0,
+      0,
+      -10,
+      0,
+      0,
+      1,
+      15,
+      -77,
+      117
+    ],
+    "expected-slate": [
+      -86,
+      -460,
+      1811,
+      -46,
+      -1298,
+      -130,
+      0,
+      0,
+      0,
+      0,
+      460,
+      0,
+      0,
+      238,
+      -216,
+      256,
+      -1028,
+      3058,
+      -61,
+      -81,
+      -472,
+      -4,
+      1141,
+      -373,
+      169,
+      -12,
+      0,
+      0,
+      0,
+      30,
+      0,
+      4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -1576,
+      -1476,
+      0,
+      0,
+      0,
+      1341,
+      0,
+      0,
+      -89,
+      0,
+      -2,
+      -87,
+      -509,
+      -46,
+      750,
+      413,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -103,
+      -1047,
+      -1115,
+      71,
+      0,
+      693,
+      1542,
+      -1164,
+      -350,
+      543,
+      1161,
+      332,
+      910,
+      -806,
+      873,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1103,
+      -730,
+      0,
+      0,
+      0,
+      -17,
+      0,
+      0,
+      0,
+      471,
+      320,
+      207,
+      0,
+      0,
+      0,
+      0,
+      -431,
+      0,
+      0,
+      -795,
+      54,
+      485,
+      -2648,
+      112,
+      -425,
+      106,
+      -1828,
+      268,
+      -597,
+      -932,
+      -2713,
+      -17,
+      0,
+      0,
+      0,
+      17,
+      0,
+      -4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -374,
+      1470,
+      0,
+      0,
+      0,
+      -17,
+      0,
+      0,
+      -89,
+      0,
+      -19,
+      -120,
+      -653,
+      -282,
+      750,
+      -374,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -112,
+      -1003,
+      -543,
+      -463,
+      0,
+      -390,
+      -673,
+      -1158,
+      -334,
+      451,
+      -30,
+      45,
+      -175,
+      905,
+      -867,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -76,
+      256,
+      0,
+      0,
+      0,
+      -31,
+      0,
+      0,
+      0,
+      -465,
+      -216,
+      760
+    ]
+  },
+  "timing": {
+    "ridge": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 48.48715000844095,
+        "cuda": 6.0578999982681125
+      },
+      "coefficient_parity": true,
+      "examples": 4537,
+      "examples_changing_outcome": 673
+    },
+    "expected": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 554.6873999992386,
+        "cuda": 539.7391000005882
+      },
+      "coefficient_parity": true,
+      "examples": 4537,
+      "examples_changing_outcome": 673
+    }
+  }
+}

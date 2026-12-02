@@ -1130,10 +1130,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(followup::recorded_orders);
     let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
     let fixed_swap = flags.clone().any(|arg| arg == "--forecast-fixed-swap");
+    let slate_prior = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-slate-prior="))
+        .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast slate prior").trim()));
     let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
         DecisionMode::PairedMoveLabels
-    } else if fixed_swap || !pair_specs.is_empty() || flags.clone().any(|arg| arg == "--expanded-menu") {
+    } else if fixed_swap || slate_prior.is_some() || !pair_specs.is_empty()
+        || flags.clone().any(|arg| arg == "--expanded-menu") {
         DecisionMode::ExpandedContact
     } else {
         DecisionMode::Contact
@@ -1190,7 +1193,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let pair_slot = if forecast_batch { None } else { pair_slots.first().copied().flatten() };
     assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
             "paired moves are available for unweighted labels only");
-    let include_context = fixed_swap || late_weights.is_some() || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
+    let include_context = fixed_swap || slate_prior.is_some() || late_weights.is_some()
+        || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
             .any(|width| weights.len() == width || weights.len() == width * CONTACT_ACTION_KINDS));
     assert!(preview_ticks.is_none_or(|ticks| ticks > 0 && policies.is_empty()),
@@ -1208,9 +1212,12 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!fixed_swap || (forecast_ticks.is_some() && pair_specs.is_empty()
         && policies.iter().any(|weights| weights.len() == forecast::FIXED_SWAP_WIDTH)),
         "fixed-swap forecasts need a 193-coefficient model and no paired-slot overrides");
+    assert!(slate_prior.is_none() || (forecast_ticks.is_some() && pair_specs.is_empty()
+        && policies.iter().any(|weights| weights.len() == forecast::SLATE_WIDTH)),
+        "slate forecasts need a 186-coefficient model and no paired-slot overrides");
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot)
-        .map(|settings| settings.with_fixed_swap(fixed_swap));
+        .map(|settings| settings.with_fixed_swap(fixed_swap).with_slate_prior(slate_prior.as_deref()));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
     }
@@ -1234,9 +1241,11 @@ pub(super) fn probe_adaptive(args: &[String]) {
         && policies.is_empty() && late_weights.is_none() && preview_ticks.is_none() && checkpoints.is_empty()),
         "pair geometry exports the observation without forecast or outcome labels");
     for weights in &policies {
-        if fixed_swap && weights.len() == forecast::FIXED_SWAP_WIDTH {
+        if (fixed_swap && weights.len() == forecast::FIXED_SWAP_WIDTH)
+            || (slate_prior.is_some() && weights.len() == forecast::SLATE_WIDTH)
+        {
             assert!(weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
-                    "fixed-swap weights must be bounded");
+                    "forecast list weights must be bounded");
         } else {
             validate_adaptive_weights(weights);
         }
@@ -1260,6 +1269,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-paired-slot=")
+            && !arg.starts_with("--forecast-slate-prior=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
             && arg.as_str() != "--pair-geometry-only"
@@ -1337,6 +1347,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         }
         if fixed_swap {
             text.push_str("\tforecast_swap");
+        }
+        if slate_prior.is_some() {
+            text.push_str("\tforecast_slate");
         }
     }
     text.push('\n');

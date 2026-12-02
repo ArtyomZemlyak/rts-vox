@@ -1,0 +1,2924 @@
+{
+  "run": "rts-vox-contact-swap-gates-v1",
+  "report_version": 31,
+  "index_sha256": "8db24ecfa9e3b8caa155ef475b5b9cb51241340048cea5feb73f32ec555c18ad",
+  "assets": {
+    "scorer": "ae5dc15dca5fe0d876548fe14ae405ef14a70d2544a4faab51372d4f2ad59132",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "audit": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "sight": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+    "proposal": "ec3071fd9cb47b878eb9cbe11f1c6a32eb5783ae896334510daf5a4ef30e02ce",
+    "previous_fit": "f8dbb1a2a7a37391828da4effdb5a5813a41bb296720663cf4047ebffc14d546"
+  },
+  "training": 128,
+  "difficult": 48,
+  "reports": {
+    "family": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4
+        },
+        "ridge-swap": {
+          "points": 0.75390625,
+          "gains": 8,
+          "losses": 2,
+          "replacements": 117
+        },
+        "expected-swap": {
+          "points": 0.7265625,
+          "gains": 6,
+          "losses": 4,
+          "replacements": 116
+        },
+        "ridge-swap-gated": {
+          "points": 0.75,
+          "gains": 7,
+          "losses": 1,
+          "replacements": 95
+        },
+        "expected-swap-gated": {
+          "points": 0.71875,
+          "gains": 1,
+          "losses": 1,
+          "replacements": 57
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9166666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.7916666666666666,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.859375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.734375,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.703125,
+                "gains": 2,
+                "losses": 2
+              },
+              "ridge-swap-gated": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.75,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.6875,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.6875,
+                "gains": 0,
+                "losses": 1
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8308823529411765,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7794117647058824,
+                "gains": 4,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.6985294117647058,
+                "gains": 2,
+                "losses": 4
+              },
+              "ridge-swap-gated": {
+                "points": 0.7647058823529411,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7058823529411765,
+                "gains": 0,
+                "losses": 1
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8833333333333333,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.725,
+                "gains": 4,
+                "losses": 2
+              },
+              "expected-swap": {
+                "points": 0.7583333333333333,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.7333333333333333,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.7333333333333333,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7734375,
+                "gains": 3,
+                "losses": 2
+              },
+              "expected-swap": {
+                "points": 0.765625,
+                "gains": 3,
+                "losses": 3
+              },
+              "ridge-swap-gated": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.765625,
+                "gains": 1,
+                "losses": 1
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.734375,
+                "gains": 5,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.6875,
+                "gains": 3,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.71875,
+                "gains": 4,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "cohort": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4
+        },
+        "ridge-swap": {
+          "points": 0.76953125,
+          "gains": 9,
+          "losses": 1,
+          "replacements": 112
+        },
+        "expected-swap": {
+          "points": 0.78515625,
+          "gains": 13,
+          "losses": 1,
+          "replacements": 109
+        },
+        "ridge-swap-gated": {
+          "points": 0.74609375,
+          "gains": 5,
+          "losses": 0,
+          "replacements": 40
+        },
+        "expected-swap-gated": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0,
+          "replacements": 0
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9166666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.8333333333333334,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.875,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.7142857142857143,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.859375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.78125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.75,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.725,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8308823529411765,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7941176470588235,
+                "gains": 5,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7794117647058824,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8833333333333333,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.7416666666666667,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.7916666666666666,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7416666666666667,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7734375,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.796875,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7734375,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.765625,
+                "gains": 7,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7734375,
+                "gains": 8,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.71875,
+                "gains": 4,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "deployment": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4
+        },
+        "ridge-swap": {
+          "points": 0.75,
+          "gains": 9,
+          "losses": 2,
+          "replacements": 120
+        },
+        "expected-swap": {
+          "points": 0.75,
+          "gains": 8,
+          "losses": 2,
+          "replacements": 111
+        },
+        "ridge-swap-gated": {
+          "points": 0.75,
+          "gains": 9,
+          "losses": 2,
+          "replacements": 88
+        },
+        "expected-swap-gated": {
+          "points": 0.75,
+          "gains": 8,
+          "losses": 2,
+          "replacements": 111
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9166666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.6428571428571429,
+                "gains": 0,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.7142857142857143,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.6428571428571429,
+                "gains": 0,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.7142857142857143,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.859375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.75,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.6,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.6,
+                "gains": 0,
+                "losses": 1
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8308823529411765,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7352941176470589,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7352941176470589,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 1
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8833333333333333,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.7666666666666667,
+                "gains": 7,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7666666666666667,
+                "gains": 7,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 5,
+                "losses": 1
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7734375,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7734375,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 1
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.7265625,
+                "gains": 6,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.71875,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7265625,
+                "gains": 6,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.71875,
+                "gains": 5,
+                "losses": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "opponent": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4
+        },
+        "ridge-swap": {
+          "points": 0.76953125,
+          "gains": 10,
+          "losses": 1,
+          "replacements": 111
+        },
+        "expected-swap": {
+          "points": 0.7734375,
+          "gains": 11,
+          "losses": 1,
+          "replacements": 115
+        },
+        "ridge-swap-gated": {
+          "points": 0.7265625,
+          "gains": 3,
+          "losses": 1,
+          "replacements": 60
+        },
+        "expected-swap-gated": {
+          "points": 0.76171875,
+          "gains": 9,
+          "losses": 1,
+          "replacements": 100
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9166666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.8541666666666666,
+                "gains": 4,
+                "losses": 1
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.7142857142857143,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.859375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.765625,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.734375,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.75,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8308823529411765,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7794117647058824,
+                "gains": 4,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7647058823529411,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.7352941176470589,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8833333333333333,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.7583333333333333,
+                "gains": 6,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.7833333333333333,
+                "gains": 8,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7166666666666667,
+                "gains": 2,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.775,
+                "gains": 7,
+                "losses": 1
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.8046875,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.8046875,
+                "gains": 5,
+                "losses": 1
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.7578125,
+                "gains": 7,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7421875,
+                "gains": 6,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.71875,
+                "gains": 4,
+                "losses": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "seed-group": {
+      "games": 128,
+      "seeds": 32,
+      "oracle": 0.85546875,
+      "policies": {
+        "fixed-three": {
+          "points": 0.71875,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7734375,
+          "gains": 13,
+          "losses": 4
+        },
+        "ridge-swap": {
+          "points": 0.76953125,
+          "gains": 9,
+          "losses": 1,
+          "replacements": 114
+        },
+        "expected-swap": {
+          "points": 0.75,
+          "gains": 8,
+          "losses": 3,
+          "replacements": 117
+        },
+        "ridge-swap-gated": {
+          "points": 0.7265625,
+          "gains": 1,
+          "losses": 0,
+          "replacements": 66
+        },
+        "expected-swap-gated": {
+          "points": 0.734375,
+          "gains": 3,
+          "losses": 0,
+          "replacements": 60
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.9166666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8958333333333334,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.8333333333333334,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.8333333333333334,
+                "gains": 2,
+                "losses": 2
+              },
+              "ridge-swap-gated": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.8125,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "open": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.8571428571428571,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8571428571428571,
+                "gains": 5,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7142857142857143,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.6785714285714286,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "seeds": 8,
+            "oracle": 0.859375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6875,
+                "gains": 2,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.71875,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.75,
+            "policies": {
+              "fixed-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.7,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.675,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.65,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "spider": {
+            "games": 24,
+            "seeds": 6,
+            "oracle": 0.875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7291666666666666,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7708333333333334,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "seeds": 17,
+            "oracle": 0.8308823529411765,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7794117647058824,
+                "gains": 4,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.7352941176470589,
+                "gains": 2,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7205882352941176,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "close": {
+            "games": 60,
+            "seeds": 15,
+            "oracle": 0.8833333333333333,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7166666666666667,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.7583333333333333,
+                "gains": 5,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.7666666666666667,
+                "gains": 6,
+                "losses": 2
+              },
+              "ridge-swap-gated": {
+                "points": 0.7333333333333333,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.8828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.796875,
+                "gains": 6,
+                "losses": 3
+              },
+              "ridge-swap": {
+                "points": 0.7890625,
+                "gains": 3,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.78125,
+                "gains": 3,
+                "losses": 2
+              },
+              "ridge-swap-gated": {
+                "points": 0.765625,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.7734375,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          },
+          "v18": {
+            "games": 64,
+            "seeds": 32,
+            "oracle": 0.828125,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 6,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.71875,
+                "gains": 5,
+                "losses": 1
+              },
+              "ridge-swap-gated": {
+                "points": 0.6875,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.6953125,
+                "gains": 2,
+                "losses": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "difficult": {
+      "games": 48,
+      "seeds": 12,
+      "oracle": 0.6770833333333334,
+      "policies": {
+        "fixed-three": {
+          "points": 0.5625,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.59375,
+          "gains": 3,
+          "losses": 1
+        },
+        "ridge-swap": {
+          "points": 0.5833333333333334,
+          "gains": 2,
+          "losses": 1,
+          "replacements": 46
+        },
+        "expected-swap": {
+          "points": 0.5833333333333334,
+          "gains": 1,
+          "losses": 0,
+          "replacements": 46
+        },
+        "ridge-swap-gated": {
+          "points": 0.5833333333333334,
+          "gains": 2,
+          "losses": 1,
+          "replacements": 46
+        },
+        "expected-swap-gated": {
+          "points": 0.5833333333333334,
+          "gains": 1,
+          "losses": 0,
+          "replacements": 46
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.5,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "open": {
+            "games": 12,
+            "seeds": 3,
+            "oracle": 0.5,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "ridge": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.6875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "shield": {
+            "games": 12,
+            "seeds": 3,
+            "oracle": 0.7916666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.6666666666666666,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.6666666666666666,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "spider": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.9375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.8125,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.8125,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.65,
+            "policies": {
+              "fixed-three": {
+                "points": 0.525,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.525,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.525,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.525,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.525,
+                "gains": 1,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.525,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "close": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.6964285714285714,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5892857142857143,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6428571428571429,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 24,
+            "seeds": 12,
+            "oracle": 0.6458333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6041666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-swap": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "expected-swap": {
+                "points": 0.6041666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "expected-swap-gated": {
+                "points": 0.6041666666666666,
+                "gains": 0,
+                "losses": 0
+              }
+            }
+          },
+          "v18": {
+            "games": 24,
+            "seeds": 12,
+            "oracle": 0.7083333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5208333333333334,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6041666666666666,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-swap": {
+                "points": 0.5833333333333334,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap": {
+                "points": 0.5625,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-swap-gated": {
+                "points": 0.5833333333333334,
+                "gains": 2,
+                "losses": 0
+              },
+              "expected-swap-gated": {
+                "points": 0.5625,
+                "gains": 1,
+                "losses": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "thresholds": {
+    "ridge-swap": {
+      "full": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 128
+      },
+      "family/crossing": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 104
+      },
+      "family/open": {
+        "percentile": 50,
+        "bias_offset": 606,
+        "keep_fixed": false,
+        "independent_choices": 100
+      },
+      "family/ridge": {
+        "percentile": 25,
+        "bias_offset": 741,
+        "keep_fixed": false,
+        "independent_choices": 96
+      },
+      "family/shield": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 108
+      },
+      "family/spider": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 104
+      },
+      "cohort/ordinary": {
+        "percentile": 100,
+        "bias_offset": null,
+        "keep_fixed": true,
+        "independent_choices": 48
+      },
+      "cohort/sight": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 80
+      },
+      "deployment/approach": {
+        "percentile": 25,
+        "bias_offset": 724,
+        "keep_fixed": false,
+        "independent_choices": 60
+      },
+      "deployment/close": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 68
+      },
+      "opponent/rules": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 64
+      },
+      "opponent/v18": {
+        "percentile": 100,
+        "bias_offset": null,
+        "keep_fixed": true,
+        "independent_choices": 64
+      },
+      "seed-group/0": {
+        "percentile": 100,
+        "bias_offset": null,
+        "keep_fixed": true,
+        "independent_choices": 92
+      },
+      "seed-group/1": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 100
+      },
+      "seed-group/2": {
+        "percentile": 50,
+        "bias_offset": 713,
+        "keep_fixed": false,
+        "independent_choices": 100
+      },
+      "seed-group/3": {
+        "percentile": 25,
+        "bias_offset": 418,
+        "keep_fixed": false,
+        "independent_choices": 92
+      }
+    },
+    "expected-swap": {
+      "full": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 128
+      },
+      "family/crossing": {
+        "percentile": 25,
+        "bias_offset": 7828,
+        "keep_fixed": false,
+        "independent_choices": 104
+      },
+      "family/open": {
+        "percentile": 100,
+        "bias_offset": null,
+        "keep_fixed": true,
+        "independent_choices": 100
+      },
+      "family/ridge": {
+        "percentile": 25,
+        "bias_offset": 5739,
+        "keep_fixed": false,
+        "independent_choices": 96
+      },
+      "family/shield": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 108
+      },
+      "family/spider": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 104
+      },
+      "cohort/ordinary": {
+        "percentile": 100,
+        "bias_offset": null,
+        "keep_fixed": true,
+        "independent_choices": 48
+      },
+      "cohort/sight": {
+        "percentile": 100,
+        "bias_offset": null,
+        "keep_fixed": true,
+        "independent_choices": 80
+      },
+      "deployment/approach": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 60
+      },
+      "deployment/close": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 68
+      },
+      "opponent/rules": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 64
+      },
+      "opponent/v18": {
+        "percentile": 25,
+        "bias_offset": 4354,
+        "keep_fixed": false,
+        "independent_choices": 64
+      },
+      "seed-group/0": {
+        "percentile": 75,
+        "bias_offset": 12883,
+        "keep_fixed": false,
+        "independent_choices": 92
+      },
+      "seed-group/1": {
+        "percentile": 25,
+        "bias_offset": 8402,
+        "keep_fixed": false,
+        "independent_choices": 100
+      },
+      "seed-group/2": {
+        "percentile": 75,
+        "bias_offset": 10318,
+        "keep_fixed": false,
+        "independent_choices": 100
+      },
+      "seed-group/3": {
+        "percentile": 0,
+        "bias_offset": 0,
+        "keep_fixed": false,
+        "independent_choices": 92
+      }
+    }
+  },
+  "weights": {
+    "ridge-swap": [
+      209,
+      92,
+      16,
+      232,
+      -131,
+      50,
+      -135,
+      294,
+      0,
+      339,
+      -58,
+      -72,
+      -128,
+      0,
+      0,
+      0,
+      0,
+      -10,
+      -31,
+      19,
+      122,
+      58,
+      146,
+      121,
+      239,
+      -78,
+      118,
+      -76,
+      32,
+      90,
+      17,
+      -73,
+      -4,
+      0,
+      -4,
+      0,
+      9,
+      0,
+      -4,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -41,
+      -140,
+      0,
+      0,
+      0,
+      77,
+      0,
+      0,
+      142,
+      13,
+      -4,
+      19,
+      -5,
+      -15,
+      220,
+      -15,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -26,
+      -108,
+      31,
+      -139,
+      0,
+      17,
+      76,
+      -34,
+      -9,
+      140,
+      97,
+      33,
+      58,
+      62,
+      69,
+      0,
+      0,
+      0,
+      -31,
+      0,
+      87,
+      69,
+      7,
+      0,
+      0,
+      21,
+      0,
+      0,
+      0,
+      -3,
+      25,
+      33,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -1,
+      -144,
+      -4,
+      9,
+      -119,
+      -33,
+      -10,
+      83,
+      133,
+      -79,
+      -7,
+      29,
+      41,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -43,
+      82,
+      -33,
+      -55,
+      -22,
+      -38,
+      -59,
+      -18,
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -13,
+      -16,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      6,
+      -38
+    ],
+    "expected-swap": [
+      243,
+      -153,
+      -157,
+      1210,
+      -658,
+      687,
+      -427,
+      -18,
+      0,
+      1488,
+      -929,
+      -321,
+      2438,
+      0,
+      0,
+      0,
+      0,
+      840,
+      0,
+      0,
+      283,
+      651,
+      532,
+      -1911,
+      1254,
+      216,
+      2479,
+      -390,
+      1925,
+      -17,
+      -2183,
+      1512,
+      -4,
+      0,
+      0,
+      0,
+      -5,
+      0,
+      -32,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -1885,
+      -1869,
+      0,
+      0,
+      0,
+      1685,
+      0,
+      0,
+      601,
+      0,
+      19,
+      31,
+      391,
+      1227,
+      1173,
+      252,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -84,
+      456,
+      -32,
+      485,
+      0,
+      230,
+      62,
+      -1534,
+      37,
+      1790,
+      1100,
+      1126,
+      1252,
+      -162,
+      1056,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1016,
+      785,
+      0,
+      0,
+      0,
+      5,
+      0,
+      0,
+      0,
+      52,
+      358,
+      544,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -94,
+      -9,
+      -40,
+      -87,
+      -123,
+      -17,
+      -79,
+      105,
+      3,
+      -19,
+      44,
+      48,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      8,
+      66,
+      23,
+      -137,
+      -27,
+      -19,
+      -29,
+      -136,
+      -3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -20,
+      -34,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4,
+      -103
+    ]
+  },
+  "timing": {
+    "ridge": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 189.44975000340492,
+        "cuda": 20.746750000398606
+      },
+      "coefficient_parity": true,
+      "examples": 3201,
+      "examples_changing_outcome": 273
+    },
+    "expected": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 943.9349999884143,
+        "cuda": 142.78689998900518
+      },
+      "coefficient_parity": true,
+      "examples": 3201,
+      "examples_changing_outcome": 273
+    }
+  }
+}

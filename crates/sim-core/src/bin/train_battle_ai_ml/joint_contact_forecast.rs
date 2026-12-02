@@ -10,6 +10,7 @@ const CALIBRATION_MARGIN: f64 = 0.1;
 const PAIR_SLOT_WIDTH: usize = 1 + 2 * INTERACTION_FEATURE_COUNT;
 const SWAP_KINDS: [usize; 4] = [0, 1, 2, 4];
 pub(super) const FIXED_SWAP_WIDTH: usize = 13 + 2 * INTERACTION_FEATURE_COUNT;
+pub(super) const SLATE_WIDTH: usize = 2 + SWAP_KINDS.len() + 2 * INTERACTION_FEATURE_COUNT;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -58,6 +59,7 @@ pub(super) struct Settings<'a> {
     calibration: Option<&'a [i32]>,
     pair_slot: Option<PairSlot<'a>>,
     fixed_swap: bool,
+    slate_prior: Option<&'a [i32]>,
 }
 
 impl<'a> Settings<'a> {
@@ -77,18 +79,30 @@ impl<'a> Settings<'a> {
         Self { fixed_swap, ..self }
     }
 
+    pub(super) fn with_slate_prior(self, slate_prior: Option<&'a [i32]>) -> Self {
+        assert!(slate_prior.is_none_or(|prior| prior.len() == INTERACTION_FEATURE_COUNT
+            && prior.iter().all(|w| (-1_000_000..=1_000_000).contains(w))
+            && self.limit == 3 && self.horizon == 160 && self.early_stop.is_none()
+            && self.diversity.is_none() && self.calibration.is_none() && self.pair_slot.is_none()
+            && matches!(self.ranker, Ranker::Static(_))),
+            "slate scoring needs a bounded 90-weight prior and three unscreened 160-tick forecasts");
+        Self { slate_prior, ..self }
+    }
+
     fn uses_fixed_swap(self, weights: &[i32]) -> bool {
         self.fixed_swap && weights.len() == FIXED_SWAP_WIDTH
     }
 
     fn active(self, weights: &[i32]) -> bool {
-        self.uses_fixed_swap(weights) || weights.iter().any(|&weight| weight != 0)
+        self.uses_fixed_swap(weights) || self.slate_prior.is_some() && weights.len() == SLATE_WIDTH
+            || weights.iter().any(|&weight| weight != 0)
     }
 
     pub(super) fn followup_horizon(self) -> u32 {
         assert!(self.limit == 2 && self.horizon >= 2 && self.early_stop.is_none()
             && self.extension.is_none() && self.diversity.is_none() && self.calibration.is_none()
-            && self.pair_slot.is_none() && !self.fixed_swap && matches!(self.ranker, Ranker::Fixed | Ranker::Static(_)),
+            && self.pair_slot.is_none() && !self.fixed_swap && self.slate_prior.is_none()
+            && matches!(self.ranker, Ranker::Fixed | Ranker::Static(_)),
             "contact follow-up needs two fixed or static forecasts without extensions");
         self.horizon / 2
     }
@@ -124,6 +138,7 @@ pub(super) struct Work {
     extended: u32,
     paired_slot: Option<[usize; 3]>,
     fixed_swap: Option<(usize, [usize; 3])>,
+    slate: Vec<[usize; 3]>,
 }
 
 impl Work {
@@ -144,6 +159,9 @@ impl Work {
                 [index as i64, kind as i64, first as i64, second as i64]
             });
             write!(output, "\t{swap:?}").unwrap();
+        }
+        if settings.slate_prior.is_some() {
+            write!(output, "\t{:?}", self.slate).unwrap();
         }
         output
     }
@@ -203,7 +221,7 @@ pub(super) fn settings<'a>(
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
     Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration,
-                    pair_slot: None, fixed_swap: false }
+                    pair_slot: None, fixed_swap: false, slate_prior: None }
         .with_paired_slot(pair_slot))
 }
 
@@ -391,6 +409,90 @@ fn fixed_swap_shortlist(
         }
     }
     (fixed, None)
+}
+
+fn learned_slate(
+    plans: &[Plan],
+    state: &RecordedDecision,
+    contexts: &context::ByAction,
+    origin: &impl Fn() -> BlastRange,
+    prior: &[i32],
+    weights: &[i32],
+) -> Vec<Plan> {
+    let mut admitted = BTreeMap::new();
+    let mut accept = |plan| *admitted.entry(plan)
+        .or_insert_with(|| apply_contact_plan(origin(), state, plan).is_some());
+    let ordinary: Vec<_> = rank_plans(plans, state, Ranker::Static(prior), contexts).into_iter()
+        .filter(|&plan| accept(plan)).take(4).collect();
+    if ordinary.len() < 3 || weights.iter().all(|&weight| weight == 0) {
+        return ordinary.into_iter().take(3).collect();
+    }
+    let mut leader = [ordinary[0], ordinary[1], ordinary[2]];
+    leader.sort_unstable();
+    let fixed: Vec<_> = rank_plans(plans, state, Ranker::Fixed, contexts).into_iter()
+        .filter(|&plan| accept(plan)).take(4).collect();
+    let mut pool: BTreeSet<_> = ordinary.into_iter().chain(fixed.iter().copied()).collect();
+    let features: BTreeMap<_, _> = plans.iter().map(|&plan| (plan, rank_features(state, plan, contexts))).collect();
+    let moves: Vec<_> = plans.iter().filter_map(|plan| match plan { Plan::Move(id) => Some(*id), _ => None }).collect();
+    let pairs = state.paired_moves(&moves);
+    let pair_inputs: BTreeMap<_, [i64; INTERACTION_FEATURE_COUNT]> = pairs.iter().map(|&pair| {
+        let [_, first, second] = contact_key(pair);
+        let left = features[&Plan::Move(first)];
+        let right = features[&Plan::Move(second)];
+        (pair, std::array::from_fn(|i| (left[i] + right[i]) / 2))
+    }).collect();
+    let mut cheap = pairs.clone();
+    cheap.sort_unstable_by_key(|&pair| {
+        let key = contact_key(pair);
+        (key[1] + key[2], key)
+    });
+    let mut ranked = pairs;
+    ranked.sort_unstable_by_key(|&pair| {
+        let score: i64 = pair_inputs[&pair].iter().zip(prior).map(|(&a, &b)| a * i64::from(b)).sum();
+        (Reverse(score), contact_key(pair))
+    });
+    let mut accept_pair = |&pair: &Plan| {
+        let [_, first, second] = contact_key(pair);
+        accept(Plan::Move(first)) && accept(Plan::Move(second)) && accept(pair)
+    };
+    pool.extend(cheap.into_iter().find(&mut accept_pair));
+    pool.extend(ranked.into_iter().find(&mut accept_pair));
+    let pool: Vec<_> = pool.into_iter().collect();
+
+    let aggregate = |slate: [Plan; 3]| {
+        let vectors = slate.map(|plan| pair_inputs.get(&plan).unwrap_or_else(|| &features[&plan]));
+        let sums: [i64; INTERACTION_FEATURE_COUNT] = std::array::from_fn(|i| vectors.iter().map(|v| v[i]).sum());
+        let spread: [i64; INTERACTION_FEATURE_COUNT] = std::array::from_fn(|i| {
+            let [a, b, c] = vectors.map(|v| v[i]);
+            a.max(b).max(c) - a.min(b).min(c)
+        });
+        let kinds = SWAP_KINDS.map(|kind| slate.iter().filter(|&&plan| contact_key(plan)[0] == kind).count() as i64);
+        (sums, spread, kinds)
+    };
+    let (base_sums, base_spread, base_kinds) = aggregate(leader);
+    let mut best = (Reverse(0), leader);
+    for (i, &first) in pool.iter().enumerate() {
+        for (j, &second) in pool.iter().enumerate().skip(i + 1) {
+            for &third in &pool[j + 1..] {
+                let slate = [first, second, third];
+                if slate == leader {
+                    continue;
+                }
+                let (sums, spread, kinds) = aggregate(slate);
+                let overlap = slate.iter().filter(|plan| fixed.iter().take(3).any(|p| p == *plan)).count() as i64;
+                let flags = std::iter::once(CONTACT_FEATURE_SCALE)
+                    .chain(kinds.into_iter().zip(base_kinds).map(|(new, old)| CONTACT_FEATURE_SCALE * (new - old)))
+                    .chain(std::iter::once(CONTACT_FEATURE_SCALE * overlap));
+                let score: i64 = flags.chain(sums.into_iter().zip(base_sums).map(|(new, old)| new - old))
+                    .chain(spread.into_iter().zip(base_spread).map(|(new, old)| new - old))
+                    .zip(weights).map(|(input, &weight)| input * i64::from(weight)).sum();
+                if score > 0 {
+                    best = best.min((Reverse(score), slate));
+                }
+            }
+        }
+    }
+    best.1.into()
 }
 
 type GeometryByPair = BTreeMap<Plan, [i64; PAIR_GEOMETRY_FEATURE_COUNT]>;
@@ -620,6 +722,13 @@ pub(super) fn select(
                 consider(plan, world);
             }
         }
+        (None, Ranker::Static(weights)) if weights.len() == SLATE_WIDTH && settings.slate_prior.is_some() => {
+            let slate = learned_slate(&plans, state, contexts, origin, settings.slate_prior.expect("validated slate prior"), weights);
+            work.slate = slate.iter().copied().map(contact_key).collect();
+            for plan in slate {
+                consider(plan, apply_contact_plan(origin(), state, plan).expect("accepted slate plan"));
+            }
+        }
         (None, Ranker::All | Ranker::Fixed | Ranker::Static(_)) => {
             visit_ranked(&plans, state, settings, contexts, |plan| {
                 let Some(world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
@@ -766,6 +875,12 @@ pub(super) fn select_batch(
                 work.fixed_swap = swap;
                 for (plan, world) in shortlist {
                     visit(plan, Some(world));
+                }
+            } else if let Some(prior) = settings.slate_prior.filter(|_| weights.len() == SLATE_WIDTH) {
+                let slate = learned_slate(&plans, state, contexts, origin, prior, weights);
+                work.slate = slate.iter().copied().map(contact_key).collect();
+                for plan in slate {
+                    assert!(!matches!(visit(plan, None), Visit::Reject), "replay accepted slate plan");
                 }
             } else {
                 visit_ranked(&plans, state, settings, contexts, |plan| visit(plan, None));
