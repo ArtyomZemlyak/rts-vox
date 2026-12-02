@@ -986,9 +986,16 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast screen weights").trim()));
     let stop_gain = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-stop-gain="))
         .map(|value| value.parse::<u32>().expect("unsigned forecast stop gain"));
+    let min_finalists = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-stop-min-finalists="))
+        .map(|value| value.parse::<usize>().expect("unsigned minimum forecast candidate count"));
     let require_armed_lead = flags.clone().any(|arg| arg == "--forecast-stop-armed-lead");
-    assert!(!require_armed_lead || stop_gain.is_some(), "armed lead needs --forecast-stop-gain");
-    let early_stop = stop_gain.map(|min_gain| forecast::EarlyStop { min_gain, require_armed_lead });
+    assert!(!(require_armed_lead || min_finalists.is_some()) || stop_gain.is_some(),
+            "forecast stop constraints need --forecast-stop-gain");
+    let early_stop = stop_gain.map(|min_gain| forecast::EarlyStop {
+        min_gain, require_armed_lead, min_finalists: min_finalists.unwrap_or(1),
+    });
+    let diversity = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-diversity="))
+        .map(|value| value.parse::<u32>().expect("unsigned forecast diversity percent"));
     let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
@@ -1004,8 +1011,11 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!forecast_batch || (forecast_ticks.is_some() && policies.len() >= 2 && screen.is_none()
             && screen_weights.is_none() && extension.is_none()),
             "forecast batch needs at least two static weights and a shared horizon");
+    assert!(diversity.is_none() || policies.iter().all(|weights| weights.len() == INTERACTION_FEATURE_COUNT),
+            "forecast diversity needs a shared 90-feature ranker for each policy");
     let first_policy = if forecast_batch { &policies[..1] } else { &policies };
-    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(), early_stop, extension);
+    let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
+                                      early_stop, extension, diversity);
     assert!(!forecast_stats || forecast.is_some(), "forecast statistics need --forecast-ticks");
     assert!(forecast.is_none() || (preview_ticks.is_none() && checkpoints.is_empty()),
             "choose either a forecast policy or an unweighted preview table");
@@ -1026,6 +1036,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-limit=") && !arg.starts_with("--forecast-screen-ticks=")
             && !arg.starts_with("--forecast-screen-weights=")
             && !arg.starts_with("--forecast-stop-gain=")
+            && !arg.starts_with("--forecast-stop-min-finalists=") && !arg.starts_with("--forecast-diversity=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--late-weights=")
     }));

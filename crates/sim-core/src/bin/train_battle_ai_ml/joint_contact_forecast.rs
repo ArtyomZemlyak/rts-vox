@@ -18,6 +18,7 @@ enum Ranker<'a> {
 pub(super) struct EarlyStop {
     pub(super) min_gain: u32,
     pub(super) require_armed_lead: bool,
+    pub(super) min_finalists: usize,
 }
 
 impl EarlyStop {
@@ -35,6 +36,7 @@ pub(super) struct Settings<'a> {
     rounded_scores: bool,
     early_stop: Option<EarlyStop>,
     extension: Option<u32>,
+    diversity: Option<u32>,
 }
 
 impl Settings<'_> {
@@ -71,9 +73,11 @@ pub(super) fn settings<'a>(
     weights: Option<&'a [i32]>,
     early_stop: Option<EarlyStop>,
     extension: Option<u32>,
+    diversity: Option<u32>,
 ) -> Option<Settings<'a>> {
     let Some(horizon) = horizon else {
-        assert!(limit.is_none() && screen.is_none() && weights.is_none() && early_stop.is_none() && extension.is_none(),
+        assert!(limit.is_none() && screen.is_none() && weights.is_none() && early_stop.is_none()
+                && extension.is_none() && diversity.is_none(),
                 "forecast options need --forecast-ticks");
         return None;
     };
@@ -84,6 +88,8 @@ pub(super) fn settings<'a>(
     let explicit_limit = limit.is_some();
     let limit = limit.unwrap_or(2);
     assert!(horizon > 0 && limit > 0, "contact forecast needs a positive horizon and candidate limit");
+    assert!(early_stop.is_none_or(|stop| (1..=limit).contains(&stop.min_finalists)),
+            "minimum finalists must fit the forecast candidate limit");
     let ranker = if let Some(screen) = screen {
         assert!(screen > 0 && screen < horizon && policies.is_empty(), "early screening needs a shorter horizon and its own ranker");
         if let Some(weights) = weights {
@@ -104,7 +110,10 @@ pub(super) fn settings<'a>(
         assert!(weights.is_none() && policies.len() == 1, "static forecast screening needs one weight file");
         Ranker::Static(&policies[0])
     };
-    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension })
+    assert!(diversity.is_none_or(|percent| (1..=100).contains(&percent)
+        && matches!(ranker, Ranker::Static(weights) if weights.len() == INTERACTION_FEATURE_COUNT)),
+        "forecast diversity needs 1 to 100 percent and one shared 90-feature ranker");
+    Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity })
 }
 
 fn round_metric(value: f64) -> f64 {
@@ -167,6 +176,92 @@ fn rank_plans(plans: &[Plan], state: &RecordedDecision, ranker: Ranker<'_>, cont
     ranked.into_iter().map(|(_, _, plan)| plan).collect()
 }
 
+enum Visit {
+    Reject,
+    Accept,
+    Stop,
+}
+
+struct DiversePlan {
+    plan: Plan,
+    key: [usize; 3],
+    score: i64,
+    features: [f64; INTERACTION_FEATURE_COUNT],
+    nearest: f64,
+}
+
+fn distance(left: &[f64; INTERACTION_FEATURE_COUNT], right: &[f64; INTERACTION_FEATURE_COUNT]) -> f64 {
+    left.iter().zip(right).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt()
+}
+
+fn visit_ranked(
+    plans: &[Plan],
+    state: &RecordedDecision,
+    settings: Settings<'_>,
+    contexts: &context::ByAction,
+    visit: impl FnMut(Plan) -> Visit,
+) {
+    let mut visit = visit;
+    let mut accepted = 0;
+    let mut consider = |plan| match visit(plan) {
+        Visit::Reject => (false, false),
+        Visit::Accept => {
+            accepted += 1;
+            (true, accepted >= settings.limit)
+        }
+        Visit::Stop => (true, true),
+    };
+    let Some(percent) = settings.diversity else {
+        for plan in rank_plans(plans, state, settings.ranker, contexts) {
+            if consider(plan).1 {
+                break;
+            }
+        }
+        return;
+    };
+    let Ranker::Static(weights) = settings.ranker else { unreachable!("diversity needs static ranking"); };
+    let tick = state.frame.tick();
+    let mut center = [0.0; INTERACTION_FEATURE_COUNT];
+    let mut pool: Vec<_> = plans.iter().map(|&plan| {
+        let key = contact_key(plan);
+        let base = state.features(plan, tick);
+        let context = contexts.get(&key).unwrap_or(&[0; context::COUNT]);
+        let mut features = [0.0; INTERACTION_FEATURE_COUNT];
+        let inputs = base.into_iter().chain(*context).chain(context::interactions(&base, context));
+        let mut score = 0;
+        for (i, (input, &weight)) in inputs.zip(weights).enumerate() {
+            features[i] = input as f64;
+            center[i] += features[i];
+            score += input * i64::from(weight);
+        }
+        DiversePlan { plan, key, score, features, nearest: f64::INFINITY }
+    }).collect();
+    for value in &mut center {
+        *value /= plans.len() as f64;
+    }
+    let lo = pool.iter().map(|entry| entry.score).min().expect("nonempty candidate list");
+    let hi = pool.iter().map(|entry| entry.score).max().expect("nonempty candidate list");
+    let score_range = (hi - lo).max(1) as f64;
+    let max_radius = pool.iter().map(|entry| distance(&entry.features, &center)).fold(0.0, f64::max);
+    let bonus = f64::from(percent) / (100.0 * (2.0 * max_radius).max(1.0));
+    while let Some((index, _)) = pool.iter().enumerate().max_by(|(_, a), (_, b)| {
+        let value = |entry: &DiversePlan| (entry.score - hi) as f64 / score_range
+            + if entry.nearest.is_finite() { bonus * entry.nearest } else { 0.0 };
+        value(a).total_cmp(&value(b)).then_with(|| b.key.cmp(&a.key))
+    }) {
+        let candidate = pool.swap_remove(index);
+        let (accepted, stop) = consider(candidate.plan);
+        if stop {
+            break;
+        }
+        if accepted {
+            for entry in &mut pool {
+                entry.nearest = entry.nearest.min(distance(&entry.features, &candidate.features));
+            }
+        }
+    }
+}
+
 pub(super) fn select(
     original: &mut BlastRange,
     origin: &impl Fn() -> BlastRange,
@@ -197,6 +292,7 @@ pub(super) fn select(
     work.baseline_ticks = original.tick - baseline_start;
     let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(original));
     let mut best: Option<ForecastChoice> = None;
+    let mut best_stops_search = false;
     let mut uncertain = Vec::new();
     let mut consider = |plan, mut world: BlastRange| {
         let start = world.tick;
@@ -207,24 +303,25 @@ pub(super) fn select(
         let improves = better_choice(gain, plan, best.as_ref().map(|&(gain, plan, _)| (gain, plan)));
         if improves {
             best = Some((gain, plan, world));
+            best_stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, outcome));
             uncertain.clear();
         } else if extension.is_some() && best.is_none() && (-MIN_GAIN..MIN_GAIN).contains(&gain)
             && both_sides_armed(&world)
         {
             uncertain.push((plan, world));
         }
-        improves && settings.early_stop.is_some_and(|stop| stop.allows(gain, outcome))
+        best_stops_search && settings.early_stop.is_some_and(|stop| work.finalists as usize >= stop.min_finalists)
     };
     match settings.ranker {
         Ranker::All | Ranker::Fixed | Ranker::Static(_) => {
-            let ranked = rank_plans(&plans, state, settings.ranker, contexts);
-            for (plan, world) in ranked.into_iter().filter_map(|plan| {
-                apply_contact_plan(origin(), state, plan).map(|world| (plan, world))
-            }).take(settings.limit) {
+            visit_ranked(&plans, state, settings, contexts, |plan| {
+                let Some(world) = apply_contact_plan(origin(), state, plan) else { return Visit::Reject; };
                 if consider(plan, world) {
-                    break;
+                    Visit::Stop
+                } else {
+                    Visit::Accept
                 }
-            }
+            });
         }
         Ranker::Short(_) | Ranker::Learned(_) => {
             let mut screened = Vec::new();
@@ -305,10 +402,11 @@ pub(super) fn select_batch(
     policies.iter().map(|weights| {
         let mut work = Work::default();
         let mut best = None;
+        let mut best_stops_search = false;
         if !plans.is_empty() && weights.iter().any(|&w| w != 0) {
             work.baseline_ticks = baseline_ticks;
-            let ranked = rank_plans(&plans, state, Ranker::Static(weights), contexts);
-            for plan in ranked {
+            let settings = Settings { ranker: Ranker::Static(weights), ..settings };
+            visit_ranked(&plans, state, settings, contexts, |plan| {
                 let branch = branches.entry(plan).or_insert_with(|| {
                     let mut world = apply_contact_plan(origin(), state, plan)?;
                     let start = world.tick;
@@ -317,17 +415,19 @@ pub(super) fn select_batch(
                     let stops_search = settings.early_stop.is_some_and(|stop| stop.allows(gain, preview));
                     Some(CachedBranch { gain, ticks: world.tick - start, stops_search, world: Some(world), outcome: None })
                 });
-                let Some(branch) = branch else { continue; };
+                let Some(branch) = branch else { return Visit::Reject; };
                 work.final_ticks += branch.ticks;
                 work.finalists += 1;
-                let improves = better_choice(branch.gain, plan, best);
-                if improves {
+                if better_choice(branch.gain, plan, best) {
                     best = Some((branch.gain, plan));
+                    best_stops_search = branch.stops_search;
                 }
-                if work.finalists as usize == settings.limit || (improves && branch.stops_search) {
-                    break;
+                if best_stops_search && settings.early_stop.is_some_and(|stop| work.finalists as usize >= stop.min_finalists) {
+                    Visit::Stop
+                } else {
+                    Visit::Accept
                 }
-            }
+            });
         }
         if let Some((_, plan)) = best {
             let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("chosen forecast branch");

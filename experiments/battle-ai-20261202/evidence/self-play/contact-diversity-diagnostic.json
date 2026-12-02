@@ -217,5 +217,235 @@
         }
       }
     }
+  },
+  "native_replays": {
+    "shield": {
+      "ordinary": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            276,
+            0,
+            478,
+            0,
+            2
+          ],
+          "extended": 1
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 0,
+          "menu": "standard",
+          "work": [
+            320,
+            0,
+            478,
+            0,
+            2
+          ],
+          "extended": 1
+        }
+      },
+      "diverse": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "menu": "standard",
+          "work": [
+            276,
+            0,
+            478,
+            0,
+            2
+          ],
+          "extended": 1
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        }
+      },
+      "cpu": [
+        9.359375,
+        8.65625
+      ]
+    },
+    "spider": {
+      "armed_lead": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "outcome": -1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            159,
+            0,
+            1
+          ],
+          "extended": 0
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            159,
+            0,
+            1
+          ],
+          "extended": 0
+        }
+      },
+      "minimum_two": {
+        "Allied": {
+          "tick": 20,
+          "action": [
+            2,
+            0,
+            3
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        },
+        "Enemy": {
+          "tick": 20,
+          "action": [
+            1,
+            0,
+            9
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            318,
+            0,
+            2
+          ],
+          "extended": 0
+        }
+      },
+      "cpu": [
+        28.875,
+        33.140625
+      ]
+    },
+    "batch_matches": 4,
+    "worker_sha256": "e40abf0f2de0fea2cb39720a3bb1862a3c5474824681849b325b9838f19dc50b"
+  },
+  "minimum_two_diagnostic": {
+    "3": {
+      "1-gain": {
+        "points": 0.7125,
+        "nominal_ticks": 57920
+      },
+      "1-armed-lead": {
+        "points": 0.7125,
+        "nominal_ticks": 60320
+      },
+      "2-gain": {
+        "points": 0.7125,
+        "nominal_ticks": 61440
+      },
+      "2-armed-lead": {
+        "points": 0.7125,
+        "nominal_ticks": 63200
+      },
+      "3-gain": {
+        "points": 0.7125,
+        "nominal_ticks": 66880
+      },
+      "3-armed-lead": {
+        "points": 0.7125,
+        "nominal_ticks": 66880
+      }
+    },
+    "4": {
+      "1-gain": {
+        "points": 0.725,
+        "nominal_ticks": 67200
+      },
+      "1-armed-lead": {
+        "points": 0.7375,
+        "nominal_ticks": 71360
+      },
+      "2-gain": {
+        "points": 0.725,
+        "nominal_ticks": 70720
+      },
+      "2-armed-lead": {
+        "points": 0.7375,
+        "nominal_ticks": 74240
+      },
+      "3-gain": {
+        "points": 0.725,
+        "nominal_ticks": 76160
+      },
+      "3-armed-lead": {
+        "points": 0.7375,
+        "nominal_ticks": 77920
+      },
+      "4-gain": {
+        "points": 0.75,
+        "nominal_ticks": 82400
+      },
+      "4-armed-lead": {
+        "points": 0.75,
+        "nominal_ticks": 82400
+      }
+    }
   }
 }
