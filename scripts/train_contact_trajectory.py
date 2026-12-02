@@ -25,13 +25,17 @@ HEURISTIC_MARGIN = 12
 
 def load_states(indices):
     cohorts = {}
+    stages = {}
     traces = {}
     for path in indices:
         index = json.loads(path.read_bytes())
         if index["checkpoints"] != CHECKPOINTS:
             raise ValueError(f"Unexpected preview checkpoints in {path}")
+        stage = index.get("decision_stage", "after-shot")
         for case in index["cases"]:
             cohort = case["cohort"]
+            if stages.setdefault(cohort, stage) != stage:
+                raise ValueError(f"Mixed decision stages in cohort {cohort}")
             table = (path.parent / case["table"]).resolve()
             if hashlib.sha256(table.read_bytes()).hexdigest() != case["sha256"]:
                 raise ValueError(f"Trajectory digest mismatch in {table}")
@@ -49,7 +53,9 @@ def load_states(indices):
         paths = []
         for cohort, cases in cohorts.items():
             path = Path(temporary) / f"context-{cohort}.json"
-            path.write_text(json.dumps(dict(cohort=cohort, cases=cases, feature_count=phase.CONTEXT_FEATURE_COUNT)), encoding="utf-8")
+            index = dict(cohort=cohort, cases=cases, feature_count=phase.CONTEXT_FEATURE_COUNT,
+                         decision_stage=stages[cohort])
+            path.write_text(json.dumps(index), encoding="utf-8")
             paths.append(path)
         states = phase.load_states(paths)
     return states, traces

@@ -42,6 +42,7 @@ def load_states(indices):
     widths = set()
     for path in indices:
         index = json.loads(path.read_bytes())
+        earliest = 0 if index.get("decision_stage") == "first-sight" else 1
         width = index.get("feature_count", FEATURE_COUNT)
         widths.add(width)
         if width not in (FEATURE_COUNT, CONTEXT_FEATURE_COUNT) or len(widths) > 1:
@@ -78,7 +79,7 @@ def load_states(indices):
                     raise ValueError(f"Missing control or inconsistent deadline in {table}/{side}")
                 tick, baseline, score, _ = rows[BASE]
                 identity = family, seed, deployment, opponent, side
-                if identity in seen or (tick <= 0 and len(rows) > 1):
+                if identity in seen or (tick < earliest and len(rows) > 1):
                     raise ValueError(f"Repeated state or a pre-contact edit in {table}/{side}")
                 seen.add(identity)
                 options = {key: (row[3], (row[1] - baseline) / 2, math.tanh((row[2] - score) / 400))

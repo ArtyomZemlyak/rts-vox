@@ -30,12 +30,16 @@ def scopes():
                 yield family, seed, deployment, (index + approach) % 2 == 0, opponent
 
 
-def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160, threads=1, after_shot=True):
+def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160, threads=1, after_shot=True,
+             batch_weights=()):
     family, seed, deployment, mixed, opponent = scope
     name = f"{mode}-{family}-{seed}-{opponent}"
     raw = Path(f"forecast-{name}.tsv")
     command = [str(worker), "--probe-adaptive-contact", str(contact.MODEL), str(raw), str(seed), "1",
                deployment, "--family", family, "--expanded-menu", f"--forecast-ticks={horizon}", *flags]
+    if batch_weights:
+        assert len(batch_weights) >= 2 and not any(flag.startswith("--weights=") for flag in flags)
+        command.extend(("--forecast-batch", *(f"--weights={weights}" for weights in batch_weights)))
     if after_shot:
         command.append("--after-first-shot")
     if statistics:
@@ -45,11 +49,15 @@ def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160
     if opponent == "v18":
         command.append("--self-play")
     stdout, cpu = contact.run_worker(command, name, threads=threads)
-    assert stdout.strip() == "ADAPTIVE_CONTACT 2 2"
+    count = len(batch_weights) or 1
+    assert stdout.strip() == f"ADAPTIVE_CONTACT 2 {2 * count}"
     prefix = "approach" if deployment == "approach" else "generated"
-    rows = {}
+    policies = [{} for _ in range(count)]
     with raw.open(newline="", encoding="utf-8") as source:
         for row in csv.DictReader(source, delimiter="\t"):
+            policy = int(row["policy"]) if batch_weights else 0
+            assert 0 <= policy < count
+            rows = policies[policy]
             action = tuple(json.loads(row["action"]))
             assert row["arena"] == f"{prefix}_{family}_{seed}_00" and row["side"] not in rows
             assert len(action) == 3 and row["menu"] in {"standard", "expanded"}
@@ -61,8 +69,8 @@ def forecast(scope, mode, flags, *, worker=WORKER, statistics=False, horizon=160
                 extended = int(row.get("forecast_extended", 0))
                 assert 0 <= extended <= work[4]
                 rows[row["side"]]["extended"] = extended
-    assert set(rows) == {"Allied", "Enemy"}
-    return rows, cpu
+    assert all(set(rows) == {"Allied", "Enemy"} for rows in policies)
+    return (policies if batch_weights else policies[0]), cpu
 
 
 def evaluate(scope, zero):

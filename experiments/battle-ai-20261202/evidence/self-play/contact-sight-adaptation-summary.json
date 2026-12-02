@@ -1,0 +1,864 @@
+{
+  "states": 96,
+  "fit_sha256": "21c2c9d9a4d81a35039ca3e068fdf4d50d659b5e723da816361163440c36ae54",
+  "fit": {
+    "timing": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 11.479950000648387,
+        "cuda": 2.5943499931599945
+      },
+      "coefficient_parity": true
+    },
+    "opening_timing": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 10.178849988733418,
+        "cuda": 2.2964000090723857
+      },
+      "coefficient_parity": true
+    },
+    "coefficients": [
+      779,
+      -255,
+      544,
+      656,
+      706,
+      -414,
+      52,
+      285,
+      -52,
+      246,
+      493,
+      -606,
+      -465,
+      134,
+      285,
+      462,
+      -289,
+      105,
+      143,
+      152,
+      0,
+      819,
+      0,
+      -13,
+      0,
+      -389,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      305,
+      -778,
+      0,
+      0,
+      0,
+      215,
+      0,
+      0,
+      -613,
+      0,
+      388,
+      149,
+      190,
+      117,
+      -237,
+      636,
+      -1002,
+      -889,
+      467,
+      496,
+      6,
+      0,
+      -198,
+      -57,
+      -527,
+      116,
+      209,
+      -55,
+      38,
+      263,
+      -1146,
+      -1123,
+      551,
+      -5,
+      299,
+      -791,
+      1378,
+      392,
+      -278,
+      -9,
+      0,
+      0,
+      36,
+      -202,
+      0,
+      245,
+      364,
+      39,
+      4,
+      -361,
+      18,
+      260,
+      -1,
+      200,
+      23,
+      0,
+      322
+    ],
+    "opening_coefficients": [
+      888,
+      -121,
+      664,
+      895,
+      754,
+      -869,
+      1021,
+      -543,
+      690,
+      446,
+      -306,
+      -374,
+      238,
+      -133,
+      104,
+      479,
+      -255,
+      -62,
+      488,
+      127,
+      0,
+      479,
+      0,
+      -178,
+      0,
+      -318,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      218,
+      -499,
+      0,
+      0,
+      0,
+      344,
+      0,
+      0,
+      -154,
+      0,
+      415,
+      99,
+      -229,
+      -362,
+      419,
+      753,
+      -859,
+      -773,
+      570,
+      449,
+      6,
+      0,
+      -524,
+      -98,
+      -1154,
+      233,
+      126,
+      320,
+      -200,
+      479,
+      -645,
+      -1084,
+      455,
+      -603,
+      411,
+      -117,
+      1501,
+      381,
+      -583,
+      -58,
+      0,
+      0,
+      36,
+      -68,
+      0,
+      354,
+      262,
+      64,
+      4,
+      -188,
+      34,
+      69,
+      -1,
+      242,
+      14,
+      -47,
+      198
+    ],
+    "models": {
+      "fixed": {
+        "family": {
+          "points": 0.7239583333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 21,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12,
+            "target": 1
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6354166666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "deployment": {
+          "points": 0.7239583333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 21,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12,
+            "target": 1
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6354166666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.7239583333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 21,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12,
+            "target": 1
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6354166666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "seed-group": {
+          "points": 0.7239583333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 21,
+          "losses": 0,
+          "actions": {
+            "joint": 12,
+            "route": 54,
+            "target": 1
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6354166666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        }
+      },
+      "early-weights": {
+        "family": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "deployment": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "seed-group": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "joint": 12,
+            "route": 54
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        }
+      },
+      "delayed-weights": {
+        "family": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 53,
+            "joint": 12
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6770833333333334,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "deployment": {
+          "points": 0.7239583333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 21,
+          "losses": 0,
+          "actions": {
+            "route": 54,
+            "joint": 12
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 55,
+            "joint": 12
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.6927083333333334,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "seed-group": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "joint": 12,
+            "route": 52
+          },
+          "retry_attempts": 38,
+          "opening_only_points": 0.71875,
+          "late_only_points": 0.703125,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        }
+      },
+      "opening-weights": {
+        "family": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 59,
+            "joint": 10
+          },
+          "retry_attempts": 32,
+          "opening_only_points": 0.7083333333333334,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "deployment": {
+          "points": 0.734375,
+          "baseline": 0.5520833333333334,
+          "gains": 22,
+          "losses": 0,
+          "actions": {
+            "route": 63,
+            "joint": 8
+          },
+          "retry_attempts": 34,
+          "opening_only_points": 0.703125,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.7291666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.7083333333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 19,
+          "losses": 0,
+          "actions": {
+            "route": 57,
+            "joint": 10
+          },
+          "retry_attempts": 36,
+          "opening_only_points": 0.6979166666666666,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.7083333333333333,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "seed-group": {
+          "points": 0.6927083333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 18,
+          "losses": 2,
+          "actions": {
+            "joint": 9,
+            "route": 56,
+            "target": 1
+          },
+          "retry_attempts": 41,
+          "opening_only_points": 0.6614583333333334,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.59375,
+            "open": 0.6666666666666666,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.8125
+          }
+        }
+      },
+      "separate-weights": {
+        "family": {
+          "points": 0.71875,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 0,
+          "actions": {
+            "route": 57,
+            "joint": 11
+          },
+          "retry_attempts": 32,
+          "opening_only_points": 0.7083333333333334,
+          "late_only_points": 0.6770833333333334,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "deployment": {
+          "points": 0.734375,
+          "baseline": 0.5520833333333334,
+          "gains": 22,
+          "losses": 0,
+          "actions": {
+            "route": 62,
+            "joint": 8
+          },
+          "retry_attempts": 34,
+          "opening_only_points": 0.703125,
+          "late_only_points": 0.6666666666666666,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.7291666666666666,
+            "shield": 0.71875,
+            "spider": 0.75
+          }
+        },
+        "opponent": {
+          "points": 0.7239583333333334,
+          "baseline": 0.5520833333333334,
+          "gains": 21,
+          "losses": 0,
+          "actions": {
+            "route": 59,
+            "joint": 10,
+            "target": 1
+          },
+          "retry_attempts": 36,
+          "opening_only_points": 0.6979166666666666,
+          "late_only_points": 0.6927083333333334,
+          "by_family": {
+            "crossing": 0.71875,
+            "open": 0.75,
+            "ridge": 0.6666666666666666,
+            "shield": 0.71875,
+            "spider": 0.78125
+          }
+        },
+        "seed-group": {
+          "points": 0.7135416666666667,
+          "baseline": 0.5520833333333334,
+          "gains": 20,
+          "losses": 2,
+          "actions": {
+            "joint": 9,
+            "route": 55,
+            "target": 1
+          },
+          "retry_attempts": 41,
+          "opening_only_points": 0.6614583333333334,
+          "late_only_points": 0.703125,
+          "by_family": {
+            "crossing": 0.59375,
+            "open": 0.75,
+            "ridge": 0.6875,
+            "shield": 0.71875,
+            "spider": 0.8125
+          }
+        }
+      }
+    },
+    "digests": {
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-sight-labels-v1\\nodes\\node_0\\forecast-sight-labels-index.json": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+      "D:\\rts-vox-ml\\runs\\rts-vox-contact-forecast-exchange-v1\\nodes\\node_0\\forecast-exchange-index.json": "884b4239302133f8a33e2c951527a2e96f4951a676ac6d0aab474bcf89270f65",
+      "D:\\rts-vox-ml\\close-opening\\contact-abc-shortlist-v1\\forecast-gated.txt": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+      "D:\\rts-vox-ml\\contact-sight-adaptation-v1\\delayed-weights.txt": "cf66ef5fc07c43423d429f889d327465bd17f8202827d9e18597a9881357cf35",
+      "D:\\rts-vox-ml\\contact-sight-adaptation-v1\\opening-weights.txt": "d67743e04d17bf0858628c2c55d47190501b2d86dd9455209cf3896b65d87202"
+    }
+  },
+  "retrospective_guard": {
+    "source_sha256": "e7df6d3e9f1bdfa7b4b47e3158926bba612ad575285be3f724551ee430705110",
+    "analysis_sha256": "ceb7ae21712c34e052bfce5379322a113afef74df97f21a2485561cd6f776fe9",
+    "policies": {
+      "control": {
+        "points": 0.53125,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "gated-opening": {
+        "points": 0.7125,
+        "gains": 21,
+        "losses": 3,
+        "actions": {
+          "route": 28,
+          "joint": 16
+        },
+        "forecast_ticks": 65303,
+        "branches": 228,
+        "extended_branches": 85,
+        "extra": 25
+      },
+      "gated-contact": {
+        "points": 0.725,
+        "gains": 22,
+        "losses": 1,
+        "actions": {
+          "route": 34,
+          "joint": 14
+        },
+        "forecast_ticks": 58990,
+        "branches": 230,
+        "extended_branches": 57,
+        "extra": 24
+      },
+      "gated-two-times": {
+        "points": 0.775,
+        "gains": 29,
+        "losses": 4,
+        "actions": {
+          "route": 38,
+          "joint": 22
+        },
+        "forecast_ticks": 89205,
+        "branches": 328,
+        "extended_branches": 103,
+        "extra": 33
+      },
+      "gated-guard": {
+        "points": 0.81875,
+        "gains": 30,
+        "losses": 1,
+        "actions": {
+          "route": 41,
+          "joint": 18
+        },
+        "forecast_ticks": 92189,
+        "branches": 340,
+        "extended_branches": 105,
+        "extra": 30
+      }
+    },
+    "paired": {
+      "gated-two-times": {
+        "delta_points": 0.04375,
+        "seeds": 20,
+        "exact_one_sided_p": 0.25
+      },
+      "gated-contact": {
+        "delta_points": 0.09375,
+        "seeds": 20,
+        "exact_one_sided_p": 0.015625
+      },
+      "control": {
+        "delta_points": 0.2875,
+        "seeds": 20,
+        "exact_one_sided_p": 3.0517578125e-05
+      }
+    },
+    "deferred": {
+      "gated-guard": [
+        {
+          "family": "spider",
+          "seed": 20263370,
+          "opponent": "rules",
+          "side": "Allied",
+          "early": [
+            2,
+            0,
+            4
+          ],
+          "later": [
+            1,
+            0,
+            1
+          ],
+          "before": -1,
+          "after": 1
+        },
+        {
+          "family": "spider",
+          "seed": 20263370,
+          "opponent": "v18",
+          "side": "Allied",
+          "early": [
+            2,
+            0,
+            4
+          ],
+          "later": [
+            3,
+            0,
+            0
+          ],
+          "before": -1,
+          "after": 1
+        },
+        {
+          "family": "spider",
+          "seed": 20263370,
+          "opponent": "v18",
+          "side": "Enemy",
+          "early": [
+            2,
+            0,
+            4
+          ],
+          "later": [
+            1,
+            0,
+            1
+          ],
+          "before": -1,
+          "after": 0
+        },
+        {
+          "family": "spider",
+          "seed": 20263380,
+          "opponent": "rules",
+          "side": "Enemy",
+          "early": [
+            2,
+            0,
+            4
+          ],
+          "later": [
+            1,
+            0,
+            2
+          ],
+          "before": -1,
+          "after": 1
+        }
+      ]
+    },
+    "points_by_stratum": {
+      "family": {
+        "crossing": {
+          "control": 0.5,
+          "gated-opening": 0.75,
+          "gated-contact": 0.875,
+          "gated-two-times": 1.0,
+          "gated-guard": 1.0
+        },
+        "open": {
+          "control": 0.5,
+          "gated-opening": 0.6875,
+          "gated-contact": 0.6875,
+          "gated-two-times": 0.75,
+          "gated-guard": 0.75
+        },
+        "ridge": {
+          "control": 0.5,
+          "gated-opening": 0.65625,
+          "gated-contact": 0.65625,
+          "gated-two-times": 0.71875,
+          "gated-guard": 0.71875
+        },
+        "shield": {
+          "control": 0.46875,
+          "gated-opening": 0.84375,
+          "gated-contact": 0.59375,
+          "gated-two-times": 0.78125,
+          "gated-guard": 0.78125
+        },
+        "spider": {
+          "control": 0.6875,
+          "gated-opening": 0.625,
+          "gated-contact": 0.8125,
+          "gated-two-times": 0.625,
+          "gated-guard": 0.84375
+        }
+      },
+      "deployment": {
+        "approach": {
+          "control": 0.5375,
+          "gated-opening": 0.6875,
+          "gated-contact": 0.7375,
+          "gated-two-times": 0.7125,
+          "gated-guard": 0.8
+        },
+        "close": {
+          "control": 0.525,
+          "gated-opening": 0.7375,
+          "gated-contact": 0.7125,
+          "gated-two-times": 0.8375,
+          "gated-guard": 0.8375
+        }
+      },
+      "opponent": {
+        "rules": {
+          "control": 0.5625,
+          "gated-opening": 0.7,
+          "gated-contact": 0.75,
+          "gated-two-times": 0.775,
+          "gated-guard": 0.825
+        },
+        "v18": {
+          "control": 0.5,
+          "gated-opening": 0.725,
+          "gated-contact": 0.7,
+          "gated-two-times": 0.775,
+          "gated-guard": 0.8125
+        }
+      }
+    }
+  }
+}
