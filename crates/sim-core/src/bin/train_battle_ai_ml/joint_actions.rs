@@ -1218,6 +1218,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let followup_after_continue = flags.clone().any(|arg| arg == "--followup-after-continue");
     let followup_features = flags.clone().any(|arg| arg == "--followup-features-only");
     let followup_phases = flags.clone().any(|arg| arg == "--followup-phases-only");
+    let followup_actors = flags.clone().any(|arg| arg == "--followup-actors");
     let followup_fixed_routes = flags.clone().find_map(|arg| arg.strip_prefix("--followup-fixed-routes="))
         .map(|value| value.parse::<usize>().expect("positive follow-up route limit"));
     let followup_checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--followup-checkpoints="))
@@ -1375,6 +1376,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             "follow-up features need recorded first orders and no selected label orders");
     assert!(!followup_phases || (followup_first.is_some() && !followup_features),
             "follow-up phases need recorded first orders and an active preview");
+    assert!(!followup_actors || followup_phases, "follow-up actors need --followup-phases-only");
     assert!(followup_fixed_routes.is_none_or(|limit| limit > 0 && followup_first.is_some() && label_orders.is_none()),
             "fixed follow-up routes need recorded first orders and no explicit label orders");
     assert!(followup_checkpoints.is_empty() || (followup_first.is_some() && !followup_features
@@ -1418,7 +1420,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
             | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange"
             | "--preview-maneuver" | "--label-paired-moves"
-            | "--forecast-fixed-swap" | "--followup-after-continue" | "--followup-features-only" | "--followup-phases-only")
+            | "--forecast-fixed-swap" | "--followup-after-continue" | "--followup-features-only" | "--followup-phases-only"
+            | "--followup-actors")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
@@ -1459,12 +1462,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
             let selected_labels = label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]);
             let options = followup::Options { first, delay, after_continue: followup_after_continue,
                                                features_only: followup_features, phases_only: followup_phases, selected_labels,
-                                               fixed_routes: followup_fixed_routes, checkpoints: &followup_checkpoints };
+                                               fixed_routes: followup_fixed_routes, checkpoints: &followup_checkpoints,
+                                               actor_traces: followup_actors };
             followup::trials(arena, &model, &opponent, allied, options)
         }).collect();
         let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
         let mut output = if followup_phases {
-            String::from(followup::PHASE_HEADER)
+            followup::phase_header(followup_actors)
         } else if followup_checkpoints.is_empty() {
             String::from(if followup_features { followup::FEATURE_HEADER } else { followup::HEADER })
         } else {

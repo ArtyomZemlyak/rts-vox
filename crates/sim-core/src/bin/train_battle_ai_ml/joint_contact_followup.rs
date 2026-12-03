@@ -5,10 +5,15 @@ pub(super) const HEADER: &str = concat!(
     "\tpreview_ticks\tpreview_score\twin\tscore\n",
 );
 pub(super) const FEATURE_HEADER: &str = "arena\tside\tfirst_tick\tfirst_action\ttick\taction\tfeatures\tcontext\n";
-pub(super) const PHASE_HEADER: &str = concat!(
-    "arena\tside\tfirst_tick\tfirst_action\ttick\taction\tfeatures\tcontext",
-    "\tpreview_trace\texchange\tmaneuver\n",
-);
+pub(super) fn phase_header(actor_traces: bool) -> String {
+    let mut header = String::from(FEATURE_HEADER.trim_end());
+    header.push_str("\tpreview_trace\texchange\tmaneuver");
+    if actor_traces {
+        header.push_str("\torder_actors\tactor_frames");
+    }
+    header.push('\n');
+    header
+}
 const CONTINUE: [usize; 3] = [3, 0, 0];
 pub(super) const LABEL_HORIZON: u32 = 80;
 
@@ -27,6 +32,45 @@ pub(super) struct Options<'a> {
     pub(super) selected_labels: Option<&'a BTreeSet<[usize; 3]>>,
     pub(super) fixed_routes: Option<usize>,
     pub(super) checkpoints: &'a [u32],
+    pub(super) actor_traces: bool,
+}
+
+// Attack actor followed by up to two movement actors. Unit IDs are stable
+// within a replay and let the offline scorer match a branch with continuation.
+type OrderActors = [Option<usize>; 3];
+const NO_ACTORS: OrderActors = [None; 3];
+
+fn order_actors(state: &RecordedDecision, plan: Plan) -> OrderActors {
+    let (attack, movement) = plan.indices();
+    let shooter = attack.map(|index| state.targets[index].action.actor);
+    let mover = |index: usize| Some(state.moves[index].actor);
+    match plan {
+        Plan::MovePair(left, right) => [None, mover(left), mover(right)],
+        _ => [shooter, movement.and_then(mover), None],
+    }
+}
+
+fn actor_frame(world: &BlastRange, allied: bool) -> Vec<[i64; 16]> {
+    let position = |id: usize| world.units[id].motion.pos.map(|component| component.to_int_trunc());
+    world.units.iter().enumerate().filter(|(id, _)| world.allied(*id) == allied).map(|(id, unit)| {
+        let motion = &unit.motion;
+        let actor = &world.battle.actors[id];
+        let [x, y, z] = position(id);
+        let [goal_x, goal_z] = motion.destination.unwrap_or([x, z]);
+        let target = actor.target.filter(|&target| world.units.get(target).is_some_and(|other| other.status.alive));
+        let [tx, ty, tz] = target.map_or([x, y, z], position);
+        [
+            id as i64, i64::from(unit.status.alive), i64::from(unit.status.weapon),
+            i64::from(x), i64::from(y), i64::from(z), i64::from(motion.destination.is_some()),
+            i64::from(x.abs_diff(goal_x)) + i64::from(z.abs_diff(goal_z)), i64::from(motion.blocked),
+            i64::from(motion.partial_path), i64::from(actor.fired),
+            world.battle_reload_until(id).map_or(-1, |tick| i64::from(tick.saturating_sub(world.tick))),
+            target.map_or(-1, |id| id as i64),
+            i64::from(x.abs_diff(tx)) + i64::from(y.abs_diff(ty)) + i64::from(z.abs_diff(tz)),
+            world.battle.fire_gate(id).map_or(-1, |gate| gate as i64),
+            i64::from(motion.enabled),
+        ]
+    }).collect()
 }
 
 fn write_checkpoint(output: &mut String, elapsed: u32, outcome: MatchOutcome) {
@@ -42,9 +86,14 @@ fn write_phases(
     checkpoints: &[u32],
     match_end: u32,
     allied: bool,
+    actors: Option<OrderActors>,
 ) {
     let Some(first_end) = first_end else {
-        output.push_str("\t[]\t[]\t[]\n");
+        output.push_str("\t[]\t[]\t[]");
+        if actors.is_some() {
+            output.push_str("\t[-1, -1, -1]\t[]");
+        }
+        output.push('\n');
         return;
     };
     world.battle.trace_fire(true);
@@ -55,6 +104,7 @@ fn write_phases(
     let mut trace = String::new();
     let mut exchange = Vec::with_capacity(2 + checkpoints.len());
     let mut maneuver = Vec::with_capacity(2 + checkpoints.len());
+    let mut actor_frames = Vec::new();
     for (index, deadline) in deadlines.enumerate() {
         let outcome = advance_contact_preview(world, deadline, allied);
         if index != 0 {
@@ -63,8 +113,16 @@ fn write_phases(
         write_checkpoint(&mut trace, world.tick - start, outcome);
         exchange.push(exchange_inputs(world, allied));
         maneuver.push(maneuver_inputs(world, allied));
+        if actors.is_some() {
+            actor_frames.push(actor_frame(world, allied));
+        }
     }
-    writeln!(output, "\t[{trace}]\t{exchange:?}\t{maneuver:?}").unwrap();
+    write!(output, "\t[{trace}]\t{exchange:?}\t{maneuver:?}").unwrap();
+    if let Some(actors) = actors {
+        let ids = actors.map(|id| id.map_or(-1, |value| value as i64));
+        write!(output, "\t{ids:?}\t{actor_frames:?}").unwrap();
+    }
+    output.push('\n');
 }
 
 pub(super) fn recorded_orders(specification: &str) -> [[usize; 3]; 2] {
@@ -134,11 +192,11 @@ pub(super) fn trials(
     let needed_parent = |plan| matches!(plan, Plan::Move(id) if options.selected_labels.is_some_and(|selected|
         selected.iter().any(|&[kind, left, right]| kind == 4 && (left == id || right == id))));
     let mut write_row = |tick, action, features: [i64; FEATURE_COUNT], inputs: context::Inputs,
-                         mut world: BlastRange, forecast_end: Option<u32>| {
+                         mut world: BlastRange, forecast_end: Option<u32>, actors: Option<OrderActors>| {
         if options.features_only || options.phases_only {
             write!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}", arena.name).unwrap();
             if options.phases_only {
-                write_phases(&mut output, &mut world, forecast_end, options.checkpoints, end, allied);
+                write_phases(&mut output, &mut world, forecast_end, options.checkpoints, end, allied, actors);
             } else {
                 output.push('\n');
             }
@@ -182,7 +240,8 @@ pub(super) fn trials(
             let tick = i64::from(deadline);
             let forecast_end = Some(deadline.saturating_add(horizon).min(end));
             let contexts = context::context(&second_world, &second);
-            write_row(tick, CONTINUE, [0; FEATURE_COUNT], [0; context::COUNT], second_world, forecast_end);
+            let baseline_actors = options.actor_traces.then_some(NO_ACTORS);
+            write_row(tick, CONTINUE, [0; FEATURE_COUNT], [0; context::COUNT], second_world, forecast_end, baseline_actors);
             let mut moves = Vec::new();
             let mut candidates = second.contact_options();
             if options.fixed_routes.is_some() {
@@ -203,7 +262,8 @@ pub(super) fn trials(
                     moves.push(id);
                 }
                 if requested {
-                    write_row(tick, action, second.features(candidate, deadline), contexts[&action], world, forecast_end);
+                    let actors = options.actor_traces.then(|| order_actors(&second, candidate));
+                    write_row(tick, action, second.features(candidate, deadline), contexts[&action], world, forecast_end, actors);
                 }
             }
             if options.fixed_routes.is_some() {
@@ -215,12 +275,14 @@ pub(super) fn trials(
                     continue;
                 }
                 if let Some(world) = apply_contact_plan(after_first(), &second, candidate) {
-                    write_row(tick, action, [0; FEATURE_COUNT], [0; context::COUNT], world, forecast_end);
+                    let actors = options.actor_traces.then(|| order_actors(&second, candidate));
+                    write_row(tick, action, [0; FEATURE_COUNT], [0; context::COUNT], world, forecast_end, actors);
                 }
             }
             return output;
         }
     }
-    write_row(-1, CONTINUE, [0; FEATURE_COUNT], [0; context::COUNT], original, None);
+    write_row(-1, CONTINUE, [0; FEATURE_COUNT], [0; context::COUNT], original, None,
+              options.actor_traces.then_some(NO_ACTORS));
     output
 }
