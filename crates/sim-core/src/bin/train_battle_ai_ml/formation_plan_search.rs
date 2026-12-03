@@ -371,6 +371,31 @@ pub(in super::super) const META_ORDER_ACTIONS: [&str; 6] = [
     "focus", "left", "right", "pressure", "cover", "joint-salvo-live",
 ];
 pub(in super::super) const META_COMBINED_ROUTES: [&str; 4] = ["left", "right", "pressure", "cover"];
+const FIRST_PAIRED_ORDER: usize = META_ORDER_ACTIONS.len() + META_COMBINED_ROUTES.len();
+pub(in super::super) const META_PAIRED_ORDERS: usize = 2;
+
+fn paired_flank_routes(world: &BlastRange, observation: &Observation, allied: bool) -> Option<[Route; 2]> {
+    let left = flank_routes(world, observation, allied, -1);
+    let right = flank_routes(world, observation, allied, 1);
+    let ready = positions::ready_shooters(world, observation, allied);
+    left.iter()
+        .flat_map(|a| right.iter().map(move |b| (a, b)))
+        .filter(|(a, b)| a.actor != b.actor && positions::compatible(observation, a, b))
+        .min_by_key(|(a, b)| {
+            (
+                usize::from(ready.contains(&a.actor)) + usize::from(ready.contains(&b.actor)),
+                Reverse(usize::from(a.shot) + usize::from(b.shot)),
+                a.exposed + b.exposed,
+                a.travel.max(b.travel),
+                a.travel.abs_diff(b.travel),
+                a.actor,
+                b.actor,
+                a.point,
+                b.point,
+            )
+        })
+        .map(|(a, b)| [*a, *b])
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in super::super) struct OpeningOrderPolicy {
@@ -386,6 +411,10 @@ impl OpeningOrderPolicy {
         ticks: u32,
         action: usize,
     ) -> Option<Self> {
+        if action >= FIRST_PAIRED_ORDER {
+            let routes = paired_flank_routes(world, observation, allied)?;
+            return Some(Self::paired(routes, action == FIRST_PAIRED_ORDER + 1));
+        }
         if META_ORDER_ACTIONS.get(action) == Some(&"joint-salvo-live") {
             return Self::from_branches(&[], action);
         }
@@ -400,7 +429,27 @@ impl OpeningOrderPolicy {
         count: usize,
     ) -> impl Iterator<Item = Option<Self>> {
         let branches = branches(world, observation, allied, ticks);
-        (0..count).map(move |action| Self::from_branches(&branches, action))
+        let paired = (count > FIRST_PAIRED_ORDER).then(|| paired_flank_routes(world, observation, allied)).flatten();
+        (0..count).map(move |action| {
+            if action < FIRST_PAIRED_ORDER {
+                Self::from_branches(&branches, action)
+            } else {
+                paired.map(|routes| Self::paired(routes, action == FIRST_PAIRED_ORDER + 1))
+            }
+        })
+    }
+
+    fn paired(routes: [Route; 2], fire_when_ready: bool) -> Self {
+        Self {
+            plan: Plan {
+                strategy: if fire_when_ready { Strategy::Position } else { Strategy::Focus },
+                routes: routes.to_vec(),
+                features: [0; super::INPUTS],
+                targeting: Targeting::CooperativeSalvo { initial: [None; 4] },
+                move_while_reloading: false,
+            },
+            previous_target: None,
+        }
     }
 
     fn from_branches(branches: &[Branch], action: usize) -> Option<Self> {

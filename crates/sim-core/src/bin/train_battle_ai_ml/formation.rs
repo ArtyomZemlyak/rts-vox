@@ -9,7 +9,7 @@ mod positions;
 mod search;
 pub(super) use positions::firing_terrain;
 pub(super) use search::{benchmark_search, probe_replan, probe_search};
-pub(super) use search::{OpeningOrderPolicy, META_COMBINED_ROUTES, META_ORDER_ACTIONS};
+pub(super) use search::{OpeningOrderPolicy, META_COMBINED_ROUTES, META_ORDER_ACTIONS, META_PAIRED_ORDERS};
 
 const INPUTS: usize = META_INPUTS + 6;
 const FEATURE_SCALE: i64 = 127;
@@ -172,6 +172,17 @@ fn flank_route(
     allied: bool,
     side: i64,
 ) -> Option<Route> {
+    flank_routes(range, observation, allied, side).into_iter().min_by_key(|route| {
+        (Reverse(route.shot), route.exposed, route.travel, route.actor, route.point)
+    })
+}
+
+fn flank_routes(
+    range: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    side: i64,
+) -> Vec<Route> {
     let mut routes = Vec::new();
     for actor in observation.units.iter().filter(|unit| {
         unit.allied == allied
@@ -217,7 +228,8 @@ fn flank_route(
                 });
                 ground_top_near(&range.world, at[0], at[1], origin_y)
             };
-            if (1..=3).any(|part| (path_height(part) - origin_y).abs() > 16) {
+            let end_y = path_height(3);
+            if [path_height(1), path_height(2), end_y].into_iter().any(|y| (y - origin_y).abs() > 16) {
                 continue;
             }
             let at = UnitObservation {
@@ -226,7 +238,7 @@ fn flank_route(
             };
             let shot = enemies
                 .clone()
-                .any(|enemy| fire_line(range, &at, path_height(3), enemy));
+                .any(|enemy| fire_line(range, &at, end_y, enemy));
             let exposed = enemies
                 .clone()
                 .filter(|enemy| {
@@ -238,7 +250,7 @@ fn flank_route(
                         enemy.position,
                         height(range, enemy),
                         point,
-                        path_height(3),
+                        end_y,
                     );
                     los.los_clear || (enemy.kind.artillery() && los.arc_clear)
                 })
@@ -252,15 +264,7 @@ fn flank_route(
             });
         }
     }
-    routes.into_iter().min_by_key(|route| {
-        (
-            Reverse(route.shot),
-            route.exposed,
-            route.travel,
-            route.actor,
-            route.point,
-        )
-    })
+    routes
 }
 
 fn plans(

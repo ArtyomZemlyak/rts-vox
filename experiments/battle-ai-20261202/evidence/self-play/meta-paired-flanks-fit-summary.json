@@ -1,0 +1,1090 @@
+{
+  "run": "rts-vox-meta-paired-flanks-fit-v1",
+  "generation": "b7451eb1e68cf41d3f937dfb597a89b0fa4bff8dac6fd66acaf3aabfb48edb7b",
+  "submission_command": "cmd_6501ff08ee82b1c6eb08f9b7b4c8571f",
+  "report_version": 31,
+  "raw_sha256": "cb200db30e820acaf01192e1ee7b3bc484eee449871ca4bcd2a9b00cd9e2b4a8",
+  "assets": {
+    "scorer": "bf9d7ffac6f016bbd1b86de8e76cc71deaab332b8fdd5b502ed4187815747346",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "coverage": "8b4335d0e603e4ee7cbe79023ed4cf5793993fbdbffae5decd86d3e96f1434cd",
+    "fresh_reader": "ad654f8593e693e42fa729f0dc203d0a89c9a797d071697e0e2b49b28f72c192",
+    "fresh": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+    "frozen_fit": "641b2c1527fa2c7f284790cc7eb4b2f7c9b808925c96c285b845702d37f962ae",
+    "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+    "pair_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "sparse_reader": "bc3867cb141259ba817656b686eb74b659489e077df91138b99039dff19fc3d1",
+    "recorded": "6ad835df47c7756e366c8021c8c48587c313752ed303905038c2072e56194073",
+    "label_reader": "8f2122ca3c77713efebc9fb5910d3e929a38ccbbb8b924d7ab3f352e6614f70d",
+    "completed_labels": "db9129932d116ddc1c981efeea1ad3c8cc96a53d244f2d765cccf62fa0f82c6d",
+    "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+    "value_reader": "3f596463978706b959e0122f3a3e11224a86d88cec786844b31d7a1911b6d23d",
+    "combined_reader": "b372b8e0e1d20dabc1abfe519264921ac561360688954b639a6fafd03cb155b6",
+    "combined_labels": "56f559b2485e34f20dccaca7dce3e5326a09bc67faf64d8501118b7f854e92a2",
+    "fit_reader": "8b7eac42b675b8fdf0ce584802244e110876eec91c0217df242e315a8a6fe889",
+    "frozen_model": "7649eff446b00ae982ef7bcae5e605d2ed6ca915bfe08c16caeb6bd386570dc4",
+    "held_reader": "1179af4c931acdce5d1cee84f94acae2ce37b13eb2cf694ebeeaa0aa205c5dfa",
+    "fixed_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "fresh_results": "94e84da174a428374dcdee6e2630ed3e88153facadc778cd4e6a77deaf29c069",
+    "paired_worker": "5d182e2b53150ee0eff0d2cb64142243f451dc6485734b48bacc9c667a3e2e6b",
+    "flank_reader": "d620c34cfd68bb5fceaf3cbd2d5fa29a0ce8e652b7fcaa4a696292528c49f4d3",
+    "flank_labels": "7f7b9d921d772fa1628ae96e471626fb7f963ad0d060cb9196ea22652167efa2"
+  },
+  "modes": [
+    "fixed-320",
+    "combine-fixed-route",
+    "steady-flanks",
+    "reactive-flanks",
+    "learned-flanks"
+  ],
+  "reports": {
+    "seed": {
+      "groups": {
+        "opponent": {
+          "salvo": {
+            "fixed-320": 0.6791666666666667,
+            "combine-fixed-route": 0.6625,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6125,
+            "learned-flanks": 0.6583333333333333
+          },
+          "salvo-or-pressure": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.65,
+            "steady-flanks": 0.6166666666666667,
+            "reactive-flanks": 0.6208333333333333,
+            "learned-flanks": 0.6458333333333334
+          },
+          "v18": {
+            "fixed-320": 0.7041666666666667,
+            "combine-fixed-route": 0.7166666666666667,
+            "steady-flanks": 0.6416666666666667,
+            "reactive-flanks": 0.6625,
+            "learned-flanks": 0.7166666666666667
+          }
+        },
+        "family": {
+          "salvo-or-pressure/crossing": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.75,
+            "reactive-flanks": 0.75,
+            "learned-flanks": 0.75
+          },
+          "salvo-or-pressure/open": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.6458333333333334,
+            "learned-flanks": 0.7291666666666666
+          },
+          "salvo-or-pressure/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.6458333333333334,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.6458333333333334
+          },
+          "salvo-or-pressure/shield": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.6458333333333334,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.6458333333333334
+          },
+          "salvo-or-pressure/spider": {
+            "fixed-320": 0.4583333333333333,
+            "combine-fixed-route": 0.4583333333333333,
+            "steady-flanks": 0.4375,
+            "reactive-flanks": 0.4791666666666667,
+            "learned-flanks": 0.4583333333333333
+          },
+          "salvo/crossing": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.5625,
+            "reactive-flanks": 0.5625,
+            "learned-flanks": 0.75
+          },
+          "salvo/open": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.7291666666666666,
+            "reactive-flanks": 0.7291666666666666,
+            "learned-flanks": 0.6875
+          },
+          "salvo/ridge": {
+            "fixed-320": 0.6875,
+            "combine-fixed-route": 0.6666666666666666,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.6666666666666666
+          },
+          "salvo/shield": {
+            "fixed-320": 0.7291666666666666,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.7083333333333334
+          },
+          "salvo/spider": {
+            "fixed-320": 0.4791666666666667,
+            "combine-fixed-route": 0.4791666666666667,
+            "steady-flanks": 0.4791666666666667,
+            "reactive-flanks": 0.5208333333333334,
+            "learned-flanks": 0.4791666666666667
+          },
+          "v18/crossing": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.7916666666666666,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.7916666666666666
+          },
+          "v18/open": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.8333333333333334,
+            "steady-flanks": 0.7916666666666666,
+            "reactive-flanks": 0.7916666666666666,
+            "learned-flanks": 0.8125
+          },
+          "v18/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.6666666666666666,
+            "learned-flanks": 0.7083333333333334
+          },
+          "v18/shield": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.6458333333333334,
+            "learned-flanks": 0.75
+          },
+          "v18/spider": {
+            "fixed-320": 0.5208333333333334,
+            "combine-fixed-route": 0.5,
+            "steady-flanks": 0.5416666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.5208333333333334
+          }
+        },
+        "deployment": {
+          "salvo-or-pressure/approach": {
+            "fixed-320": 0.55,
+            "combine-fixed-route": 0.6,
+            "steady-flanks": 0.5333333333333333,
+            "reactive-flanks": 0.5333333333333333,
+            "learned-flanks": 0.6
+          },
+          "salvo-or-pressure/generated": {
+            "fixed-320": 0.7,
+            "combine-fixed-route": 0.7,
+            "steady-flanks": 0.7,
+            "reactive-flanks": 0.7083333333333334,
+            "learned-flanks": 0.6916666666666667
+          },
+          "salvo/approach": {
+            "fixed-320": 0.6583333333333333,
+            "combine-fixed-route": 0.625,
+            "steady-flanks": 0.5083333333333333,
+            "reactive-flanks": 0.5166666666666667,
+            "learned-flanks": 0.625
+          },
+          "salvo/generated": {
+            "fixed-320": 0.7,
+            "combine-fixed-route": 0.7,
+            "steady-flanks": 0.7,
+            "reactive-flanks": 0.7083333333333334,
+            "learned-flanks": 0.6916666666666667
+          },
+          "v18/approach": {
+            "fixed-320": 0.6833333333333333,
+            "combine-fixed-route": 0.6833333333333333,
+            "steady-flanks": 0.5333333333333333,
+            "reactive-flanks": 0.5416666666666666,
+            "learned-flanks": 0.6833333333333333
+          },
+          "v18/generated": {
+            "fixed-320": 0.725,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.75,
+            "reactive-flanks": 0.7833333333333333,
+            "learned-flanks": 0.75
+          }
+        },
+        "roster": {
+          "salvo-or-pressure/mixed": {
+            "fixed-320": 0.5333333333333333,
+            "combine-fixed-route": 0.5416666666666666,
+            "steady-flanks": 0.5166666666666667,
+            "reactive-flanks": 0.5166666666666667,
+            "learned-flanks": 0.5333333333333333
+          },
+          "salvo-or-pressure/standard": {
+            "fixed-320": 0.7166666666666667,
+            "combine-fixed-route": 0.7583333333333333,
+            "steady-flanks": 0.7166666666666667,
+            "reactive-flanks": 0.725,
+            "learned-flanks": 0.7583333333333333
+          },
+          "salvo/mixed": {
+            "fixed-320": 0.6,
+            "combine-fixed-route": 0.6083333333333333,
+            "steady-flanks": 0.5583333333333333,
+            "reactive-flanks": 0.5583333333333333,
+            "learned-flanks": 0.6
+          },
+          "salvo/standard": {
+            "fixed-320": 0.7583333333333333,
+            "combine-fixed-route": 0.7166666666666667,
+            "steady-flanks": 0.65,
+            "reactive-flanks": 0.6666666666666666,
+            "learned-flanks": 0.7166666666666667
+          },
+          "v18/mixed": {
+            "fixed-320": 0.6166666666666667,
+            "combine-fixed-route": 0.6333333333333333,
+            "steady-flanks": 0.5916666666666667,
+            "reactive-flanks": 0.6083333333333333,
+            "learned-flanks": 0.625
+          },
+          "v18/standard": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.8,
+            "steady-flanks": 0.6916666666666667,
+            "reactive-flanks": 0.7166666666666667,
+            "learned-flanks": 0.8083333333333333
+          }
+        }
+      },
+      "comparison": {
+        "pooled": {
+          "steady-flanks": {
+            "delta_points": -0.05555555555555555,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.044444444444444446,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.002777777777777778,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "v18": {
+          "steady-flanks": {
+            "delta_points": -0.075,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.05416666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": 0.0,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "salvo": {
+          "steady-flanks": {
+            "delta_points": -0.058333333333333334,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.05,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "salvo-or-pressure": {
+          "steady-flanks": {
+            "delta_points": -0.03333333333333333,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "reactive-flanks": {
+            "delta_points": -0.029166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "ceiling": {
+        "v18": 0.7458333333333333,
+        "salvo": 0.7125,
+        "salvo-or-pressure": 0.7041666666666667
+      },
+      "paired_action_counts": {
+        "fixed-320": {},
+        "combine-fixed-route": {},
+        "steady-flanks": {
+          "12": 51
+        },
+        "reactive-flanks": {
+          "13": 54
+        },
+        "learned-flanks": {
+          "12": 6
+        }
+      },
+      "forecast_ticks": {
+        "fixed-320": 95419,
+        "combine-fixed-route": 94982,
+        "steady-flanks": 96500,
+        "reactive-flanks": 95993,
+        "learned-flanks": 95500
+      }
+    },
+    "family": {
+      "groups": {
+        "opponent": {
+          "salvo": {
+            "fixed-320": 0.6791666666666667,
+            "combine-fixed-route": 0.6625,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6125,
+            "learned-flanks": 0.6583333333333333
+          },
+          "salvo-or-pressure": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.65,
+            "steady-flanks": 0.6166666666666667,
+            "reactive-flanks": 0.6208333333333333,
+            "learned-flanks": 0.6458333333333334
+          },
+          "v18": {
+            "fixed-320": 0.7041666666666667,
+            "combine-fixed-route": 0.7166666666666667,
+            "steady-flanks": 0.6416666666666667,
+            "reactive-flanks": 0.6625,
+            "learned-flanks": 0.7125
+          }
+        },
+        "family": {
+          "salvo-or-pressure/crossing": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.75,
+            "reactive-flanks": 0.75,
+            "learned-flanks": 0.75
+          },
+          "salvo-or-pressure/open": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.6458333333333334,
+            "learned-flanks": 0.7291666666666666
+          },
+          "salvo-or-pressure/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.6458333333333334,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.6458333333333334
+          },
+          "salvo-or-pressure/shield": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.6458333333333334,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.6458333333333334
+          },
+          "salvo-or-pressure/spider": {
+            "fixed-320": 0.4583333333333333,
+            "combine-fixed-route": 0.4583333333333333,
+            "steady-flanks": 0.4375,
+            "reactive-flanks": 0.4791666666666667,
+            "learned-flanks": 0.4583333333333333
+          },
+          "salvo/crossing": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.5625,
+            "reactive-flanks": 0.5625,
+            "learned-flanks": 0.75
+          },
+          "salvo/open": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.7291666666666666,
+            "reactive-flanks": 0.7291666666666666,
+            "learned-flanks": 0.6875
+          },
+          "salvo/ridge": {
+            "fixed-320": 0.6875,
+            "combine-fixed-route": 0.6666666666666666,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.6666666666666666
+          },
+          "salvo/shield": {
+            "fixed-320": 0.7291666666666666,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.7083333333333334
+          },
+          "salvo/spider": {
+            "fixed-320": 0.4791666666666667,
+            "combine-fixed-route": 0.4791666666666667,
+            "steady-flanks": 0.4791666666666667,
+            "reactive-flanks": 0.5208333333333334,
+            "learned-flanks": 0.4791666666666667
+          },
+          "v18/crossing": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.7916666666666666,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.7916666666666666
+          },
+          "v18/open": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.8333333333333334,
+            "steady-flanks": 0.7916666666666666,
+            "reactive-flanks": 0.7916666666666666,
+            "learned-flanks": 0.8125
+          },
+          "v18/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.6666666666666666,
+            "learned-flanks": 0.7083333333333334
+          },
+          "v18/shield": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.6458333333333334,
+            "learned-flanks": 0.75
+          },
+          "v18/spider": {
+            "fixed-320": 0.5208333333333334,
+            "combine-fixed-route": 0.5,
+            "steady-flanks": 0.5416666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.5
+          }
+        },
+        "deployment": {
+          "salvo-or-pressure/approach": {
+            "fixed-320": 0.55,
+            "combine-fixed-route": 0.6,
+            "steady-flanks": 0.5333333333333333,
+            "reactive-flanks": 0.5333333333333333,
+            "learned-flanks": 0.6
+          },
+          "salvo-or-pressure/generated": {
+            "fixed-320": 0.7,
+            "combine-fixed-route": 0.7,
+            "steady-flanks": 0.7,
+            "reactive-flanks": 0.7083333333333334,
+            "learned-flanks": 0.6916666666666667
+          },
+          "salvo/approach": {
+            "fixed-320": 0.6583333333333333,
+            "combine-fixed-route": 0.625,
+            "steady-flanks": 0.5083333333333333,
+            "reactive-flanks": 0.5166666666666667,
+            "learned-flanks": 0.625
+          },
+          "salvo/generated": {
+            "fixed-320": 0.7,
+            "combine-fixed-route": 0.7,
+            "steady-flanks": 0.7,
+            "reactive-flanks": 0.7083333333333334,
+            "learned-flanks": 0.6916666666666667
+          },
+          "v18/approach": {
+            "fixed-320": 0.6833333333333333,
+            "combine-fixed-route": 0.6833333333333333,
+            "steady-flanks": 0.5333333333333333,
+            "reactive-flanks": 0.5416666666666666,
+            "learned-flanks": 0.6833333333333333
+          },
+          "v18/generated": {
+            "fixed-320": 0.725,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.75,
+            "reactive-flanks": 0.7833333333333333,
+            "learned-flanks": 0.7416666666666667
+          }
+        },
+        "roster": {
+          "salvo-or-pressure/mixed": {
+            "fixed-320": 0.5333333333333333,
+            "combine-fixed-route": 0.5416666666666666,
+            "steady-flanks": 0.5166666666666667,
+            "reactive-flanks": 0.5166666666666667,
+            "learned-flanks": 0.5333333333333333
+          },
+          "salvo-or-pressure/standard": {
+            "fixed-320": 0.7166666666666667,
+            "combine-fixed-route": 0.7583333333333333,
+            "steady-flanks": 0.7166666666666667,
+            "reactive-flanks": 0.725,
+            "learned-flanks": 0.7583333333333333
+          },
+          "salvo/mixed": {
+            "fixed-320": 0.6,
+            "combine-fixed-route": 0.6083333333333333,
+            "steady-flanks": 0.5583333333333333,
+            "reactive-flanks": 0.5583333333333333,
+            "learned-flanks": 0.6
+          },
+          "salvo/standard": {
+            "fixed-320": 0.7583333333333333,
+            "combine-fixed-route": 0.7166666666666667,
+            "steady-flanks": 0.65,
+            "reactive-flanks": 0.6666666666666666,
+            "learned-flanks": 0.7166666666666667
+          },
+          "v18/mixed": {
+            "fixed-320": 0.6166666666666667,
+            "combine-fixed-route": 0.6333333333333333,
+            "steady-flanks": 0.5916666666666667,
+            "reactive-flanks": 0.6083333333333333,
+            "learned-flanks": 0.625
+          },
+          "v18/standard": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.8,
+            "steady-flanks": 0.6916666666666667,
+            "reactive-flanks": 0.7166666666666667,
+            "learned-flanks": 0.8
+          }
+        }
+      },
+      "comparison": {
+        "pooled": {
+          "steady-flanks": {
+            "delta_points": -0.05555555555555555,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.044444444444444446,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "v18": {
+          "steady-flanks": {
+            "delta_points": -0.075,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.05416666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "salvo": {
+          "steady-flanks": {
+            "delta_points": -0.058333333333333334,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.05,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "salvo-or-pressure": {
+          "steady-flanks": {
+            "delta_points": -0.03333333333333333,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "reactive-flanks": {
+            "delta_points": -0.029166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "ceiling": {
+        "v18": 0.7458333333333333,
+        "salvo": 0.7125,
+        "salvo-or-pressure": 0.7041666666666667
+      },
+      "paired_action_counts": {
+        "fixed-320": {},
+        "combine-fixed-route": {},
+        "steady-flanks": {
+          "12": 51
+        },
+        "reactive-flanks": {
+          "13": 54
+        },
+        "learned-flanks": {
+          "13": 9
+        }
+      },
+      "forecast_ticks": {
+        "fixed-320": 95419,
+        "combine-fixed-route": 94982,
+        "steady-flanks": 96500,
+        "reactive-flanks": 95993,
+        "learned-flanks": 95285
+      }
+    },
+    "mixed": {
+      "groups": {
+        "opponent": {
+          "salvo": {
+            "fixed-320": 0.6791666666666667,
+            "combine-fixed-route": 0.6625,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6125,
+            "learned-flanks": 0.6583333333333333
+          },
+          "salvo-or-pressure": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.65,
+            "steady-flanks": 0.6166666666666667,
+            "reactive-flanks": 0.6208333333333333,
+            "learned-flanks": 0.6458333333333334
+          },
+          "v18": {
+            "fixed-320": 0.7041666666666667,
+            "combine-fixed-route": 0.7166666666666667,
+            "steady-flanks": 0.6416666666666667,
+            "reactive-flanks": 0.6625,
+            "learned-flanks": 0.725
+          }
+        },
+        "family": {
+          "salvo-or-pressure/crossing": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.75,
+            "reactive-flanks": 0.75,
+            "learned-flanks": 0.75
+          },
+          "salvo-or-pressure/open": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.6458333333333334,
+            "learned-flanks": 0.7291666666666666
+          },
+          "salvo-or-pressure/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.6458333333333334,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.6458333333333334
+          },
+          "salvo-or-pressure/shield": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.6458333333333334,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.6458333333333334
+          },
+          "salvo-or-pressure/spider": {
+            "fixed-320": 0.4583333333333333,
+            "combine-fixed-route": 0.4583333333333333,
+            "steady-flanks": 0.4375,
+            "reactive-flanks": 0.4791666666666667,
+            "learned-flanks": 0.4583333333333333
+          },
+          "salvo/crossing": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.5625,
+            "reactive-flanks": 0.5625,
+            "learned-flanks": 0.75
+          },
+          "salvo/open": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.7291666666666666,
+            "reactive-flanks": 0.7291666666666666,
+            "learned-flanks": 0.6875
+          },
+          "salvo/ridge": {
+            "fixed-320": 0.6875,
+            "combine-fixed-route": 0.6666666666666666,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.6666666666666666
+          },
+          "salvo/shield": {
+            "fixed-320": 0.7291666666666666,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.625,
+            "learned-flanks": 0.7083333333333334
+          },
+          "salvo/spider": {
+            "fixed-320": 0.4791666666666667,
+            "combine-fixed-route": 0.4791666666666667,
+            "steady-flanks": 0.4791666666666667,
+            "reactive-flanks": 0.5208333333333334,
+            "learned-flanks": 0.4791666666666667
+          },
+          "v18/crossing": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.7916666666666666,
+            "steady-flanks": 0.6041666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.7916666666666666
+          },
+          "v18/open": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.8333333333333334,
+            "steady-flanks": 0.7916666666666666,
+            "reactive-flanks": 0.7916666666666666,
+            "learned-flanks": 0.8125
+          },
+          "v18/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.7083333333333334,
+            "steady-flanks": 0.6458333333333334,
+            "reactive-flanks": 0.6666666666666666,
+            "learned-flanks": 0.7083333333333334
+          },
+          "v18/shield": {
+            "fixed-320": 0.75,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.625,
+            "reactive-flanks": 0.6458333333333334,
+            "learned-flanks": 0.75
+          },
+          "v18/spider": {
+            "fixed-320": 0.5208333333333334,
+            "combine-fixed-route": 0.5,
+            "steady-flanks": 0.5416666666666666,
+            "reactive-flanks": 0.6041666666666666,
+            "learned-flanks": 0.5625
+          }
+        },
+        "deployment": {
+          "salvo-or-pressure/approach": {
+            "fixed-320": 0.55,
+            "combine-fixed-route": 0.6,
+            "steady-flanks": 0.5333333333333333,
+            "reactive-flanks": 0.5333333333333333,
+            "learned-flanks": 0.6
+          },
+          "salvo-or-pressure/generated": {
+            "fixed-320": 0.7,
+            "combine-fixed-route": 0.7,
+            "steady-flanks": 0.7,
+            "reactive-flanks": 0.7083333333333334,
+            "learned-flanks": 0.6916666666666667
+          },
+          "salvo/approach": {
+            "fixed-320": 0.6583333333333333,
+            "combine-fixed-route": 0.625,
+            "steady-flanks": 0.5083333333333333,
+            "reactive-flanks": 0.5166666666666667,
+            "learned-flanks": 0.625
+          },
+          "salvo/generated": {
+            "fixed-320": 0.7,
+            "combine-fixed-route": 0.7,
+            "steady-flanks": 0.7,
+            "reactive-flanks": 0.7083333333333334,
+            "learned-flanks": 0.6916666666666667
+          },
+          "v18/approach": {
+            "fixed-320": 0.6833333333333333,
+            "combine-fixed-route": 0.6833333333333333,
+            "steady-flanks": 0.5333333333333333,
+            "reactive-flanks": 0.5416666666666666,
+            "learned-flanks": 0.6833333333333333
+          },
+          "v18/generated": {
+            "fixed-320": 0.725,
+            "combine-fixed-route": 0.75,
+            "steady-flanks": 0.75,
+            "reactive-flanks": 0.7833333333333333,
+            "learned-flanks": 0.7666666666666667
+          }
+        },
+        "roster": {
+          "salvo-or-pressure/mixed": {
+            "fixed-320": 0.5333333333333333,
+            "combine-fixed-route": 0.5416666666666666,
+            "steady-flanks": 0.5166666666666667,
+            "reactive-flanks": 0.5166666666666667,
+            "learned-flanks": 0.5333333333333333
+          },
+          "salvo-or-pressure/standard": {
+            "fixed-320": 0.7166666666666667,
+            "combine-fixed-route": 0.7583333333333333,
+            "steady-flanks": 0.7166666666666667,
+            "reactive-flanks": 0.725,
+            "learned-flanks": 0.7583333333333333
+          },
+          "salvo/mixed": {
+            "fixed-320": 0.6,
+            "combine-fixed-route": 0.6083333333333333,
+            "steady-flanks": 0.5583333333333333,
+            "reactive-flanks": 0.5583333333333333,
+            "learned-flanks": 0.6
+          },
+          "salvo/standard": {
+            "fixed-320": 0.7583333333333333,
+            "combine-fixed-route": 0.7166666666666667,
+            "steady-flanks": 0.65,
+            "reactive-flanks": 0.6666666666666666,
+            "learned-flanks": 0.7166666666666667
+          },
+          "v18/mixed": {
+            "fixed-320": 0.6166666666666667,
+            "combine-fixed-route": 0.6333333333333333,
+            "steady-flanks": 0.5916666666666667,
+            "reactive-flanks": 0.6083333333333333,
+            "learned-flanks": 0.6416666666666667
+          },
+          "v18/standard": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.8,
+            "steady-flanks": 0.6916666666666667,
+            "reactive-flanks": 0.7166666666666667,
+            "learned-flanks": 0.8083333333333333
+          }
+        }
+      },
+      "comparison": {
+        "pooled": {
+          "steady-flanks": {
+            "delta_points": -0.05555555555555555,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.044444444444444446,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": 0.0,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "v18": {
+          "steady-flanks": {
+            "delta_points": -0.075,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.05416666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": 0.008333333333333333,
+            "seeds": 3,
+            "exact_one_sided_p": 0.5
+          }
+        },
+        "salvo": {
+          "steady-flanks": {
+            "delta_points": -0.058333333333333334,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          },
+          "reactive-flanks": {
+            "delta_points": -0.05,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "salvo-or-pressure": {
+          "steady-flanks": {
+            "delta_points": -0.03333333333333333,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "reactive-flanks": {
+            "delta_points": -0.029166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 0.875
+          },
+          "learned-flanks": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 3,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "ceiling": {
+        "v18": 0.7458333333333333,
+        "salvo": 0.7125,
+        "salvo-or-pressure": 0.7041666666666667
+      },
+      "paired_action_counts": {
+        "fixed-320": {},
+        "combine-fixed-route": {},
+        "steady-flanks": {
+          "12": 51
+        },
+        "reactive-flanks": {
+          "13": 54
+        },
+        "learned-flanks": {
+          "12": 3,
+          "13": 6
+        }
+      },
+      "forecast_ticks": {
+        "fixed-320": 95419,
+        "combine-fixed-route": 94982,
+        "steady-flanks": 96500,
+        "reactive-flanks": 95993,
+        "learned-flanks": 95210
+      }
+    }
+  },
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 2.3937499936437234,
+      "cuda": 1.4072499907342717
+    },
+    "coefficient_parity": true,
+    "examples": 452,
+    "mean_gain": 23,
+    "mean_harm": 53
+  },
+  "weights": [
+    -172,
+    8,
+    68,
+    -233,
+    68,
+    -233,
+    0,
+    0,
+    -186,
+    298,
+    163,
+    636,
+    -275,
+    -560,
+    -147,
+    0,
+    648,
+    890,
+    -16,
+    27,
+    -671,
+    5,
+    -461,
+    -131,
+    0,
+    0,
+    0,
+    0,
+    159,
+    0,
+    111,
+    0,
+    -357,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    -3,
+    0,
+    -354,
+    0,
+    270,
+    0,
+    0,
+    0,
+    -86,
+    -43,
+    -8,
+    -170,
+    -177,
+    112,
+    115,
+    -22,
+    0,
+    24,
+    532,
+    -591,
+    58,
+    -36,
+    -206,
+    -139,
+    -86,
+    -3,
+    51,
+    -193,
+    204,
+    115,
+    -92,
+    279
+  ],
+  "margin": 0.035
+}

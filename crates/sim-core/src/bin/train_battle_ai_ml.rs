@@ -52,6 +52,7 @@
 //!   Add `--meta-order-preview` to stop at the last requested checkpoint.
 //!   Add `--meta-order-context` to include initial policy features in the candidate descriptor table.
 //!   Add `--meta-combined-orders` with `--meta-order-actions` to append four route-and-salvo choices.
+//!   Add `--meta-paired-flanks` with `--meta-combined-orders` to append two paired flank choices.
 
 use fx::rng::Rng;
 use modding::battle_ai_ml::{
@@ -3158,6 +3159,7 @@ struct MetaLeague {
     opening_only: bool,
     order_actions: bool,
     combined_orders: bool,
+    paired_flanks: bool,
     order_ticks: u32,
 }
 
@@ -3183,7 +3185,7 @@ struct MetaOpeningOrders {
 
 impl MetaLeague {
     fn action_count(&self) -> usize {
-        self.packs.len() + meta_order_count(self.order_actions, self.combined_orders)
+        self.packs.len() + meta_order_count(self.order_actions, self.combined_orders, self.paired_flanks)
     }
 
     fn fight(
@@ -3332,9 +3334,10 @@ impl MetaLeague {
     }
 }
 
-fn meta_order_count(order_actions: bool, combined_orders: bool) -> usize {
+fn meta_order_count(order_actions: bool, combined_orders: bool, paired_flanks: bool) -> usize {
     usize::from(order_actions) * formation::META_ORDER_ACTIONS.len()
         + usize::from(combined_orders) * formation::META_COMBINED_ROUTES.len()
+        + usize::from(paired_flanks) * formation::META_PAIRED_ORDERS
 }
 
 fn finish_meta_opening_orders(
@@ -3415,7 +3418,7 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
         ));
         let mut rows = String::new();
         let packs = std::iter::repeat_n([1, 0, 0, 0, 0, 0, 0, 0], league.packs.len());
-        let count = meta_order_count(league.order_actions, league.combined_orders);
+        let count = meta_order_count(league.order_actions, league.combined_orders, league.paired_flanks);
         let orders = formation::OpeningOrderPolicy::all(&world, &observation, allied, arena.ticks, count)
             .map(|policy| policy.map_or([0; 8], |mut plan| {
                 let proposed = plan.first_orders(&world, &observation, allied);
@@ -3635,6 +3638,7 @@ fn rollout_meta(args: &[String]) {
     let mut action_table = false;
     let mut order_actions = false;
     let mut combined_orders = false;
+    let mut paired_flanks = false;
     let mut order_ticks = None;
     let mut order_features = false;
     let mut include_context = false;
@@ -3664,6 +3668,10 @@ fn rollout_meta(args: &[String]) {
         }
         if path == "--meta-combined-orders" {
             combined_orders = true;
+            continue;
+        }
+        if path == "--meta-paired-flanks" {
+            paired_flanks = true;
             continue;
         }
         if let Some(ticks) = path.strip_prefix("--meta-order-ticks=") {
@@ -3716,6 +3724,7 @@ fn rollout_meta(args: &[String]) {
     }
     assert!(packs.len() >= 2, "self-play needs Rules and at least one ML action");
     assert!(!combined_orders || order_actions, "combined orders require --meta-order-actions");
+    assert!(!paired_flanks || combined_orders, "paired flanks require --meta-combined-orders");
     assert!(order_ticks.is_none() || order_actions, "order ticks require --meta-order-actions");
     let order_ticks = order_ticks.unwrap_or(1);
     assert!(order_ticks > 0, "order ticks must be positive");
@@ -3729,13 +3738,13 @@ fn rollout_meta(args: &[String]) {
     assert!(action_plan.is_none() || (action_table && order_actions), "opening plan requires an order action table");
     assert!(!partial_plan || action_plan.is_some(), "partial opening plans require --meta-order-plan");
     assert!(!preview || !checkpoints.is_empty(), "opening preview requires checkpoints");
-    let actions = packs.len() + meta_order_count(order_actions, combined_orders);
+    let actions = packs.len() + meta_order_count(order_actions, combined_orders, paired_flanks);
     let learner = MetaPolicy::read(learner_path, actions);
     let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, actions));
     let opponent_exploration = if baseline_path.is_some() || action_table { 0 } else { exploration / 2 };
     let league = MetaLeague {
         packs, learner, opponent, exploration, opponent_exploration, seed,
-        save_trace: trace_path != "-", rules_opening_ticks, opening_only, order_actions, combined_orders, order_ticks,
+        save_trace: trace_path != "-", rules_opening_ticks, opening_only, order_actions, combined_orders, paired_flanks, order_ticks,
     };
     let split = if league.opponent.is_some() { Split::Train } else { Split::Holdout };
     assert!(baseline_path.is_none() || league.opponent.is_some(), "baseline requires a frozen opponent policy");
@@ -3793,6 +3802,7 @@ fn rollout_meta(args: &[String]) {
             opening_only,
             order_actions,
             combined_orders,
+            paired_flanks,
             order_ticks,
         };
         let outcomes: Vec<_> = arenas
