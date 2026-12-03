@@ -1,0 +1,5709 @@
+{
+  "assets": {
+    "scorer": "4e48157e72692c7b533bedae30b61d5f060dae0c060466f973ab036010876658",
+    "worker": "4c83f22d3a86c338886c0bfbea0d4be19ccb09f058f3cd299ae5fa6fe6edd870",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "source": "3a7cc1549cf9423a2fc272baa081961772005fa72a1dd61012ced1ff04b3ff66",
+    "fitted": "4aca7afc076017bda6422d35754b8cf29efc59477a36a4913b6c4fd6dd6c5762",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "followup": "2470eb6fab60f2e02e1fc4050a0f18284c07f07fa1bb21a9db4b4be53c407348",
+    "model": "271de0ef20289ba4af5bb984ed44d6c8dfb0190df2641038182d7cc300a2e6ce",
+    "native_reader": "5be25325145d7f2ec804fe3f0decb77f7dbab3bffd0f6fa5f67d41d0dc3dcc81",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "delay": 40,
+  "followup_horizon": 80,
+  "direct_margin": 0.1,
+  "overall": {
+    "games": 80,
+    "second_deadlines": 80,
+    "after_continue": 28,
+    "oracle_improved_after_continue": 6,
+    "kinds": {
+      "target": {
+        "offered": 129,
+        "better": 3,
+        "worse": 34
+      },
+      "route": {
+        "offered": 382,
+        "better": 11,
+        "worse": 90
+      },
+      "joint": {
+        "offered": 96,
+        "better": 5,
+        "worse": 24
+      },
+      "pair": {
+        "offered": 427,
+        "better": 14,
+        "worse": 128
+      }
+    },
+    "exclusive_oracle_gains": {
+      "target": 0,
+      "route": 2,
+      "joint": 0,
+      "pair": 2
+    },
+    "points": {
+      "fixed-three": 0.75,
+      "ridge-continue": 0.79375,
+      "fixed-second-80": 0.79375,
+      "prior-second-80": 0.76875,
+      "learned-second-80": 0.79375,
+      "direct-second": 0.725,
+      "direct-second-margin": 0.78125,
+      "combined-direct-second": 0.74375,
+      "oracle": 0.88125
+    }
+  },
+  "comparisons": {
+    "fixed-three": {
+      "delta_points": -0.04375,
+      "seeds": 20,
+      "exact_one_sided_p": 0.8984375,
+      "games": 80,
+      "decisive_seeds": 8,
+      "minimum_attainable_p": 0.00390625,
+      "improved_games": 6,
+      "regressed_games": 9,
+      "points": {
+        "fixed-three": 0.75,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "fixed-three": 66995,
+        "ridge-continue": 68864
+      }
+    },
+    "ridge-continue": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "ridge-continue": 68864
+      }
+    },
+    "fixed-second-80": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "fixed-second-80": 0.79375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "fixed-second-80": 80858,
+        "ridge-continue": 68864
+      }
+    },
+    "prior-second-80": {
+      "delta_points": -0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 0,
+      "regressed_games": 2,
+      "points": {
+        "prior-second-80": 0.76875,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "prior-second-80": 80864,
+        "ridge-continue": 68864
+      }
+    },
+    "learned-second-80": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "learned-second-80": 0.79375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "learned-second-80": 76188,
+        "ridge-continue": 68864
+      }
+    },
+    "direct-second": {
+      "delta_points": -0.06875,
+      "seeds": 20,
+      "exact_one_sided_p": 0.984375,
+      "games": 80,
+      "decisive_seeds": 6,
+      "minimum_attainable_p": 0.015625,
+      "improved_games": 3,
+      "regressed_games": 11,
+      "points": {
+        "direct-second": 0.725,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "direct-second": 68864,
+        "ridge-continue": 68864
+      },
+      "p_holm": 1.0
+    },
+    "direct-second-margin": {
+      "delta_points": -0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 0,
+      "regressed_games": 2,
+      "points": {
+        "direct-second-margin": 0.78125,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "direct-second-margin": 68864,
+        "ridge-continue": 68864
+      },
+      "p_holm": 1.0
+    },
+    "combined-direct-second": {
+      "delta_points": -0.05,
+      "seeds": 20,
+      "exact_one_sided_p": 0.953125,
+      "games": 80,
+      "decisive_seeds": 6,
+      "minimum_attainable_p": 0.015625,
+      "improved_games": 3,
+      "regressed_games": 10,
+      "points": {
+        "combined-direct-second": 0.74375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "combined-direct-second": 68864,
+        "ridge-continue": 68864
+      },
+      "p_holm": 1.0
+    },
+    "oracle": {
+      "delta_points": 0.0875,
+      "seeds": 20,
+      "exact_one_sided_p": 0.0078125,
+      "games": 80,
+      "decisive_seeds": 7,
+      "minimum_attainable_p": 0.0078125,
+      "improved_games": 10,
+      "regressed_games": 0,
+      "points": {
+        "oracle": 0.88125,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "oracle": 68864,
+        "ridge-continue": 68864
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "second_deadlines": 16,
+        "after_continue": 6,
+        "oracle_improved_after_continue": 2,
+        "kinds": {
+          "target": {
+            "offered": 12,
+            "better": 0,
+            "worse": 3
+          },
+          "route": {
+            "offered": 74,
+            "better": 4,
+            "worse": 17
+          },
+          "joint": {
+            "offered": 12,
+            "better": 0,
+            "worse": 3
+          },
+          "pair": {
+            "offered": 62,
+            "better": 2,
+            "worse": 16
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 1,
+          "joint": 0,
+          "pair": 0
+        },
+        "points": {
+          "fixed-three": 0.84375,
+          "ridge-continue": 0.78125,
+          "fixed-second-80": 0.78125,
+          "prior-second-80": 0.78125,
+          "learned-second-80": 0.78125,
+          "direct-second": 0.59375,
+          "direct-second-margin": 0.71875,
+          "combined-direct-second": 0.6875,
+          "oracle": 0.875
+        }
+      },
+      "open": {
+        "games": 16,
+        "second_deadlines": 16,
+        "after_continue": 2,
+        "oracle_improved_after_continue": 1,
+        "kinds": {
+          "target": {
+            "offered": 54,
+            "better": 2,
+            "worse": 18
+          },
+          "route": {
+            "offered": 80,
+            "better": 1,
+            "worse": 14
+          },
+          "joint": {
+            "offered": 24,
+            "better": 1,
+            "worse": 9
+          },
+          "pair": {
+            "offered": 116,
+            "better": 5,
+            "worse": 42
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 0,
+          "joint": 0,
+          "pair": 1
+        },
+        "points": {
+          "fixed-three": 0.8125,
+          "ridge-continue": 0.9375,
+          "fixed-second-80": 0.9375,
+          "prior-second-80": 0.9375,
+          "learned-second-80": 0.9375,
+          "direct-second": 0.9375,
+          "direct-second-margin": 0.9375,
+          "combined-direct-second": 0.9375,
+          "oracle": 1.0
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "second_deadlines": 16,
+        "after_continue": 8,
+        "oracle_improved_after_continue": 2,
+        "kinds": {
+          "target": {
+            "offered": 25,
+            "better": 0,
+            "worse": 1
+          },
+          "route": {
+            "offered": 74,
+            "better": 3,
+            "worse": 11
+          },
+          "joint": {
+            "offered": 23,
+            "better": 1,
+            "worse": 2
+          },
+          "pair": {
+            "offered": 79,
+            "better": 5,
+            "worse": 20
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 1,
+          "joint": 0,
+          "pair": 1
+        },
+        "points": {
+          "fixed-three": 0.625,
+          "ridge-continue": 0.625,
+          "fixed-second-80": 0.625,
+          "prior-second-80": 0.625,
+          "learned-second-80": 0.625,
+          "direct-second": 0.5625,
+          "direct-second-margin": 0.625,
+          "combined-direct-second": 0.53125,
+          "oracle": 0.78125
+        }
+      },
+      "shield": {
+        "games": 16,
+        "second_deadlines": 16,
+        "after_continue": 3,
+        "oracle_improved_after_continue": 0,
+        "kinds": {
+          "target": {
+            "offered": 17,
+            "better": 0,
+            "worse": 4
+          },
+          "route": {
+            "offered": 75,
+            "better": 1,
+            "worse": 15
+          },
+          "joint": {
+            "offered": 18,
+            "better": 1,
+            "worse": 3
+          },
+          "pair": {
+            "offered": 92,
+            "better": 0,
+            "worse": 22
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 0,
+          "joint": 0,
+          "pair": 0
+        },
+        "points": {
+          "fixed-three": 0.71875,
+          "ridge-continue": 0.8125,
+          "fixed-second-80": 0.8125,
+          "prior-second-80": 0.8125,
+          "learned-second-80": 0.8125,
+          "direct-second": 0.78125,
+          "direct-second-margin": 0.8125,
+          "combined-direct-second": 0.75,
+          "oracle": 0.875
+        }
+      },
+      "spider": {
+        "games": 16,
+        "second_deadlines": 16,
+        "after_continue": 9,
+        "oracle_improved_after_continue": 1,
+        "kinds": {
+          "target": {
+            "offered": 21,
+            "better": 1,
+            "worse": 8
+          },
+          "route": {
+            "offered": 79,
+            "better": 2,
+            "worse": 33
+          },
+          "joint": {
+            "offered": 19,
+            "better": 2,
+            "worse": 7
+          },
+          "pair": {
+            "offered": 78,
+            "better": 2,
+            "worse": 28
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 0,
+          "joint": 0,
+          "pair": 0
+        },
+        "points": {
+          "fixed-three": 0.75,
+          "ridge-continue": 0.8125,
+          "fixed-second-80": 0.8125,
+          "prior-second-80": 0.6875,
+          "learned-second-80": 0.8125,
+          "direct-second": 0.75,
+          "direct-second-margin": 0.8125,
+          "combined-direct-second": 0.8125,
+          "oracle": 0.875
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "second_deadlines": 40,
+        "after_continue": 17,
+        "oracle_improved_after_continue": 4,
+        "kinds": {
+          "target": {
+            "offered": 53,
+            "better": 3,
+            "worse": 18
+          },
+          "route": {
+            "offered": 193,
+            "better": 9,
+            "worse": 55
+          },
+          "joint": {
+            "offered": 32,
+            "better": 5,
+            "worse": 8
+          },
+          "pair": {
+            "offered": 188,
+            "better": 12,
+            "worse": 75
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 2,
+          "joint": 0,
+          "pair": 2
+        },
+        "points": {
+          "fixed-three": 0.8125,
+          "ridge-continue": 0.7625,
+          "fixed-second-80": 0.7625,
+          "prior-second-80": 0.7625,
+          "learned-second-80": 0.7625,
+          "direct-second": 0.725,
+          "direct-second-margin": 0.7625,
+          "combined-direct-second": 0.75,
+          "oracle": 0.9125
+        }
+      },
+      "close": {
+        "games": 40,
+        "second_deadlines": 40,
+        "after_continue": 11,
+        "oracle_improved_after_continue": 2,
+        "kinds": {
+          "target": {
+            "offered": 76,
+            "better": 0,
+            "worse": 16
+          },
+          "route": {
+            "offered": 189,
+            "better": 2,
+            "worse": 35
+          },
+          "joint": {
+            "offered": 64,
+            "better": 0,
+            "worse": 16
+          },
+          "pair": {
+            "offered": 239,
+            "better": 2,
+            "worse": 53
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 0,
+          "joint": 0,
+          "pair": 0
+        },
+        "points": {
+          "fixed-three": 0.6875,
+          "ridge-continue": 0.825,
+          "fixed-second-80": 0.825,
+          "prior-second-80": 0.775,
+          "learned-second-80": 0.825,
+          "direct-second": 0.725,
+          "direct-second-margin": 0.8,
+          "combined-direct-second": 0.7375,
+          "oracle": 0.85
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "second_deadlines": 40,
+        "after_continue": 13,
+        "oracle_improved_after_continue": 2,
+        "kinds": {
+          "target": {
+            "offered": 62,
+            "better": 0,
+            "worse": 18
+          },
+          "route": {
+            "offered": 187,
+            "better": 3,
+            "worse": 55
+          },
+          "joint": {
+            "offered": 45,
+            "better": 1,
+            "worse": 11
+          },
+          "pair": {
+            "offered": 209,
+            "better": 6,
+            "worse": 61
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 0,
+          "joint": 0,
+          "pair": 1
+        },
+        "points": {
+          "fixed-three": 0.7625,
+          "ridge-continue": 0.8125,
+          "fixed-second-80": 0.8125,
+          "prior-second-80": 0.7875,
+          "learned-second-80": 0.8125,
+          "direct-second": 0.7125,
+          "direct-second-margin": 0.8,
+          "combined-direct-second": 0.775,
+          "oracle": 0.8625
+        }
+      },
+      "v18": {
+        "games": 40,
+        "second_deadlines": 40,
+        "after_continue": 15,
+        "oracle_improved_after_continue": 4,
+        "kinds": {
+          "target": {
+            "offered": 67,
+            "better": 3,
+            "worse": 16
+          },
+          "route": {
+            "offered": 195,
+            "better": 8,
+            "worse": 35
+          },
+          "joint": {
+            "offered": 51,
+            "better": 4,
+            "worse": 13
+          },
+          "pair": {
+            "offered": 218,
+            "better": 8,
+            "worse": 67
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 2,
+          "joint": 0,
+          "pair": 1
+        },
+        "points": {
+          "fixed-three": 0.7375,
+          "ridge-continue": 0.775,
+          "fixed-second-80": 0.775,
+          "prior-second-80": 0.75,
+          "learned-second-80": 0.775,
+          "direct-second": 0.7375,
+          "direct-second-margin": 0.7625,
+          "combined-direct-second": 0.7125,
+          "oracle": 0.9
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "second_deadlines": 40,
+        "after_continue": 9,
+        "oracle_improved_after_continue": 2,
+        "kinds": {
+          "target": {
+            "offered": 64,
+            "better": 0,
+            "worse": 24
+          },
+          "route": {
+            "offered": 198,
+            "better": 3,
+            "worse": 59
+          },
+          "joint": {
+            "offered": 50,
+            "better": 1,
+            "worse": 15
+          },
+          "pair": {
+            "offered": 231,
+            "better": 4,
+            "worse": 78
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 1,
+          "joint": 0,
+          "pair": 0
+        },
+        "points": {
+          "fixed-three": 0.875,
+          "ridge-continue": 0.9375,
+          "fixed-second-80": 0.9375,
+          "prior-second-80": 0.8875,
+          "learned-second-80": 0.9375,
+          "direct-second": 0.875,
+          "direct-second-margin": 0.9375,
+          "combined-direct-second": 0.85,
+          "oracle": 0.9875
+        }
+      },
+      "True": {
+        "games": 40,
+        "second_deadlines": 40,
+        "after_continue": 19,
+        "oracle_improved_after_continue": 4,
+        "kinds": {
+          "target": {
+            "offered": 65,
+            "better": 3,
+            "worse": 10
+          },
+          "route": {
+            "offered": 184,
+            "better": 8,
+            "worse": 31
+          },
+          "joint": {
+            "offered": 46,
+            "better": 4,
+            "worse": 9
+          },
+          "pair": {
+            "offered": 196,
+            "better": 10,
+            "worse": 50
+          }
+        },
+        "exclusive_oracle_gains": {
+          "target": 0,
+          "route": 1,
+          "joint": 0,
+          "pair": 2
+        },
+        "points": {
+          "fixed-three": 0.625,
+          "ridge-continue": 0.65,
+          "fixed-second-80": 0.65,
+          "prior-second-80": 0.65,
+          "learned-second-80": 0.65,
+          "direct-second": 0.575,
+          "direct-second-margin": 0.625,
+          "combined-direct-second": 0.6375,
+          "oracle": 0.775
+        }
+      }
+    }
+  },
+  "cpu_seconds": 2790.09375,
+  "runs": [
+    "rts-vox-current-followup-v1"
+  ],
+  "report_version": 30,
+  "index_sha256": "c7866a85020a96008c2985d79f55c0367aafbf0854e8b942bda4b997ce99ca2f",
+  "verified_tables": {
+    "current-followup-open-20264301-rules.tsv": "1329a81104cebbab25941c899593ea84dd03ddb718d155690ac92704059d4eeb",
+    "current-followup-open-20264301-v18.tsv": "1d40f308047236e4968529e9b6c380f72a7ce25e81e939b73c36cb1ffb3ed699",
+    "current-followup-crossing-20264302-rules.tsv": "1e33b0bc938d735d164e4ab1c7697f18453bb498f11bf22be29e9f50faca53ab",
+    "current-followup-crossing-20264302-v18.tsv": "54c2643f8da0d085101df839d20156237583982b36f89c21c79f037c8666b74e",
+    "current-followup-ridge-20264303-rules.tsv": "005d58f01ad68f9b7765252541e7da0bd57ae143333857eed2469be3ce47853f",
+    "current-followup-ridge-20264303-v18.tsv": "f50c4b0139742633b067989ca971f3f0e4f73c047a2130662c84dbb29a362cfd",
+    "current-followup-shield-20264304-rules.tsv": "4661634902b4fb355191acc8357d36249c1192a6f990a8b9d4fdce0ed70ea164",
+    "current-followup-shield-20264304-v18.tsv": "488bed83077ae771ace36b5f5ad3e110ddd2a12e58b54e7dea613a25d3a22e8a",
+    "current-followup-spider-20264305-rules.tsv": "4f51ed4b4cecc57d1f7637b038959d8c8fbc3f042fdfa86ae014926a1acc07c7",
+    "current-followup-spider-20264305-v18.tsv": "0417b9b6dea0e6bf6af537a7fd1ccde806fe13e6f2a28750ade3b87b1113a711",
+    "current-followup-open-20264306-rules.tsv": "06d0ec2ef7e451e782f4436017e5f60ded83221081522681886e0932adf1d7b8",
+    "current-followup-open-20264306-v18.tsv": "dcefa3c5b3ca9ffe8a1da1a6ecb7aa0fca9c59e02d92b0aa819a0f76f10762fa",
+    "current-followup-crossing-20264307-rules.tsv": "2779afc5a68b71ffd090f4d17a38e6c03896059a7b54a5f50816128a7e03cd0a",
+    "current-followup-crossing-20264307-v18.tsv": "58bcbefb898db5314b5d1f9bb5e807556b5b3f356e528e091fb7f84c35f63ebd",
+    "current-followup-ridge-20264308-rules.tsv": "d527be903c89f92e3b58e67650a511e696ec5b31bb4e1fe4db30a48b44fb3248",
+    "current-followup-ridge-20264308-v18.tsv": "d7e84d28e6d08fae7f398b8a9ae258f6d2b86814360b38ca9612cb79b3ad2304",
+    "current-followup-shield-20264309-rules.tsv": "9c95f1c9461973286cab767d5790f346b6a234da0e7c3cfccf6565a2a9542d36",
+    "current-followup-shield-20264309-v18.tsv": "44e1a27987d051b5fb901b88e77afa9e09889e3942eeb16d1736f48763b2944a",
+    "current-followup-spider-20264310-rules.tsv": "232a789f67e3c6fc1fee7062abaf80f9c03f121fd612a84526a2a5024d591041",
+    "current-followup-spider-20264310-v18.tsv": "c6177297a8dbcfb87b1fa4e7578d2010ffb205093de55f7047e5d06c941e5e40",
+    "current-followup-open-20264311-rules.tsv": "7e7e49a591532283ad8c292abe052803c126674dc5dc4796a6ddfc8cb10b4a95",
+    "current-followup-open-20264311-v18.tsv": "8990379168b78ee582d66adac5619eaa33ad0d3b0349ba2e5989721155382299",
+    "current-followup-crossing-20264312-rules.tsv": "2237d9542b013871c5cb16965f9a45e45d37838eca0d96a0343563242791e1dd",
+    "current-followup-crossing-20264312-v18.tsv": "c4e2c26f1bf42fa54aaacd00c48e2ece94a20fb6724496c1fd5b005dfe80ba86",
+    "current-followup-ridge-20264313-rules.tsv": "fe7ab738741d0f65796dd4bfa528eee500550152eb27568bf0d72ab583954713",
+    "current-followup-ridge-20264313-v18.tsv": "6ee021ac2ac4eb75f4cb27a2aaf9cd535049d695b49465deb68d834735974c66",
+    "current-followup-shield-20264314-rules.tsv": "e32a573fd4ccfcbafb9d236c5670b9f930c483aa27c4e237f280dded8ee1735a",
+    "current-followup-shield-20264314-v18.tsv": "10a5946498866310d9dce7af54e3ffa96e8b677d9e1345227c430fe27c9ef382",
+    "current-followup-spider-20264315-rules.tsv": "6313634b72209be0f4bb5b626bcf7ee5a7be39e64577bdf7599e44fc4ed89926",
+    "current-followup-spider-20264315-v18.tsv": "54f72bc1703f0adebd77f26ff0d01950d55c7a5e2f6724e3c594fa82f70dac06",
+    "current-followup-open-20264316-rules.tsv": "ef9e6756924321c384722234215a2042debb89ed81a4a36ccdae02abb0d14502",
+    "current-followup-open-20264316-v18.tsv": "c776eb53a9597acc537bd7e095a7412219e77aae0915f29ed654ed959c095875",
+    "current-followup-crossing-20264317-rules.tsv": "b54e995ca08ea2ddcb6392825a9899be45436d7a6aa6e3598f81e3b3a8a401bd",
+    "current-followup-crossing-20264317-v18.tsv": "78a509b19fa4482c5321f49fb0b91049d45479edfea7de632d9bb65fe4e01435",
+    "current-followup-ridge-20264318-rules.tsv": "72ebcf5a85d422fb3a9766a82e36c5a72f736002e0161ceecf545ce80e183e63",
+    "current-followup-ridge-20264318-v18.tsv": "de29e115a46d39aa801e3a74b6670b5a05d539cb3a5118b8c3064fdbe4b19796",
+    "current-followup-shield-20264319-rules.tsv": "a2fba3f0ac2875dc6cd9217df55f2af446f8a24c3102b57e9d33dc0ed6025f48",
+    "current-followup-shield-20264319-v18.tsv": "9ec6e39314b52df361696024ef7e9e370bb3c823effa1fe5b5209d1f42896de0",
+    "current-followup-spider-20264320-rules.tsv": "53a0b26b9498818ba049c5be91837c33d6dc27a0e3a4caca84553e8eedbffaac",
+    "current-followup-spider-20264320-v18.tsv": "75dbb8e48e247bdce8056067299de5558376de53fa2f0e78cd1c2f7ee9e1c042"
+  },
+  "changed_cases": [
+    {
+      "family": "ridge",
+      "seed": 20264303,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        1,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          241,
+          0,
+          860,
+          0,
+          4
+        ],
+        [
+          241,
+          0,
+          860,
+          0,
+          4
+        ],
+        [
+          241,
+          0,
+          860,
+          0,
+          4
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 6
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 2,
+        "2": 0,
+        "4": 3
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "ridge",
+      "seed": 20264303,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        2,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 0,
+        "1": 5,
+        "2": 0,
+        "4": 8
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 4
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "ridge",
+      "seed": 20264303,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        1,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          241,
+          0,
+          860,
+          0,
+          4
+        ],
+        [
+          241,
+          0,
+          860,
+          0,
+          4
+        ],
+        [
+          241,
+          0,
+          860,
+          0,
+          4
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ],
+        [
+          161,
+          0,
+          781,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 6
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 2,
+        "2": 0,
+        "4": 3
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "shield",
+      "seed": 20264304,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        4,
+        2,
+        16
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          3
+        ],
+        [
+          4,
+          1,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 2,
+        "1": 1,
+        "2": 1,
+        "4": 1
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        4,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 1,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 4,
+        "2": 1,
+        "4": 2
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        4,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 1,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 1,
+        "1": 4,
+        "2": 1,
+        "4": 6
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "open",
+      "seed": 20264306,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        2,
+        0,
+        4
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          9
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          949,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 1,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 1,
+        "2": 0,
+        "4": 5
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "crossing",
+      "seed": 20264307,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 60,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 100,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          496,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 0,
+        "1": 3,
+        "2": 0,
+        "4": 0
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 2,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "ridge",
+      "seed": 20264308,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_tick": 60,
+      "first_action": [
+        1,
+        0,
+        5
+      ],
+      "second_tick": 100,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          13
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          13
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          13
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 3,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 1,
+        "2": 0,
+        "4": 4
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "ridge",
+      "seed": 20264308,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 60,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 100,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          14
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          14
+        ],
+        [
+          2,
+          1,
+          2
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          14
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          951,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          791,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          870,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          870,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          870,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          791,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          791,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          791,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          791,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 3,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 2,
+        "2": 1,
+        "4": 4
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": [
+        1,
+        2,
+        4
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264308,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 60,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 100,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          13
+        ],
+        [
+          1,
+          0,
+          13
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          4,
+          8,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          789,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          949,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1028,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1028,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1028,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          949,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          949,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          949,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          949,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 3,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 1,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": [
+        1
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264309,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        4,
+        0,
+        4
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          2,
+          10
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 1,
+        "1": 5,
+        "2": 1,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 1,
+        "1": 3,
+        "2": 0,
+        "4": 2
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "crossing",
+      "seed": 20264312,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        -1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 1,
+        "4": 6
+      },
+      "better": {
+        "0": 0,
+        "1": 1,
+        "2": 0,
+        "4": 1
+      },
+      "worse": {
+        "0": 1,
+        "1": 4,
+        "2": 1,
+        "4": 5
+      },
+      "favorable_types": [
+        1,
+        4
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20264312,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        1,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          7
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          4,
+          1,
+          7
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 1,
+        "2": 0,
+        "4": 3
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "crossing",
+      "seed": 20264312,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          3
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        -1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 1,
+        "4": 6
+      },
+      "better": {
+        "0": 0,
+        "1": 1,
+        "2": 0,
+        "4": 1
+      },
+      "worse": {
+        "0": 1,
+        "1": 3,
+        "2": 1,
+        "4": 5
+      },
+      "favorable_types": [
+        1,
+        4
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20264312,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        2,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          7
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          1,
+          3
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          4,
+          1,
+          7
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        0,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 1,
+        "2": 1,
+        "4": 3
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "open",
+      "seed": 20264316,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        0,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          2
+        ],
+        [
+          4,
+          1,
+          2
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 4,
+        "1": 5,
+        "2": 1,
+        "4": 9
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 1
+      },
+      "worse": {
+        "0": 3,
+        "1": 3,
+        "2": 1,
+        "4": 7
+      },
+      "favorable_types": [
+        4
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20264316,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 0,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          2
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          13
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 4,
+        "1": 5,
+        "2": 1,
+        "4": 9
+      },
+      "better": {
+        "0": 2,
+        "1": 1,
+        "2": 1,
+        "4": 4
+      },
+      "worse": {
+        "0": 0,
+        "1": 2,
+        "2": 0,
+        "4": 5
+      },
+      "favorable_types": [
+        0,
+        1,
+        2,
+        4
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20264317,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 80,
+      "first_action": [
+        1,
+        0,
+        4
+      ],
+      "second_tick": 120,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        -1,
+        -1,
+        -1,
+        -1,
+        0,
+        -1,
+        -1,
+        0
+      ],
+      "work": [
+        [
+          244,
+          0,
+          757,
+          0,
+          3
+        ],
+        [
+          244,
+          0,
+          872,
+          0,
+          3
+        ],
+        [
+          324,
+          0,
+          951,
+          0,
+          4
+        ],
+        [
+          324,
+          0,
+          951,
+          0,
+          4
+        ],
+        [
+          324,
+          0,
+          951,
+          0,
+          4
+        ],
+        [
+          244,
+          0,
+          872,
+          0,
+          3
+        ],
+        [
+          244,
+          0,
+          872,
+          0,
+          3
+        ],
+        [
+          244,
+          0,
+          872,
+          0,
+          3
+        ],
+        [
+          244,
+          0,
+          872,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 0,
+        "1": 5,
+        "2": 0,
+        "4": 0
+      },
+      "better": {
+        "0": 0,
+        "1": 2,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": [
+        1
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264318,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 60,
+      "first_action": [
+        4,
+        0,
+        1
+      ],
+      "second_tick": 100,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          2,
+          11
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        0
+      ],
+      "work": [
+        [
+          157,
+          0,
+          429,
+          0,
+          3
+        ],
+        [
+          157,
+          0,
+          424,
+          0,
+          3
+        ],
+        [
+          237,
+          0,
+          503,
+          0,
+          4
+        ],
+        [
+          237,
+          0,
+          503,
+          0,
+          4
+        ],
+        [
+          157,
+          0,
+          424,
+          0,
+          3
+        ],
+        [
+          157,
+          0,
+          424,
+          0,
+          3
+        ],
+        [
+          157,
+          0,
+          424,
+          0,
+          3
+        ],
+        [
+          157,
+          0,
+          424,
+          0,
+          3
+        ],
+        [
+          157,
+          0,
+          424,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 0,
+        "1": 5,
+        "2": 0,
+        "4": 7
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 1
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": [
+        4
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264319,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_tick": 0,
+      "first_action": [
+        1,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          6
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 1,
+        "1": 5,
+        "2": 1,
+        "4": 4
+      },
+      "better": {
+        "0": 0,
+        "1": 1,
+        "2": 1,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": [
+        1,
+        2
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20264320,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_tick": 60,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 100,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 4,
+        "2": 2,
+        "4": 3
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 2,
+        "1": 4,
+        "2": 2,
+        "4": 3
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "spider",
+      "seed": 20264320,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_tick": 80,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 120,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          7
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          4,
+          1,
+          7
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          377,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          377,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          377,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          297,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 0,
+        "1": 5,
+        "2": 0,
+        "4": 6
+      },
+      "better": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "worse": {
+        "0": 0,
+        "1": 3,
+        "2": 0,
+        "4": 5
+      },
+      "favorable_types": []
+    },
+    {
+      "family": "spider",
+      "seed": 20264320,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_tick": 80,
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 120,
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          4,
+          6
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "checked": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          4,
+          4,
+          6
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        -1,
+        -1,
+        1
+      ],
+      "work": [
+        [
+          297,
+          0,
+          849,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          826,
+          0,
+          3
+        ],
+        [
+          377,
+          0,
+          905,
+          0,
+          4
+        ],
+        [
+          377,
+          0,
+          905,
+          0,
+          4
+        ],
+        [
+          377,
+          0,
+          905,
+          0,
+          4
+        ],
+        [
+          297,
+          0,
+          826,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          826,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          826,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          826,
+          0,
+          3
+        ]
+      ],
+      "offered": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 4
+      },
+      "better": {
+        "0": 1,
+        "1": 2,
+        "2": 2,
+        "4": 2
+      },
+      "worse": {
+        "0": 0,
+        "1": 0,
+        "2": 0,
+        "4": 0
+      },
+      "favorable_types": [
+        0,
+        1,
+        2,
+        4
+      ]
+    }
+  ]
+}

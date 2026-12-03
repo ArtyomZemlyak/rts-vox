@@ -35,7 +35,7 @@ def scopes():
                 yield family, seed, deployment, (i + distance) % 2 == 0, opponent
 
 
-def read_labels(raw, expected_arena):
+def read_labels(raw, expected_arena, *, recorded_policy=False):
     states = {"Allied": {}, "Enemy": {}}
     checks = {}
     with raw.open(newline="", encoding="utf-8") as file:
@@ -52,10 +52,12 @@ def read_labels(raw, expected_arena):
             assert row["arena"] == expected_arena and side in states
             assert len(action) == len(first) == 3 and action not in states[side]
             assert (action == contact.BASE or action[0] in (0, 1, 2, 4)) and all(type(x) is int and x >= 0 for x in action)
-            assert (first == contact.BASE or first[0] in (0, 1, 2)) and all(type(x) is int and x >= 0 for x in first)
+            assert (first == contact.BASE or first[0] in (0, 1, 2)
+                    or (recorded_policy and first[0] == 4 and first[1] < first[2]))
+            assert all(type(x) is int and x >= 0 for x in first)
             assert len(work) == 5 and all(type(x) is int and x >= 0 for x in work)
             assert work[1] == work[3] == 0 and work[4] <= 2 and sum(work[:3]) <= 3 * HORIZON
-            assert first != contact.BASE or tick == -1
+            assert recorded_policy or first != contact.BASE or tick == -1
             assert tick >= first_tick + DELAY if tick >= 0 else action == contact.BASE
             assert 0 <= preview_ticks <= LATE_HORIZON and (tick >= 0 or preview_ticks == 0)
             assert outcome in (-1, 0, 1) and math.isfinite(score) and preview_score.is_finite()

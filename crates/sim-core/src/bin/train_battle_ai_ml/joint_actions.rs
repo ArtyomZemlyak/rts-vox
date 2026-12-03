@@ -1215,6 +1215,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned follow-up delay"));
     let followup_first = flags.clone().find_map(|arg| arg.strip_prefix("--followup-first-orders="))
         .map(followup::recorded_orders);
+    let followup_after_continue = flags.clone().any(|arg| arg == "--followup-after-continue");
+    let followup_features = flags.clone().any(|arg| arg == "--followup-features-only");
     let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
     let label_orders = flags.clone().find_map(|arg| arg.strip_prefix("--label-contact-orders="))
         .map(requested_contact_orders);
@@ -1294,8 +1296,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let pair_slot = if forecast_batch { None } else { pair_slots.first().copied().flatten() };
     assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
             "paired moves are available for unweighted labels only");
-    assert!(label_orders.is_none() || (mode == DecisionMode::PairedMoveLabels && followup_delay.is_none()),
-            "selected contact labels need --label-paired-moves without follow-up options");
+    assert!(label_orders.is_none() || (mode == DecisionMode::PairedMoveLabels && followup_delay.is_none()) || followup_first.is_some(),
+            "selected contact labels need paired-move labels or recorded first orders");
     let include_context = fixed_swap || slate_prior.is_some() || late_weights.is_some()
         || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
@@ -1334,6 +1336,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         settings.validate_batch_slots(&policies, slots);
     }
     assert!(followup_first.is_none() || followup_delay.is_some(), "recorded first orders need --followup-after-order");
+    assert!(!followup_after_continue || followup_first.is_some(), "follow-up after continuing needs recorded first orders");
+    assert!(!followup_features || (followup_first.is_some() && label_orders.is_none()),
+            "follow-up features need recorded first orders and no selected label orders");
     if let Some(delay) = followup_delay {
         assert!(delay > 0 && !forecast_batch && !forecast_stats && !after_shot && !pair_geometry_only
             && contact_delay == 0 && late_weights.is_none()
@@ -1371,7 +1376,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
             | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange"
             | "--preview-maneuver" | "--label-paired-moves"
-            | "--forecast-fixed-swap")
+            | "--forecast-fixed-swap" | "--followup-after-continue" | "--followup-features-only")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
@@ -1405,10 +1410,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
                 Some(orders) => followup::FirstOrder::Recorded(orders[usize::from(!allied)]),
                 None => followup::FirstOrder::Forecast(forecast.expect("validated follow-up settings")),
             };
-            followup::trials(arena, &model, &opponent, allied, first, delay)
+            let selected_labels = label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]);
+            let options = followup::Options { first, delay, after_continue: followup_after_continue,
+                                               features_only: followup_features, selected_labels };
+            followup::trials(arena, &model, &opponent, allied, options)
         }).collect();
         let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
-        let mut output = String::from(followup::HEADER);
+        let mut output = String::from(if followup_features { followup::FEATURE_HEADER } else { followup::HEADER });
         for row in rows {
             output.push_str(&row);
         }

@@ -1,0 +1,991 @@
+{
+  "assets": {
+    "scorer": "8e47ccf2d9fb30cea70ac1bd433e97cf7982c2d0dffbfcad0aa853705b2ea292",
+    "source": "c7866a85020a96008c2985d79f55c0367aafbf0854e8b942bda4b997ce99ca2f",
+    "loader": "2ff557d953e2b1d491899095a001fd8a395b12b5dec75c2295d5c5cfd6c33449",
+    "replay": "4e48157e72692c7b533bedae30b61d5f060dae0c060466f973ab036010876658",
+    "followup": "2470eb6fab60f2e02e1fc4050a0f18284c07f07fa1bb21a9db4b4be53c407348"
+  },
+  "margin": 12,
+  "summary": {
+    "games": 80,
+    "points": {
+      "baseline": 0.79375,
+      "oracle": 0.88125,
+      "cutoff_oracle": 0.80625,
+      "cutoff_ranked": 0.79375
+    },
+    "opportunities": 10,
+    "no_improving_candidate_passes": 9,
+    "passing_improvement_ranks_behind": 0,
+    "ranked_improvements": 1,
+    "ranked_regressions": 1,
+    "slots": {
+      "fixed-80": {
+        "offered_improvements": 1,
+        "offered_improvements_passing": 0
+      },
+      "prior-80": {
+        "offered_improvements": 2,
+        "offered_improvements_passing": 0
+      },
+      "learned-80": {
+        "offered_improvements": 3,
+        "offered_improvements_passing": 0
+      }
+    }
+  },
+  "groups": {
+    "after-continue": {
+      "games": 28,
+      "points": {
+        "baseline": 0.75,
+        "oracle": 0.9107142857142857,
+        "cutoff_oracle": 0.7857142857142857,
+        "cutoff_ranked": 0.7857142857142857
+      },
+      "opportunities": 6,
+      "no_improving_candidate_passes": 5,
+      "passing_improvement_ranks_behind": 0,
+      "ranked_improvements": 1,
+      "ranked_regressions": 0,
+      "slots": {
+        "fixed-80": {
+          "offered_improvements": 0,
+          "offered_improvements_passing": 0
+        },
+        "prior-80": {
+          "offered_improvements": 2,
+          "offered_improvements_passing": 0
+        },
+        "learned-80": {
+          "offered_improvements": 2,
+          "offered_improvements_passing": 0
+        }
+      }
+    },
+    "after-change": {
+      "games": 52,
+      "points": {
+        "baseline": 0.8173076923076923,
+        "oracle": 0.8653846153846154,
+        "cutoff_oracle": 0.8173076923076923,
+        "cutoff_ranked": 0.7980769230769231
+      },
+      "opportunities": 4,
+      "no_improving_candidate_passes": 4,
+      "passing_improvement_ranks_behind": 0,
+      "ranked_improvements": 0,
+      "ranked_regressions": 1,
+      "slots": {
+        "fixed-80": {
+          "offered_improvements": 1,
+          "offered_improvements_passing": 0
+        },
+        "prior-80": {
+          "offered_improvements": 0,
+          "offered_improvements_passing": 0
+        },
+        "learned-80": {
+          "offered_improvements": 1,
+          "offered_improvements_passing": 0
+        }
+      }
+    }
+  },
+  "episodes": [
+    {
+      "seed": 20264308,
+      "side": "Enemy",
+      "opponent": "rules",
+      "family": "ridge",
+      "deployment": "approach",
+      "mixed": false,
+      "first": [
+        3,
+        0,
+        0
+      ],
+      "baseline": -1,
+      "oracle": 1,
+      "cutoff_ranked": -1,
+      "cutoff_oracle": -1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": 0.019524
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            2,
+            0,
+            0
+          ],
+          "margin": -0.031948
+        },
+        "learned-80": {
+          "outcome": 1,
+          "eligible": false,
+          "selected": [
+            4,
+            1,
+            14
+          ],
+          "margin": 0.088744
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": 0,
+          "margin": 0.00355
+        },
+        {
+          "action": [
+            1,
+            0,
+            14
+          ],
+          "outcome": 0,
+          "margin": 0.090519
+        },
+        {
+          "action": [
+            2,
+            1,
+            2
+          ],
+          "outcome": 1,
+          "margin": -0.044372
+        },
+        {
+          "action": [
+            4,
+            1,
+            2
+          ],
+          "outcome": 1,
+          "margin": -0.028398
+        },
+        {
+          "action": [
+            4,
+            1,
+            14
+          ],
+          "outcome": 1,
+          "margin": 0.088744
+        },
+        {
+          "action": [
+            4,
+            2,
+            14
+          ],
+          "outcome": 1,
+          "margin": 0.06567
+        },
+        {
+          "action": [
+            4,
+            12,
+            14
+          ],
+          "outcome": 1,
+          "margin": 0.086969
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264308,
+      "side": "Enemy",
+      "opponent": "v18",
+      "family": "ridge",
+      "deployment": "approach",
+      "mixed": false,
+      "first": [
+        3,
+        0,
+        0
+      ],
+      "baseline": -1,
+      "oracle": 1,
+      "cutoff_ranked": -1,
+      "cutoff_oracle": -1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": 0.021298
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            2,
+            0,
+            0
+          ],
+          "margin": -0.019524
+        },
+        "learned-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            4,
+            8,
+            12
+          ],
+          "margin": 0.014199
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            1,
+            0,
+            13
+          ],
+          "outcome": 1,
+          "margin": 0.015974
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264311,
+      "side": "Allied",
+      "opponent": "v18",
+      "family": "open",
+      "deployment": "close",
+      "mixed": true,
+      "first": [
+        4,
+        0,
+        14
+      ],
+      "baseline": 1,
+      "oracle": 1,
+      "cutoff_ranked": -1,
+      "cutoff_oracle": 1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": -0.256691
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            2,
+            0,
+            0
+          ],
+          "margin": -0.095294
+        },
+        "learned-80": {
+          "outcome": 1,
+          "eligible": false,
+          "selected": [
+            4,
+            12,
+            14
+          ],
+          "margin": 0.036821
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [],
+      "strongest_margin": 316.677879,
+      "passed_margin": 3
+    },
+    {
+      "seed": 20264312,
+      "side": "Allied",
+      "opponent": "rules",
+      "family": "crossing",
+      "deployment": "close",
+      "mixed": true,
+      "first": [
+        3,
+        0,
+        0
+      ],
+      "baseline": 0,
+      "oracle": 1,
+      "cutoff_ranked": 0,
+      "cutoff_oracle": 0,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": -0.299092
+        },
+        "prior-80": {
+          "outcome": 1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            1
+          ],
+          "margin": -0.186818
+        },
+        "learned-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            4,
+            0,
+            3
+          ],
+          "margin": 0.089416
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": 1,
+          "margin": -0.186818
+        },
+        {
+          "action": [
+            4,
+            0,
+            5
+          ],
+          "outcome": 1,
+          "margin": 0.008318
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264312,
+      "side": "Allied",
+      "opponent": "v18",
+      "family": "crossing",
+      "deployment": "close",
+      "mixed": true,
+      "first": [
+        3,
+        0,
+        0
+      ],
+      "baseline": 0,
+      "oracle": 1,
+      "cutoff_ranked": 0,
+      "cutoff_oracle": 0,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": -0.214182
+        },
+        "prior-80": {
+          "outcome": 1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            1
+          ],
+          "margin": -0.186818
+        },
+        "learned-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            4,
+            0,
+            3
+          ],
+          "margin": 0.089416
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": 1,
+          "margin": -0.186818
+        },
+        {
+          "action": [
+            4,
+            0,
+            5
+          ],
+          "outcome": 1,
+          "margin": 0.008318
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264316,
+      "side": "Enemy",
+      "opponent": "rules",
+      "family": "open",
+      "deployment": "approach",
+      "mixed": true,
+      "first": [
+        0,
+        0,
+        0
+      ],
+      "baseline": 0,
+      "oracle": 1,
+      "cutoff_ranked": 0,
+      "cutoff_oracle": 0,
+      "candidates": {
+        "fixed-80": {
+          "outcome": 0,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": 0.0
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            12
+          ],
+          "margin": 0.073985
+        },
+        "learned-80": {
+          "outcome": 0,
+          "eligible": false,
+          "selected": [
+            3,
+            0,
+            0
+          ],
+          "margin": 0.0
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            4,
+            1,
+            2
+          ],
+          "outcome": 1,
+          "margin": -0.003119
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264316,
+      "side": "Enemy",
+      "opponent": "v18",
+      "family": "open",
+      "deployment": "approach",
+      "mixed": true,
+      "first": [
+        3,
+        0,
+        0
+      ],
+      "baseline": 0,
+      "oracle": 1,
+      "cutoff_ranked": 0,
+      "cutoff_oracle": 0,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": 0.117874
+        },
+        "prior-80": {
+          "outcome": 0,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            13
+          ],
+          "margin": 0.084595
+        },
+        "learned-80": {
+          "outcome": 0,
+          "eligible": false,
+          "selected": [
+            3,
+            0,
+            0
+          ],
+          "margin": 0.0
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "margin": 0.0
+        },
+        {
+          "action": [
+            0,
+            3,
+            0
+          ],
+          "outcome": 1,
+          "margin": 0.0
+        },
+        {
+          "action": [
+            1,
+            0,
+            2
+          ],
+          "outcome": 1,
+          "margin": 0.0
+        },
+        {
+          "action": [
+            2,
+            0,
+            2
+          ],
+          "outcome": 1,
+          "margin": 0.0
+        },
+        {
+          "action": [
+            4,
+            0,
+            7
+          ],
+          "outcome": 1,
+          "margin": 0.095244
+        },
+        {
+          "action": [
+            4,
+            1,
+            2
+          ],
+          "outcome": 1,
+          "margin": -0.028552
+        },
+        {
+          "action": [
+            4,
+            1,
+            7
+          ],
+          "outcome": 1,
+          "margin": 0.096575
+        },
+        {
+          "action": [
+            4,
+            2,
+            7
+          ],
+          "outcome": 1,
+          "margin": 0.099238
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264317,
+      "side": "Enemy",
+      "opponent": "v18",
+      "family": "crossing",
+      "deployment": "approach",
+      "mixed": true,
+      "first": [
+        1,
+        0,
+        4
+      ],
+      "baseline": -1,
+      "oracle": 0,
+      "cutoff_ranked": -1,
+      "cutoff_oracle": -1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": 0.045748
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            1
+          ],
+          "margin": 0.142253
+        },
+        "learned-80": {
+          "outcome": 0,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            2
+          ],
+          "margin": 0.03743
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            1,
+            0,
+            2
+          ],
+          "outcome": 0,
+          "margin": 0.03743
+        },
+        {
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "outcome": 0,
+          "margin": 0.044094
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264318,
+      "side": "Enemy",
+      "opponent": "v18",
+      "family": "ridge",
+      "deployment": "approach",
+      "mixed": true,
+      "first": [
+        4,
+        0,
+        1
+      ],
+      "baseline": -1,
+      "oracle": 0,
+      "cutoff_ranked": -1,
+      "cutoff_oracle": -1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": -0.008405
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            11
+          ],
+          "margin": -0.00308
+        },
+        "learned-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            3,
+            0,
+            0
+          ],
+          "margin": 0.0
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            4,
+            2,
+            11
+          ],
+          "outcome": 0,
+          "margin": -0.077612
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264319,
+      "side": "Allied",
+      "opponent": "v18",
+      "family": "shield",
+      "deployment": "approach",
+      "mixed": true,
+      "first": [
+        1,
+        0,
+        1
+      ],
+      "baseline": -1,
+      "oracle": 1,
+      "cutoff_ranked": -1,
+      "cutoff_oracle": -1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": 1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": 0.0
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            6
+          ],
+          "margin": -0.012477
+        },
+        "learned-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            3,
+            0,
+            0
+          ],
+          "margin": 0.0
+        }
+      },
+      "eligible_improvements": 0,
+      "helpful": [
+        {
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "margin": 0.0
+        },
+        {
+          "action": [
+            2,
+            0,
+            6
+          ],
+          "outcome": 1,
+          "margin": -0.162196
+        }
+      ],
+      "strongest_margin": 0.0,
+      "passed_margin": 0
+    },
+    {
+      "seed": 20264320,
+      "side": "Enemy",
+      "opponent": "v18",
+      "family": "spider",
+      "deployment": "approach",
+      "mixed": true,
+      "first": [
+        3,
+        0,
+        0
+      ],
+      "baseline": -1,
+      "oracle": 1,
+      "cutoff_ranked": 1,
+      "cutoff_oracle": 1,
+      "candidates": {
+        "fixed-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            0
+          ],
+          "margin": -0.014824
+        },
+        "prior-80": {
+          "outcome": -1,
+          "eligible": false,
+          "selected": [
+            1,
+            0,
+            4
+          ],
+          "margin": 0.035602
+        },
+        "learned-80": {
+          "outcome": 1,
+          "eligible": false,
+          "selected": [
+            4,
+            4,
+            6
+          ],
+          "margin": -0.006238
+        }
+      },
+      "eligible_improvements": 1,
+      "helpful": [
+        {
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "margin": 0.014225
+        },
+        {
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "outcome": 1,
+          "margin": 0.043589
+        },
+        {
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "outcome": 1,
+          "margin": -0.002662
+        },
+        {
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "outcome": 1,
+          "margin": 339.673419
+        },
+        {
+          "action": [
+            2,
+            1,
+            4
+          ],
+          "outcome": 1,
+          "margin": -0.108272
+        },
+        {
+          "action": [
+            4,
+            4,
+            5
+          ],
+          "outcome": 1,
+          "margin": 0.003576
+        },
+        {
+          "action": [
+            4,
+            4,
+            6
+          ],
+          "outcome": 1,
+          "margin": -0.006238
+        }
+      ],
+      "strongest_margin": 339.673419,
+      "passed_margin": 1
+    }
+  ],
+  "run": "rts-vox-followup-errors-v1",
+  "report_version": 30,
+  "index_sha256": "ece0706759f45d8fffe66b4b2c4ef1b0e7cd5d724eb984dec896b98fffb9734c"
+}

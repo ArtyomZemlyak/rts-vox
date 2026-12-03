@@ -1,0 +1,64 @@
+{
+  "worker": "8a27e5e02af9f4af81fa711cce9cc8d41ea720d121eda6b94e7ff4934844c051",
+  "cases": [
+    {
+      "seed": 20264305,
+      "family": "spider",
+      "original_rows": 34,
+      "selected_rows": 4,
+      "selected": {
+        "Allied": [
+          4,
+          11,
+          12
+        ],
+        "Enemy": [
+          4,
+          3,
+          12
+        ]
+      },
+      "cpu_full": 192.15625,
+      "cpu_features": 18.71875,
+      "cpu_selected": 28.453125,
+      "full_used_same_worker": false,
+      "hashes": {
+        "current-followup-spider-20264305-v18.tsv": "0417b9b6dea0e6bf6af537a7fd1ccde806fe13e6f2a28750ade3b87b1113a711",
+        "scout-20264305.tsv": "b5603048545a2e9877314ac47347a18d8fe6ebba8201dd3c73b54ddf4147d1eb",
+        "selected-20264305.tsv": "e36758dc9bc28d944811a15452fcc773a85212ef54dc3d782db8827a003e7134"
+      },
+      "cpu_scout_plus_selected": 47.171875,
+      "speedup": 4.073534282875125
+    },
+    {
+      "seed": 20264307,
+      "family": "crossing",
+      "original_rows": 12,
+      "selected_rows": 4,
+      "selected": {
+        "Allied": [
+          1,
+          0,
+          4
+        ],
+        "Enemy": [
+          1,
+          0,
+          4
+        ]
+      },
+      "cpu_full": 39.65625,
+      "cpu_features": 17.375,
+      "cpu_selected": 17.5625,
+      "full_used_same_worker": true,
+      "hashes": {
+        "current-followup-crossing-20264307-v18.tsv": "58bcbefb898db5314b5d1f9bb5e807556b5b3f356e528e091fb7f84c35f63ebd",
+        "scout-20264307.tsv": "d196f1f8eefe3271828dd6a01162065bd604f988f98d308a241bec1be8a02040",
+        "selected-20264307.tsv": "ba969ca955aab756257724abc9fafd9c1dd09c0fd353a5d69bb7e077408ff1e8"
+      },
+      "cpu_scout_plus_selected": 34.9375,
+      "speedup": 1.135062611806798
+    }
+  ],
+  "source": "native replay parity and single CPU measurements"
+}
