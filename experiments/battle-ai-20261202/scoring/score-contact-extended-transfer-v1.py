@@ -110,10 +110,10 @@ def evaluate(scope, prior, ridge, enlarged, after_weights):
         mapped = {k: ([points[CHECKPOINTS.index(h)] if h in CHECKPOINTS else None for h in long.CHECKPOINTS], None)
                   for k, (_, _, points) in data.items()}
         slates = {}
-        for name, orders in lists[side].items():
+        for slate_name, orders in lists[side].items():
             choices, eligible, offset, ceiling = long.realloc(battle, orders, mapped, after_weights)
-            slates[name] = dict(orders=orders, choices=choices, points={k: battle.points[a] for k, a in choices.items()},
-                                eligible=eligible, horizon=offset, oracle=ceiling)
+            slates[slate_name] = dict(orders=orders, choices=choices, points={k: battle.points[a] for k, a in choices.items()},
+                                      eligible=eligible, horizon=offset, oracle=ceiling)
         rows.append(dict(side=side, tick=ticks[side], slates=slates))
     case = dict(family=family, seed=seed, deployment=deployment, mixed=mixed, opponent=opponent, states=rows,
                 cpu_seconds={"screen": screen_cpu, "label": label_cpu},
