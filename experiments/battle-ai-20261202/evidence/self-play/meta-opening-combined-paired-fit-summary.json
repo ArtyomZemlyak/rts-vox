@@ -1,0 +1,779 @@
+{
+  "run": "rts-vox-meta-combined-paired-fit-v1",
+  "generation": "df194cc3dc150af2942ba6bd66a4762dc17571ba8803c2a00aca25c771d6ba8d",
+  "submission_command": "cmd_ba7d623f723315dd4bf289d70cf9a5f2",
+  "report_version": 31,
+  "raw_sha256": "bfb7d68f54b0e0c3d6f7a138fe67d934e9febfdb24fff534f2a7e16cd3a32e88",
+  "assets": {
+    "scorer": "6fa3902fe6527b4a06719d943d6fc8c5b6a34c798fd9f17616a8c013d6ff4e5a",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "coverage": "8b4335d0e603e4ee7cbe79023ed4cf5793993fbdbffae5decd86d3e96f1434cd",
+    "fresh_reader": "8abb5e9391a26b886a1d2ee0e6d8d01659d0b0e8240e9f7c940e1284842812c6",
+    "fresh": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+    "frozen_fit": "641b2c1527fa2c7f284790cc7eb4b2f7c9b808925c96c285b845702d37f962ae",
+    "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+    "pair_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "sparse_reader": "bc3867cb141259ba817656b686eb74b659489e077df91138b99039dff19fc3d1",
+    "recorded": "6ad835df47c7756e366c8021c8c48587c313752ed303905038c2072e56194073",
+    "label_reader": "8f2122ca3c77713efebc9fb5910d3e929a38ccbbb8b924d7ab3f352e6614f70d",
+    "completed_labels": "db9129932d116ddc1c981efeea1ad3c8cc96a53d244f2d765cccf62fa0f82c6d",
+    "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+    "value_reader": "3f596463978706b959e0122f3a3e11224a86d88cec786844b31d7a1911b6d23d",
+    "combined_reader": "b372b8e0e1d20dabc1abfe519264921ac561360688954b639a6fafd03cb155b6",
+    "combined_labels": "56f559b2485e34f20dccaca7dce3e5326a09bc67faf64d8501118b7f854e92a2",
+    "fit_reader": "8b7eac42b675b8fdf0ce584802244e110876eec91c0217df242e315a8a6fe889",
+    "frozen_model": "7649eff446b00ae982ef7bcae5e605d2ed6ca915bfe08c16caeb6bd386570dc4",
+    "held_reader": "1179af4c931acdce5d1cee84f94acae2ce37b13eb2cf694ebeeaa0aa205c5dfa"
+  },
+  "modes": [
+    "fixed-320",
+    "combine-fixed-route",
+    "existing-risk",
+    "paired-risk"
+  ],
+  "reports": {
+    "seed": {
+      "groups": {
+        "opponent": {
+          "salvo": {
+            "fixed-320": 0.65,
+            "combine-fixed-route": 0.6625,
+            "existing-risk": 0.6541666666666667,
+            "paired-risk": 0.6541666666666667
+          },
+          "v18": {
+            "fixed-320": 0.6333333333333333,
+            "combine-fixed-route": 0.6541666666666667,
+            "existing-risk": 0.6541666666666667,
+            "paired-risk": 0.6541666666666667
+          }
+        },
+        "family": {
+          "salvo/crossing": {
+            "fixed-320": 0.6875,
+            "combine-fixed-route": 0.75,
+            "existing-risk": 0.6875,
+            "paired-risk": 0.6875
+          },
+          "salvo/open": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.7083333333333334,
+            "existing-risk": 0.625,
+            "paired-risk": 0.625
+          },
+          "salvo/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.6458333333333334,
+            "existing-risk": 0.6875,
+            "paired-risk": 0.6875
+          },
+          "salvo/shield": {
+            "fixed-320": 0.7083333333333334,
+            "combine-fixed-route": 0.6666666666666666,
+            "existing-risk": 0.7083333333333334,
+            "paired-risk": 0.7083333333333334
+          },
+          "salvo/spider": {
+            "fixed-320": 0.5625,
+            "combine-fixed-route": 0.5416666666666666,
+            "existing-risk": 0.5625,
+            "paired-risk": 0.5625
+          },
+          "v18/crossing": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.7291666666666666,
+            "existing-risk": 0.625,
+            "paired-risk": 0.625
+          },
+          "v18/open": {
+            "fixed-320": 0.6041666666666666,
+            "combine-fixed-route": 0.6041666666666666,
+            "existing-risk": 0.6458333333333334,
+            "paired-risk": 0.6458333333333334
+          },
+          "v18/ridge": {
+            "fixed-320": 0.5416666666666666,
+            "combine-fixed-route": 0.6041666666666666,
+            "existing-risk": 0.6458333333333334,
+            "paired-risk": 0.6458333333333334
+          },
+          "v18/shield": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.7916666666666666,
+            "existing-risk": 0.7916666666666666,
+            "paired-risk": 0.7916666666666666
+          },
+          "v18/spider": {
+            "fixed-320": 0.5625,
+            "combine-fixed-route": 0.5416666666666666,
+            "existing-risk": 0.5625,
+            "paired-risk": 0.5625
+          }
+        },
+        "deployment": {
+          "salvo/approach": {
+            "fixed-320": 0.675,
+            "combine-fixed-route": 0.6833333333333333,
+            "existing-risk": 0.6916666666666667,
+            "paired-risk": 0.6916666666666667
+          },
+          "salvo/close": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.6416666666666667,
+            "existing-risk": 0.6166666666666667,
+            "paired-risk": 0.6166666666666667
+          },
+          "v18/approach": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.675,
+            "existing-risk": 0.7166666666666667,
+            "paired-risk": 0.7166666666666667
+          },
+          "v18/close": {
+            "fixed-320": 0.6,
+            "combine-fixed-route": 0.6333333333333333,
+            "existing-risk": 0.5916666666666667,
+            "paired-risk": 0.5916666666666667
+          }
+        },
+        "roster": {
+          "salvo/mixed": {
+            "fixed-320": 0.5333333333333333,
+            "combine-fixed-route": 0.525,
+            "existing-risk": 0.525,
+            "paired-risk": 0.525
+          },
+          "salvo/standard": {
+            "fixed-320": 0.7666666666666667,
+            "combine-fixed-route": 0.8,
+            "existing-risk": 0.7833333333333333,
+            "paired-risk": 0.7833333333333333
+          },
+          "v18/mixed": {
+            "fixed-320": 0.5416666666666666,
+            "combine-fixed-route": 0.5333333333333333,
+            "existing-risk": 0.5333333333333333,
+            "paired-risk": 0.5333333333333333
+          },
+          "v18/standard": {
+            "fixed-320": 0.725,
+            "combine-fixed-route": 0.775,
+            "existing-risk": 0.775,
+            "paired-risk": 0.775
+          }
+        }
+      },
+      "paired": {
+        "pooled/combine-fixed-route": {
+          "delta_points": -0.004166666666666667,
+          "seeds": 3,
+          "exact_one_sided_p": 0.75,
+          "improved": 8,
+          "regressed": 9,
+          "changed_orders": 46
+        },
+        "pooled/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        },
+        "v18/combine-fixed-route": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 0.75,
+          "improved": 5,
+          "regressed": 5,
+          "changed_orders": 23
+        },
+        "v18/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        },
+        "salvo/combine-fixed-route": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 3,
+          "exact_one_sided_p": 0.875,
+          "improved": 3,
+          "regressed": 4,
+          "changed_orders": 23
+        },
+        "salvo/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        }
+      }
+    },
+    "family": {
+      "groups": {
+        "opponent": {
+          "salvo": {
+            "fixed-320": 0.65,
+            "combine-fixed-route": 0.6625,
+            "existing-risk": 0.6458333333333334,
+            "paired-risk": 0.6458333333333334
+          },
+          "v18": {
+            "fixed-320": 0.6333333333333333,
+            "combine-fixed-route": 0.6541666666666667,
+            "existing-risk": 0.6458333333333334,
+            "paired-risk": 0.6458333333333334
+          }
+        },
+        "family": {
+          "salvo/crossing": {
+            "fixed-320": 0.6875,
+            "combine-fixed-route": 0.75,
+            "existing-risk": 0.6875,
+            "paired-risk": 0.6875
+          },
+          "salvo/open": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.7083333333333334,
+            "existing-risk": 0.625,
+            "paired-risk": 0.625
+          },
+          "salvo/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.6458333333333334,
+            "existing-risk": 0.6875,
+            "paired-risk": 0.6875
+          },
+          "salvo/shield": {
+            "fixed-320": 0.7083333333333334,
+            "combine-fixed-route": 0.6666666666666666,
+            "existing-risk": 0.6666666666666666,
+            "paired-risk": 0.6666666666666666
+          },
+          "salvo/spider": {
+            "fixed-320": 0.5625,
+            "combine-fixed-route": 0.5416666666666666,
+            "existing-risk": 0.5625,
+            "paired-risk": 0.5625
+          },
+          "v18/crossing": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.7291666666666666,
+            "existing-risk": 0.6666666666666666,
+            "paired-risk": 0.6666666666666666
+          },
+          "v18/open": {
+            "fixed-320": 0.6041666666666666,
+            "combine-fixed-route": 0.6041666666666666,
+            "existing-risk": 0.6041666666666666,
+            "paired-risk": 0.6041666666666666
+          },
+          "v18/ridge": {
+            "fixed-320": 0.5416666666666666,
+            "combine-fixed-route": 0.6041666666666666,
+            "existing-risk": 0.6041666666666666,
+            "paired-risk": 0.6041666666666666
+          },
+          "v18/shield": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.7916666666666666,
+            "existing-risk": 0.7916666666666666,
+            "paired-risk": 0.7916666666666666
+          },
+          "v18/spider": {
+            "fixed-320": 0.5625,
+            "combine-fixed-route": 0.5416666666666666,
+            "existing-risk": 0.5625,
+            "paired-risk": 0.5625
+          }
+        },
+        "deployment": {
+          "salvo/approach": {
+            "fixed-320": 0.675,
+            "combine-fixed-route": 0.6833333333333333,
+            "existing-risk": 0.6833333333333333,
+            "paired-risk": 0.6833333333333333
+          },
+          "salvo/close": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.6416666666666667,
+            "existing-risk": 0.6083333333333333,
+            "paired-risk": 0.6083333333333333
+          },
+          "v18/approach": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.675,
+            "existing-risk": 0.6916666666666667,
+            "paired-risk": 0.6916666666666667
+          },
+          "v18/close": {
+            "fixed-320": 0.6,
+            "combine-fixed-route": 0.6333333333333333,
+            "existing-risk": 0.6,
+            "paired-risk": 0.6
+          }
+        },
+        "roster": {
+          "salvo/mixed": {
+            "fixed-320": 0.5333333333333333,
+            "combine-fixed-route": 0.525,
+            "existing-risk": 0.5333333333333333,
+            "paired-risk": 0.5333333333333333
+          },
+          "salvo/standard": {
+            "fixed-320": 0.7666666666666667,
+            "combine-fixed-route": 0.8,
+            "existing-risk": 0.7583333333333333,
+            "paired-risk": 0.7583333333333333
+          },
+          "v18/mixed": {
+            "fixed-320": 0.5416666666666666,
+            "combine-fixed-route": 0.5333333333333333,
+            "existing-risk": 0.5416666666666666,
+            "paired-risk": 0.5416666666666666
+          },
+          "v18/standard": {
+            "fixed-320": 0.725,
+            "combine-fixed-route": 0.775,
+            "existing-risk": 0.75,
+            "paired-risk": 0.75
+          }
+        }
+      },
+      "paired": {
+        "pooled/combine-fixed-route": {
+          "delta_points": -0.0125,
+          "seeds": 3,
+          "exact_one_sided_p": 0.875,
+          "improved": 6,
+          "regressed": 9,
+          "changed_orders": 38
+        },
+        "pooled/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        },
+        "v18/combine-fixed-route": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 3,
+          "exact_one_sided_p": 0.75,
+          "improved": 4,
+          "regressed": 5,
+          "changed_orders": 19
+        },
+        "v18/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        },
+        "salvo/combine-fixed-route": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 3,
+          "exact_one_sided_p": 0.875,
+          "improved": 2,
+          "regressed": 4,
+          "changed_orders": 19
+        },
+        "salvo/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        }
+      }
+    },
+    "mixed": {
+      "groups": {
+        "opponent": {
+          "salvo": {
+            "fixed-320": 0.65,
+            "combine-fixed-route": 0.6625,
+            "existing-risk": 0.6458333333333334,
+            "paired-risk": 0.6458333333333334
+          },
+          "v18": {
+            "fixed-320": 0.6333333333333333,
+            "combine-fixed-route": 0.6541666666666667,
+            "existing-risk": 0.6291666666666667,
+            "paired-risk": 0.6291666666666667
+          }
+        },
+        "family": {
+          "salvo/crossing": {
+            "fixed-320": 0.6875,
+            "combine-fixed-route": 0.75,
+            "existing-risk": 0.6875,
+            "paired-risk": 0.6875
+          },
+          "salvo/open": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.7083333333333334,
+            "existing-risk": 0.625,
+            "paired-risk": 0.625
+          },
+          "salvo/ridge": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.6458333333333334,
+            "existing-risk": 0.6666666666666666,
+            "paired-risk": 0.6666666666666666
+          },
+          "salvo/shield": {
+            "fixed-320": 0.7083333333333334,
+            "combine-fixed-route": 0.6666666666666666,
+            "existing-risk": 0.7083333333333334,
+            "paired-risk": 0.7083333333333334
+          },
+          "salvo/spider": {
+            "fixed-320": 0.5625,
+            "combine-fixed-route": 0.5416666666666666,
+            "existing-risk": 0.5416666666666666,
+            "paired-risk": 0.5416666666666666
+          },
+          "v18/crossing": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.7291666666666666,
+            "existing-risk": 0.6666666666666666,
+            "paired-risk": 0.6666666666666666
+          },
+          "v18/open": {
+            "fixed-320": 0.6041666666666666,
+            "combine-fixed-route": 0.6041666666666666,
+            "existing-risk": 0.6041666666666666,
+            "paired-risk": 0.6041666666666666
+          },
+          "v18/ridge": {
+            "fixed-320": 0.5416666666666666,
+            "combine-fixed-route": 0.6041666666666666,
+            "existing-risk": 0.5416666666666666,
+            "paired-risk": 0.5416666666666666
+          },
+          "v18/shield": {
+            "fixed-320": 0.7916666666666666,
+            "combine-fixed-route": 0.7916666666666666,
+            "existing-risk": 0.7916666666666666,
+            "paired-risk": 0.7916666666666666
+          },
+          "v18/spider": {
+            "fixed-320": 0.5625,
+            "combine-fixed-route": 0.5416666666666666,
+            "existing-risk": 0.5416666666666666,
+            "paired-risk": 0.5416666666666666
+          }
+        },
+        "deployment": {
+          "salvo/approach": {
+            "fixed-320": 0.675,
+            "combine-fixed-route": 0.6833333333333333,
+            "existing-risk": 0.675,
+            "paired-risk": 0.675
+          },
+          "salvo/close": {
+            "fixed-320": 0.625,
+            "combine-fixed-route": 0.6416666666666667,
+            "existing-risk": 0.6166666666666667,
+            "paired-risk": 0.6166666666666667
+          },
+          "v18/approach": {
+            "fixed-320": 0.6666666666666666,
+            "combine-fixed-route": 0.675,
+            "existing-risk": 0.6666666666666666,
+            "paired-risk": 0.6666666666666666
+          },
+          "v18/close": {
+            "fixed-320": 0.6,
+            "combine-fixed-route": 0.6333333333333333,
+            "existing-risk": 0.5916666666666667,
+            "paired-risk": 0.5916666666666667
+          }
+        },
+        "roster": {
+          "salvo/mixed": {
+            "fixed-320": 0.5333333333333333,
+            "combine-fixed-route": 0.525,
+            "existing-risk": 0.525,
+            "paired-risk": 0.525
+          },
+          "salvo/standard": {
+            "fixed-320": 0.7666666666666667,
+            "combine-fixed-route": 0.8,
+            "existing-risk": 0.7666666666666667,
+            "paired-risk": 0.7666666666666667
+          },
+          "v18/mixed": {
+            "fixed-320": 0.5416666666666666,
+            "combine-fixed-route": 0.5333333333333333,
+            "existing-risk": 0.5333333333333333,
+            "paired-risk": 0.5333333333333333
+          },
+          "v18/standard": {
+            "fixed-320": 0.725,
+            "combine-fixed-route": 0.775,
+            "existing-risk": 0.725,
+            "paired-risk": 0.725
+          }
+        }
+      },
+      "paired": {
+        "pooled/combine-fixed-route": {
+          "delta_points": -0.020833333333333332,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 4,
+          "regressed": 9,
+          "changed_orders": 40
+        },
+        "pooled/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        },
+        "v18/combine-fixed-route": {
+          "delta_points": -0.025,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 2,
+          "regressed": 5,
+          "changed_orders": 20
+        },
+        "v18/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        },
+        "salvo/combine-fixed-route": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 2,
+          "regressed": 4,
+          "changed_orders": 20
+        },
+        "salvo/existing-risk": {
+          "delta_points": 0.0,
+          "seeds": 3,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "changed_orders": 0
+        }
+      }
+    }
+  },
+  "timing": {
+    "original": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 3.516800017678179,
+        "cuda": 1.6193499905057251
+      },
+      "coefficient_parity": true,
+      "examples": 730,
+      "mean_gain": 34,
+      "mean_harm": 47
+    },
+    "paired": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 3.5405500093474984,
+        "cuda": 1.6164999979082495
+      },
+      "coefficient_parity": true,
+      "examples": 730,
+      "mean_gain": 34,
+      "mean_harm": 47
+    }
+  },
+  "diagnostics": {
+    "different_baseline": 16,
+    "opposite_sign_scenario": 5
+  },
+  "weights": [
+    [
+      -94,
+      117,
+      -116,
+      -107,
+      -116,
+      -107,
+      0,
+      0,
+      -380,
+      -488,
+      266,
+      393,
+      -114,
+      -364,
+      -306,
+      0,
+      373,
+      387,
+      -662,
+      -579,
+      -118,
+      139,
+      -201,
+      11,
+      0,
+      0,
+      0,
+      -108,
+      -250,
+      0,
+      311,
+      0,
+      0,
+      0,
+      0,
+      61,
+      -89,
+      0,
+      -19,
+      0,
+      167,
+      -14,
+      -21,
+      -179,
+      -47,
+      7,
+      -9,
+      87,
+      103,
+      358,
+      386,
+      390,
+      0,
+      0,
+      0,
+      0,
+      0,
+      75,
+      77,
+      122,
+      0,
+      373,
+      284,
+      238,
+      613,
+      -262,
+      -138,
+      -230,
+      -47,
+      -103,
+      141,
+      110,
+      121,
+      255,
+      177,
+      255
+    ],
+    [
+      -94,
+      117,
+      -116,
+      -107,
+      -116,
+      -107,
+      0,
+      0,
+      -380,
+      -488,
+      266,
+      393,
+      -114,
+      -364,
+      -306,
+      0,
+      373,
+      387,
+      -662,
+      -579,
+      -118,
+      139,
+      -201,
+      11,
+      0,
+      0,
+      0,
+      -108,
+      -250,
+      0,
+      311,
+      0,
+      0,
+      0,
+      0,
+      61,
+      -89,
+      0,
+      -19,
+      0,
+      167,
+      -14,
+      -21,
+      -179,
+      -47,
+      7,
+      -9,
+      87,
+      103,
+      358,
+      386,
+      390,
+      0,
+      0,
+      0,
+      0,
+      0,
+      75,
+      77,
+      122,
+      0,
+      373,
+      284,
+      238,
+      613,
+      -262,
+      -138,
+      -230,
+      -47,
+      -103,
+      141,
+      110,
+      121,
+      255,
+      177,
+      255
+    ]
+  ],
+  "margin": 0.035
+}
