@@ -1,0 +1,487 @@
+{
+  "assets": {
+    "scorer": "e71b4e5e84f346b9c782ddb93c57dfde8f2ed1df4eecf2d7b6de491e09da9d5e",
+    "source": "b0c36aebc9325764b82fd177e6a893c0d1f4449921b0b79a8c3c6bf3ef937ce9",
+    "reader": "8cb750e777b00a1ee6641b190ff82d21632dc17babd525e52921243d26254263",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "gate": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102"
+  },
+  "games": 32,
+  "points": {
+    "fixed": 0.828125,
+    "retain_two_fixed": 0.953125,
+    "one_replacement": 0.953125,
+    "all_slates_same_size": 0.953125,
+    "all_orders": 0.96875
+  },
+  "improving_games": 5,
+  "improving_starts": 4,
+  "cases": [
+    {
+      "family": "ridge",
+      "seed": 20264524,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Allied",
+      "baseline": [
+        3,
+        0,
+        0
+      ],
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "bounds": {
+        "fixed": -1,
+        "retain_two_fixed": 1,
+        "one_replacement": 1,
+        "all_slates_same_size": 1,
+        "all_orders": 1
+      },
+      "optimal": {
+        "slate": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            8
+          ]
+        ],
+        "added": [
+          [
+            1,
+            0,
+            8
+          ]
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            8
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "action": [
+          1,
+          0,
+          8
+        ],
+        "outcome": 1,
+        "ticks": 1107,
+        "margins_80_160_320": [
+          0.075432,
+          555.742395,
+          655.693964
+        ]
+      },
+      "improving_slates": 78,
+      "outside_orders": 11,
+      "winning_action_types": [
+        "route"
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264524,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Enemy",
+      "baseline": [
+        3,
+        0,
+        0
+      ],
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "bounds": {
+        "fixed": 0,
+        "retain_two_fixed": 1,
+        "one_replacement": 1,
+        "all_slates_same_size": 1,
+        "all_orders": 1
+      },
+      "optimal": {
+        "slate": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ],
+        "added": [
+          [
+            1,
+            0,
+            5
+          ]
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            5
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "action": [
+          1,
+          0,
+          5
+        ],
+        "outcome": 1,
+        "ticks": 1117,
+        "margins_80_160_320": [
+          -0.188977,
+          -1.285196,
+          215.888958
+        ]
+      },
+      "improving_slates": 95,
+      "outside_orders": 8,
+      "winning_action_types": [
+        "pair",
+        "route"
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264525,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "baseline": [
+        3,
+        0,
+        0
+      ],
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          6
+        ]
+      ],
+      "bounds": {
+        "fixed": -1,
+        "retain_two_fixed": 1,
+        "one_replacement": 1,
+        "all_slates_same_size": 1,
+        "all_orders": 1
+      },
+      "optimal": {
+        "slate": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            1
+          ]
+        ],
+        "added": [
+          [
+            2,
+            0,
+            1
+          ]
+        ],
+        "finalists": [
+          [
+            2,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "action": [
+          2,
+          0,
+          1
+        ],
+        "outcome": 1,
+        "ticks": 1117,
+        "margins_80_160_320": [
+          0.087683,
+          -0.15769,
+          315.56945
+        ]
+      },
+      "improving_slates": 299,
+      "outside_orders": 14,
+      "winning_action_types": [
+        "joint",
+        "pair"
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264527,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "baseline": [
+        3,
+        0,
+        0
+      ],
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "bounds": {
+        "fixed": 0,
+        "retain_two_fixed": 1,
+        "one_replacement": 1,
+        "all_slates_same_size": 1,
+        "all_orders": 1
+      },
+      "optimal": {
+        "slate": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            4
+          ]
+        ],
+        "added": [
+          [
+            1,
+            0,
+            4
+          ]
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "action": [
+          1,
+          0,
+          4
+        ],
+        "outcome": 1,
+        "ticks": 1117,
+        "margins_80_160_320": [
+          0.00355,
+          0.157527,
+          239.904842
+        ]
+      },
+      "improving_slates": 89,
+      "outside_orders": 11,
+      "winning_action_types": [
+        "route"
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264528,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "baseline": [
+        3,
+        0,
+        0
+      ],
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          3
+        ]
+      ],
+      "bounds": {
+        "fixed": -1,
+        "retain_two_fixed": 1,
+        "one_replacement": 1,
+        "all_slates_same_size": 1,
+        "all_orders": 1
+      },
+      "optimal": {
+        "slate": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "added": [
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "ticks": 1117,
+        "margins_80_160_320": [
+          -0.049696,
+          -0.042807,
+          337.604492
+        ]
+      },
+      "improving_slates": 96,
+      "outside_orders": 10,
+      "winning_action_types": [
+        "joint",
+        "target"
+      ]
+    }
+  ],
+  "run": "rts-vox-followup-ridge-gap-v1",
+  "report_version": 30,
+  "index_sha256": "83c952ccaf76e6a4135d60e12ec7b549cf7dce7bb1eafa1135cf161fc9ce9870"
+}

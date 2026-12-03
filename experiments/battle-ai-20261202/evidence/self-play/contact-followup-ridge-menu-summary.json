@@ -1,0 +1,429 @@
+{
+  "assets": {
+    "scorer": "8cb750e777b00a1ee6641b190ff82d21632dc17babd525e52921243d26254263",
+    "source": "bd98dfe710b967f3e40055475bca990c7552db7dadfa7a5ac0ff7244ddf8bfb0",
+    "worker": "72cc182d67d5969f6f1df5c4f5c51edb31007befdc98d3eef54546f7c9b2eb4c",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "reader": "b236e0f965db59cff0d431beee9bf1f554ca3cf6febad274ccc0e50f1622f37d",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "gate": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102"
+  },
+  "summary": {
+    "games": 32,
+    "orders": 453,
+    "points": {
+      "fixed_first": 0.671875,
+      "continue_points": 0.765625,
+      "baseline": 0.828125,
+      "fixed_oracle": 0.859375,
+      "slate_oracle": 0.953125,
+      "full_oracle": 0.96875
+    },
+    "improved_by_slate": 5,
+    "improved_full": 1,
+    "cpu_seconds": 1235.796875
+  },
+  "verified_tables": {
+    "ridge-menu-20264521-rules.tsv": "15e8b93dd355291ace8be03cc3abf8839b739829cee7f4d9fbbaf46f536f4f85",
+    "ridge-menu-20264521-v18.tsv": "7c156aac6f7ac2ba930a78678ff776f3a07d5274cdddbc515090e9c1df2eec8d",
+    "ridge-menu-20264522-rules.tsv": "7f53a6604e2e85978deacdf07aea1e339cee5842b03a905ef02a7737e5ab4b2f",
+    "ridge-menu-20264522-v18.tsv": "050e94076210c5aea46c5bd95493b612b0cd8ced876b82e39b2f0d949deb46c7",
+    "ridge-menu-20264523-rules.tsv": "3e22a08613c648097bb9697b53cd875a68071e5b136c46918eb40eb92ae67154",
+    "ridge-menu-20264523-v18.tsv": "3e22a08613c648097bb9697b53cd875a68071e5b136c46918eb40eb92ae67154",
+    "ridge-menu-20264524-rules.tsv": "c70b0dabd3d49889096000e538d6cd2e31b88ccc1a9c045d15de1ee9d34547e2",
+    "ridge-menu-20264524-v18.tsv": "db48a4598070a13c72fd041a38b9e8ea2fddba3931d951d64a6f87e2b0ee8953",
+    "ridge-menu-20264525-rules.tsv": "d412d6e73e0509d3ceab70596d162eeeeeb829abd2b89c4947bf30ec7433023b",
+    "ridge-menu-20264525-v18.tsv": "bae3c784d8a7e613b05ec3c5b730dc122810785f5e07bb32d82fa5e55753a680",
+    "ridge-menu-20264526-rules.tsv": "bdb4ecb114fd16fb5ad13c65c00d04acf6b70bc82652e3a2fae2194a48eee21c",
+    "ridge-menu-20264526-v18.tsv": "bf70515829e7c46509f8d4f58d70ae10d6f5b916ba09c824bd9c9b33ffba7ab3",
+    "ridge-menu-20264527-rules.tsv": "60bc62bf023c3b24a9ed56fa91e97e53ac5f0bc285dc30432126c98386eac889",
+    "ridge-menu-20264527-v18.tsv": "b39216eaaecc3b05192fc9f156f41bba74b9bad8cb01d2f0f58f69b0adb8eec7",
+    "ridge-menu-20264528-rules.tsv": "3d33c47846f3d1d8bfe45e573ef7178cfce8133f3a7df6eff154341e69789203",
+    "ridge-menu-20264528-v18.tsv": "70ebb0a69f3f0357d4bd93762154f8c9e4ee7d40bf64bf1462e7683055ed6c4d"
+  },
+  "witnesses": [
+    {
+      "seed": 20264524,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "routes": 14,
+      "kinds": {
+        "0": 1,
+        "1": 5,
+        "2": 2,
+        "4": 6
+      },
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "finalists": [
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        320,
+        0,
+        787,
+        0,
+        3
+      ],
+      "baseline": -1,
+      "continue_points": -1,
+      "fixed_oracle": 0,
+      "slate_oracle": 1,
+      "full_oracle": 1,
+      "first_work": [
+        320,
+        0,
+        797,
+        0,
+        3
+      ],
+      "fixed_first_work": [
+        320,
+        0,
+        797,
+        0,
+        3
+      ],
+      "fixed_first": -1
+    },
+    {
+      "seed": 20264524,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Enemy",
+      "routes": 11,
+      "kinds": {
+        "0": 0,
+        "1": 5,
+        "2": 0,
+        "4": 6
+      },
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "finalists": [
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        320,
+        0,
+        797,
+        0,
+        3
+      ],
+      "baseline": 0,
+      "continue_points": 0,
+      "fixed_oracle": 0,
+      "slate_oracle": 1,
+      "full_oracle": 1,
+      "first_work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "fixed_first_work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "fixed_first": 0
+    },
+    {
+      "seed": 20264525,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": false,
+      "side": "Enemy",
+      "routes": 17,
+      "kinds": {
+        "0": 2,
+        "1": 5,
+        "2": 2,
+        "4": 8
+      },
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          6
+        ]
+      ],
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "finalists": [
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          6
+        ]
+      ],
+      "work": [
+        320,
+        0,
+        797,
+        0,
+        3
+      ],
+      "baseline": -1,
+      "continue_points": -1,
+      "fixed_oracle": 0,
+      "slate_oracle": 1,
+      "full_oracle": 1,
+      "first_work": [
+        320,
+        0,
+        637,
+        0,
+        3
+      ],
+      "fixed_first_work": [
+        160,
+        0,
+        477,
+        0,
+        3
+      ],
+      "fixed_first": -1
+    },
+    {
+      "seed": 20264527,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Enemy",
+      "routes": 14,
+      "kinds": {
+        "0": 3,
+        "1": 5,
+        "2": 2,
+        "4": 4
+      },
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "finalists": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "work": [
+        320,
+        0,
+        797,
+        0,
+        3
+      ],
+      "baseline": 0,
+      "continue_points": 0,
+      "fixed_oracle": 0,
+      "slate_oracle": 1,
+      "full_oracle": 1,
+      "first_work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "fixed_first_work": [
+        320,
+        0,
+        637,
+        0,
+        3
+      ],
+      "fixed_first": 0
+    },
+    {
+      "seed": 20264528,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Allied",
+      "routes": 13,
+      "kinds": {
+        "0": 1,
+        "1": 5,
+        "2": 1,
+        "4": 6
+      },
+      "fixed": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          3
+        ]
+      ],
+      "action": [
+        3,
+        0,
+        0
+      ],
+      "finalists": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "work": [
+        320,
+        0,
+        797,
+        0,
+        3
+      ],
+      "baseline": -1,
+      "continue_points": -1,
+      "fixed_oracle": -1,
+      "slate_oracle": 1,
+      "full_oracle": 1,
+      "first_work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "fixed_first_work": [
+        320,
+        0,
+        957,
+        0,
+        3
+      ],
+      "fixed_first": 0
+    }
+  ],
+  "run": "rts-vox-followup-ridge-menu-v1",
+  "report_version": 30,
+  "index_sha256": "b0c36aebc9325764b82fd177e6a893c0d1f4449921b0b79a8c3c6bf3ef937ce9"
+}

@@ -1,0 +1,1484 @@
+{
+  "assets": {
+    "scorer": "5b105d9cc1a74ef348702df555b3d1f19e101c90e16dbe40c05e7c39ca78cbb5",
+    "ridge": "b0c36aebc9325764b82fd177e6a893c0d1f4449921b0b79a8c3c6bf3ef937ce9",
+    "broad": "db4b3b13b4ea6b4fa757b8b4999d02f63220521909819057223474d4d425e15c",
+    "reference": "25a8908482c8373c978f99e5b78cfac60e596a4ab40556e83f0b1d183cc08d60",
+    "fitted": "53f406fa9fd90af35d106442415c83c0dde8f1788cb9f85cdf7f5345179c48cb",
+    "fit": "d624c23003a24c2ba8983538ce35b8171cfb3753a36b09fbd50a82f244da7979",
+    "training": "9a8d099a9b18afbfe372b3ff8389755e47fbe7ea90bcc195d3df793aee75f8f9",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "worker": "72cc182d67d5969f6f1df5c4f5c51edb31007befdc98d3eef54546f7c9b2eb4c",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "reader": "72fb25a9bfa1172ca9b3689ca399b598334d9c04a89f6ced3f85092d6895838b",
+    "v1": "bff405a25ec2f01700c17b940ed08e27f7c4680fd42bfae421f443eb9ef01523",
+    "v2": "68478e737cb4760061f3a0a12d71b0f04865b4078443f0db9d0efd94c8874ede"
+  },
+  "modes": [
+    "fixed-160-2",
+    "prior-160-2",
+    "paired-slot",
+    "slate-net",
+    "slate-risk",
+    "slate-anchor"
+  ],
+  "reports": {
+    "ridge": {
+      "points": {
+        "fixed-160-2": 0.828125,
+        "prior-160-2": 0.859375,
+        "paired-slot": 0.828125,
+        "slate-net": 0.875,
+        "slate-risk": 0.859375,
+        "slate-anchor": 0.84375
+      },
+      "ticks": {
+        "fixed-160-2": 64610,
+        "prior-160-2": 64803,
+        "paired-slot": 65207,
+        "slate-net": 64653,
+        "slate-risk": 64591,
+        "slate-anchor": 64604
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 30,
+        "paired-slot": 30,
+        "slate-net": 19,
+        "slate-risk": 17,
+        "slate-anchor": 17
+      },
+      "oracle": 0.953125,
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": 0.03125,
+          "seeds": 8,
+          "exact_one_sided_p": 0.375,
+          "games": 32,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "points": {
+            "prior-160-2": 0.859375,
+            "fixed-160-2": 0.828125
+          },
+          "forecast_ticks": {
+            "prior-160-2": 64803,
+            "fixed-160-2": 64610
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": 0.0,
+          "seeds": 8,
+          "exact_one_sided_p": 1.0,
+          "games": 32,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "paired-slot": 0.828125,
+            "fixed-160-2": 0.828125
+          },
+          "forecast_ticks": {
+            "paired-slot": 65207,
+            "fixed-160-2": 64610
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": 0.046875,
+          "seeds": 8,
+          "exact_one_sided_p": 0.375,
+          "games": 32,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 3,
+          "regressed_games": 1,
+          "points": {
+            "slate-net": 0.875,
+            "fixed-160-2": 0.828125
+          },
+          "forecast_ticks": {
+            "slate-net": 64653,
+            "fixed-160-2": 64610
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": 0.03125,
+          "seeds": 8,
+          "exact_one_sided_p": 0.375,
+          "games": 32,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "points": {
+            "slate-risk": 0.859375,
+            "fixed-160-2": 0.828125
+          },
+          "forecast_ticks": {
+            "slate-risk": 64591,
+            "fixed-160-2": 64610
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.015625,
+          "seeds": 8,
+          "exact_one_sided_p": 0.5,
+          "games": 32,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "points": {
+            "slate-anchor": 0.84375,
+            "fixed-160-2": 0.828125
+          },
+          "forecast_ticks": {
+            "slate-anchor": 64604,
+            "fixed-160-2": 64610
+          },
+          "p_holm": 1.0
+        }
+      }
+    },
+    "broad": {
+      "points": {
+        "fixed-160-2": 0.8125,
+        "prior-160-2": 0.75625,
+        "paired-slot": 0.7875,
+        "slate-net": 0.8,
+        "slate-risk": 0.8,
+        "slate-anchor": 0.8125
+      },
+      "ticks": {
+        "fixed-160-2": 126380,
+        "prior-160-2": 125472,
+        "paired-slot": 126049,
+        "slate-net": 126060,
+        "slate-risk": 126003,
+        "slate-anchor": 126239
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 75,
+        "paired-slot": 66,
+        "slate-net": 28,
+        "slate-risk": 20,
+        "slate-anchor": 12
+      },
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": -0.05625,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 4,
+          "minimum_attainable_p": 0.0625,
+          "improved_games": 0,
+          "regressed_games": 6,
+          "points": {
+            "prior-160-2": 0.75625,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "prior-160-2": 125472,
+            "fixed-160-2": 126380
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": -0.025,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 3,
+          "points": {
+            "paired-slot": 0.7875,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "paired-slot": 126049,
+            "fixed-160-2": 126380
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": -0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.875,
+          "games": 80,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "points": {
+            "slate-net": 0.8,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "slate-net": 126060,
+            "fixed-160-2": 126380
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": -0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.875,
+          "games": 80,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "points": {
+            "slate-risk": 0.8,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "slate-risk": 126003,
+            "fixed-160-2": 126380
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-anchor": 0.8125,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "slate-anchor": 126239,
+            "fixed-160-2": 126380
+          },
+          "p_holm": 1.0
+        }
+      },
+      "best_measured_policy": 0.825
+    }
+  },
+  "broad_families": {
+    "crossing": {
+      "points": {
+        "fixed-160-2": 1.0,
+        "prior-160-2": 1.0,
+        "paired-slot": 1.0,
+        "slate-net": 1.0,
+        "slate-risk": 1.0,
+        "slate-anchor": 1.0
+      },
+      "ticks": {
+        "fixed-160-2": 21057,
+        "prior-160-2": 20874,
+        "paired-slot": 21057,
+        "slate-net": 20938,
+        "slate-risk": 20938,
+        "slate-anchor": 20938
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 15,
+        "paired-slot": 13,
+        "slate-net": 8,
+        "slate-risk": 4,
+        "slate-anchor": 2
+      },
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "prior-160-2": 1.0,
+            "fixed-160-2": 1.0
+          },
+          "forecast_ticks": {
+            "prior-160-2": 20874,
+            "fixed-160-2": 21057
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "paired-slot": 1.0,
+            "fixed-160-2": 1.0
+          },
+          "forecast_ticks": {
+            "paired-slot": 21057,
+            "fixed-160-2": 21057
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-net": 1.0,
+            "fixed-160-2": 1.0
+          },
+          "forecast_ticks": {
+            "slate-net": 20938,
+            "fixed-160-2": 21057
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-risk": 1.0,
+            "fixed-160-2": 1.0
+          },
+          "forecast_ticks": {
+            "slate-risk": 20938,
+            "fixed-160-2": 21057
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-anchor": 1.0,
+            "fixed-160-2": 1.0
+          },
+          "forecast_ticks": {
+            "slate-anchor": 20938,
+            "fixed-160-2": 21057
+          },
+          "p_holm": 1.0
+        }
+      },
+      "best_measured_policy": 1.0
+    },
+    "open": {
+      "points": {
+        "fixed-160-2": 0.75,
+        "prior-160-2": 0.6875,
+        "paired-slot": 0.75,
+        "slate-net": 0.6875,
+        "slate-risk": 0.6875,
+        "slate-anchor": 0.75
+      },
+      "ticks": {
+        "fixed-160-2": 26602,
+        "prior-160-2": 26904,
+        "paired-slot": 26650,
+        "slate-net": 26422,
+        "slate-risk": 26480,
+        "slate-anchor": 26482
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 13,
+        "paired-slot": 13,
+        "slate-net": 8,
+        "slate-risk": 6,
+        "slate-anchor": 3
+      },
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": -0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "prior-160-2": 0.6875,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "prior-160-2": 26904,
+            "fixed-160-2": 26602
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "paired-slot": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "paired-slot": 26650,
+            "fixed-160-2": 26602
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": -0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "slate-net": 0.6875,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-net": 26422,
+            "fixed-160-2": 26602
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": -0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "slate-risk": 0.6875,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-risk": 26480,
+            "fixed-160-2": 26602
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-anchor": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-anchor": 26482,
+            "fixed-160-2": 26602
+          },
+          "p_holm": 1.0
+        }
+      },
+      "best_measured_policy": 0.75
+    },
+    "ridge": {
+      "points": {
+        "fixed-160-2": 0.75,
+        "prior-160-2": 0.65625,
+        "paired-slot": 0.75,
+        "slate-net": 0.6875,
+        "slate-risk": 0.6875,
+        "slate-anchor": 0.75
+      },
+      "ticks": {
+        "fixed-160-2": 26396,
+        "prior-160-2": 25697,
+        "paired-slot": 26194,
+        "slate-net": 26396,
+        "slate-risk": 26396,
+        "slate-anchor": 26396
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 16,
+        "paired-slot": 11,
+        "slate-net": 7,
+        "slate-risk": 6,
+        "slate-anchor": 5
+      },
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": -0.09375,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "prior-160-2": 0.65625,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "prior-160-2": 25697,
+            "fixed-160-2": 26396
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "paired-slot": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "paired-slot": 26194,
+            "fixed-160-2": 26396
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": -0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "slate-net": 0.6875,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-net": 26396,
+            "fixed-160-2": 26396
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": -0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "slate-risk": 0.6875,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-risk": 26396,
+            "fixed-160-2": 26396
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-anchor": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-anchor": 26396,
+            "fixed-160-2": 26396
+          },
+          "p_holm": 1.0
+        }
+      },
+      "best_measured_policy": 0.75
+    },
+    "shield": {
+      "points": {
+        "fixed-160-2": 0.8125,
+        "prior-160-2": 0.6875,
+        "paired-slot": 0.6875,
+        "slate-net": 0.875,
+        "slate-risk": 0.875,
+        "slate-anchor": 0.8125
+      },
+      "ticks": {
+        "fixed-160-2": 33496,
+        "prior-160-2": 33552,
+        "paired-slot": 33397,
+        "slate-net": 33611,
+        "slate-risk": 33496,
+        "slate-anchor": 33496
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 15,
+        "paired-slot": 15,
+        "slate-net": 3,
+        "slate-risk": 2,
+        "slate-anchor": 0
+      },
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": -0.125,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 3,
+          "points": {
+            "prior-160-2": 0.6875,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "prior-160-2": 33552,
+            "fixed-160-2": 33496
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": -0.125,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 3,
+          "points": {
+            "paired-slot": 0.6875,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "paired-slot": 33397,
+            "fixed-160-2": 33496
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": 0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "slate-net": 0.875,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "slate-net": 33611,
+            "fixed-160-2": 33496
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": 0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "slate-risk": 0.875,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "slate-risk": 33496,
+            "fixed-160-2": 33496
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-anchor": 0.8125,
+            "fixed-160-2": 0.8125
+          },
+          "forecast_ticks": {
+            "slate-anchor": 33496,
+            "fixed-160-2": 33496
+          },
+          "p_holm": 1.0
+        }
+      },
+      "best_measured_policy": 0.875
+    },
+    "spider": {
+      "points": {
+        "fixed-160-2": 0.75,
+        "prior-160-2": 0.75,
+        "paired-slot": 0.75,
+        "slate-net": 0.75,
+        "slate-risk": 0.75,
+        "slate-anchor": 0.75
+      },
+      "ticks": {
+        "fixed-160-2": 18829,
+        "prior-160-2": 18445,
+        "paired-slot": 18751,
+        "slate-net": 18693,
+        "slate-risk": 18693,
+        "slate-anchor": 18927
+      },
+      "changed": {
+        "fixed-160-2": 0,
+        "prior-160-2": 16,
+        "paired-slot": 14,
+        "slate-net": 2,
+        "slate-risk": 2,
+        "slate-anchor": 2
+      },
+      "comparisons": {
+        "prior-160-2": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "prior-160-2": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "prior-160-2": 18445,
+            "fixed-160-2": 18829
+          },
+          "p_holm": 1.0
+        },
+        "paired-slot": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "paired-slot": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "paired-slot": 18751,
+            "fixed-160-2": 18829
+          },
+          "p_holm": 1.0
+        },
+        "slate-net": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-net": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-net": 18693,
+            "fixed-160-2": 18829
+          },
+          "p_holm": 1.0
+        },
+        "slate-risk": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-risk": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-risk": 18693,
+            "fixed-160-2": 18829
+          },
+          "p_holm": 1.0
+        },
+        "slate-anchor": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "slate-anchor": 0.75,
+            "fixed-160-2": 0.75
+          },
+          "forecast_ticks": {
+            "slate-anchor": 18927,
+            "fixed-160-2": 18829
+          },
+          "p_holm": 1.0
+        }
+      },
+      "best_measured_policy": 0.75
+    }
+  },
+  "preview_cpu": 516.71875,
+  "label_cpu": 56.71875,
+  "preview_orders": 101,
+  "new_branches": 5,
+  "changed_cases": {
+    "ridge": [
+      {
+        "seed": 20264524,
+        "family": "ridge",
+        "deployment": "approach",
+        "opponent": "rules",
+        "mixed": true,
+        "side": "Allied",
+        "outcomes": [
+          -1,
+          -1,
+          -1,
+          1,
+          1,
+          1
+        ],
+        "actions": [
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            8
+          ],
+          [
+            1,
+            0,
+            8
+          ],
+          [
+            1,
+            0,
+            8
+          ]
+        ]
+      },
+      {
+        "seed": 20264524,
+        "family": "ridge",
+        "deployment": "approach",
+        "opponent": "rules",
+        "mixed": true,
+        "side": "Enemy",
+        "outcomes": [
+          0,
+          1,
+          0,
+          1,
+          0,
+          0
+        ],
+        "actions": [
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ]
+        ]
+      },
+      {
+        "seed": 20264525,
+        "family": "ridge",
+        "deployment": "close",
+        "opponent": "rules",
+        "mixed": false,
+        "side": "Enemy",
+        "outcomes": [
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          0
+        ],
+        "actions": [
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            4,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ]
+      },
+      {
+        "seed": 20264526,
+        "family": "ridge",
+        "deployment": "approach",
+        "opponent": "rules",
+        "mixed": false,
+        "side": "Allied",
+        "outcomes": [
+          1,
+          0,
+          1,
+          0,
+          0,
+          -1
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            12
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            12
+          ],
+          [
+            1,
+            0,
+            12
+          ],
+          [
+            4,
+            1,
+            12
+          ]
+        ]
+      },
+      {
+        "seed": 20264528,
+        "family": "ridge",
+        "deployment": "approach",
+        "opponent": "v18",
+        "mixed": true,
+        "side": "Allied",
+        "outcomes": [
+          -1,
+          1,
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "actions": [
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ]
+        ]
+      }
+    ],
+    "broad": [
+      {
+        "seed": 20264446,
+        "family": "open",
+        "deployment": "approach",
+        "opponent": "v18",
+        "mixed": false,
+        "side": "Enemy",
+        "outcomes": [
+          1,
+          -1,
+          1,
+          -1,
+          -1,
+          1
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      },
+      {
+        "seed": 20264448,
+        "family": "ridge",
+        "deployment": "approach",
+        "opponent": "rules",
+        "mixed": false,
+        "side": "Allied",
+        "outcomes": [
+          1,
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            13
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      {
+        "seed": 20264448,
+        "family": "ridge",
+        "deployment": "approach",
+        "opponent": "v18",
+        "mixed": false,
+        "side": "Enemy",
+        "outcomes": [
+          1,
+          -1,
+          1,
+          -1,
+          -1,
+          1
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            4,
+            12,
+            13
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            4,
+            12,
+            13
+          ],
+          [
+            4,
+            12,
+            13
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      },
+      {
+        "seed": 20264449,
+        "family": "shield",
+        "deployment": "approach",
+        "opponent": "rules",
+        "mixed": false,
+        "side": "Allied",
+        "outcomes": [
+          1,
+          -1,
+          -1,
+          1,
+          1,
+          1
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ]
+      },
+      {
+        "seed": 20264454,
+        "family": "shield",
+        "deployment": "close",
+        "opponent": "rules",
+        "mixed": true,
+        "side": "Allied",
+        "outcomes": [
+          0,
+          -1,
+          -1,
+          1,
+          1,
+          0
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            10
+          ],
+          [
+            1,
+            0,
+            10
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      },
+      {
+        "seed": 20264454,
+        "family": "shield",
+        "deployment": "close",
+        "opponent": "v18",
+        "mixed": true,
+        "side": "Allied",
+        "outcomes": [
+          0,
+          -1,
+          -1,
+          1,
+          1,
+          0
+        ],
+        "actions": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            3,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            10
+          ],
+          [
+            1,
+            0,
+            10
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      }
+    ]
+  },
+  "verified_new_tables": {
+    "slate-preview-open-20264441-rules.tsv": "37d95f103708181f5380c9bc18c84785b7120682f08ba746a2129ae85bd2d6b1",
+    "slate-preview-open-20264441-v18.tsv": "bedb73e780c73e0e450e613cbe57fc88f9509fe3ebbbd0a806b2e5e862d1f75e",
+    "slate-preview-crossing-20264442-rules.tsv": "efc01a511ab7899cb44c979a83319f98a03aafd36deb9dea886d6b5afb3ad0b8",
+    "slate-preview-crossing-20264442-v18.tsv": "efc01a511ab7899cb44c979a83319f98a03aafd36deb9dea886d6b5afb3ad0b8",
+    "slate-preview-ridge-20264443-rules.tsv": "b2f8f42b2a90a5657967076f17404bc6b8cca1b6dbd50a7c030c526dc4fed9bd",
+    "slate-preview-ridge-20264443-v18.tsv": "2933409d1de027994d9e65ff7ab2d5b6720fd6ceb510afe2365fdfba6dcc9826",
+    "slate-preview-shield-20264444-rules.tsv": "93b26e938a146a35e12e54d99e7b0c33168d5322e51f316cd246ee015f3854ac",
+    "slate-preview-shield-20264444-v18.tsv": "6c3a72aeecd872f9379d58dbfb75b1d01794e07edd60020655bdec3b6d5e2c89",
+    "slate-preview-spider-20264445-rules.tsv": "536a79307941731a0533d2c19a3ee84c6ae4a626f9a7187e2a79d846c62bec52",
+    "slate-preview-spider-20264445-v18.tsv": "75a27b7cb1e0221008abcf18df3887465aa9490933dd847c54bd8846436928b9",
+    "slate-preview-open-20264446-rules.tsv": "b533a20a3336516f1a97a52b5d0280f31450594b8ae1c02a98f2b91c4c0cab7f",
+    "slate-label-open-20264446-rules.tsv": "ad0bdfbae66b033944c5d9fe5b88975167421a6be3b9b7405956cc0a9a2a98aa",
+    "slate-preview-open-20264446-v18.tsv": "d4fee7373da4b550aed1f121af89dc1cc574caf9b16397ed87dc3e62cb8bffac",
+    "slate-preview-crossing-20264447-rules.tsv": "80abd19c17ed2067c16f0735dcc9f4c4f259466b3231c6eff36fd22f8a68777a",
+    "slate-preview-crossing-20264447-v18.tsv": "0d799b686b957a7c3e9a6c72385839d4e6f68b975b4de8feb576d732890759f3",
+    "slate-preview-ridge-20264448-rules.tsv": "ce0c81749ac8ab0f7751a328ad9dd79672fd06300d285b8bd540206e35c56727",
+    "slate-label-ridge-20264448-rules.tsv": "09f05c5aac9775aa712ce3709fc5b91d5924f67e92fb9acbe2521ff24ec5e0cd",
+    "slate-preview-ridge-20264448-v18.tsv": "269c18b75c4937413bbc38dfeb994b1579ef93e1d6390872195fab2cdeeedca9",
+    "slate-label-ridge-20264448-v18.tsv": "06a8f92296d0ae32feac0d38a9fab2f43af49bfac377169191c8046114ea2378",
+    "slate-preview-shield-20264449-rules.tsv": "27ff400dfe63c99a192dfde6eda7e38b87b8082c6816294d1c552f4fb651866a",
+    "slate-preview-shield-20264449-v18.tsv": "93244bb5ad4654e854ae825da900d4b47c9cfe16863304f9d6618866fa3888bc",
+    "slate-preview-spider-20264450-rules.tsv": "152e05e9446c39510388e5878810a8bfcafb43096c48d516f506f451fc1b91d3",
+    "slate-preview-spider-20264450-v18.tsv": "092746783a8a8be0cb04c475c27d3f7694efd929811d8dac4c5a73b5ef2c78f2",
+    "slate-preview-open-20264451-rules.tsv": "6cb970ffc0abba369613381230395098f4a99a5e1498d01f5df90de41d07ca65",
+    "slate-preview-open-20264451-v18.tsv": "6cb970ffc0abba369613381230395098f4a99a5e1498d01f5df90de41d07ca65",
+    "slate-preview-crossing-20264452-rules.tsv": "ffe80995f6361c6286d53a0f55cbff3c256fd727742d6d718eee9701b533ecf9",
+    "slate-preview-crossing-20264452-v18.tsv": "ffe80995f6361c6286d53a0f55cbff3c256fd727742d6d718eee9701b533ecf9",
+    "slate-preview-ridge-20264453-rules.tsv": "0d4f33dc2b27224d652dd070d31eb4bbd9ad327f3a38245bbf42590b4c56e82a",
+    "slate-preview-ridge-20264453-v18.tsv": "71a6471777bcaf93cf4dd3dce89b2089a224a0b651a4165a6c40e559e26715fe",
+    "slate-preview-shield-20264454-rules.tsv": "932328df314e2c1cffea77672a954cda02602ce114cebf18ac37150c09d15b02",
+    "slate-label-shield-20264454-rules.tsv": "133be813ac3f944d14d3197e2244e9f0e8f7d6f575129b8afa0183ebbf4ae203",
+    "slate-preview-shield-20264454-v18.tsv": "6cac87d696fd3f91d0e9e6a82de762845994cd7dd837729363308081ffcfc4fe",
+    "slate-label-shield-20264454-v18.tsv": "8ae0089e10c1f780f8209dbe7d7ec4db868449c06459a997662a5bac27c683cb",
+    "slate-preview-spider-20264455-rules.tsv": "305b36f06f43767a546235ba0d151710497dc325a923c4d5774205931c911e1f",
+    "slate-preview-spider-20264455-v18.tsv": "a04ffb6a7c0a3591d426dbc1b7b1a75981ee58ceb37cef81554532de45c68a0e",
+    "slate-preview-open-20264456-rules.tsv": "df9930abc734bb2dc39ae704e09799dcaf3bda7482660a0f6f7f0494ce48e732",
+    "slate-preview-crossing-20264457-rules.tsv": "c23e5a4da942beca32a7c15733c3e9cfe0fe7cc348a9f63ef9d40284218d4b5c",
+    "slate-preview-crossing-20264457-v18.tsv": "91246c033c1d67091d3fe713b13596c00519eac3750aa685e9cebbdd5a06e843",
+    "slate-preview-ridge-20264458-rules.tsv": "1736cab52be5e5350c5ff8b685e890dcfb923c0a144c50306f72279a7e174de4",
+    "slate-preview-ridge-20264458-v18.tsv": "21332a264b2ec6ecb70dc86d10f57169925eeafe2eb866bbcee70de4e0df32e5",
+    "slate-preview-shield-20264459-rules.tsv": "675f36d440ce46f0617691181c480c332acccc3dabe8fb4dc60609e909b898df",
+    "slate-preview-shield-20264459-v18.tsv": "b5a961457578f8fa1fcb3631b0bb190ea0a80fd6240e0f69eb304dc7638db013",
+    "slate-preview-spider-20264460-rules.tsv": "b8418d9c959d7fa94fc8f455eba0c3d5213046e60aecb66d49f9b601d7e6bd8d",
+    "slate-preview-spider-20264460-v18.tsv": "27a91e6b8a30eb8f1d2cc7c291ad5c8890cd7ca1f8e7abe49efc19842ad43f67"
+  },
+  "run": "rts-vox-followup-slate-xfer-v1",
+  "report_version": 30,
+  "index_sha256": "4e950d0b112dbb71b10d48256ef02d4911fe52eabf130971e246ce166cfae61c"
+}

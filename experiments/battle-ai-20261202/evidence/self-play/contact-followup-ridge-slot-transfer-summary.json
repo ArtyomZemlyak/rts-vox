@@ -1,0 +1,1796 @@
+{
+  "assets": {
+    "scorer": "df1f669eddf887dc7927704523d0b48b22ec38fbff79a7c817e25d2c1055116d",
+    "source": "03b2f6c6835218f7e1cc3ff010f84a0f1fc1125ff6e85e21ec0b5f7d99b9092a",
+    "slot_weights": "6d9dbf6cb586a9a5e75ab904766ec220fabcecbefad699d2fb068a4214986959",
+    "slate_weights": "53f406fa9fd90af35d106442415c83c0dde8f1788cb9f85cdf7f5345179c48cb",
+    "slot_training": "b0c36aebc9325764b82fd177e6a893c0d1f4449921b0b79a8c3c6bf3ef937ce9",
+    "slate_training": "9a8d099a9b18afbfe372b3ff8389755e47fbe7ea90bcc195d3df793aee75f8f9",
+    "slot": "b3c4126b39c7472968ebf09381d5df27ccb8c3cb13039ff5dbc6e82446d0d615",
+    "slate": "d624c23003a24c2ba8983538ce35b8171cfb3753a36b09fbd50a82f244da7979",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "worker": "72cc182d67d5969f6f1df5c4f5c51edb31007befdc98d3eef54546f7c9b2eb4c",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "modes": [
+    "fixed-first",
+    "continue",
+    "fixed-160-2",
+    "prior-slot",
+    "ridge-net",
+    "ridge-risk",
+    "ridge-preference",
+    "whole-net",
+    "whole-anchor"
+  ],
+  "total": {
+    "games": 32,
+    "points": {
+      "fixed-first": 0.640625,
+      "continue": 0.65625,
+      "fixed-160-2": 0.8125,
+      "prior-slot": 0.796875,
+      "ridge-net": 0.765625,
+      "ridge-risk": 0.8125,
+      "ridge-preference": 0.734375,
+      "whole-net": 0.765625,
+      "whole-anchor": 0.734375
+    },
+    "ticks": {
+      "fixed-first": 27053,
+      "continue": 27294,
+      "fixed-160-2": 55983,
+      "prior-slot": 55887,
+      "ridge-net": 55991,
+      "ridge-risk": 55947,
+      "ridge-preference": 56012,
+      "whole-net": 55933,
+      "whole-anchor": 55978
+    },
+    "changed": {
+      "fixed-160-2": 0,
+      "prior-slot": 32,
+      "ridge-net": 24,
+      "ridge-risk": 16,
+      "ridge-preference": 32,
+      "whole-net": 31,
+      "whole-anchor": 17
+    },
+    "comparisons": {
+      "fixed-first": {
+        "delta_points": -0.171875,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 6,
+        "minimum_attainable_p": 0.015625,
+        "improved_games": 0,
+        "regressed_games": 8,
+        "points": {
+          "fixed-first": 0.640625,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "fixed-first": 27053,
+          "fixed-160-2": 55983
+        }
+      },
+      "continue": {
+        "delta_points": -0.15625,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 5,
+        "minimum_attainable_p": 0.03125,
+        "improved_games": 0,
+        "regressed_games": 7,
+        "points": {
+          "continue": 0.65625,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "continue": 27294,
+          "fixed-160-2": 55983
+        }
+      },
+      "prior-slot": {
+        "delta_points": -0.015625,
+        "seeds": 8,
+        "exact_one_sided_p": 0.75,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 2,
+        "regressed_games": 2,
+        "points": {
+          "prior-slot": 0.796875,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "prior-slot": 55887,
+          "fixed-160-2": 55983
+        }
+      },
+      "ridge-net": {
+        "delta_points": -0.046875,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 0,
+        "regressed_games": 2,
+        "points": {
+          "ridge-net": 0.765625,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "ridge-net": 55991,
+          "fixed-160-2": 55983
+        },
+        "p_holm": 1.0
+      },
+      "ridge-risk": {
+        "delta_points": 0.0,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "ridge-risk": 0.8125,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "ridge-risk": 55947,
+          "fixed-160-2": 55983
+        },
+        "p_holm": 1.0
+      },
+      "ridge-preference": {
+        "delta_points": -0.078125,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 0,
+        "regressed_games": 3,
+        "points": {
+          "ridge-preference": 0.734375,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "ridge-preference": 56012,
+          "fixed-160-2": 55983
+        },
+        "p_holm": 1.0
+      },
+      "whole-net": {
+        "delta_points": -0.046875,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 1,
+        "regressed_games": 3,
+        "points": {
+          "whole-net": 0.765625,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "whole-net": 55933,
+          "fixed-160-2": 55983
+        },
+        "p_holm": 1.0
+      },
+      "whole-anchor": {
+        "delta_points": -0.078125,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 0,
+        "regressed_games": 3,
+        "points": {
+          "whole-anchor": 0.734375,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "whole-anchor": 55978,
+          "fixed-160-2": 55983
+        },
+        "p_holm": 1.0
+      }
+    }
+  },
+  "cpu_seconds": {
+    "scout": 343.421875,
+    "preview": 541.25,
+    "label": 229.578125
+  },
+  "run": "rts-vox-followup-ridge-slot-xfer-v1",
+  "report_version": 30,
+  "index_sha256": "07f5e5d7cf4ab75a11baa4bddbb2c6403a86a1a4782fd3d9eca9b67d9300fec8",
+  "verified_tables": {
+    "ridge-slot-20264461-rules-scout.tsv": "d052147ce340313a80866bcf78ffa87f01779dc65f0951e5f17570c1c667cf32",
+    "ridge-slot-20264461-rules-preview.tsv": "12cf82771838b012600c10f3ef7c8e1c5abe570d1499e5b07c59091d7086faa0",
+    "ridge-slot-20264461-rules-label.tsv": "56242886619800b85e4fd51089c94c1fd80e4f621de881fe7010c0987c52b465",
+    "ridge-slot-20264461-v18-scout.tsv": "0f3b36a82e8740bd6b6137d18a9cbf5077da777dcb1518ccff740f6c5aac2887",
+    "ridge-slot-20264461-v18-preview.tsv": "a10079c84fd4ec0c6603034ddb517889d9b46d01e13f59025b0ca49be867a6a2",
+    "ridge-slot-20264461-v18-label.tsv": "503b3ef602cd50592f6fc2cb100f07cec736c3cb5c5078d21b52109b2f09050c",
+    "ridge-slot-20264462-rules-scout.tsv": "e184a03620b83d1f41eee9857f3c9b3508f1ae80eb93a98972f94a5567108995",
+    "ridge-slot-20264462-rules-preview.tsv": "aa384509b362451f1cdbf56a48d770947271a3499cc38629e407a109154af00c",
+    "ridge-slot-20264462-rules-label.tsv": "e7c68e48426cde18f14b1af926e4ad2261c371f2bb1531674ca21ec4a5297847",
+    "ridge-slot-20264462-v18-scout.tsv": "236dcf73113c29a552fb0d899b5b3946d420e55ee804ac78b6ec6a30203244b7",
+    "ridge-slot-20264462-v18-preview.tsv": "67eedde6527e919ab378cdad6e9e55eddad13fa4e5cd62bd810e0ba00f80b7c1",
+    "ridge-slot-20264462-v18-label.tsv": "d6eac8e51fef063034bad49328484c9fdb518f682ce26b09bcd0f9937e6e483c",
+    "ridge-slot-20264463-rules-scout.tsv": "2ffbc223347c329464514e8439e60990f14685d144e2a27e0dac630ce59151b9",
+    "ridge-slot-20264463-rules-preview.tsv": "f96be1afaf34607a372bad10de57d6d5493ec3154a4c4f1e6ece715c4f78d24d",
+    "ridge-slot-20264463-rules-label.tsv": "99e5ae72e0395b2189035cececfe730440d3a2cbba24f2bbc725aeb21b543745",
+    "ridge-slot-20264463-v18-scout.tsv": "b036a12063cb531a846a751891b4106dbd558429e12dea42390d99945fbd3c0f",
+    "ridge-slot-20264463-v18-preview.tsv": "3926dd36c25dbbebf9e9823503dcabbaea8220b9d0350cec2b5af6d001c760a5",
+    "ridge-slot-20264463-v18-label.tsv": "62f77a9df6085383412b3a51d6be89d50c6175a5e45a072c79b24e89debadb2c",
+    "ridge-slot-20264464-rules-scout.tsv": "c0080dc7655fc4e6bdf5d7317d3135060d1afaf1683896d4f6b997769a2ab3c4",
+    "ridge-slot-20264464-rules-preview.tsv": "3ae1ed867d35502f72defadc8b42e09f5d46143635427abc55c21b27678cf494",
+    "ridge-slot-20264464-rules-label.tsv": "1b3c01e569d3cdfe4f407191dad7db4b8b8f283bbda9c3818913099ba80f7782",
+    "ridge-slot-20264464-v18-scout.tsv": "27a857b3ba7725a52996c98a56d339d7633be22fbabfd20b5121fea878b60076",
+    "ridge-slot-20264464-v18-preview.tsv": "d40228e52ff5f0e5b8b3ddb9432af8b73abb9ff0248305522db15c32fdc1eb1a",
+    "ridge-slot-20264464-v18-label.tsv": "565b2fe049dfe9e700399628b0ef975becf6d90b99f6a4b946f9418e23809155",
+    "ridge-slot-20264465-rules-scout.tsv": "618dbfe1ca5648f80e79449c9e3d027af6425cad9c4fe912c9386b84cf764a02",
+    "ridge-slot-20264465-rules-preview.tsv": "5769d642eb3c277de0ec8ea7ae4cf3fea7bb63c6c50d8e6c4f42c19ff0b68915",
+    "ridge-slot-20264465-rules-label.tsv": "20d1fc9fb67898fa7f3e2b05bb8277d662644645f6b4f6b94bb0eed55b92313c",
+    "ridge-slot-20264465-v18-scout.tsv": "b28c1b44c8b02a9b73b35bcadfe39fd767ce70b5d028e30f0b58d28e2bb76de2",
+    "ridge-slot-20264465-v18-preview.tsv": "4a40b344ab6f58913918303c70f46749758bc65d3546b34e3b61245b2750fbaa",
+    "ridge-slot-20264465-v18-label.tsv": "0cedcd1307185d1e5c620f1f625d494eda6442d08871f3c7467ed74892f383c4",
+    "ridge-slot-20264466-rules-scout.tsv": "7a98bab5621578529f9b39180c937bcc6022f11e5b4b316efe0e9f6ec58bd24b",
+    "ridge-slot-20264466-rules-preview.tsv": "df031ae453b27d40e67eba6fbe315dbc8d090f2773919bde640ea0f4ce4d01c2",
+    "ridge-slot-20264466-rules-label.tsv": "fe65d4a25aec18be11771f4dc4c3dcef1753f705e3ea9bd8fbc486334acc21ad",
+    "ridge-slot-20264466-v18-scout.tsv": "1622f142f6887319ec842acb179b4123ecdf0726d0e43ac56fd4a8378dddddf3",
+    "ridge-slot-20264466-v18-preview.tsv": "f1df07096d7e0c368f6b43dfa8e62da4a0f6c58a51fbdbd2cf7b066109333d8a",
+    "ridge-slot-20264466-v18-label.tsv": "d9d32b10998fcc0b34fe38bcb6bde260fac001c37348b9fba6d5e3b98450e10f",
+    "ridge-slot-20264467-rules-scout.tsv": "f50b221ed8ef71e4afd1897f75c5da717b271ce1b0bd566ef1ec578dbcb41c30",
+    "ridge-slot-20264467-rules-preview.tsv": "550300ce41bac2febedda0625686706f85f1b9f6a9177518319e036a9787e717",
+    "ridge-slot-20264467-rules-label.tsv": "56298048c26694b1a293bc9031c463ab956d25be476e481814cdb93baf76e02a",
+    "ridge-slot-20264467-v18-scout.tsv": "f50b221ed8ef71e4afd1897f75c5da717b271ce1b0bd566ef1ec578dbcb41c30",
+    "ridge-slot-20264467-v18-preview.tsv": "550300ce41bac2febedda0625686706f85f1b9f6a9177518319e036a9787e717",
+    "ridge-slot-20264467-v18-label.tsv": "56298048c26694b1a293bc9031c463ab956d25be476e481814cdb93baf76e02a",
+    "ridge-slot-20264468-rules-scout.tsv": "7573938699870419f8bf8b9c587ff8b86121a39d3ebd494f6133cc069399fae5",
+    "ridge-slot-20264468-rules-preview.tsv": "e68fd8d86fcd83034efbef261284a529d9183c94bf52cabb530af832772a13eb",
+    "ridge-slot-20264468-rules-label.tsv": "752262571b6536f890ce4606d25a12532aac159f11997fe6f7e9b87a7a6b106f",
+    "ridge-slot-20264468-v18-scout.tsv": "e5725bb995b4d5b302d4c22c8b9c029b349472b9d53b37e8a6caf6d9e7775326",
+    "ridge-slot-20264468-v18-preview.tsv": "0bbe76eedf7d405ed8957acc3f2a2ade6b7dd9b8bd5e6418499ba223b8715c13",
+    "ridge-slot-20264468-v18-label.tsv": "09b80368f0189f91aebc64477582789dcf9a0b86c6a43f69ed8d60ae7deb297d"
+  },
+  "changed_cases": [
+    {
+      "seed": 20264462,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          2,
+          0,
+          11
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ]
+      ],
+      "slates": [
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            11
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            11
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            11
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            11
+          ],
+          [
+            4,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            11
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            4,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            11
+          ]
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        1,
+        1,
+        -1,
+        1,
+        -1,
+        1,
+        -1
+      ]
+    },
+    {
+      "seed": 20264463,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          637,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ]
+      ],
+      "slates": [
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            8
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            8
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            8
+          ],
+          [
+            4,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1
+      ]
+    },
+    {
+      "seed": 20264463,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          2
+        ]
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          6
+        ]
+      ],
+      "slates": [
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            7
+          ],
+          [
+            4,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "seed": 20264464,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          146,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          146,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          466,
+          0,
+          1251,
+          0,
+          6
+        ],
+        [
+          466,
+          0,
+          1251,
+          0,
+          6
+        ],
+        [
+          466,
+          0,
+          1198,
+          0,
+          6
+        ],
+        [
+          466,
+          0,
+          1251,
+          0,
+          6
+        ],
+        [
+          466,
+          0,
+          1251,
+          0,
+          6
+        ],
+        [
+          466,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          466,
+          0,
+          1198,
+          0,
+          6
+        ]
+      ],
+      "slates": [
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            11
+          ],
+          [
+            4,
+            1,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        0,
+        -1,
+        -1,
+        0,
+        -1,
+        -1,
+        -1
+      ]
+    },
+    {
+      "seed": 20264464,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Allied",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          452,
+          0,
+          1235,
+          0,
+          6
+        ],
+        [
+          452,
+          0,
+          1237,
+          0,
+          6
+        ],
+        [
+          452,
+          0,
+          1235,
+          0,
+          6
+        ],
+        [
+          452,
+          0,
+          1235,
+          0,
+          6
+        ],
+        [
+          452,
+          0,
+          1235,
+          0,
+          6
+        ],
+        [
+          452,
+          0,
+          1268,
+          0,
+          6
+        ],
+        [
+          452,
+          0,
+          1235,
+          0,
+          6
+        ]
+      ],
+      "slates": [
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            11
+          ],
+          [
+            4,
+            1,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        0,
+        -1,
+        -1,
+        -1,
+        0,
+        -1
+      ]
+    },
+    {
+      "seed": 20264468,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Enemy",
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          0,
+          1,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          621,
+          0,
+          1482,
+          0,
+          6
+        ],
+        [
+          621,
+          0,
+          1482,
+          0,
+          6
+        ],
+        [
+          621,
+          0,
+          1482,
+          0,
+          6
+        ],
+        [
+          621,
+          0,
+          1482,
+          0,
+          6
+        ],
+        [
+          621,
+          0,
+          1482,
+          0,
+          6
+        ],
+        [
+          621,
+          0,
+          1594,
+          0,
+          6
+        ],
+        [
+          621,
+          0,
+          1371,
+          0,
+          6
+        ]
+      ],
+      "slates": [
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            12
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            12
+          ],
+          [
+            2,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        1,
+        -1,
+        1,
+        1,
+        -1,
+        -1,
+        -1
+      ]
+    }
+  ]
+}
