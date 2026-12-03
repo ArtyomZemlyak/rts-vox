@@ -666,13 +666,12 @@ pub(super) fn read_delta(
     if checkpoints.peek().is_some() {
         delta.checkpoints = resolve_checkpoints(&delta.path, checkpoints);
     }
-    if delta
-        .events
-        .iter()
-        .any(|event| matches!(event, Event::Artifact { kind, .. } if kind == "battle-attempt"))
-    {
+    if let Some(attempt_dir) = delta.events.iter().find_map(|event| match event {
+        Event::Artifact { path, kind, .. } if super::is_attempt_kind(kind) => path.parent(),
+        _ => None,
+    }) {
         delta.attempt_floor =
-            fs::read_dir(delta.path.join("battle-attempts"))
+            fs::read_dir(delta.path.join(attempt_dir))
                 .ok()
                 .map(|directory| {
                     directory

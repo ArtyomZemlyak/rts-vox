@@ -489,11 +489,11 @@ pub fn timeline_track(p: &mut ChildSpawnerCommands) {
         bevy::ui::RelativeCursorPosition::default(),
         Node {
             width: percent(100),
-            height: px(32),
+            height: px(12),
             border: UiRect::all(px(1)),
             ..default()
         },
-        BackgroundColor(theme::BUTTON),
+        BackgroundColor(panel::theme::PANEL_GLASS),
         BorderColor::all(theme::FRAME),
     ))
     .with_children(|p| {
@@ -502,8 +502,8 @@ pub fn timeline_track(p: &mut ChildSpawnerCommands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
-                top: px(0),
-                bottom: px(0),
+                top: px(3),
+                bottom: px(3),
                 width: percent(0),
                 ..default()
             },

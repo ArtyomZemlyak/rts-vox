@@ -31,7 +31,8 @@
       {"id": "anchor_l2", "label": "Притяжение к исходной модели", "description": "Штраф CMA-ES за уход от исходной точки; меньше значение — свободнее поиск.", "kind": "number", "flag": "--anchor-l2", "default": 0.045, "min": 0.0, "max": 2.0, "step": 0.005},
       {"id": "sigma_intact", "label": "Sigma · обычная ходьба", "description": "Начальный шаг поиска MotorHead и FootholdHead.", "kind": "number", "flag": "--sigma-intact", "default": 0.35, "min": 0.001, "max": 2.0, "step": 0.05},
       {"id": "sigma_damaged", "label": "Sigma · повреждения", "description": "Начальный шаг поиска компенсации потери опоры.", "kind": "number", "flag": "--sigma-damaged", "default": 0.25, "min": 0.001, "max": 2.0, "step": 0.05},
-      {"id": "sigma_joint", "label": "Sigma · совместный отбор", "description": "Начальный шаг финальной совместной настройки голов.", "kind": "number", "flag": "--sigma-joint", "default": 0.2, "min": 0.001, "max": 2.0, "step": 0.05}
+      {"id": "sigma_joint", "label": "Sigma · совместный отбор", "description": "Начальный шаг финальной совместной настройки голов.", "kind": "number", "flag": "--sigma-joint", "default": 0.2, "min": 0.001, "max": 2.0, "step": 0.05},
+      {"id": "watch_every", "label": "Запись попыток", "description": "Первая и каждая N-я попытка в 3D. Ноль отключает запись попыток.", "kind": "integer", "flag": "--watch-every", "default": 10, "min": 0, "max": 1000, "step": 1}
     ]
   },
   {
@@ -61,7 +62,8 @@
       {"id": "learning_rate", "label": "Скорость обучения", "description": "Шаг AdamW при обучении NavHead на примерах.", "kind": "number", "flag": "--learning-rate", "default": 0.45, "min": 0.0001, "max": 2.0, "step": 0.05},
       {"id": "weight_decay", "label": "Weight decay", "description": "Регуляризация весов NavHead в AdamW.", "kind": "number", "flag": "--weight-decay", "default": 0.0001, "min": 0.0, "max": 0.1, "step": 0.0001},
       {"id": "dataset_samples", "label": "Примеры для QAT", "description": "Размер синтетической выборки рельефа и встречного движения.", "kind": "integer", "flag": "--dataset-samples", "default": 16000, "min": 128, "max": 200000, "step": 1024},
-      {"id": "cma_sigma", "label": "Sigma CMA-ES", "description": "Начальный шаг поиска в нормированных координатах.", "kind": "number", "flag": "--cma-sigma", "default": 1.0, "min": 0.001, "max": 2.0, "step": 0.05}
+      {"id": "cma_sigma", "label": "Sigma CMA-ES", "description": "Начальный шаг поиска в нормированных координатах.", "kind": "number", "flag": "--cma-sigma", "default": 1.0, "min": 0.001, "max": 2.0, "step": 0.05},
+      {"id": "watch_every", "label": "Запись попыток", "description": "Первая и каждая N-я попытка в 3D. Ноль отключает запись попыток.", "kind": "integer", "flag": "--watch-every", "default": 10, "min": 0, "max": 1000, "step": 1}
     ]
   },
   {

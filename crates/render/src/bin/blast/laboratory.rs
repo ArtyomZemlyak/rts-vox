@@ -3064,11 +3064,19 @@ fn load_scene(lab: &mut Laboratory) -> Result<(), String> {
 #[allow(clippy::type_complexity)]
 pub fn refresh_attempt_ticks(
     lab: Res<Laboratory>,
-    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor)>,
-    mut chips: Query<(&ui::OptionalCadence, &mut Node)>,
+    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node), Without<ui::OptionalCadence>>,
+    mut chips: Query<(&ui::OptionalCadence, &mut Node), Without<ui::AttemptTick>>,
 ) {
-    for (tick, mut color) in &mut ticks {
+    for (tick, mut color, mut node) in &mut ticks {
         let item = lab.training_watch.ticks.get(tick.0);
+        let display = if item.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
         color.set_if_neq(BackgroundColor(
             item.map_or(Color::NONE, |(_, color)| *color),
         ));

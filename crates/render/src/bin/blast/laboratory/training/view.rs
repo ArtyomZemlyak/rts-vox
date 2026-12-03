@@ -399,9 +399,9 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         ..row()
     })
     .with_children(|p| {
+        let native = t.battle_samples(false).next().is_some();
+        let league = t.battle_samples(true).next().is_some();
         if battle {
-            let native = t.battle_samples(false).next().is_some();
-            let league = t.battle_samples(true).next().is_some();
             button(
                 p,
                 t,
@@ -415,10 +415,24 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
                 native || league,
             );
         } else if t.trainer_for(&t.selected).is_some() {
+            if native {
+                button(
+                    p,
+                    t,
+                    "Смотреть попытки в 3D",
+                    Action::BattleWatch(false),
+                    false,
+                    true,
+                );
+            }
             button(
                 p,
                 t,
-                "Смотреть попытки",
+                if native {
+                    "Сравнить ходовую A/B"
+                } else {
+                    "Смотреть попытки"
+                },
                 Action::SpatialOpen(None),
                 false,
                 true,
@@ -426,11 +440,11 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         }
         button(p, t, "Графики и данные", Action::Details(true), false, true);
     });
-    if t.auto_watch && battle {
+    if t.auto_watch {
         text(
             p,
             t,
-            "3D откроется, когда закончится первый записанный бой.",
+            "3D откроется после записи первой попытки.",
             14.,
             theme::MUTED,
         );
@@ -588,8 +602,23 @@ fn arena_name(id: &str) -> &str {
         "skirmish_brawl_shields_3v3" => "Ближний бой под щитами · 3×3",
         "holdout_canyon_ambush_4v4" => "Засада в каньоне · 4×4",
         "holdout_spider_mix_3v3" => "Пауки, танки и страйдеры · 3×3",
+        "intact_strider_hill_course" => "Холм страйдера",
+        "traffic_bridge_2v2_striders" => "Узкий мост · 2×2",
+        _ if id.starts_with("generated_open") => "Открытое поле",
+        _ if id.starts_with("generated_ridge") => "Гребень",
+        _ if id.starts_with("generated_shield") => "Под щитами",
+        _ if id.starts_with("generated_crossing") => "Переправа",
+        _ if id.starts_with("generated_spider") => "Пауки и рельеф",
         _ => id,
     }
+}
+
+pub(crate) fn clean_watch_label(label: &str) -> String {
+    label
+        .split(" · ")
+        .map(|part| arena_name(part.trim()))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn status(t: &Training) -> (&str, Color) {
@@ -683,11 +712,7 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, sh
     let expanded = t.details_open || t.fixture && t.tab != Tab::Curves;
     let runs = t.history_open || t.campaigns_open;
     for left in [true, false] {
-        let surface = if left || expanded || runs {
-            theme::PANEL_SHEET
-        } else {
-            theme::PANEL_GLASS
-        };
+        let surface = theme::PANEL_SHEET;
         let width = if left {
             if compact {
                 300.
@@ -3777,10 +3802,9 @@ fn reports(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 if let Some((label, action)) = preview {
                     button(p, t, label, action, false, true);
                 }
-            } else if matches!(
-                kind.as_str(),
-                "battle-preview" | "battle-league" | "battle-attempt"
-            ) {
+            } else if super::is_attempt_kind(kind)
+                || matches!(kind.as_str(), "battle-preview" | "battle-league")
+            {
                 button(
                     p,
                     t,

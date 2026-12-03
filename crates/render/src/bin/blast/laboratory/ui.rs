@@ -1100,8 +1100,8 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                 label(p, &font(&f, 12.), "", Some(48));
             });
             p.spawn(Node {
-                height: px(8),
-                column_gap: px(1),
+                height: px(12),
+                column_gap: px(2),
                 ..default()
             })
             .with_children(|p| {
@@ -1115,6 +1115,8 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                             flex_basis: px(0),
                             flex_grow: 1.,
                             min_width: px(0),
+                            max_width: px(28),
+                            display: Display::None,
                             ..default()
                         },
                         BorderColor::all(Color::NONE),
@@ -1123,56 +1125,73 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
             });
             replay::timeline_track(p);
             p.spawn(Node {
-                column_gap: px(3),
-                row_gap: px(3),
+                column_gap: px(12),
+                row_gap: px(4),
                 flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::Center,
                 ..default()
             })
             .with_children(|p| {
-                for (title, action) in [
-                    ("‹", LabAction::Watch(Previous)),
-                    ("›", LabAction::Watch(Next)),
-                    ("К свежему", LabAction::Watch(Latest)),
-                    ("Вживую", LabAction::Watch(Follow)),
-                    ("Пауза", LabAction::Pause),
-                    ("С начала", LabAction::ReplayJump(i32::MIN)),
-                    ("1×", LabAction::TimeScale(1000)),
-                    ("2×", LabAction::TimeScale(2000)),
-                    ("4×", LabAction::TimeScale(4000)),
-                    ("Общий вид", LabAction::Frame),
-                    ("Обучение · F9", LabAction::Training),
-                    ("Все", LabAction::Watch(Cadence(All))),
-                    ("10-я", LabAction::Watch(Cadence(Every(10)))),
-                    ("Лучшие", LabAction::Watch(Cadence(Leaders))),
-                    ("Лига", LabAction::Watch(Cadence(League))),
-                    ("Проверки", LabAction::Watch(Cadence(Checks))),
-                ] {
-                    let mut button = p.spawn((
-                        Button,
-                        action,
-                        Node {
-                            min_height: px(25),
-                            align_items: AlignItems::Center,
-                            padding: UiRect::axes(px(7), px(2)),
-                            border: UiRect::bottom(px(1)),
-                            border_radius: BorderRadius::ZERO,
-                            ..default()
-                        },
-                        BackgroundColor(theme::BUTTON),
-                        BorderColor::all(theme::FRAME),
-                    ));
-                    if let LabAction::Watch(Cadence(cadence @ (League | Checks))) = action {
-                        button.insert(OptionalCadence(cadence));
-                    }
-                    button.with_children(|p| {
-                        let mut text = p.spawn((
-                            Text::new(title),
-                            font(&f, 14.),
-                            TextColor(theme::TEXT),
-                            Pickable::IGNORE,
-                        ));
-                        if action == LabAction::Pause {
-                            text.insert(parameters::Info::Pause);
+                let groups: &[&[(&str, LabAction)]] = &[
+                    &[
+                        ("‹", LabAction::Watch(Previous)),
+                        ("›", LabAction::Watch(Next)),
+                        ("Вживую", LabAction::Watch(Follow)),
+                    ],
+                    &[
+                        ("Все", LabAction::Watch(Cadence(All))),
+                        ("10-я", LabAction::Watch(Cadence(Every(10)))),
+                        ("Лучшие", LabAction::Watch(Cadence(Leaders))),
+                        ("Лига", LabAction::Watch(Cadence(League))),
+                        ("Проверки", LabAction::Watch(Cadence(Checks))),
+                    ],
+                    &[
+                        ("Пауза", LabAction::Pause),
+                        ("1×", LabAction::TimeScale(1000)),
+                        ("2×", LabAction::TimeScale(2000)),
+                        ("4×", LabAction::TimeScale(4000)),
+                    ],
+                    &[
+                        ("Общий вид", LabAction::Frame),
+                        ("Обучение · F9", LabAction::Training),
+                    ],
+                ];
+                for group in groups {
+                    p.spawn(Node {
+                        column_gap: px(3),
+                        align_items: AlignItems::Center,
+                        ..default()
+                    })
+                    .with_children(|p| {
+                        for &(title, action) in *group {
+                            let mut button = p.spawn((
+                                Button,
+                                action,
+                                Node {
+                                    min_height: px(26),
+                                    align_items: AlignItems::Center,
+                                    padding: UiRect::axes(px(7), px(2)),
+                                    border: UiRect::bottom(px(1)),
+                                    border_radius: BorderRadius::ZERO,
+                                    ..default()
+                                },
+                                BackgroundColor(theme::BUTTON),
+                                BorderColor::all(theme::FRAME),
+                            ));
+                            if let LabAction::Watch(Cadence(cadence @ (League | Checks))) = action {
+                                button.insert(OptionalCadence(cadence));
+                            }
+                            button.with_children(|p| {
+                                let mut text = p.spawn((
+                                    Text::new(title),
+                                    font(&f, 14.),
+                                    TextColor(theme::TEXT),
+                                    Pickable::IGNORE,
+                                ));
+                                if action == LabAction::Pause {
+                                    text.insert(parameters::Info::Pause);
+                                }
+                            });
                         }
                     });
                 }
@@ -1847,9 +1866,23 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         };
     }
     match label {
-        46 if state.current > 0 => format!("Бой {} / {} · {}", state.current, state.total, sample.label),
-        46 => sample.label.clone(),
-        48 => lab.replay.text(lab.replay.position.unwrap_or(0)),
+        46 if state.current > 0 => format!(
+            "Попытка {} / {} · {}",
+            state.current,
+            state.total,
+            training::clean_watch_label(&sample.label)
+        ),
+        46 => training::clean_watch_label(&sample.label),
+        48 => match (lab.replay.target, lab.replay.bounds()) {
+            (None, Some((start, end))) if !lab.replay.recording => {
+                format!(
+                    "Тик {} / {}",
+                    lab.replay.position.unwrap_or(start).saturating_sub(start),
+                    end.saturating_sub(start)
+                )
+            }
+            _ => lab.replay.text(lab.replay.position.unwrap_or(0)),
+        },
         _ => String::new(),
     }
 }

@@ -1257,6 +1257,17 @@ impl AttemptWatch {
     }
 
     fn resume(directory: std::path::PathBuf, interval: usize) -> Self {
+        if let Ok(entries) = std::fs::read_dir(&directory) {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.contains(".rtsr.partial"))
+                {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
         let completed = Self::recorded(&directory)
             .into_iter()
             .map(|(ordinal, _)| ordinal)

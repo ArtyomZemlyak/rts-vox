@@ -9,6 +9,7 @@ mod spatial;
 #[path = "training/view.rs"]
 mod view;
 
+pub(super) use view::clean_watch_label;
 pub use spatial::{draw as spatial_draw, register as register_spatial};
 
 use super::{replay::Replay, Laboratory};
@@ -345,6 +346,22 @@ pub struct Training {
     fixture_focus: bool,
 }
 
+pub(super) fn is_attempt_kind(kind: &str) -> bool {
+    matches!(kind, "battle-attempt" | "walking-attempt")
+}
+
+fn sample_looplab_node(path: &Path) -> Option<u64> {
+    let nodes_child = path.parent()?;
+    let parent = nodes_child.parent()?;
+    (parent.file_name()?.to_str()? == "nodes").then_some(())?;
+    nodes_child
+        .file_name()?
+        .to_str()?
+        .strip_prefix("node_")?
+        .parse()
+        .ok()
+}
+
 fn attempt_ordinal(path: &Path) -> Option<usize> {
     path.file_name()?
         .to_str()?
@@ -380,7 +397,7 @@ impl Training {
                 (if league {
                     kind == "battle-league"
                 } else {
-                    matches!(kind, "battle-attempt" | "battle-preview")
+                    (is_attempt_kind(kind) || kind == "battle-preview")
                         && self.selected.retains_attempt(&artifact.0)
                 })
                 .then_some(index)
@@ -389,10 +406,8 @@ impl Training {
 
     fn battle_sample(&self, index: usize, follow: bool) -> Option<BattleSample> {
         let artifact = self.selected.artifacts.get(index)?;
-        matches!(
-            artifact.4.as_str(),
-            "battle-attempt" | "battle-preview" | "battle-league"
-        )
+        let kind = artifact.4.as_str();
+        (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
             run: self.selected.path.clone(),
             index,
@@ -2173,49 +2188,50 @@ impl Training {
         {
             return Ok(false);
         }
+        let effective_watch_every = self
+            .manifest_for(&self.selected)
+            .and_then(|manifest| manifest.parameters.watch_every)
+            .unwrap_or_else(|| self.watch_interval());
+        let sample_index = self
+            .battle_samples(false)
+            .find(|&index| is_attempt_kind(&self.selected.artifacts[index].4))
+            .or_else(|| {
+                (effective_watch_every == 0 || self.selected.status.is_some())
+                    .then(|| self.battle_samples(false).next())
+                    .flatten()
+            });
+        if let Some(index) = sample_index {
+            self.choose_battle_sample(index, true)?;
+            return Ok(true);
+        }
         if matches!(
             self.trainer_for(&self.selected),
             Some("walking" | "navigation")
-        ) && self.motion_checkpoint(&self.selected, None).is_some()
+        ) && (effective_watch_every == 0
+            || self.selected.status.is_some() && self.selected.caught_up)
+            && self.motion_checkpoint(&self.selected, None).is_some()
         {
             self.open_spatial(None)?;
             self.auto_watch = false;
             return Ok(true);
         }
-        let Some(index) = self
-            .battle_samples(false)
-            .find(|&index| self.selected.artifacts[index].4 == "battle-attempt")
-            .or_else(|| {
-                (self
-                    .manifest_for(&self.selected)
-                    .and_then(|manifest| manifest.parameters.watch_every)
-                    .unwrap_or_else(|| self.watch_interval())
-                    == 0
-                    || self.selected.status.is_some())
-                .then(|| self.battle_samples(false).next())
-                .flatten()
-            })
-        else {
-            if let Some(status @ ("Ошибка оценки кандидата" | "Кампания завершена")) = self
-                .campaign_details
-                .as_ref()
-                .and_then(|details| details.last_event)
-            {
-                self.notice = status.into();
-                self.auto_watch = false;
-                return Ok(true);
-            }
-            if self.watch_campaign.is_none()
-                && self.selected.status.is_some()
-                && self.selected.caught_up
-            {
-                self.auto_watch = false;
-                return Ok(true);
-            }
-            return Ok(false);
-        };
-        self.choose_battle_sample(index, true)?;
-        Ok(true)
+        if let Some(status @ ("Ошибка оценки кандидата" | "Кампания завершена")) = self
+            .campaign_details
+            .as_ref()
+            .and_then(|details| details.last_event)
+        {
+            self.notice = status.into();
+            self.auto_watch = false;
+            return Ok(true);
+        }
+        if self.watch_campaign.is_none()
+            && self.selected.status.is_some()
+            && self.selected.caught_up
+        {
+            self.auto_watch = false;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn live_motion_run(&self) -> bool {
@@ -2733,10 +2749,10 @@ impl Training {
             .filter_map(move |(index, artifact)| {
                 let kind = artifact.4.as_str();
                 let matches = match cadence {
-                    WatchCadence::All => matches!(kind, "battle-attempt" | "battle-preview"),
+                    WatchCadence::All => is_attempt_kind(kind) || kind == "battle-preview",
                     WatchCadence::Every(every) => {
                         kind == "battle-preview"
-                            || kind == "battle-attempt"
+                            || is_attempt_kind(kind)
                                 && attempt_ordinal(&artifact.0).is_some_and(|ordinal| {
                                     ordinal == 1 || every > 0 && ordinal % every as usize == 0
                                 })
@@ -2815,10 +2831,9 @@ impl Training {
                 .iter()
                 .enumerate()
                 .filter(|(_, artifact)| {
-                    matches!(
-                        artifact.4.as_str(),
-                        "battle-attempt" | "battle-preview" | "battle-league"
-                    ) && self.selected.retains_attempt(&artifact.0)
+                    let kind = artifact.4.as_str();
+                    (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
+                        && self.selected.retains_attempt(&artifact.0)
                 })
                 .map(|(index, artifact)| (index, artifact.1.as_str()))
                 .collect()
@@ -2909,7 +2924,7 @@ impl Training {
         }
         status.phase = if archived {
             "Запись проверки LoopLab".into()
-        } else if let Some(node) = self.watch_node {
+        } else if let Some(node) = sample_looplab_node(&sample.run).or(self.watch_node) {
             format!("Узел LoopLab №{node} · {}", self.watch_phase())
         } else {
             self.watch_phase()
@@ -2939,13 +2954,21 @@ impl Training {
                     sample.follow = !sample.follow;
                     status.error.clear();
                     status.failures = 0;
-                    if sample.follow
-                        && lab
+                    if sample.follow {
+                        let cadence = status.cadence.unwrap_or(WatchCadence::All);
+                        if let Some(latest) = self
+                            .cadence_indexes(cadence)
+                            .last()
+                            .filter(|&index| !same_run || index > sample.index)
+                        {
+                            manual = self.sample_source(&sample, latest);
+                        } else if lab
                             .replay
                             .bounds()
                             .is_some_and(|(_, end)| lab.replay.position == Some(end))
-                    {
-                        lab.training_sample_done = Some(Instant::now());
+                        {
+                            lab.training_sample_done = Some(Instant::now());
+                        }
                     }
                 }
                 WatchAction::Cadence(cadence) => {
@@ -2995,7 +3018,10 @@ impl Training {
             }
             if manual.is_some() {
                 if let Some(ReplaySource::Battle(next)) = &mut manual {
-                    next.follow = matches!(command, WatchAction::Latest | WatchAction::Cadence(_));
+                    next.follow = matches!(
+                        command,
+                        WatchAction::Follow | WatchAction::Latest | WatchAction::Cadence(_)
+                    );
                 }
                 sample.follow = false;
                 status.error.clear();
@@ -4596,6 +4622,44 @@ mod tests {
         assert_eq!(training.trainer_for(&training.selected), Some("battle"));
         let checkpoint = training.battle_checkpoint(None).unwrap();
         assert_eq!(checkpoint.weights, dir.join("model.ron").canonicalize().unwrap());
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn walking_run_with_attempt_tape_opens_3d_replay_instead_of_gizmo_spatial() {
+        let dir = std::env::temp_dir().join(format!("rts-ml-walk-attempt-{}", std::process::id()));
+        fs::create_dir_all(dir.join("attempts")).unwrap();
+        fs::write(
+            dir.join("run.json"),
+            r#"{"schema":1,"trainer":"walking","profile":"quick","started_at":"2026-12-03T12:00:00+00:00","seed":42,"threads":2,"python":"3","parameters":{"watch_every":10}}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("checkpoint-qat.ron"), "stub").unwrap();
+        fs::write(dir.join("attempts/attempt-00000001.rtsr"), "stub").unwrap();
+        fs::write(
+            dir.join("events.jsonl"),
+            concat!(
+                r#"{"type":"artifact","path":"checkpoint-qat.ron","label":"До обучения","stage":"qat","step":0,"kind":"checkpoint"}"#,
+                "\n",
+                r#"{"type":"artifact","path":"attempts/attempt-00000001.rtsr","label":"intact_strider_hill_course · #1 · 12.500","stage":"pycma_intact","step":1,"kind":"walking-attempt"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let mut training = Training::new(TextFont::default());
+        training.reset_view(dir.clone());
+        let delta = data::read_delta(dir.clone(), training.selected.cursor, false, true);
+        assert!(apply(&mut training.selected, delta, false));
+        training.auto_watch = true;
+        assert!(training.open_first_attempt().unwrap());
+        assert!(!training.spatial.open);
+        let Some(ReplaySource::Battle(sample)) = training.pending_replay.take() else {
+            panic!("expected walking-attempt .rtsr replay on the main stage");
+        };
+        assert_eq!(sample.path, PathBuf::from("attempts/attempt-00000001.rtsr"));
+        assert!(sample.follow);
 
         fs::remove_dir_all(dir).unwrap();
     }
