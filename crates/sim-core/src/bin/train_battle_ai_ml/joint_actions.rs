@@ -998,6 +998,7 @@ fn contact_trials(
     include_context: bool,
     include_exchange: bool,
     mode: DecisionMode,
+    label_orders: Option<&BTreeSet<[usize; 3]>>,
 ) -> String {
     let origin = || restore_match(arena, Arc::clone(model), Arc::clone(opponent), allied);
     let mut original = origin();
@@ -1094,11 +1095,22 @@ fn contact_trials(
     let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, include_exchange);
     write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
     if let Some(state) = recorded {
+        let requested = |plan| label_orders.is_none_or(|orders| orders.contains(&contact_key(plan)));
         let mut accepted_moves = Vec::new();
         for plan in state.contact_options() {
+            let pair_parent = match plan {
+                Plan::Move(id) => label_orders.is_some_and(|orders| orders.iter()
+                    .any(|&[kind, first, second]| kind == 4 && (first == id || second == id))),
+                _ => false,
+            };
+            if !requested(plan) && !pair_parent {
+                continue;
+            }
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
-                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
-                write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), outcome, &trajectory);
+                if requested(plan) {
+                    let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
+                    write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), outcome, &trajectory);
+                }
                 if mode == DecisionMode::PairedMoveLabels {
                     if let Plan::Move(index) = plan {
                         accepted_moves.push(index);
@@ -1106,7 +1118,7 @@ fn contact_trials(
                 }
             }
         }
-        for plan in state.paired_moves(&accepted_moves) {
+        for plan in state.paired_moves(&accepted_moves).into_iter().filter(|&plan| requested(plan)) {
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
                 let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
                 write_row(0, contact_key(plan), state.features(plan, start), outcome, &trajectory);
@@ -1114,6 +1126,23 @@ fn contact_trials(
         }
     }
     text
+}
+
+fn requested_contact_orders(specification: &str) -> [BTreeSet<[usize; 3]>; 2] {
+    let (allied, enemy) = specification.split_once(':').expect("separate Allied and Enemy label orders with ':'");
+    [allied, enemy].map(|side| {
+        let mut orders = BTreeSet::new();
+        if !side.is_empty() {
+            for value in side.split(';') {
+                let key: [usize; 3] = value.split(',').map(|part| part.parse().expect("unsigned label order key"))
+                    .collect::<Vec<_>>().try_into().expect("label order key needs three integers");
+                assert!(matches!(key, [0, _, 0] | [1, 0, _] | [2, _, _]) || (key[0] == 4 && key[1] < key[2]),
+                        "label order needs a canonical target, route, joint order or paired route");
+                assert!(orders.insert(key), "duplicate label order");
+            }
+        }
+        orders
+    })
 }
 
 pub(super) fn probe_adaptive(args: &[String]) {
@@ -1129,6 +1158,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let followup_first = flags.clone().find_map(|arg| arg.strip_prefix("--followup-first-orders="))
         .map(followup::recorded_orders);
     let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
+    let label_orders = flags.clone().find_map(|arg| arg.strip_prefix("--label-contact-orders="))
+        .map(requested_contact_orders);
     let fixed_swap = flags.clone().any(|arg| arg == "--forecast-fixed-swap");
     let slate_prior = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-slate-prior="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast slate prior").trim()));
@@ -1197,6 +1228,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let pair_slot = if forecast_batch { None } else { pair_slots.first().copied().flatten() };
     assert!(mode != DecisionMode::PairedMoveLabels || (policies.is_empty() && late_weights.is_none() && forecast_ticks.is_none()),
             "paired moves are available for unweighted labels only");
+    assert!(label_orders.is_none() || (mode == DecisionMode::PairedMoveLabels && followup_delay.is_none()),
+            "selected contact labels need --label-paired-moves without follow-up options");
     let include_context = fixed_swap || slate_prior.is_some() || late_weights.is_some()
         || screen_weights.is_some() || flags.clone().any(|arg| arg == "--contact-context")
         || policies.iter().any(|weights| [CONTEXT_FEATURE_COUNT, INTERACTION_FEATURE_COUNT].into_iter()
@@ -1282,6 +1315,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-slate-prior=")
             && !arg.starts_with("--forecast-slate-anchor=")
             && !arg.starts_with("--forecast-slate-fill-pair=")
+            && !arg.starts_with("--label-contact-orders=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
             && arg.as_str() != "--pair-geometry-only"
@@ -1330,7 +1364,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
                        &policies, preview_ticks, &checkpoints, forecast, forecast_stats, batch_slots,
-                       include_context, include_exchange, mode)
+                       include_context, include_exchange, mode,
+                       label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]))
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
     let mut text = String::from("arena\tside\ttick\taction\tfeatures\twin\tscore");

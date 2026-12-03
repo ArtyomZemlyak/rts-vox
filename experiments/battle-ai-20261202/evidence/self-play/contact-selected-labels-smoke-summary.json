@@ -1,0 +1,26 @@
+{
+  "worker": "92ba82c81bb20ddf10c9058e42558fc99629fdc7d1826ce01dae011b263a9e25",
+  "case": {
+    "family": "shield",
+    "seed": 20264075,
+    "deployment": "approach",
+    "mixed": false,
+    "opponent": "rules"
+  },
+  "artifact": {
+    "table": "selected-shield-20264075-rules.tsv",
+    "sha256": "eed3c37fdce82344de5c58391f95cf13899cdff52d40feb8cde36da55f590d52",
+    "cpu_seconds": 26.0625
+  },
+  "full_table": "paired-move-shield-20264075-rules.tsv",
+  "full_sha256": "3517807dd21028d18d855d43ec28bc820e0309136725acae573680731c0bf075",
+  "full_cpu_seconds": 92.609375,
+  "rows": {
+    "Allied": 4,
+    "Enemy": 1
+  },
+  "full_rows": {
+    "Allied": 4,
+    "Enemy": 15
+  }
+}

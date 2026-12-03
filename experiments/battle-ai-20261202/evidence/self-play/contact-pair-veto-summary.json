@@ -1,0 +1,412 @@
+{
+  "run": "rts-vox-contact-pair-veto-v1",
+  "report_version": 31,
+  "index_sha256": "1c15dca798f0adb10531e60d403148f23adb95980a41010ef781fc1f51a2c6a7",
+  "assets": {
+    "scorer": "3e1d67e7fb90355ae81ab856634171bb8e72af8a7188f6e8697a071cadd5abb4",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "audit": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "sight": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+    "proposal": "ec3071fd9cb47b878eb9cbe11f1c6a32eb5783ae896334510daf5a4ef30e02ce",
+    "worker": "92ba82c81bb20ddf10c9058e42558fc99629fdc7d1826ce01dae011b263a9e25",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "after": "4fba5b5bc56f1f39a9fbe45e6319c0143ae05b45741e57e3b331ddff1de87437",
+    "trials": "e944c3e1795df324e1eff6c6b221d6e3729138f83e6974e5fbb787ce0bb221c8",
+    "recent": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+    "new-pairs": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263",
+    "fitting": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232"
+  },
+  "fit_count": 344,
+  "weights": [
+    319,
+    241,
+    -682,
+    1477,
+    585,
+    134,
+    109,
+    -1,
+    -184,
+    9,
+    215,
+    495,
+    189,
+    188,
+    -36,
+    -221,
+    48,
+    278,
+    1287,
+    -23,
+    272,
+    -33,
+    -248,
+    -170,
+    260,
+    1452,
+    213,
+    194,
+    -297,
+    34,
+    461,
+    507
+  ],
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.457499991171062,
+      "cuda": 0.5357000045478344
+    },
+    "coefficient_parity": true
+  },
+  "reports": {
+    "family": {
+      "games": 132,
+      "comparisons": 344,
+      "policies": {
+        "original": {
+          "points": 0.6424418604651163,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "margin-12": {
+          "points": 0.7950581395348837,
+          "improved": 64,
+          "regressed": 5
+        },
+        "learned-veto": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "learned-positive": {
+          "points": 0.7877906976744186,
+          "improved": 61,
+          "regressed": 5
+        }
+      }
+    },
+    "cohort": {
+      "games": 132,
+      "comparisons": 344,
+      "policies": {
+        "original": {
+          "points": 0.6424418604651163,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "margin-12": {
+          "points": 0.7950581395348837,
+          "improved": 64,
+          "regressed": 5
+        },
+        "learned-veto": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "learned-positive": {
+          "points": 0.7877906976744186,
+          "improved": 61,
+          "regressed": 5
+        }
+      }
+    },
+    "deployment": {
+      "games": 132,
+      "comparisons": 344,
+      "policies": {
+        "original": {
+          "points": 0.6424418604651163,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "margin-12": {
+          "points": 0.7950581395348837,
+          "improved": 64,
+          "regressed": 5
+        },
+        "learned-veto": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "learned-positive": {
+          "points": 0.7921511627906976,
+          "improved": 63,
+          "regressed": 5
+        }
+      }
+    },
+    "opponent": {
+      "games": 132,
+      "comparisons": 344,
+      "policies": {
+        "original": {
+          "points": 0.6424418604651163,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "margin-12": {
+          "points": 0.7950581395348837,
+          "improved": 64,
+          "regressed": 5
+        },
+        "learned-veto": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "learned-positive": {
+          "points": 0.7877906976744186,
+          "improved": 61,
+          "regressed": 5
+        }
+      }
+    },
+    "seed-group": {
+      "games": 132,
+      "comparisons": 344,
+      "policies": {
+        "original": {
+          "points": 0.6424418604651163,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "margin-12": {
+          "points": 0.7950581395348837,
+          "improved": 64,
+          "regressed": 5
+        },
+        "learned-veto": {
+          "points": 0.8183139534883721,
+          "improved": 80,
+          "regressed": 13
+        },
+        "learned-positive": {
+          "points": 0.7877906976744186,
+          "improved": 62,
+          "regressed": 6
+        }
+      }
+    },
+    "difficult": {
+      "games": 26,
+      "comparisons": 75,
+      "policies": {
+        "original": {
+          "points": 0.5266666666666666,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.5333333333333333,
+          "improved": 5,
+          "regressed": 4
+        },
+        "margin-12": {
+          "points": 0.5533333333333333,
+          "improved": 4,
+          "regressed": 1
+        },
+        "learned-veto": {
+          "points": 0.5333333333333333,
+          "improved": 5,
+          "regressed": 4
+        },
+        "learned-positive": {
+          "points": 0.54,
+          "improved": 3,
+          "regressed": 2
+        }
+      }
+    },
+    "screened": {
+      "games": 5,
+      "comparisons": 5,
+      "policies": {
+        "original": {
+          "points": 0.6,
+          "improved": 0,
+          "regressed": 0
+        },
+        "filled": {
+          "points": 0.8,
+          "improved": 2,
+          "regressed": 1
+        },
+        "margin-12": {
+          "points": 0.6,
+          "improved": 1,
+          "regressed": 1
+        },
+        "learned-veto": {
+          "points": 0.8,
+          "improved": 2,
+          "regressed": 1
+        },
+        "learned-positive": {
+          "points": 0.8,
+          "improved": 1,
+          "regressed": 0
+        }
+      }
+    }
+  },
+  "screened_games": 160,
+  "native_labels": [
+    {
+      "seed": 20264127,
+      "opponent": "rules",
+      "outcomes": [
+        {
+          "seed": 20264127,
+          "family": "shield",
+          "opponent": "rules",
+          "side": "Enemy",
+          "long": true,
+          "forecast_gain": 51.453167,
+          "predicted": 0.067778857912375,
+          "policies": {
+            "original": 1.0,
+            "filled": 0.0,
+            "margin-12": 0.0,
+            "learned-veto": 0.0,
+            "learned-positive": 1.0
+          }
+        }
+      ],
+      "table": "selected-shield-20264127-rules.tsv",
+      "sha256": "de127edeca54c6a476d537ebe68e038502d15a2b50b37bb9bfe04127e1e812ee",
+      "cpu_seconds": 17.953125
+    },
+    {
+      "seed": 20264131,
+      "opponent": "rules",
+      "outcomes": [
+        {
+          "seed": 20264131,
+          "family": "shield",
+          "opponent": "rules",
+          "side": "Allied",
+          "long": true,
+          "forecast_gain": 264.428043,
+          "predicted": 0.338565502702875,
+          "policies": {
+            "original": 1.0,
+            "filled": 1.0,
+            "margin-12": 1.0,
+            "learned-veto": 1.0,
+            "learned-positive": 1.0
+          }
+        }
+      ],
+      "table": "selected-shield-20264131-rules.tsv",
+      "sha256": "71a488acc1274ed8b94f652c192cf096b22e4395ebb1e370ba613ce255930e6d",
+      "cpu_seconds": 18.21875
+    },
+    {
+      "seed": 20264131,
+      "opponent": "v18",
+      "outcomes": [
+        {
+          "seed": 20264131,
+          "family": "shield",
+          "opponent": "v18",
+          "side": "Allied",
+          "long": true,
+          "forecast_gain": 629.741961,
+          "predicted": 0.551656403555875,
+          "policies": {
+            "original": 0.0,
+            "filled": 1.0,
+            "margin-12": 1.0,
+            "learned-veto": 1.0,
+            "learned-positive": 1.0
+          }
+        }
+      ],
+      "table": "selected-shield-20264131-v18.tsv",
+      "sha256": "4de9ae27aa84c6843fd6470acddf7f799447f50f4fe4b1d18a4a2fd0624ebc2b",
+      "cpu_seconds": 18.46875
+    },
+    {
+      "seed": 20264132,
+      "opponent": "v18",
+      "outcomes": [
+        {
+          "seed": 20264132,
+          "family": "shield",
+          "opponent": "v18",
+          "side": "Allied",
+          "long": true,
+          "forecast_gain": 201.23488700000001,
+          "predicted": 0.084275682588375,
+          "policies": {
+            "original": 1.0,
+            "filled": 1.0,
+            "margin-12": 1.0,
+            "learned-veto": 1.0,
+            "learned-positive": 1.0
+          }
+        }
+      ],
+      "table": "selected-shield-20264132-v18.tsv",
+      "sha256": "b761c4d1f34d1e5ce1c9eb03848a010271943450d1050ffa5cb344f212fa89bb",
+      "cpu_seconds": 23.359375
+    },
+    {
+      "seed": 20264133,
+      "opponent": "rules",
+      "outcomes": [
+        {
+          "seed": 20264133,
+          "family": "shield",
+          "opponent": "rules",
+          "side": "Enemy",
+          "long": false,
+          "forecast_gain": 0.23712900000000303,
+          "predicted": 0.032012406775750006,
+          "policies": {
+            "original": 0.0,
+            "filled": 1.0,
+            "margin-12": 0.0,
+            "learned-veto": 1.0,
+            "learned-positive": 0.0
+          }
+        }
+      ],
+      "table": "selected-shield-20264133-rules.tsv",
+      "sha256": "c1b0bd6737cc23148e25b474d3d61be02caaecaed62551c651ced1934b85d7b0",
+      "cpu_seconds": 16.328125
+    }
+  ]
+}

@@ -1,0 +1,4097 @@
+{
+  "run": "rts-vox-contact-slate-fill-transfer-v1",
+  "report_version": 30,
+  "index_sha256": "e944c3e1795df324e1eff6c6b221d6e3729138f83e6974e5fbb787ce0bb221c8",
+  "assets": {
+    "worker": "a59679db4e90ae584521a590f608d855b30dc8ef283ae4463652e453e1cf37d8",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "scorer": "40ebe462be6dfce93c9cb55ea7d5a0d1ed435f8c8845fe491d068d4e22e6b6eb",
+    "fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "opening": "414e9f337463790fadafb95f06bca26cf5d7cf9a366efe50e3ee62d1bc87b8c8",
+    "budget": "eb921493f1b0d87f7eb7f66c936db1e2c709d17dadfac9b41a4a1f2ba6165f99",
+    "caps": "eaaa433e7b546f9faf1924c515fe4250126fe8038221494f1a92b5ef777d0ac0",
+    "native": "ebc8236359a6c4004946e4b9b6d69ffc551428c33c91c5413309066df3e6011d",
+    "slate": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "transfer": "29b8cf3a427d61ce48c84341e2330151e8b470c904ccf3d85276ce41bbfcbedf"
+  },
+  "screened_games": 160,
+  "eligible_games": 18,
+  "filled_games": 14,
+  "improved_games": 2,
+  "regressed_games": 1,
+  "outcome_deltas": {
+    "-2": 1,
+    "0": 11,
+    "2": 2
+  },
+  "screen_cpu_seconds": 482.015625,
+  "replay_cpu_seconds": 457.421875,
+  "extra_forecast_ticks": 3506,
+  "screened": [
+    {
+      "family": "shield",
+      "seed": 20264101,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 5.125
+    },
+    {
+      "family": "shield",
+      "seed": 20264101,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 5.03125
+    },
+    {
+      "family": "shield",
+      "seed": 20264102,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.953125
+    },
+    {
+      "family": "shield",
+      "seed": 20264102,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.515625
+    },
+    {
+      "family": "shield",
+      "seed": 20264103,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 5.5
+    },
+    {
+      "family": "shield",
+      "seed": 20264103,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 5.21875
+    },
+    {
+      "family": "shield",
+      "seed": 20264104,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.5
+    },
+    {
+      "family": "shield",
+      "seed": 20264104,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.796875
+    },
+    {
+      "family": "shield",
+      "seed": 20264105,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.921875
+    },
+    {
+      "family": "shield",
+      "seed": 20264105,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 5.0625
+    },
+    {
+      "family": "shield",
+      "seed": 20264106,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.6875
+    },
+    {
+      "family": "shield",
+      "seed": 20264106,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.703125
+    },
+    {
+      "family": "shield",
+      "seed": 20264107,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.9375
+    },
+    {
+      "family": "shield",
+      "seed": 20264107,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 5.234375
+    },
+    {
+      "family": "shield",
+      "seed": 20264108,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.484375
+    },
+    {
+      "family": "shield",
+      "seed": 20264108,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.828125
+    },
+    {
+      "family": "shield",
+      "seed": 20264109,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 6.046875
+    },
+    {
+      "family": "shield",
+      "seed": 20264109,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 6.09375
+    },
+    {
+      "family": "shield",
+      "seed": 20264110,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.40625
+    },
+    {
+      "family": "shield",
+      "seed": 20264110,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.796875
+    },
+    {
+      "family": "shield",
+      "seed": 20264111,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 11,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 6.375
+    },
+    {
+      "family": "shield",
+      "seed": 20264111,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 11,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 6.5
+    },
+    {
+      "family": "shield",
+      "seed": 20264112,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.640625
+    },
+    {
+      "family": "shield",
+      "seed": 20264112,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.734375
+    },
+    {
+      "family": "shield",
+      "seed": 20264113,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 8
+      },
+      "eligible": {},
+      "cpu_seconds": 4.65625
+    },
+    {
+      "family": "shield",
+      "seed": 20264113,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 10,
+        "Enemy": 8
+      },
+      "eligible": {},
+      "cpu_seconds": 5.03125
+    },
+    {
+      "family": "shield",
+      "seed": 20264114,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.703125
+    },
+    {
+      "family": "shield",
+      "seed": 20264114,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.484375
+    },
+    {
+      "family": "shield",
+      "seed": 20264115,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 10
+      },
+      "eligible": {},
+      "cpu_seconds": 5.5625
+    },
+    {
+      "family": "shield",
+      "seed": 20264115,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 10
+      },
+      "eligible": {},
+      "cpu_seconds": 4.78125
+    },
+    {
+      "family": "shield",
+      "seed": 20264116,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.640625
+    },
+    {
+      "family": "shield",
+      "seed": 20264116,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 9,
+        "Enemy": 9
+      },
+      "eligible": {},
+      "cpu_seconds": 4.796875
+    },
+    {
+      "family": "open",
+      "seed": 20264117,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 11,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 7.09375
+    },
+    {
+      "family": "open",
+      "seed": 20264117,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 11,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 6.5
+    },
+    {
+      "family": "crossing",
+      "seed": 20264118,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 8,
+        "Enemy": 8
+      },
+      "eligible": {},
+      "cpu_seconds": 5.234375
+    },
+    {
+      "family": "crossing",
+      "seed": 20264118,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 8,
+        "Enemy": 8
+      },
+      "eligible": {},
+      "cpu_seconds": 5.015625
+    },
+    {
+      "family": "ridge",
+      "seed": 20264119,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 3.328125
+    },
+    {
+      "family": "ridge",
+      "seed": 20264119,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 3.3125
+    },
+    {
+      "family": "spider",
+      "seed": 20264120,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 4.4375
+    },
+    {
+      "family": "spider",
+      "seed": 20264120,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 11
+      },
+      "eligible": {},
+      "cpu_seconds": 4.75
+    },
+    {
+      "family": "shield",
+      "seed": 20264121,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.453125
+    },
+    {
+      "family": "shield",
+      "seed": 20264121,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.234375
+    },
+    {
+      "family": "shield",
+      "seed": 20264122,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 4.078125
+    },
+    {
+      "family": "shield",
+      "seed": 20264122,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 3.984375
+    },
+    {
+      "family": "shield",
+      "seed": 20264123,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 7,
+        "Enemy": 7
+      },
+      "eligible": {},
+      "cpu_seconds": 7.796875
+    },
+    {
+      "family": "shield",
+      "seed": 20264123,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 7,
+        "Enemy": 7
+      },
+      "eligible": {},
+      "cpu_seconds": 7.890625
+    },
+    {
+      "family": "shield",
+      "seed": 20264124,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 7
+      },
+      "eligible": {},
+      "cpu_seconds": 7.4375
+    },
+    {
+      "family": "shield",
+      "seed": 20264124,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 7
+      },
+      "eligible": {},
+      "cpu_seconds": 7.34375
+    },
+    {
+      "family": "shield",
+      "seed": 20264125,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.078125
+    },
+    {
+      "family": "shield",
+      "seed": 20264125,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.453125
+    },
+    {
+      "family": "shield",
+      "seed": 20264126,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 5
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.0
+    },
+    {
+      "family": "shield",
+      "seed": 20264126,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 5
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.359375
+    },
+    {
+      "family": "shield",
+      "seed": 20264127,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 7,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.90625
+    },
+    {
+      "family": "shield",
+      "seed": 20264127,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 7,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 6.046875
+    },
+    {
+      "family": "shield",
+      "seed": 20264128,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.5625
+    },
+    {
+      "family": "shield",
+      "seed": 20264128,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.390625
+    },
+    {
+      "family": "shield",
+      "seed": 20264129,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 6.015625
+    },
+    {
+      "family": "shield",
+      "seed": 20264129,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 6.296875
+    },
+    {
+      "family": "shield",
+      "seed": 20264130,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "option_counts": {
+        "Allied": 8,
+        "Enemy": 10
+      },
+      "eligible": {},
+      "cpu_seconds": 15.640625
+    },
+    {
+      "family": "shield",
+      "seed": 20264130,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 10
+      },
+      "eligible": {},
+      "cpu_seconds": 12.890625
+    },
+    {
+      "family": "shield",
+      "seed": 20264131,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 6.15625
+    },
+    {
+      "family": "shield",
+      "seed": 20264131,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.625
+    },
+    {
+      "family": "shield",
+      "seed": 20264132,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            3
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 4.515625
+    },
+    {
+      "family": "shield",
+      "seed": 20264132,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            3
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 4.375
+    },
+    {
+      "family": "shield",
+      "seed": 20264133,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.15625
+    },
+    {
+      "family": "shield",
+      "seed": 20264133,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.3125
+    },
+    {
+      "family": "shield",
+      "seed": 20264134,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 9.828125
+    },
+    {
+      "family": "shield",
+      "seed": 20264134,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 9.953125
+    },
+    {
+      "family": "shield",
+      "seed": 20264135,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.40625
+    },
+    {
+      "family": "shield",
+      "seed": 20264135,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.46875
+    },
+    {
+      "family": "shield",
+      "seed": 20264136,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.484375
+    },
+    {
+      "family": "shield",
+      "seed": 20264136,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 6.59375
+    },
+    {
+      "family": "open",
+      "seed": 20264137,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 8,
+        "Enemy": 8
+      },
+      "eligible": {},
+      "cpu_seconds": 8.890625
+    },
+    {
+      "family": "open",
+      "seed": 20264137,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 8,
+        "Enemy": 8
+      },
+      "eligible": {},
+      "cpu_seconds": 8.890625
+    },
+    {
+      "family": "crossing",
+      "seed": 20264138,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 40,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 4,
+        "Enemy": 2
+      },
+      "eligible": {},
+      "cpu_seconds": 7.09375
+    },
+    {
+      "family": "crossing",
+      "seed": 20264138,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 40,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 4,
+        "Enemy": 2
+      },
+      "eligible": {},
+      "cpu_seconds": 6.671875
+    },
+    {
+      "family": "ridge",
+      "seed": 20264139,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 8.78125
+    },
+    {
+      "family": "ridge",
+      "seed": 20264139,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 5
+      },
+      "eligible": {},
+      "cpu_seconds": 8.84375
+    },
+    {
+      "family": "spider",
+      "seed": 20264140,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 7
+      },
+      "eligible": {},
+      "cpu_seconds": 7.875
+    },
+    {
+      "family": "spider",
+      "seed": 20264140,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 7
+      },
+      "eligible": {},
+      "cpu_seconds": 7.8125
+    }
+  ],
+  "replayed": [
+    {
+      "family": "shield",
+      "seed": 20264122,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 4.078125,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 14.484375
+    },
+    {
+      "family": "shield",
+      "seed": 20264122,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 3.984375,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 14.96875
+    },
+    {
+      "family": "shield",
+      "seed": 20264126,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 5
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.0,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 26.453125
+    },
+    {
+      "family": "shield",
+      "seed": 20264126,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 5
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.359375,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 0,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 0,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "fixed": 0,
+          "ordinary": 0
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              5
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              5
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 27.546875
+    },
+    {
+      "family": "shield",
+      "seed": 20264127,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 7,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.90625,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              4,
+              1,
+              5
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              1,
+              5
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ],
+            [
+              4,
+              1,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ],
+            [
+              4,
+              1,
+              5
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              1
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              1
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 38.078125
+    },
+    {
+      "family": "shield",
+      "seed": 20264127,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 7,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 6.046875,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              4,
+              1,
+              5
+            ],
+            "outcome": 0,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              1,
+              5
+            ],
+            "outcome": 0,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ],
+            [
+              4,
+              1,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ],
+            [
+              4,
+              1,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        }
+      },
+      "replay_cpu_seconds": 38.921875
+    },
+    {
+      "family": "shield",
+      "seed": 20264129,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 6.015625,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              4,
+              1,
+              11
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              4,
+              1,
+              11
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 39.359375
+    },
+    {
+      "family": "shield",
+      "seed": 20264129,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 6.296875,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              4,
+              1,
+              11
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              4,
+              1,
+              11
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 40.546875
+    },
+    {
+      "family": "shield",
+      "seed": 20264131,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 6.15625,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              1
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              6
+            ]
+          ],
+          "filled_slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              6
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 40.359375
+    },
+    {
+      "family": "shield",
+      "seed": 20264131,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 7
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.625,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              1
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              6
+            ]
+          ],
+          "filled_slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              6
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 41.578125
+    },
+    {
+      "family": "shield",
+      "seed": 20264132,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            3
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 4.515625,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              797,
+              0,
+              3
+            ],
+            "extended": 2
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              3
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "standard",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "standard",
+            "work": [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        }
+      },
+      "replay_cpu_seconds": 26.015625
+    },
+    {
+      "family": "shield",
+      "seed": 20264132,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 2,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Allied": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            3
+          ]
+        ],
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            5
+          ]
+        ]
+      },
+      "cpu_seconds": 4.375,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              3
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              3
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              797,
+              0,
+              3
+            ],
+            "extended": 2
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              4,
+              0,
+              5
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        }
+      },
+      "replay_cpu_seconds": 33.125
+    },
+    {
+      "family": "shield",
+      "seed": 20264133,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.15625,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              4,
+              4,
+              5
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              4,
+              5
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              0
+            ],
+            "outcome": -1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              318,
+              0,
+              2
+            ],
+            "extended": 0
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              4,
+              0,
+              1
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              160,
+              0,
+              477,
+              0,
+              3
+            ],
+            "extended": 0
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "fixed": -1,
+          "ordinary": -1
+        }
+      },
+      "replay_cpu_seconds": 37.796875
+    },
+    {
+      "family": "shield",
+      "seed": 20264133,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "option_counts": {
+        "Allied": 5,
+        "Enemy": 2
+      },
+      "eligible": {
+        "Enemy": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ]
+      },
+      "cpu_seconds": 5.3125,
+      "native": {
+        "Allied": {
+          "original": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              3,
+              0,
+              0
+            ],
+            "outcome": 1,
+            "menu": "standard",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        },
+        "Enemy": {
+          "original": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              1
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              638,
+              0,
+              2
+            ],
+            "extended": 2
+          },
+          "fill": {
+            "tick": 0,
+            "action": [
+              1,
+              0,
+              1
+            ],
+            "outcome": 1,
+            "menu": "expanded",
+            "work": [
+              320,
+              0,
+              957,
+              0,
+              3
+            ],
+            "extended": 3
+          },
+          "original_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "filled_slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "fixed": 1,
+          "ordinary": 1
+        }
+      },
+      "replay_cpu_seconds": 38.1875
+    }
+  ]
+}

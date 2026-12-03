@@ -1,0 +1,2712 @@
+{
+  "run": "rts-vox-contact-extended-branch-v1",
+  "report_version": 30,
+  "index_sha256": "1591cbb8c24b3b56432ae99890f7a7c7bae42691e589c1df7b78a595ecc2a97c",
+  "assets": {
+    "worker": "a59679db4e90ae584521a590f608d855b30dc8ef283ae4463652e453e1cf37d8",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "scorer": "893df4fc069414c1c609d3b5503fd8e1dd5f9cd7b42ac250dbd55baa9dd96d07",
+    "transfer": "d0a673083f2bcd7755516a30bc839431788715c2250651f5768025a027a422eb",
+    "after": "4fba5b5bc56f1f39a9fbe45e6319c0143ae05b45741e57e3b331ddff1de87437",
+    "pool": "962adde59fb3a52619110c4ea77c36ae6cb9e3adb8ec1bda70a3efe1e6796c83",
+    "after-fit": "09e71681dd2e594acdbdc48364ed80c112025ca0de65ee272245a5ac10124491",
+    "pair-fit": "c3e9d098c25f98e5edd14fafd4f9c926148f0609132729744aa543e07d9ab220",
+    "ridge-fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "recent": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+    "ridge": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263"
+  },
+  "checkpoints": [
+    40,
+    80,
+    160,
+    240,
+    320,
+    400,
+    480,
+    560,
+    640,
+    720,
+    4294967295
+  ],
+  "states": 20,
+  "report": {
+    "ridge-slate": {
+      "points": {
+        "heuristic": 0.65,
+        "long_score": 0.625,
+        "long_learned": 0.625
+      },
+      "ceiling": 0.625,
+      "extended_states": 14
+    },
+    "expanded-refit": {
+      "points": {
+        "heuristic": 0.725,
+        "long_score": 0.725,
+        "long_learned": 0.775
+      },
+      "ceiling": 0.775,
+      "extended_states": 11
+    }
+  },
+  "late_orders": 8,
+  "unobserved_advantage": 0,
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20264026,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "extended-open-20264026-rules.tsv",
+      "sha256": "712eaa495770b48d0a99cf0c2535cd70c4d4f05ffe4deef32b88a7def981be6d",
+      "cpu_seconds": 41.265625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  4,
+                  5
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  1
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  1
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  1
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  2,
+                  0,
+                  4
+                ],
+                "long_score": [
+                  2,
+                  0,
+                  4
+                ],
+                "long_learned": [
+                  2,
+                  0,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  1
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  1
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  1
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20264026,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "extended-open-20264026-v18.tsv",
+      "sha256": "9e0cd5ee64b3f3422cd95cd40a67d8bd087603faf839378212d64487dcfc787b",
+      "cpu_seconds": 44.09375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 0.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  5
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  4,
+                  1,
+                  5
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 0.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  5
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": [
+            {
+              "action": [
+                1,
+                0,
+                5
+              ],
+              "points": 1.0,
+              "first_visible": 400,
+              "gains": [
+                0.0,
+                0.0,
+                0.00355,
+                0.037273,
+                -0.019703,
+                316.387833,
+                632.935584,
+                632.935584,
+                632.935584,
+                632.935584,
+                632.935584
+              ],
+              "exchange_160": [
+                2,
+                3,
+                0,
+                0,
+                2,
+                1,
+                1,
+                1,
+                564,
+                1024,
+                0,
+                0
+              ],
+              "exchange_320": [
+                0,
+                0,
+                58,
+                59,
+                2,
+                2,
+                1,
+                1,
+                738,
+                764,
+                0,
+                0
+              ]
+            },
+            {
+              "action": [
+                4,
+                0,
+                5
+              ],
+              "points": 1.0,
+              "first_visible": 400,
+              "gains": [
+                0.0,
+                0.081644,
+                0.095843,
+                -1.107519,
+                -0.223634,
+                631.625908,
+                631.625908,
+                631.694292,
+                582.25543,
+                797.280899,
+                797.280899
+              ],
+              "exchange_160": [
+                1,
+                3,
+                5,
+                0,
+                2,
+                1,
+                1,
+                1,
+                249,
+                323,
+                0,
+                0
+              ],
+              "exchange_320": [
+                1,
+                0,
+                19,
+                24,
+                1,
+                3,
+                1,
+                2,
+                1024,
+                215,
+                0,
+                0
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                4
+              ],
+              "points": 1.0,
+              "first_visible": 400,
+              "gains": [
+                0.0,
+                0.0,
+                0.111817,
+                0.154414,
+                0.113591,
+                316.493387,
+                316.391562,
+                316.461899,
+                316.538097,
+                632.0785,
+                632.0785
+              ],
+              "exchange_160": [
+                1,
+                3,
+                0,
+                0,
+                2,
+                0,
+                1,
+                0,
+                64,
+                1024,
+                0,
+                0
+              ],
+              "exchange_320": [
+                1,
+                1,
+                18,
+                0,
+                1,
+                2,
+                1,
+                2,
+                768,
+                973,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  4,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  4
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  4
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 0.5,
+                "long_score": 0.5,
+                "long_learned": 0.5
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 0.5
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  5
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  5
+                ],
+                "long_score": [
+                  2,
+                  0,
+                  4
+                ],
+                "long_learned": [
+                  2,
+                  0,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  2,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  5
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264028,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "extended-ridge-20264028-rules.tsv",
+      "sha256": "62981f38859d93ee7607f860ead3bf770c475f651df603ae8bec03b41d47d75c",
+      "cpu_seconds": 81.28125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  11
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  2,
+                  17
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  11
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  11
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  11
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  11
+                ]
+              ],
+              "planned_long_horizon": 320,
+              "oracle_with_same_budget": 0.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  2,
+                  11
+                ],
+                [
+                  4,
+                  2,
+                  17
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 0.0
+            }
+          },
+          "late": []
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  2,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  2,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 0.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  2,
+                  11
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  2,
+                  11
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 0.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264028,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "extended-ridge-20264028-v18.tsv",
+      "sha256": "25843fc0348381b1bd7efb0f54be6134287bdd612ca3bb8d2bfd30b2804f08a4",
+      "cpu_seconds": 88.171875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  11
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  15
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  11
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.5,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  11
+                ],
+                [
+                  4,
+                  1,
+                  15
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 0.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  15
+                ],
+                [
+                  4,
+                  11,
+                  15
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  15
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  4,
+                  1,
+                  15
+                ],
+                [
+                  4,
+                  11,
+                  15
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 0.0
+            }
+          },
+          "late": []
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  2,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  2,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  2,
+                  11
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  2,
+                  11
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264029,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "extended-shield-20264029-rules.tsv",
+      "sha256": "809df5999d2a640987b0b3121e5de507f3fda86cc2ea7655fbd57d700b682253",
+      "cpu_seconds": 39.640625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  3
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  3
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  2
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264029,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "extended-shield-20264029-v18.tsv",
+      "sha256": "59beee436817d1c1820b95fe02ff8113fb285768ce74a854630f8fb30c53e503",
+      "cpu_seconds": 39.65625,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.5,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  3
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.5,
+                "long_score": 0.5,
+                "long_learned": 0.5
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  2
+                ]
+              ],
+              "planned_long_horizon": 320,
+              "oracle_with_same_budget": 0.5
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  2
+                ],
+                [
+                  4,
+                  1,
+                  3
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  2
+                ],
+                "long_score": [
+                  4,
+                  1,
+                  2
+                ],
+                "long_learned": [
+                  4,
+                  1,
+                  2
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": [
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "points": 1.0,
+              "first_visible": 480,
+              "gains": [
+                0.0,
+                -2.409709,
+                -0.325514,
+                -0.325514,
+                -0.312855,
+                -0.374341,
+                339.691967,
+                339.758276,
+                339.758276,
+                339.758276,
+                339.758276
+              ],
+              "exchange_160": [
+                1,
+                1,
+                0,
+                17,
+                0,
+                2,
+                0,
+                2,
+                1024,
+                1024,
+                0,
+                0
+              ],
+              "exchange_320": [
+                1,
+                0,
+                0,
+                37,
+                0,
+                3,
+                0,
+                3,
+                1024,
+                662,
+                0,
+                0
+              ]
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "points": 1.0,
+              "first_visible": 560,
+              "gains": [
+                0.0,
+                -4.71031,
+                -0.095243,
+                -0.095243,
+                -0.082584,
+                -0.011453,
+                0.054855,
+                340.054855,
+                340.054855,
+                340.054855,
+                340.054855
+              ],
+              "exchange_160": [
+                1,
+                0,
+                0,
+                25,
+                0,
+                2,
+                0,
+                2,
+                1024,
+                1024,
+                0,
+                0
+              ],
+              "exchange_320": [
+                1,
+                0,
+                0,
+                45,
+                0,
+                3,
+                0,
+                3,
+                1024,
+                1024,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 0.5,
+          "branches": {
+            "ridge-slate": {
+              "orders": [],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.5,
+                "long_score": 0.5,
+                "long_learned": 0.5
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 0.5
+            },
+            "expanded-refit": {
+              "orders": [],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.5,
+                "long_score": 0.5,
+                "long_learned": 0.5
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 0.5
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264069,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "extended-ridge-20264069-rules.tsv",
+      "sha256": "dba38da1afd9cff43bd0c461655e0fbe8e98d7e490d76949c47b658bcafe0679",
+      "cpu_seconds": 69.671875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  3
+                ],
+                [
+                  4,
+                  3,
+                  7
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  3
+                ],
+                [
+                  4,
+                  3,
+                  7
+                ]
+              ],
+              "planned_long_horizon": 480,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  0,
+                  3
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  3,
+                  7
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264069,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "extended-ridge-20264069-v18.tsv",
+      "sha256": "72e7c280f0b7e55616248c373f68171adfaa6bda975da8d909cb7b47c305d54a",
+      "cpu_seconds": 67.984375,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 0.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  3,
+                  7
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  4,
+                  3,
+                  7
+                ],
+                "long_learned": [
+                  4,
+                  3,
+                  7
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  3,
+                  7
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": [
+            {
+              "action": [
+                4,
+                0,
+                3
+              ],
+              "points": 1.0,
+              "first_visible": 400,
+              "gains": [
+                0.042597,
+                0.014199,
+                0.090519,
+                -316.154254,
+                -0.582662,
+                315.206526,
+                316.300718,
+                316.533153,
+                632.821572,
+                632.821572,
+                632.821572
+              ],
+              "exchange_160": [
+                1,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1024,
+                1024,
+                0,
+                0
+              ],
+              "exchange_320": [
+                2,
+                2,
+                0,
+                0,
+                0,
+                4,
+                0,
+                0,
+                1024,
+                263,
+                0,
+                0
+              ]
+            },
+            {
+              "action": [
+                4,
+                3,
+                7
+              ],
+              "points": 1.0,
+              "first_visible": 400,
+              "gains": [
+                0.033723,
+                0.012424,
+                -0.008874,
+                -316.262522,
+                -0.435211,
+                315.4078,
+                315.475508,
+                631.637891,
+                847.611854,
+                847.611854,
+                847.611854
+              ],
+              "exchange_160": [
+                1,
+                2,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                275,
+                1024,
+                0,
+                0
+              ],
+              "exchange_320": [
+                1,
+                2,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                1024,
+                1024,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  0,
+                  3
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  0,
+                  1
+                ],
+                "long_score": [
+                  4,
+                  0,
+                  1
+                ],
+                "long_learned": [
+                  4,
+                  0,
+                  1
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  4,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  3,
+                  7
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  0,
+                  1
+                ],
+                "long_score": [
+                  4,
+                  0,
+                  1
+                ],
+                "long_learned": [
+                  4,
+                  0,
+                  1
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264075,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "extended-shield-20264075-rules.tsv",
+      "sha256": "36e88932fb4e28b6763265608356258c9a3a4b3a9fac2128453ab6000a923ebc",
+      "cpu_seconds": 91.296875,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 0.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  3,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  3,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 0.0,
+                "long_score": 0.0,
+                "long_learned": 0.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 0.0
+            }
+          },
+          "late": [
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "points": 0.5,
+              "first_visible": 560,
+              "gains": [
+                0.0,
+                0.0,
+                0.002941,
+                -1.402862,
+                -0.328551,
+                0.632148,
+                1.809108,
+                366.225827,
+                366.487667,
+                366.930179,
+                366.930179
+              ],
+              "exchange_160": [
+                1,
+                1,
+                0,
+                0,
+                2,
+                2,
+                2,
+                2,
+                470,
+                804,
+                0,
+                0
+              ],
+              "exchange_320": [
+                2,
+                2,
+                0,
+                0,
+                1,
+                1,
+                1,
+                1,
+                801,
+                1024,
+                0,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  4
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  4
+                ],
+                "long_score": [
+                  4,
+                  1,
+                  4
+                ],
+                "long_learned": [
+                  4,
+                  1,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  1,
+                  4
+                ],
+                [
+                  4,
+                  2,
+                  12
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  4
+                ],
+                "long_score": [
+                  4,
+                  1,
+                  4
+                ],
+                "long_learned": [
+                  4,
+                  1,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264075,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "extended-shield-20264075-v18.tsv",
+      "sha256": "f64c7466da1ee46d58024b3a53b396e5c157f713456aebf1c9a09ab8ade2fb5f",
+      "cpu_seconds": 87.703125,
+      "states": [
+        {
+          "side": "Allied",
+          "baseline_points": 0.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  0
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  0
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  0
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "planned_long_horizon": 400,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        },
+        {
+          "side": "Enemy",
+          "baseline_points": 1.0,
+          "branches": {
+            "ridge-slate": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  0,
+                  4
+                ],
+                [
+                  4,
+                  1,
+                  4
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  1,
+                  0,
+                  4
+                ],
+                "long_score": [
+                  1,
+                  0,
+                  4
+                ],
+                "long_learned": [
+                  1,
+                  0,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            },
+            "expanded-refit": {
+              "orders": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  4,
+                  1,
+                  4
+                ],
+                [
+                  4,
+                  2,
+                  12
+                ]
+              ],
+              "actions": {
+                "heuristic": [
+                  4,
+                  1,
+                  4
+                ],
+                "long_score": [
+                  4,
+                  1,
+                  4
+                ],
+                "long_learned": [
+                  4,
+                  1,
+                  4
+                ]
+              },
+              "points": {
+                "heuristic": 1.0,
+                "long_score": 1.0,
+                "long_learned": 1.0
+              },
+              "extended": [],
+              "planned_long_horizon": null,
+              "oracle_with_same_budget": 1.0
+            }
+          },
+          "late": []
+        }
+      ]
+    }
+  ]
+}
