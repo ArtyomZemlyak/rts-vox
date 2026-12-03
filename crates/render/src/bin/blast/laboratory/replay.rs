@@ -480,6 +480,9 @@ pub fn track(p: &mut ChildSpawnerCommands, f: &TextFont) {
         f.clone(),
         TextColor(theme::MUTED),
     ));
+    timeline_track(p);
+}
+pub fn timeline_track(p: &mut ChildSpawnerCommands) {
     p.spawn((
         Button,
         Track,

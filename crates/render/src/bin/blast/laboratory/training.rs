@@ -118,7 +118,42 @@ pub(super) struct BattleSample {
     path: PathBuf,
     pub label: String,
     pub league: bool,
-    follow: bool,
+    pub follow: bool,
+}
+
+impl BattleSample {
+    pub fn same_run(&self, other: &Self) -> bool {
+        self.run == other.run
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchAction {
+    Previous,
+    Next,
+    Latest,
+    Follow,
+}
+
+#[derive(Default)]
+pub(super) struct WatchControls {
+    pub command: Option<WatchAction>,
+    pub current: usize,
+    pub total: usize,
+    pub phase: String,
+    pub loading: bool,
+    pub waiting: bool,
+    pub error: String,
+}
+
+impl WatchControls {
+    pub fn allows(&self, action: WatchAction) -> bool {
+        match action {
+            WatchAction::Previous => !self.loading && self.current > 1,
+            WatchAction::Next | WatchAction::Latest => !self.loading && self.current > 0 && self.current < self.total,
+            WatchAction::Follow => self.current > 0,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -142,10 +177,17 @@ struct CampaignScan {
     history: campaign::History,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplayLoadOrigin {
+    Training,
+    Watch,
+    Autoplay,
+}
+
 struct ReplayLoad {
     recording: Option<ReplaySource>,
     receiver: Mutex<Receiver<Result<Replay, String>>>,
-    autoplay_next: bool,
+    origin: ReplayLoadOrigin,
 }
 
 #[derive(Resource)]
@@ -169,7 +211,6 @@ pub struct Training {
     comparison: comparison::Selection,
     spatial: spatial::Stage,
     spatial_follow: bool,
-    spatial_loaded: Option<PathBuf>,
     spatial_versions: [Option<usize>; 2],
     pending_battle: Option<BattleRequest>,
     pending_replay: Option<ReplaySource>,
@@ -250,12 +291,17 @@ impl Training {
         Ok(())
     }
 
-    fn next_battle_sample(&self, current: &BattleSample) -> Option<BattleSample> {
-        if !current.follow || self.battle_sample(current.index, true).as_ref() != Some(current) {
+    fn adjacent_battle_sample(&self, current: &BattleSample, action: WatchAction) -> Option<usize> {
+        if self.selected.path != current.run {
             return None;
         }
-        let index = self.battle_samples(current.league).find(|&index| index > current.index)?;
-        self.battle_sample(index, true)
+        let mut samples = self.battle_samples(current.league);
+        match action {
+            WatchAction::Previous => samples.take_while(|&index| index < current.index).last(),
+            WatchAction::Next => samples.find(|&index| index > current.index),
+            WatchAction::Latest => samples.last().filter(|&index| index != current.index),
+            WatchAction::Follow => None,
+        }
     }
 
     fn new(font: TextFont) -> Self {
@@ -290,7 +336,6 @@ impl Training {
             comparison: comparison::Selection::default(),
             spatial: spatial::Stage::default(),
             spatial_follow: false,
-            spatial_loaded: None,
             spatial_versions: [None; 2],
             pending_battle: None,
             pending_replay: None,
@@ -1547,11 +1592,11 @@ impl Training {
         {
             return false;
         }
-        let version = self.motion_index(&self.selected);
-        let latest = version.and_then(|index| self.motion_checkpoint(&self.selected, Some(index)))
+        let version = self.adjacent_motion_version(0, 1);
+        let weights = version.and_then(|index| self.motion_checkpoint(&self.selected, Some(index)))
             .and_then(|input| input.weights);
-        if latest.is_some() && latest != self.spatial_loaded {
-            let baseline = self.spatial_versions[1].or_else(|| self.first_motion_version(version));
+        if weights.is_some() {
+            let baseline = self.spatial_versions[1].or_else(|| self.early_motion_reference(version));
             return self.show_spatial([version, baseline], true).is_ok();
         }
         if !self.live_motion_run() {
@@ -1640,12 +1685,17 @@ impl Training {
     }
 
     fn first_motion_version(&self, skip: Option<usize>) -> Option<usize> {
-        if self.pinned.as_ref().and_then(|run| self.motion_checkpoint(run, None)).is_some() {
-            return None;
-        }
         (0..self.selected.artifacts.len()).find(|&index| {
             Some(index) != skip && self.motion_checkpoint(&self.selected, Some(index)).is_some()
         })
+    }
+
+    fn early_motion_reference(&self, skip: Option<usize>) -> Option<usize> {
+        if self.pinned.as_ref().and_then(|run| self.motion_checkpoint(run, None)).is_some() {
+            None
+        } else {
+            self.first_motion_version(skip)
+        }
     }
 
     fn adjacent_motion_version(&self, side: usize, delta: i8) -> Option<usize> {
@@ -1663,9 +1713,16 @@ impl Training {
         if self.spatial.running {
             return Ok(());
         }
-        let index = artifact.or_else(|| self.motion_index(&self.selected));
-        self.show_spatial([index, self.first_motion_version(index)],
-            artifact.is_none() && self.live_motion_run())
+        let follow = artifact.is_none() && self.live_motion_run();
+        let index = artifact.or_else(|| {
+            if follow {
+                self.first_motion_version(None).or_else(|| self.motion_index(&self.selected))
+            } else {
+                self.motion_index(&self.selected)
+            }
+        });
+        let baseline = self.early_motion_reference(if follow { None } else { index });
+        self.show_spatial([index, baseline], follow)
     }
 
     fn show_spatial(&mut self, versions: [Option<usize>; 2], follow: bool) -> Result<(), String> {
@@ -1692,7 +1749,6 @@ impl Training {
             });
         self.spatial_follow = follow;
         self.spatial_versions = versions;
-        self.spatial_loaded = a.weights.clone();
         self.spatial.autoplay = self.spatial_follow;
         self.spatial.open(self.repo.as_deref(), [a, b]);
         Ok(())
@@ -1848,7 +1904,7 @@ impl Training {
         }
     }
 
-    fn start_replay_load(&mut self, seek_to_end: bool, autoplay_next: bool) -> Result<(), String> {
+    fn start_replay_load(&mut self, seek_to_end: bool, origin: ReplayLoadOrigin) -> Result<(), String> {
         let Some(recording) = self.pending_replay.take() else {
             return Ok(());
         };
@@ -1864,7 +1920,7 @@ impl Training {
         self.replay_load = Some(ReplayLoad {
             recording: Some(recording),
             receiver: Mutex::new(receiver),
-            autoplay_next,
+            origin,
         });
         self.notice = "Проверка и загрузка записи боя…".into();
         Ok(())
@@ -1888,55 +1944,114 @@ impl Training {
         Some(result.map(|replay| (replay, sample)))
     }
 
+    fn watch_phase(&self) -> String {
+        if let Some((status, _)) = &self.selected.status {
+            return match status.as_str() {
+                "complete" => "Обучение завершено",
+                "cancelled" => "Обучение остановлено",
+                "failed" => "Ошибка обучения",
+                _ => status,
+            }.into();
+        }
+        if self.selected.activity == data::Activity::Stale {
+            return "Пока нет свежих данных от тренера".into();
+        }
+        let Some(stage) = self.selected.stages.iter().find(|stage| stage.id == self.selected.active_stage) else {
+            return "Жду данные обучения".into();
+        };
+        let name = view::stage_name(&stage.id);
+        let step = self.selected.generations.keys()
+            .filter(|(id, _)| *id == stage.id)
+            .map(|(_, step)| *step)
+            .max()
+            .unwrap_or(stage.progress);
+        if stage.total == 0 {
+            format!("Тренер · {name}")
+        } else {
+            format!("Тренер · {name} {step}/{}", stage.total)
+        }
+    }
+
+    fn fail_watch(lab: &mut Laboratory, error: String) {
+        lab.training_watch.error = error;
+        if let Some(sample) = &mut lab.training_sample {
+            sample.follow = false;
+        }
+    }
+
     fn advance_battle_watch(&mut self, lab: &mut Laboratory) {
         self.poll();
-        let Some(sample) = lab.training_sample.as_mut().filter(|sample| sample.follow) else {
-            return;
-        };
-        if self.selected.path != sample.run || self.battle_sample(sample.index, true).as_ref() != Some(sample) {
+        let Some(sample) = lab.training_sample.as_mut() else { return };
+        let status = &mut lab.training_watch;
+        if self.battle_sample(sample.index, sample.follow).as_ref() != Some(sample) {
             sample.follow = false;
-            self.cancel_replay_load();
-            return;
-        }
-        if !lab.training_sample_done.is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
-            || lab.replay.playing || lab.replay.target.is_some()
-        {
+            *status = WatchControls { error: "Запись осталась на экране. Выбран другой прогон или его журнал изменился.".into(), ..default() };
             self.cancel_replay_load();
             self.poll_replay_load();
             return;
         }
-        let opened = if self.replay_load.is_none() {
-            if let Some(next) = self.next_battle_sample(sample) {
-                self.pending_replay = Some(ReplaySource::Battle(next));
-                self.start_replay_load(false, true)
-            } else {
-                if self.selected.caught_up && self.selected.status.is_some() {
-                    if let Some(sample) = &mut lab.training_sample {
-                        sample.follow = false;
+        let mut indexes = self.battle_samples(sample.league);
+        status.current = indexes.position(|index| index == sample.index).map_or(0, |index| index + 1);
+        status.total = status.current + indexes.count();
+        status.phase = self.watch_phase();
+        status.waiting = false;
+        let done = lab.training_sample_done.is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
+            && !lab.replay.playing && lab.replay.target.is_none();
+        let mut target = None;
+        if let Some(command) = status.command.take() {
+            if command == WatchAction::Follow {
+                sample.follow = !sample.follow;
+                status.error.clear();
+            } else if self.replay_load.is_none() {
+                target = self.adjacent_battle_sample(sample, command).map(|index| (index, ReplayLoadOrigin::Watch));
+                if target.is_some() {
+                    sample.follow = false;
+                    status.error.clear();
+                }
+            }
+        }
+
+        if let Some(load) = &self.replay_load {
+            let follow = sample.follow;
+            if load.origin == ReplayLoadOrigin::Autoplay && (!sample.follow || !done) {
+                self.cancel_replay_load();
+            }
+            if let Some(result) = self.poll_replay_load() {
+                if let Err(error) = result.and_then(|(replay, mut sample)| {
+                    if let Some(sample) = &mut sample {
+                        sample.follow = follow;
                     }
+                    lab.open_training_replay(replay, sample)
+                }) {
+                    Self::fail_watch(lab, error);
+                }
+                self.notice.clear();
+            }
+            lab.training_watch.loading = self.replay_load.is_some();
+            return;
+        }
+
+        if target.is_none() && sample.follow && done {
+            target = self.adjacent_battle_sample(sample, WatchAction::Next).map(|index| (index, ReplayLoadOrigin::Autoplay));
+            if target.is_none() {
+                if self.selected.caught_up && self.selected.status.is_some() {
                     if lab.training_capture {
                         lab.training_capture_ready = true;
                     }
+                } else {
+                    status.waiting = true;
                 }
-                return;
             }
-        } else {
-            match self.poll_replay_load() {
-                Some(Ok((replay, sample))) => lab.open_training_replay(replay, sample),
-                Some(Err(error)) => Err(error),
-                None => return,
-            }
-        };
-        if let Err(error) = opened {
-            self.notice.clear();
-            lab.notice = error;
-            if let Some(sample) = &mut lab.training_sample {
-                sample.follow = false;
-            }
-        } else if self.replay_load.is_none() {
-            self.notice.clear();
         }
+        if let Some((index, origin)) = target {
+            self.pending_replay = self.battle_sample(index, sample.follow).map(ReplaySource::Battle);
+            if let Err(error) = self.start_replay_load(false, origin) {
+                Self::fail_watch(lab, error);
+            }
+        }
+        lab.training_watch.loading = self.replay_load.is_some();
     }
+
 }
 
 impl ReplaySource {
@@ -2005,7 +2120,7 @@ pub fn update(
     let active = lab_visible && lab.training_open;
     if !active {
         if lab_visible && !lab.training_open
-            && lab.training_sample.as_ref().is_some_and(|sample| sample.follow)
+            && lab.training_sample.is_some()
         {
             training.advance_battle_watch(&mut lab);
         } else {
@@ -2026,7 +2141,7 @@ pub fn update(
         *rendered = None;
         return;
     }
-    if training.replay_load.as_ref().is_some_and(|load| load.autoplay_next) {
+    if training.replay_load.as_ref().is_some_and(|load| load.origin != ReplayLoadOrigin::Training) {
         training.cancel_replay_load();
     }
     if keys.just_pressed(KeyCode::Escape) && training.spatial.open {
@@ -2133,7 +2248,7 @@ pub fn update(
     if training.pending_replay.is_some() {
         let seek_to_end = lab.training_capture && !lab.training_capture_play()
             && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some();
-        if let Err(error) = training.start_replay_load(seek_to_end, false) {
+        if let Err(error) = training.start_replay_load(seek_to_end, ReplayLoadOrigin::Training) {
             training.notice = error;
         }
         dirty = true;
@@ -2581,16 +2696,19 @@ mod tests {
         };
         assert_eq!(first.index, 0);
         assert!(first.follow);
-        let later = training.next_battle_sample(&first).unwrap();
-        assert_eq!(later.index, 3);
-        assert!(training.next_battle_sample(&later).is_none());
+        let next = training.adjacent_battle_sample(&first, WatchAction::Next).unwrap();
+        assert_eq!(next, 3);
+        assert_eq!(training.adjacent_battle_sample(&first, WatchAction::Latest), Some(next));
+        let later = training.battle_sample(next, false).unwrap();
+        assert_eq!(training.adjacent_battle_sample(&later, WatchAction::Previous), Some(0));
+        assert!(training.adjacent_battle_sample(&later, WatchAction::Next).is_none());
         training.action(Action::BattleSample(3)).unwrap();
         let Some(ReplaySource::Battle(single)) = training.pending_replay.take() else {
             panic!("expected the selected recorded match");
         };
         assert!(!single.follow);
         training.reset_view("other-run".into());
-        assert!(training.next_battle_sample(&first).is_none());
+        assert!(training.adjacent_battle_sample(&first, WatchAction::Next).is_none());
     }
 
     #[test]
@@ -2613,6 +2731,12 @@ mod tests {
         assert_eq!(training.spatial_versions, [Some(1), Some(0)]);
         training.action(Action::MotionVersion(1, 1)).unwrap();
         assert_eq!(training.spatial_versions, [Some(1), Some(1)]);
+        training.selected.activity = data::Activity::Recent;
+        training.action(Action::SpatialOpen(None)).unwrap();
+        assert_eq!(training.spatial_versions, [Some(0), Some(0)]);
+        assert!(training.spatial_follow);
+        assert!(training.refresh_spatial());
+        assert_eq!(training.spatial_versions, [Some(1), Some(0)]);
         fs::remove_dir_all(path).unwrap();
     }
 

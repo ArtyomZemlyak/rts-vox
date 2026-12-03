@@ -205,6 +205,7 @@ pub enum LabAction {
     ReplayBrowse(i32),
     ReplayPlay,
     ReplayLeave,
+    Watch(training::WatchAction),
     LiveTools,
     LiveTool(u8),
     LivePoint,
@@ -397,9 +398,10 @@ pub struct Laboratory {
     browser: bool,
     training_open: bool,
     training_battle: Option<training::BattleRequest>,
-    training_replay_pending: bool,
+    training_replay_pending: Option<bool>,
     training_sample: Option<training::BattleSample>,
     training_sample_done: Option<std::time::Instant>,
+    training_watch: training::WatchControls,
     training_battle_follow: Option<training::BattleFollow>,
     training_capture: bool,
     training_capture_ready: bool,
@@ -465,9 +467,10 @@ impl Laboratory {
             ui: ui::State::default(),
             training_open: false,
             training_battle: None,
-            training_replay_pending: false,
+            training_replay_pending: None,
             training_sample: None,
             training_sample_done: None,
+            training_watch: training::WatchControls::default(),
             training_battle_follow: None,
             training_capture: false,
             training_capture_ready: false,
@@ -493,11 +496,18 @@ impl Laboratory {
         if self.replay.recording {
             return Err("Сначала остановите запись".into());
         }
+        let keep_camera = self.training_sample.as_ref().zip(sample.as_ref())
+            .is_some_and(|(current, next)| current.same_run(next));
+        if sample.is_some() {
+            first_person::release(self);
+            self.tools.live = false;
+        }
         self.replay = replay;
         self.training_sample = sample;
         self.training_sample_done = None;
+        self.training_watch = training::WatchControls::default();
         self.training_open = false;
-        self.training_replay_pending = true;
+        self.training_replay_pending = Some(keep_camera);
         self.training_battle_follow = None;
         self.launch.clear();
         self.observing = false;
@@ -506,6 +516,11 @@ impl Laboratory {
         self.battle_ai.cancel_step();
         self.ui.tab = 31;
         Ok(())
+    }
+    fn watch_playback_action(&self, action: LabAction) -> bool {
+        self.training_sample.is_some()
+            && matches!(action, LabAction::Pause | LabAction::Frame | LabAction::ReplaySeek(_)
+                | LabAction::ReplayJump(_) | LabAction::TimeScale(_) | LabAction::TimeScaleStep(_))
     }
     fn replay_motion(&mut self, scene: &mut Scene, action: LabAction) {
         let pause = action == LabAction::Pause && !scene.paused;
@@ -1575,8 +1590,12 @@ pub fn actions(
         lab.training_open = false;
     } else if lab.training_open {
         return;
-    } else if keys.just_pressed(KeyCode::F9) || inputs.iter().any(|(action, interaction)| *action == LabAction::Training && *interaction == Interaction::Pressed) {
+    } else if keys.just_pressed(KeyCode::F9)
+        || (lab.training_sample.is_some() && keys.just_pressed(KeyCode::Escape))
+        || inputs.iter().any(|(action, interaction)| *action == LabAction::Training && *interaction == Interaction::Pressed)
+    {
         keys.reset(KeyCode::F9);
+        keys.reset(KeyCode::Escape);
         lab.training_open = true;
         return;
     }
@@ -1596,12 +1615,14 @@ pub fn actions(
                 lab.notice = format!("Показан тик {}", scene.sim.tick);
                 transition = true;
                 replay_effects = Some(restored_effects);
-                if std::mem::take(&mut lab.training_replay_pending) {
-                    scene.view = 1;
-                    edit.pan = Vec2::ZERO;
-                    edit.zoom = battle_ai::CAMERA_ZOOM;
-                    edit.orbit = 0.;
-                    edit.pitch = 0.;
+                if let Some(keep_camera) = lab.training_replay_pending.take() {
+                    if !keep_camera {
+                        scene.view = 1;
+                        edit.pan = Vec2::ZERO;
+                        edit.zoom = battle_ai::CAMERA_ZOOM;
+                        edit.orbit = 0.;
+                        edit.pitch = 0.;
+                    }
                     if let Some(sample) = &lab.training_sample {
                         println!("TRAINING_DUEL {}", sample.label);
                     }
@@ -1672,8 +1693,12 @@ pub fn actions(
         (KeyCode::KeyQ, LabAction::Turn(-1)),
         (KeyCode::KeyE, LabAction::Turn(1)),
         (KeyCode::KeyR, LabAction::Turn(1)),
-        (KeyCode::PageUp, LabAction::Elevation(1)),
-        (KeyCode::PageDown, LabAction::Elevation(-1)),
+        (KeyCode::PageUp, if lab.training_sample.is_some() {
+            LabAction::Watch(training::WatchAction::Previous)
+        } else { LabAction::Elevation(1) }),
+        (KeyCode::PageDown, if lab.training_sample.is_some() {
+            LabAction::Watch(training::WatchAction::Next)
+        } else { LabAction::Elevation(-1) }),
         (KeyCode::Delete, LabAction::Delete),
         (KeyCode::F1, LabAction::Help),
         (KeyCode::Home, LabAction::Frame),
@@ -1729,6 +1754,10 @@ pub fn actions(
         if !ui::enabled(&lab, action) {
             continue;
         }
+        if let LabAction::Watch(command) = action {
+            lab.training_watch.command = Some(command);
+            continue;
+        }
         if action == LabAction::Back {
             lab.training_sample = None;
             lab.training_sample_done = None;
@@ -1772,7 +1801,10 @@ pub fn actions(
             transition = true;
             break;
         }
-        if !lab.constructor.voxel_allowed(action) && !matches!(action, LabAction::ToolbarPage(_)) {
+        if !lab.constructor.voxel_allowed(action)
+            && !matches!(action, LabAction::ToolbarPage(_))
+            && !lab.watch_playback_action(action)
+        {
             lab.notice = "Завершите редактирование детали кнопкой «Готово» или «Отмена»".into();
             continue;
         }
@@ -2988,9 +3020,15 @@ pub fn refresh(
 ) {
     let active = lab.active();
     let decisions = battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS;
+    let watching = lab.training_sample.is_some();
     for (mut n, menu, help, dock) in &mut roots {
         let value = if active
             && !first_person::immersive(&lab)
+            && (if watching {
+                !lab.training_open && matches!(dock, Some(ui::Dock(ui::WATCH_DOCK)))
+            } else {
+                !matches!(dock, Some(ui::Dock(ui::WATCH_DOCK)))
+            })
             && (menu.is_none() || lab.browser)
             && (help.is_none() || lab.ui.help)
             && !(decisions && matches!(dock, Some(ui::Dock(1 | 3 | 4 | 8))))
@@ -3156,6 +3194,7 @@ pub fn refresh(
             42..=43 if battle_ai::active(&lab) => battle_ai::team_caption(&lab, &scene.sim, usize::from(*kind - 42)),
             44 => if decisions { "БОИ ИИ" } else { "ЛАБОРАТОРИЯ" }.into(),
             45 => lab.constructor.experiment.as_ref().map_or_else(String::new, |plan| plan.name.clone()),
+            46..=48 => ui::watch_text(&lab, *kind),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)
             }

@@ -66,6 +66,7 @@ pub struct Icon(&'static str);
 // Responsive service islands keep native-size text at small viewports.
 #[derive(Component,Clone,Copy)]
 pub(crate) struct Dock(pub u8);
+pub(crate) const WATCH_DOCK: u8 = 12;
 #[derive(Component)]
 pub(crate) struct CompactStrip;
 #[derive(Component)]
@@ -1070,6 +1071,32 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
             )).with_child((Label(42 + side as u8), Text::default(), font(&f, 16.0), TextColor(color)));
         }
     });
+    let mut watch = panel_node();
+    watch.left = px(12);
+    watch.right = px(12);
+    watch.bottom = px(10);
+    watch.padding = UiRect::axes(px(12), px(8));
+    watch.row_gap = px(4);
+    commands.spawn((root(watch, camera), Dock(WATCH_DOCK), panel::HitIsland)).with_children(|p| {
+        use training::WatchAction::*;
+        label(p, &font(&f, 16.), "", Some(46));
+        label(p, &font(&f, 13.), "", Some(47));
+        replay::timeline_track(p);
+        label(p, &font(&f, 13.), "", Some(48));
+        controls(p, &font(&f, 13.), &[
+            ("‹ Бой", "chevron-left", LabAction::Watch(Previous)),
+            ("Бой ›", "chevron-right", LabAction::Watch(Next)),
+            ("К свежему", "chevron-right", LabAction::Watch(Latest)),
+            ("Автопереход", "", LabAction::Watch(Follow)),
+            ("Пауза", "pause", LabAction::Pause),
+            ("С начала", "undo-2", LabAction::ReplayJump(i32::MIN)),
+            ("1×", "", LabAction::TimeScale(1000)),
+            ("2×", "", LabAction::TimeScale(2000)),
+            ("4×", "", LabAction::TimeScale(4000)),
+            ("Общий вид", "camera", LabAction::Frame),
+            ("К обучению · F9", "activity", LabAction::Training),
+        ]);
+    });
     let mut browser = panel_node();
     browser.left = px(12);
     browser.right = px(354);
@@ -1241,6 +1268,7 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
         LabAction::Experiments => lab.browser,
         LabAction::Stand => c.stand,
         LabAction::TimeScale(m) => lab.locomotion.time_scale_milli == m,
+        LabAction::Watch(training::WatchAction::Follow) => lab.training_sample.as_ref().is_some_and(|sample| sample.follow),
         LabAction::TimeScaleStep(0) => lab.locomotion.time_scale_milli != 1000,
         LabAction::LocoMode(m) => (lab.locomotion.mode as u8) == m,
         LabAction::AiSetting(_, _) | LabAction::AiFocus(_) | LabAction::AiCandidate(_) | LabAction::AiOverlay | LabAction::AiOverview => lab.battle_ai.selected(a),
@@ -1705,6 +1733,21 @@ pub fn sync(
                 Display::None
             },
         );
+    }
+}
+
+pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
+    let Some(sample) = &lab.training_sample else { return String::new() };
+    let state = &lab.training_watch;
+    match label {
+        46 if state.current > 0 => format!("Бой {} / {} · {}", state.current, state.total, sample.label),
+        46 => sample.label.clone(),
+        47 if !state.error.is_empty() => state.error.clone(),
+        47 if state.loading => format!("{} · Загружаю запись…", state.phase),
+        47 if state.waiting => format!("{} · Жду следующую запись…", state.phase),
+        47 => state.phase.clone(),
+        48 => lab.replay.text(lab.replay.position.unwrap_or(0)),
+        _ => String::new(),
     }
 }
 
@@ -2222,8 +2265,11 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
 
 pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
     if a == LabAction::Training { return true; }
+    if let LabAction::Watch(action) = a {
+        return lab.training_sample.is_some() && lab.training_watch.allows(action);
+    }
     if matches!(a, LabAction::ToolbarPage(_)) { return true; }
-    if !lab.constructor.voxel_allowed(a) {
+    if !lab.constructor.voxel_allowed(a) && !lab.watch_playback_action(a) {
         return false;
     }
     if !live_tools::allowed(lab, a) {
@@ -2595,7 +2641,9 @@ impl Laboratory {
         (self.active() && !first_person::immersive(self)).then(|| {
             let factor = (viewport.x / 1920.0).clamp(1.0, 1.75);
             let compact = viewport.x / factor < 1400.0 || viewport.y / factor < 780.0;
-            let margins = if battle_ai::active(self) && self.ui.tab == battle_ai::DECISIONS {
+            let margins = if self.training_sample.is_some() {
+                [24.0, if compact { 238.0 } else { 190.0 }, 24.0, 24.0]
+            } else if battle_ai::active(self) && self.ui.tab == battle_ai::DECISIONS {
                 [130.0, 193.0, 32.0, if compact { 284.0 } else { 354.0 }]
             } else {
                 [134.0, 318.0, 262.0, 354.0]

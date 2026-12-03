@@ -386,7 +386,7 @@ fn sidebar(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: boo
     });
 }
 
-fn stage_name(stage: &str) -> &str {
+pub(super) fn stage_name(stage: &str) -> &str {
     match stage {
         "prepare" => "Подготовка",
         "oracle" => "Примеры",
@@ -761,17 +761,11 @@ fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     .with_children(|p| {
         p.spawn(row()).with_children(|p| {
             text(p, t, "3D попытки ходовой", 24., theme::TEXT);
-            text(
-                p,
-                t,
-                if t.spatial_follow {
-                    "Живой лидер · новые чекпойнты загружаются автоматически"
-                } else {
-                    "Одинаковый сценарий · синхронные кадры"
-                },
-                13.,
-                if t.spatial_follow { theme::CYAN } else { theme::MUTED },
-            );
+            if t.spatial_follow {
+                text(p, t, t.watch_phase(), 13., theme::CYAN);
+            } else {
+                text(p, t, "Одинаковый сценарий · синхронные кадры", 13., theme::MUTED);
+            }
             spacer(p);
             button(p, t, "К прогонам · Esc", action(Motion::Close), false, true);
         });
