@@ -1,0 +1,1006 @@
+{
+  "scope": "Pilot only. Two standard-roster seeds from the active collection; mixed starts and final holdout are excluded.",
+  "source": "meta-opening-counterfactuals-index.json",
+  "jobs": [
+    {
+      "seed": 20264731,
+      "mixed": false,
+      "tables": {
+        "meta-opening-20264731-standard-features.tsv": "3b3120b2eea1de7824f1d616c184be78a8c6640b96b44363555a4c523ea8e329",
+        "meta-opening-20264731-standard-rules.tsv": "d2e91d577695f3d1eda73e337ff49773961e6a4b634d8790545844d4e43c647a",
+        "meta-opening-20264731-standard-v18.tsv": "92f7cb302512cc6ff8b590e5d34bf08daa9abb4ba553440d14e8ff6b9b458704"
+      }
+    },
+    {
+      "seed": 20264732,
+      "mixed": false,
+      "tables": {
+        "meta-opening-20264732-standard-features.tsv": "d186a1b94410ae1f78aa4e6c8a26bf546d7365843c7927f4648bf7a04afad703",
+        "meta-opening-20264732-standard-rules.tsv": "254fb84b19be84a253fe218f7869cc57899799b8ace142f4c88d8d4804524183",
+        "meta-opening-20264732-standard-v18.tsv": "54e3d3304abda037421612eea38a3c5769ab6effca656be699f7e125777ceff8"
+      }
+    }
+  ],
+  "labels": {
+    "games_per_opponent": 40,
+    "reference": {
+      "rules": 0.6125,
+      "v18": 0.5
+    },
+    "oracle": {
+      "rules": 0.9375,
+      "v18": 0.8625
+    },
+    "shared_oracle": 0.8125,
+    "gains_against_v18": {
+      "focus": 2,
+      "left": 7,
+      "right": 5,
+      "pressure": 5,
+      "cover": 5,
+      "joint-salvo-live": 2
+    },
+    "repeated": 72
+  },
+  "reports": {
+    "seed": {
+      "points": {
+        "v18": 0.55625,
+        "fixed-distance": 0.49375,
+        "context-native": 0.54375,
+        "geometry-mean": 0.54375,
+        "geometry-risk": 0.54375,
+        "geometry-worst": 0.51875,
+        "geometry-safe-pair": 0.54375,
+        "paired-oracle": 0.8125,
+        "no-loss-oracle": 0.80625
+      },
+      "groups": {
+        "opponent": {
+          "rules": {
+            "v18": 0.6125,
+            "fixed-distance": 0.5875,
+            "context-native": 0.6125,
+            "geometry-mean": 0.6125,
+            "geometry-risk": 0.6125,
+            "geometry-worst": 0.5875,
+            "geometry-safe-pair": 0.6125,
+            "paired-oracle": 0.8875,
+            "no-loss-oracle": 0.8375
+          },
+          "v18": {
+            "v18": 0.5,
+            "fixed-distance": 0.4,
+            "context-native": 0.475,
+            "geometry-mean": 0.475,
+            "geometry-risk": 0.475,
+            "geometry-worst": 0.45,
+            "geometry-safe-pair": 0.475,
+            "paired-oracle": 0.7375,
+            "no-loss-oracle": 0.775
+          }
+        },
+        "opponent_deployment": {
+          "rules/approach": {
+            "v18": 0.525,
+            "fixed-distance": 0.475,
+            "context-native": 0.525,
+            "geometry-mean": 0.525,
+            "geometry-risk": 0.525,
+            "geometry-worst": 0.475,
+            "geometry-safe-pair": 0.525,
+            "paired-oracle": 0.9,
+            "no-loss-oracle": 0.8
+          },
+          "rules/close": {
+            "v18": 0.7,
+            "fixed-distance": 0.7,
+            "context-native": 0.7,
+            "geometry-mean": 0.7,
+            "geometry-risk": 0.7,
+            "geometry-worst": 0.7,
+            "geometry-safe-pair": 0.7,
+            "paired-oracle": 0.875,
+            "no-loss-oracle": 0.875
+          },
+          "v18/approach": {
+            "v18": 0.5,
+            "fixed-distance": 0.3,
+            "context-native": 0.45,
+            "geometry-mean": 0.45,
+            "geometry-risk": 0.45,
+            "geometry-worst": 0.4,
+            "geometry-safe-pair": 0.45,
+            "paired-oracle": 0.85,
+            "no-loss-oracle": 0.925
+          },
+          "v18/close": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.625,
+            "no-loss-oracle": 0.625
+          }
+        },
+        "opponent_family": {
+          "rules/crossing": {
+            "v18": 0.5,
+            "fixed-distance": 0.625,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.75,
+            "no-loss-oracle": 0.75
+          },
+          "rules/open": {
+            "v18": 0.5,
+            "fixed-distance": 0.375,
+            "context-native": 0.375,
+            "geometry-mean": 0.375,
+            "geometry-risk": 0.375,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.375,
+            "paired-oracle": 1.0,
+            "no-loss-oracle": 0.875
+          },
+          "rules/ridge": {
+            "v18": 0.625,
+            "fixed-distance": 0.5,
+            "context-native": 0.625,
+            "geometry-mean": 0.625,
+            "geometry-risk": 0.625,
+            "geometry-worst": 0.625,
+            "geometry-safe-pair": 0.625,
+            "paired-oracle": 1.0,
+            "no-loss-oracle": 0.875
+          },
+          "rules/shield": {
+            "v18": 0.4375,
+            "fixed-distance": 0.5625,
+            "context-native": 0.5625,
+            "geometry-mean": 0.5625,
+            "geometry-risk": 0.5625,
+            "geometry-worst": 0.3125,
+            "geometry-safe-pair": 0.5625,
+            "paired-oracle": 0.6875,
+            "no-loss-oracle": 0.6875
+          },
+          "rules/spider": {
+            "v18": 1.0,
+            "fixed-distance": 0.875,
+            "context-native": 1.0,
+            "geometry-mean": 1.0,
+            "geometry-risk": 1.0,
+            "geometry-worst": 1.0,
+            "geometry-safe-pair": 1.0,
+            "paired-oracle": 1.0,
+            "no-loss-oracle": 1.0
+          },
+          "v18/crossing": {
+            "v18": 0.5,
+            "fixed-distance": 0.25,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.75,
+            "no-loss-oracle": 0.75
+          },
+          "v18/open": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.8125,
+            "no-loss-oracle": 0.875
+          },
+          "v18/ridge": {
+            "v18": 0.5,
+            "fixed-distance": 0.375,
+            "context-native": 0.375,
+            "geometry-mean": 0.375,
+            "geometry-risk": 0.375,
+            "geometry-worst": 0.375,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.5625,
+            "no-loss-oracle": 0.6875
+          },
+          "v18/shield": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.375,
+            "geometry-safe-pair": 0.375,
+            "paired-oracle": 0.8125,
+            "no-loss-oracle": 0.8125
+          },
+          "v18/spider": {
+            "v18": 0.5,
+            "fixed-distance": 0.375,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.75,
+            "no-loss-oracle": 0.75
+          }
+        },
+        "opponent_roster": {
+          "rules/standard": {
+            "v18": 0.6125,
+            "fixed-distance": 0.5875,
+            "context-native": 0.6125,
+            "geometry-mean": 0.6125,
+            "geometry-risk": 0.6125,
+            "geometry-worst": 0.5875,
+            "geometry-safe-pair": 0.6125,
+            "paired-oracle": 0.8875,
+            "no-loss-oracle": 0.8375
+          },
+          "v18/standard": {
+            "v18": 0.5,
+            "fixed-distance": 0.4,
+            "context-native": 0.475,
+            "geometry-mean": 0.475,
+            "geometry-risk": 0.475,
+            "geometry-worst": 0.45,
+            "geometry-safe-pair": 0.475,
+            "paired-oracle": 0.7375,
+            "no-loss-oracle": 0.775
+          }
+        }
+      },
+      "comparisons": {
+        "rules/context-native/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.75,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "rules/context-native/fixed-distance": {
+          "delta_points": 0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        },
+        "rules/geometry-mean/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.75,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "rules/geometry-mean/fixed-distance": {
+          "delta_points": 0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        },
+        "rules/geometry-risk/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.75,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "rules/geometry-risk/fixed-distance": {
+          "delta_points": 0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        },
+        "rules/geometry-worst/v18": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 1,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "rules/geometry-worst/fixed-distance": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.625,
+          "improved_games": 3,
+          "regressed_games": 3,
+          "p_holm": 1.0
+        },
+        "rules/geometry-safe-pair/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.75,
+          "improved_games": 1,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        },
+        "rules/geometry-safe-pair/fixed-distance": {
+          "delta_points": 0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        },
+        "v18/context-native/v18": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 4,
+          "regressed_games": 5,
+          "p_holm": 1.0
+        },
+        "v18/context-native/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.125,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/geometry-mean/v18": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 4,
+          "regressed_games": 5,
+          "p_holm": 1.0
+        },
+        "v18/geometry-mean/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.125,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/geometry-risk/v18": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 3,
+          "regressed_games": 4,
+          "p_holm": 1.0
+        },
+        "v18/geometry-risk/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.125,
+          "improved_games": 3,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/geometry-worst/v18": {
+          "delta_points": -0.05,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 2,
+          "regressed_games": 4,
+          "p_holm": 1.0
+        },
+        "v18/geometry-worst/fixed-distance": {
+          "delta_points": 0.05,
+          "seeds": 10,
+          "exact_one_sided_p": 0.3125,
+          "improved_games": 5,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "v18/geometry-safe-pair/v18": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 1,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "v18/geometry-safe-pair/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.1875,
+          "improved_games": 4,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        }
+      },
+      "actions": {
+        "v18": {
+          "rules": 0,
+          "v18": 80,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "fixed-distance": {
+          "rules": 0,
+          "v18": 40,
+          "focus": 0,
+          "left": 20,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 20
+        },
+        "context-native": {
+          "rules": 0,
+          "v18": 60,
+          "focus": 0,
+          "left": 8,
+          "right": 0,
+          "pressure": 0,
+          "cover": 12,
+          "joint-salvo-live": 0
+        },
+        "geometry-mean": {
+          "rules": 0,
+          "v18": 60,
+          "focus": 0,
+          "left": 8,
+          "right": 0,
+          "pressure": 0,
+          "cover": 12,
+          "joint-salvo-live": 0
+        },
+        "geometry-risk": {
+          "rules": 0,
+          "v18": 64,
+          "focus": 0,
+          "left": 8,
+          "right": 0,
+          "pressure": 0,
+          "cover": 8,
+          "joint-salvo-live": 0
+        },
+        "geometry-worst": {
+          "rules": 0,
+          "v18": 60,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 20,
+          "joint-salvo-live": 0
+        },
+        "geometry-safe-pair": {
+          "rules": 0,
+          "v18": 74,
+          "focus": 0,
+          "left": 6,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "paired-oracle": {
+          "rules": 34,
+          "v18": 22,
+          "focus": 2,
+          "left": 10,
+          "right": 6,
+          "pressure": 6,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "no-loss-oracle": {
+          "rules": 34,
+          "v18": 24,
+          "focus": 0,
+          "left": 10,
+          "right": 6,
+          "pressure": 6,
+          "cover": 0,
+          "joint-salvo-live": 0
+        }
+      }
+    },
+    "family": {
+      "points": {
+        "v18": 0.55625,
+        "fixed-distance": 0.5125,
+        "context-native": 0.55625,
+        "geometry-mean": 0.54375,
+        "geometry-risk": 0.55625,
+        "geometry-worst": 0.55625,
+        "geometry-safe-pair": 0.55625,
+        "paired-oracle": 0.8125,
+        "no-loss-oracle": 0.80625
+      },
+      "groups": {
+        "opponent": {
+          "rules": {
+            "v18": 0.6125,
+            "fixed-distance": 0.6,
+            "context-native": 0.6125,
+            "geometry-mean": 0.6125,
+            "geometry-risk": 0.6125,
+            "geometry-worst": 0.6125,
+            "geometry-safe-pair": 0.6125,
+            "paired-oracle": 0.8875,
+            "no-loss-oracle": 0.8375
+          },
+          "v18": {
+            "v18": 0.5,
+            "fixed-distance": 0.425,
+            "context-native": 0.5,
+            "geometry-mean": 0.475,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.7375,
+            "no-loss-oracle": 0.775
+          }
+        },
+        "opponent_deployment": {
+          "rules/approach": {
+            "v18": 0.525,
+            "fixed-distance": 0.5,
+            "context-native": 0.525,
+            "geometry-mean": 0.525,
+            "geometry-risk": 0.525,
+            "geometry-worst": 0.525,
+            "geometry-safe-pair": 0.525,
+            "paired-oracle": 0.9,
+            "no-loss-oracle": 0.8
+          },
+          "rules/close": {
+            "v18": 0.7,
+            "fixed-distance": 0.7,
+            "context-native": 0.7,
+            "geometry-mean": 0.7,
+            "geometry-risk": 0.7,
+            "geometry-worst": 0.7,
+            "geometry-safe-pair": 0.7,
+            "paired-oracle": 0.875,
+            "no-loss-oracle": 0.875
+          },
+          "v18/approach": {
+            "v18": 0.5,
+            "fixed-distance": 0.35,
+            "context-native": 0.5,
+            "geometry-mean": 0.45,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.85,
+            "no-loss-oracle": 0.925
+          },
+          "v18/close": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.625,
+            "no-loss-oracle": 0.625
+          }
+        },
+        "opponent_family": {
+          "rules/crossing": {
+            "v18": 0.5,
+            "fixed-distance": 0.625,
+            "context-native": 0.5,
+            "geometry-mean": 0.375,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.75,
+            "no-loss-oracle": 0.75
+          },
+          "rules/open": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.625,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 1.0,
+            "no-loss-oracle": 0.875
+          },
+          "rules/ridge": {
+            "v18": 0.625,
+            "fixed-distance": 0.625,
+            "context-native": 0.625,
+            "geometry-mean": 0.625,
+            "geometry-risk": 0.625,
+            "geometry-worst": 0.625,
+            "geometry-safe-pair": 0.625,
+            "paired-oracle": 1.0,
+            "no-loss-oracle": 0.875
+          },
+          "rules/shield": {
+            "v18": 0.4375,
+            "fixed-distance": 0.5,
+            "context-native": 0.4375,
+            "geometry-mean": 0.4375,
+            "geometry-risk": 0.4375,
+            "geometry-worst": 0.4375,
+            "geometry-safe-pair": 0.4375,
+            "paired-oracle": 0.6875,
+            "no-loss-oracle": 0.6875
+          },
+          "rules/spider": {
+            "v18": 1.0,
+            "fixed-distance": 0.75,
+            "context-native": 1.0,
+            "geometry-mean": 1.0,
+            "geometry-risk": 1.0,
+            "geometry-worst": 1.0,
+            "geometry-safe-pair": 1.0,
+            "paired-oracle": 1.0,
+            "no-loss-oracle": 1.0
+          },
+          "v18/crossing": {
+            "v18": 0.5,
+            "fixed-distance": 0.375,
+            "context-native": 0.5,
+            "geometry-mean": 0.375,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.75,
+            "no-loss-oracle": 0.75
+          },
+          "v18/open": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.8125,
+            "no-loss-oracle": 0.875
+          },
+          "v18/ridge": {
+            "v18": 0.5,
+            "fixed-distance": 0.375,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.5625,
+            "no-loss-oracle": 0.6875
+          },
+          "v18/shield": {
+            "v18": 0.5,
+            "fixed-distance": 0.5,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.8125,
+            "no-loss-oracle": 0.8125
+          },
+          "v18/spider": {
+            "v18": 0.5,
+            "fixed-distance": 0.375,
+            "context-native": 0.5,
+            "geometry-mean": 0.5,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.75,
+            "no-loss-oracle": 0.75
+          }
+        },
+        "opponent_roster": {
+          "rules/standard": {
+            "v18": 0.6125,
+            "fixed-distance": 0.6,
+            "context-native": 0.6125,
+            "geometry-mean": 0.6125,
+            "geometry-risk": 0.6125,
+            "geometry-worst": 0.6125,
+            "geometry-safe-pair": 0.6125,
+            "paired-oracle": 0.8875,
+            "no-loss-oracle": 0.8375
+          },
+          "v18/standard": {
+            "v18": 0.5,
+            "fixed-distance": 0.425,
+            "context-native": 0.5,
+            "geometry-mean": 0.475,
+            "geometry-risk": 0.5,
+            "geometry-worst": 0.5,
+            "geometry-safe-pair": 0.5,
+            "paired-oracle": 0.7375,
+            "no-loss-oracle": 0.775
+          }
+        }
+      },
+      "comparisons": {
+        "rules/context-native/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "rules/context-native/fixed-distance": {
+          "delta_points": 0.0125,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 4,
+          "p_holm": 1.0
+        },
+        "rules/geometry-mean/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.625,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "rules/geometry-mean/fixed-distance": {
+          "delta_points": 0.0125,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 6,
+          "regressed_games": 6,
+          "p_holm": 1.0
+        },
+        "rules/geometry-risk/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "rules/geometry-risk/fixed-distance": {
+          "delta_points": 0.0125,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 4,
+          "p_holm": 1.0
+        },
+        "rules/geometry-worst/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "rules/geometry-worst/fixed-distance": {
+          "delta_points": 0.0125,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 4,
+          "p_holm": 1.0
+        },
+        "rules/geometry-safe-pair/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "rules/geometry-safe-pair/fixed-distance": {
+          "delta_points": 0.0125,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 4,
+          "p_holm": 1.0
+        },
+        "v18/context-native/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/context-native/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.1875,
+          "improved_games": 5,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "v18/geometry-mean/v18": {
+          "delta_points": -0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 2,
+          "regressed_games": 3,
+          "p_holm": 1.0
+        },
+        "v18/geometry-mean/fixed-distance": {
+          "delta_points": 0.05,
+          "seeds": 10,
+          "exact_one_sided_p": 0.34375,
+          "improved_games": 7,
+          "regressed_games": 5,
+          "p_holm": 1.0
+        },
+        "v18/geometry-risk/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/geometry-risk/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.1875,
+          "improved_games": 5,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "v18/geometry-worst/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/geometry-worst/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.1875,
+          "improved_games": 5,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        },
+        "v18/geometry-safe-pair/v18": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "p_holm": 1.0
+        },
+        "v18/geometry-safe-pair/fixed-distance": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.1875,
+          "improved_games": 5,
+          "regressed_games": 2,
+          "p_holm": 1.0
+        }
+      },
+      "actions": {
+        "v18": {
+          "rules": 0,
+          "v18": 80,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "fixed-distance": {
+          "rules": 0,
+          "v18": 40,
+          "focus": 0,
+          "left": 24,
+          "right": 0,
+          "pressure": 0,
+          "cover": 16,
+          "joint-salvo-live": 0
+        },
+        "context-native": {
+          "rules": 0,
+          "v18": 78,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 2,
+          "joint-salvo-live": 0
+        },
+        "geometry-mean": {
+          "rules": 0,
+          "v18": 66,
+          "focus": 0,
+          "left": 8,
+          "right": 0,
+          "pressure": 6,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "geometry-risk": {
+          "rules": 0,
+          "v18": 80,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "geometry-worst": {
+          "rules": 0,
+          "v18": 80,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "geometry-safe-pair": {
+          "rules": 0,
+          "v18": 80,
+          "focus": 0,
+          "left": 0,
+          "right": 0,
+          "pressure": 0,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "paired-oracle": {
+          "rules": 34,
+          "v18": 22,
+          "focus": 2,
+          "left": 10,
+          "right": 6,
+          "pressure": 6,
+          "cover": 0,
+          "joint-salvo-live": 0
+        },
+        "no-loss-oracle": {
+          "rules": 34,
+          "v18": 24,
+          "focus": 0,
+          "left": 10,
+          "right": 6,
+          "pressure": 6,
+          "cover": 0,
+          "joint-salvo-live": 0
+        }
+      }
+    }
+  },
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 42.195999994874,
+      "cuda": 23.63435000006575
+    },
+    "coefficient_parity": true
+  },
+  "context_policy_native_smoke_games": 4
+}

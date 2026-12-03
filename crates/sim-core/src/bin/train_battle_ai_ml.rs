@@ -2695,8 +2695,12 @@ fn contact_world(runtime: CommandRuntime) -> BlastRange {
 }
 
 fn finish_contact_world(range: BlastRange, end: u32, allied: bool) -> MatchOutcome {
+    assess_match(&finish_contact_range(range, end), allied)
+}
+
+fn finish_contact_range(range: BlastRange, end: u32) -> BlastRange {
     let remaining = if both_sides_armed(&range) { end - range.tick } else { 0 };
-    simulate_restored_match(range, remaining, allied, None)
+    simulate_controlled_world(range, remaining, None, None, None)
 }
 
 fn target_alternatives<'a>(
@@ -3126,6 +3130,11 @@ struct MetaSample {
     tick: u32,
     action: usize,
     features: [i8; META_OPENING_INPUTS],
+    accepted: [MetaOrderCounts; 2],
+}
+
+#[derive(Clone, Copy, Default)]
+struct MetaOrderCounts {
     moves: usize,
     attacks: usize,
 }
@@ -3214,7 +3223,7 @@ impl MetaLeague {
             );
             if self.save_trace {
                 samples.push(MetaSample {
-                    tick: observation.decision_tick, action, features, moves: 0, attacks: 0,
+                    tick: observation.decision_tick, action, features, accepted: Default::default(),
                 });
             }
             committed = self.opening_only;
@@ -3232,7 +3241,8 @@ impl MetaLeague {
         forced_action: Option<usize>,
     ) -> (MatchOutcome, Vec<MetaSample>) {
         let (orders, mut sample) = self.prepare_opening_orders(&mut range, ticks, allied, rng, forced_action);
-        let outcome = finish_meta_opening_orders(range, ticks, self.order_ticks, allied, orders, &mut sample);
+        let world = finish_meta_opening_orders(range, ticks, self.order_ticks, orders, &mut sample);
+        let outcome = assess_match(&world, allied);
         let samples = if self.save_trace { vec![sample] } else { Vec::new() };
         (outcome, samples)
     }
@@ -3282,7 +3292,7 @@ impl MetaLeague {
             && policies.iter().any(Option::is_some)).then_some(policies);
         (
             MetaOpeningOrders { packs, proposals, continuation },
-            MetaSample { tick, action, features, moves: 0, attacks: 0 },
+            MetaSample { tick, action, features, accepted: Default::default() },
         )
     }
 }
@@ -3291,13 +3301,12 @@ fn finish_meta_opening_orders(
     mut range: BlastRange,
     ticks: u32,
     order_ticks: u32,
-    allied: bool,
     orders: MetaOpeningOrders,
     sample: &mut MetaSample,
-) -> MatchOutcome {
+) -> BlastRange {
     let end = sample.tick.saturating_add(ticks);
     if !orders.proposals.is_empty() {
-        range = apply_meta_orders(range, orders.proposals, allied, sample);
+        range = apply_meta_orders(range, orders.proposals, sample);
     } else if orders.continuation.is_some() && both_sides_armed(&range) {
         range.step();
     }
@@ -3322,27 +3331,25 @@ fn finish_meta_opening_orders(
             if proposals.is_empty() {
                 range.step();
             } else {
-                range = apply_meta_orders(range, proposals, allied, sample);
+                range = apply_meta_orders(range, proposals, sample);
             }
             deadline = deadline.saturating_add(interval);
         }
     }
-    finish_contact_world(range, end, allied)
+    finish_contact_range(range, end)
 }
 
 fn apply_meta_orders(
     range: BlastRange,
     proposals: Vec<Decision>,
-    allied: bool,
     sample: &mut MetaSample,
 ) -> BlastRange {
     let mut runtime = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("paired opening runtime");
     let accepted = runtime.step_with_joint_tactical_orders(proposals).expect("paired opening orders");
     for order in accepted {
-        if runtime.world().allied(order.actor) == allied {
-            sample.moves += usize::from(matches!(order.order, AiOrder::Move(_)));
-            sample.attacks += usize::from(matches!(order.order, AiOrder::Attack(_)));
-        }
+        let counts = &mut sample.accepted[usize::from(!runtime.world().allied(order.actor))];
+        counts.moves += usize::from(matches!(order.order, AiOrder::Move(_)));
+        counts.attacks += usize::from(matches!(order.order, AiOrder::Attack(_)));
     }
     contact_world(runtime)
 }
@@ -3376,6 +3383,13 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
     println!("META_ORDER_FEATURES {} {}", jobs.len(), league.action_count());
 }
 
+struct MetaOpeningTrial {
+    orders: MetaOpeningOrders,
+    outcomes: [MatchOutcome; 2],
+    accepted: [MetaOrderCounts; 2],
+    reported: [bool; 2],
+}
+
 fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
     let actions = league.action_count();
     let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused| {
@@ -3386,36 +3400,45 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
             arena.name, sample.tick, sample.action, outcome.win, outcome.score
         );
         if league.order_actions {
-            write!(row, "\t{}\t{}\t{}", sample.moves, sample.attacks, u8::from(reused)).unwrap();
+            let counts = sample.accepted[usize::from(!allied)];
+            write!(row, "\t{}\t{}\t{}", counts.moves, counts.attacks, u8::from(reused)).unwrap();
         }
         row.push('\n');
         row
     };
     let results: Vec<_> = if league.order_actions {
-        jobs.par_iter().enumerate().map(|(index, &(arena, allied))| {
+        jobs.par_chunks(2).enumerate().map(|(pair, sides)| {
             let rules = &league.packs[0];
-            let mut cache: Vec<(MetaOpeningOrders, MatchOutcome, [usize; 2])> = Vec::new();
+            let mut cache: Vec<MetaOpeningTrial> = Vec::new();
             let mut rows = String::new();
-            for action in 0..actions {
-                let mut world = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
-                let mut rng = Rng::new(league.seed, index as u64);
-                let (orders, mut sample) = league.prepare_opening_orders(
-                    &mut world, arena.ticks, allied, &mut rng, Some(action),
-                );
-                let (outcome, reused) = if let Some((_, outcome, [moves, attacks])) =
-                    cache.iter().find(|(previous, _, _)| *previous == orders)
-                {
-                    sample.moves = *moves;
-                    sample.attacks = *attacks;
-                    (*outcome, true)
-                } else {
-                    let outcome = finish_meta_opening_orders(
-                        world, arena.ticks, league.order_ticks, allied, orders.clone(), &mut sample,
+            let [(arena, true), (other, false)] = sides else {
+                panic!("opening action tables require paired sides");
+            };
+            assert!(std::ptr::eq(*arena, *other), "opening trial sides must share an arena");
+            for (side, allied) in [true, false].into_iter().enumerate() {
+                for action in 0..actions {
+                    let mut world = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
+                    let mut rng = Rng::new(league.seed, (pair * 2 + side) as u64);
+                    let (orders, mut sample) = league.prepare_opening_orders(
+                        &mut world, arena.ticks, allied, &mut rng, Some(action),
                     );
-                    cache.push((orders, outcome, [sample.moves, sample.attacks]));
-                    (outcome, false)
-                };
-                rows.push_str(&row_text(arena, allied, outcome, &sample, reused));
+                    let (outcome, reused) = if let Some(previous) =
+                        cache.iter_mut().find(|previous| previous.orders == orders)
+                    {
+                        sample.accepted = previous.accepted;
+                        let reused = std::mem::replace(&mut previous.reported[side], true);
+                        (previous.outcomes[side], reused)
+                    } else {
+                        let world = finish_meta_opening_orders(
+                            world, arena.ticks, league.order_ticks, orders.clone(), &mut sample,
+                        );
+                        let outcomes = [assess_match(&world, true), assess_match(&world, false)];
+                        cache.push(MetaOpeningTrial { orders, outcomes, accepted: sample.accepted,
+                                                      reported: [allied, !allied] });
+                        (outcomes[side], false)
+                    };
+                    rows.push_str(&row_text(arena, allied, outcome, &sample, reused));
+                }
             }
             rows
         }).collect()

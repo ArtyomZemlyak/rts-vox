@@ -1,0 +1,70 @@
+{
+  "run": "rts-vox-meta-opening-shared-replay-v1",
+  "generation": "57c1ecb5d6fabbd55f523a35164e9d461e92daa627e2dd6e1aa2aa5a115bcbdc",
+  "report": 30,
+  "raw_sha256": "70de9931914fbbdf2ca898c5c44c570246b81c8556c62b58637cd59d8a937831",
+  "tables_checked": 4,
+  "assets": {
+    "scorer": "595812ccffe345676e9c7a15c69499ee4ea52c38df8d0129a6af5e4d154aa8d5",
+    "worker_old": "4e7ca6fafe056d16ceafb90a46b175201f90ab319226dfdc9a832a7125590902",
+    "worker_new": "c9432ff389b391ab0801c721a802b6f0cdf5a99e307386b6def3195a575be12a",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "policies": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "runner": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b"
+  },
+  "summary": {
+    "tables": 4,
+    "rows": 64,
+    "cpu": {
+      "old": 77.0,
+      "new": 74.1875
+    }
+  },
+  "paired_checks": [
+    {
+      "family": "open",
+      "seed": 20264731,
+      "mixed": false,
+      "opponent": "rules",
+      "results": {
+        "old": {
+          "cpu_seconds": 33.125,
+          "rows": 32,
+          "reuse": 4
+        },
+        "new": {
+          "cpu_seconds": 32.28125,
+          "rows": 32,
+          "reuse": 4
+        }
+      },
+      "tables": {
+        "meta-shared-open-20264731-rules-old.tsv": "c091e758bc2a47d8f479a85e64052dc70039d501ad88c73db4d9a0dc99b26fb5",
+        "meta-shared-open-20264731-rules-new.tsv": "c091e758bc2a47d8f479a85e64052dc70039d501ad88c73db4d9a0dc99b26fb5"
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264732,
+      "mixed": true,
+      "opponent": "v18",
+      "results": {
+        "old": {
+          "cpu_seconds": 43.875,
+          "rows": 32,
+          "reuse": 4
+        },
+        "new": {
+          "cpu_seconds": 41.90625,
+          "rows": 32,
+          "reuse": 4
+        }
+      },
+      "tables": {
+        "meta-shared-crossing-20264732-v18-old.tsv": "419bf207590985942be7be0fd368b20aff8d7334ddfbbfd2c47b10fc0949c6f8",
+        "meta-shared-crossing-20264732-v18-new.tsv": "419bf207590985942be7be0fd368b20aff8d7334ddfbbfd2c47b10fc0949c6f8"
+      }
+    }
+  ],
+  "native_binary_tests": 28
+}
