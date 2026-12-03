@@ -504,12 +504,16 @@ fn into_trial_world(runtime: CommandRuntime) -> BlastRange {
 }
 
 fn finish_trial(world: BlastRange, end: u32, allied: bool) -> MatchOutcome {
+    assess_match(&finish_trial_world(world, end), allied)
+}
+
+fn finish_trial_world(world: BlastRange, end: u32) -> BlastRange {
     let remaining = if both_sides_armed(&world) {
         end - world.tick
     } else {
         0
     };
-    simulate_restored_match(world, remaining, allied, None)
+    simulate_controlled_world(world, remaining, None, None, None)
 }
 
 const HEADER: &str = concat!(
@@ -1219,6 +1223,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let followup_after_continue = flags.clone().any(|arg| arg == "--followup-after-continue");
     let followup_features = flags.clone().any(|arg| arg == "--followup-features-only");
     let followup_phases = flags.clone().any(|arg| arg == "--followup-phases-only");
+    let followup_replay_dir = flags
+        .clone()
+        .find_map(|arg| arg.strip_prefix("--followup-replay-dir="))
+        .map(Path::new);
     let followup_actors = flags.clone().any(|arg| arg == "--followup-actors");
     let followup_fixed_routes = flags.clone().find_map(|arg| arg.strip_prefix("--followup-fixed-routes="))
         .map(|value| value.parse::<usize>().expect("positive follow-up route limit"));
@@ -1384,6 +1392,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
         && followup_checkpoints[0] > followup::LABEL_HORIZON
         && followup_checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
         "follow-up checkpoints need recorded first orders and increasing offsets after 80 ticks");
+    if let Some(dir) = followup_replay_dir {
+        assert!(!dir.as_os_str().is_empty() && variants == 1 && followup_delay.is_some()
+            && followup_first.is_some() && !followup_features && !followup_phases
+            && label_orders.as_ref().is_some_and(|orders| orders.iter().all(|side| side.len() <= 1)
+                && orders.iter().any(|side| !side.is_empty())),
+            "follow-up replay export needs one arena, recorded first orders and at most one explicit branch per side");
+    }
     if let Some(delay) = followup_delay {
         assert!(delay > 0 && !forecast_batch && !forecast_stats && !after_shot && !pair_geometry_only
             && contact_delay == 0 && late_weights.is_none()
@@ -1442,6 +1457,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--label-contact-orders=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
+            && !arg.starts_with("--followup-replay-dir=")
             && !arg.starts_with("--followup-checkpoints=")
             && !arg.starts_with("--followup-fixed-routes=")
             && arg.as_str() != "--pair-geometry-only"
@@ -1455,16 +1471,21 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!arenas.is_empty(), "unknown adaptive contact family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
     if let Some(delay) = followup_delay {
+        if let Some(dir) = followup_replay_dir {
+            fs::create_dir(dir).expect("create fresh follow-up replay directory");
+        }
         let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
             let first = match followup_first {
                 Some(orders) => followup::FirstOrder::Recorded(orders[usize::from(!allied)]),
                 None => followup::FirstOrder::Forecast(forecast.expect("validated follow-up settings")),
             };
             let selected_labels = label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]);
+            let replay_dir = followup_replay_dir
+                .filter(|_| selected_labels.is_some_and(|orders| !orders.is_empty()));
             let options = followup::Options { first, delay, after_continue: followup_after_continue,
                                                features_only: followup_features, phases_only: followup_phases, selected_labels,
                                                fixed_routes: followup_fixed_routes, checkpoints: &followup_checkpoints,
-                                               actor_traces: followup_actors };
+                                               actor_traces: followup_actors, replay_dir };
             followup::trials(arena, &model, &opponent, allied, options)
         }).collect();
         let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();

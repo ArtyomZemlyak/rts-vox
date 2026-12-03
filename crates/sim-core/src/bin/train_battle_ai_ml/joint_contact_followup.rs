@@ -33,6 +33,7 @@ pub(super) struct Options<'a> {
     pub(super) fixed_routes: Option<usize>,
     pub(super) checkpoints: &'a [u32],
     pub(super) actor_traces: bool,
+    pub(super) replay_dir: Option<&'a Path>,
 }
 
 // Attack actor followed by up to two movement actors. Unit IDs are stable
@@ -137,6 +138,25 @@ pub(super) fn recorded_orders(specification: &str) -> [[usize; 3]; 2] {
     })
 }
 
+// Snapshot the measured branch after the tactical order has passed through the
+// normal AI phase. The tape then follows the same autonomous continuation.
+fn save_replay(dir: &Path, side: &str, action: [usize; 3], tape: Tape) {
+    let mut restored = BlastRange::restore(tape.config, &tape.snapshot)
+        .expect("restore follow-up replay snapshot");
+    restored.set_physics_workers(1);
+    restored.set_navigation_workers(1);
+    while restored.tick < tape.end {
+        restored.step();
+    }
+    assert_eq!(
+        restored.state_hash(), tape.end_hash,
+        "{side} {action:?} follow-up replay diverged at tick {}", tape.end,
+    );
+    let [kind, target, route] = action;
+    let path = dir.join(format!("{side}-{kind}-{target}-{route}.rtsr"));
+    save_replay_tape(&path, &tape).expect("write verified follow-up replay");
+}
+
 pub(super) fn trials(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
@@ -202,6 +222,8 @@ pub(super) fn trials(
             }
         } else {
             let start = world.tick;
+            let replay = options.replay_dir.filter(|_| forecast_end.is_some())
+                .map(|dir| (dir, world.snapshot(), world.config));
             let early = forecast_end.map(|deadline| advance_contact_preview(&mut world, deadline, allied));
             let score = early.map_or(0.0, |outcome| outcome.score);
             let elapsed = world.tick - start;
@@ -219,7 +241,18 @@ pub(super) fn trials(
                 }
                 trace.push(']');
             }
-            let outcome = finish_trial(world, end, allied);
+            let world = finish_trial_world(world, end);
+            if let Some((dir, snapshot, config)) = replay {
+                save_replay(dir, side, action, Tape {
+                    snapshot,
+                    config,
+                    start,
+                    end: world.tick,
+                    records: Vec::new(),
+                    end_hash: world.state_hash(),
+                });
+            }
+            let outcome = assess_match(&world, allied);
             writeln!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{first_work:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}\t{elapsed}\t{score:.6}\t{}\t{:.6}{trace}",
                      arena.name, outcome.win, outcome.score).unwrap();
         }

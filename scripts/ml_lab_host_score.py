@@ -78,11 +78,11 @@ def publish_replays(
     if holdout is None:
         return None
     arena = holdout["arena"]
-    pairs = []
+    entries = []
     for side in ("Allied", "Enemy"):
         matches = [row for row in rows if row["arena"] == arena and row["side"] == side]
         recording = staging / f"{side}.rtsr"
-        if len(matches) != 1 or not recording.is_file() or recording.stat().st_size < 36:
+        if len(matches) != 1:
             return None
         row = matches[0]
         try:
@@ -91,12 +91,30 @@ def publish_replays(
             return None
         if not math.isfinite(score) or win not in (-1, 0, 1):
             return None
+        entries.append((recording, {
+            "label": f"{arena} · {side}",
+            "scope": {"arena": arena, "side": side, "opponent": "Rules", "seed": arena_seed,
+                      "split": row["split"]},
+            "metrics": {"score": score, "win": win},
+        }))
+    return publish_replay_artifacts(workspace, staging, entries, producer)
+
+
+def publish_replay_artifacts(
+    workspace: Path, staging: Path, entries: list[tuple[Path, dict]], producer: dict,
+) -> tuple[str, str] | None:
+    if not entries:
+        return None
+    prepared = []
+    for recording, metadata in entries:
+        if not recording.is_file() or recording.stat().st_size < 36:
+            return None
         with recording.open("rb") as stream:
             if stream.read(8) != b"RTSLAB01":
                 return None
             stream.seek(-8, os.SEEK_END)
             wire_checksum = int.from_bytes(stream.read(8), "little")
-        pairs.append((side, row["split"], score, win, recording, wire_checksum))
+        prepared.append((recording, metadata, wire_checksum))
 
     output_dir = workspace / "replays"
     output_dir.mkdir(exist_ok=True)
@@ -107,7 +125,7 @@ def publish_replays(
     if manifests.resolve() != manifests:
         raise OSError("Replay manifest directory is outside the evaluation workspace")
     artifacts = []
-    for side, split, score, win, recording, wire_checksum in pairs:
+    for recording, metadata, wire_checksum in prepared:
         sha256 = digest(recording)
         artifact = Path("replays") / f"{sha256}.rtsr"
         target = workspace / artifact
@@ -118,15 +136,12 @@ def publish_replays(
         else:
             recording.replace(target)
         artifacts.append({
+            **metadata,
             "path": artifact.as_posix(),
             "kind": "replay",
             "format": "rts-vox/rtslab01",
-            "label": f"{arena} · {side}",
             "sha256": sha256,
             "wire_checksum": f"{wire_checksum:016x}",
-            "scope": {"arena": arena, "side": side, "opponent": "Rules", "seed": arena_seed,
-                      "split": split},
-            "metrics": {"score": score, "win": win},
         })
     publication_id = uuid.uuid4().hex
     payload = (json.dumps({"schema": 1, "publication_id": publication_id,

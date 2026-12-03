@@ -930,14 +930,14 @@ fn benchmark_match(
             records: Vec::new(),
             end_hash: final_range.state_hash(),
         };
-        if let Err(error) = save_benchmark_tape(path, &tape) {
+        if let Err(error) = save_replay_tape(path, &tape) {
             eprintln!("benchmark replay {}: {error}", path.display());
         }
     }
     (assess_match(&final_range, allied), gated_to_rules)
 }
 
-fn save_benchmark_tape(path: &Path, tape: &Tape) -> std::io::Result<()> {
+fn save_replay_tape(path: &Path, tape: &Tape) -> std::io::Result<()> {
     if tape.snapshot.len() > MAX_SNAPSHOT {
         return Err(std::io::Error::other("snapshot exceeds the replay limit"));
     }
