@@ -884,19 +884,71 @@ fn exchange_inputs(world: &BlastRange, allied: bool) -> [u32; 12] {
     ]
 }
 
+#[derive(Clone, Copy)]
+struct PreviewTelemetry {
+    exchange: bool,
+    maneuver: bool,
+}
+
+fn maneuver_inputs(world: &BlastRange, allied: bool) -> [u32; 16] {
+    let position = |id: usize| {
+        let pos = world.units[id].motion.pos;
+        [pos[0].to_int_trunc(), pos[2].to_int_trunc()]
+    };
+    let distance = |a: [i32; 2], b: [i32; 2]| {
+        a[0].abs_diff(b[0]).saturating_add(a[1].abs_diff(b[1])).min(2048)
+    };
+    let mut values = [[0u32; 8]; 2];
+    let mut targets = [BTreeSet::new(), BTreeSet::new()];
+    for (id, unit) in world.units.iter().enumerate().filter(|(_, unit)| unit.status.alive) {
+        let side = usize::from(world.allied(id) != allied);
+        let stats = &mut values[side];
+        if let Some(goal) = unit.motion.destination {
+            stats[0] += 1;
+            stats[1] += u32::from(unit.motion.blocked);
+            stats[2] += distance(position(id), goal);
+        }
+        let Some(actor) = world.battle.actors.get(id) else { continue; };
+        if !unit.status.weapon {
+            continue;
+        }
+        if let Some(target) = actor.target.filter(|&target| {
+            world.units.get(target).is_some_and(|other| other.status.alive)
+                && world.allied(target) != world.allied(id)
+        }) {
+            stats[3] += 1;
+            stats[5] += distance(position(id), position(target));
+            targets[side].insert(target);
+        }
+        stats[6] = stats[6].saturating_add(actor.fired);
+        stats[7] += u32::from(world.battle.fire_gate(id) == Some(FireGate::Approach));
+    }
+    for (stats, targets) in values.iter_mut().zip(targets) {
+        stats[2] = stats[2].checked_div(stats[0]).unwrap_or(0);
+        stats[4] = targets.len() as u32;
+        stats[5] = stats[5].checked_div(stats[3]).unwrap_or(0);
+    }
+    let [own, enemy] = values;
+    std::array::from_fn(|i| if i < own.len() { own[i] } else { enemy[i - own.len()] })
+}
+
 fn contact_checkpoints(
     mut world: BlastRange,
     tick: u32,
     end: u32,
     allied: bool,
     checkpoints: &[u32],
-    include_exchange: bool,
+    telemetry: PreviewTelemetry,
 ) -> (MatchOutcome, String) {
     if checkpoints.is_empty() {
         return (finish_trial(world, end, allied), String::new());
     }
     let mut measurements = String::from("\t[");
     let mut exchanges = Vec::new();
+    let mut maneuvers = Vec::new();
+    if telemetry.maneuver {
+        world.battle.trace_fire(true);
+    }
     let mut outcome = None;
     for (index, &offset) in checkpoints.iter().enumerate() {
         let next = advance_contact_preview(&mut world, tick.saturating_add(offset).min(end), allied);
@@ -904,14 +956,20 @@ fn contact_checkpoints(
         write!(&mut measurements, "{separator}[{},{},{},{},{},{:.6},{:.6},{:.6}]",
                next.win, next.own_alive, next.opp_alive, next.own_armed, next.opp_armed,
                next.own_dmg_pct, next.opp_dmg_pct, next.score).unwrap();
-        if include_exchange {
+        if telemetry.exchange {
             exchanges.push(exchange_inputs(&world, allied));
+        }
+        if telemetry.maneuver {
+            maneuvers.push(maneuver_inputs(&world, allied));
         }
         outcome = Some(next);
     }
     measurements.push(']');
-    if include_exchange {
+    if telemetry.exchange {
         write!(&mut measurements, "\t{exchanges:?}").unwrap();
+    }
+    if telemetry.maneuver {
+        write!(&mut measurements, "\t{maneuvers:?}").unwrap();
     }
     (outcome.expect("nonempty preview checkpoints"), measurements)
 }
@@ -996,7 +1054,7 @@ fn contact_trials(
     forecast_stats: bool,
     batch_slots: Option<&[Option<forecast::PairSlot<'_>>]>,
     include_context: bool,
-    include_exchange: bool,
+    telemetry: PreviewTelemetry,
     mode: DecisionMode,
     label_orders: Option<&BTreeSet<[usize; 3]>>,
 ) -> String {
@@ -1092,7 +1150,7 @@ fn contact_trials(
         return text;
     }
     let start = recorded.as_ref().map_or_else(|| original.tick, |state| state.frame.tick());
-    let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, include_exchange);
+    let (outcome, trajectory) = contact_checkpoints(original, start, end, allied, checkpoints, telemetry);
     write_row(0, [3, 0, 0], [0; FEATURE_COUNT], outcome, &trajectory);
     if let Some(state) = recorded {
         let requested = |plan| label_orders.is_none_or(|orders| orders.contains(&contact_key(plan)));
@@ -1108,7 +1166,7 @@ fn contact_trials(
             }
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
                 if requested(plan) {
-                    let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
+                    let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, telemetry);
                     write_row(0, contact_key(plan), state.features(plan, state.frame.tick()), outcome, &trajectory);
                 }
                 if mode == DecisionMode::PairedMoveLabels {
@@ -1120,7 +1178,7 @@ fn contact_trials(
         }
         for plan in state.paired_moves(&accepted_moves).into_iter().filter(|&plan| requested(plan)) {
             if let Some(world) = apply_contact_plan(origin(), &state, plan) {
-                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, include_exchange);
+                let (outcome, trajectory) = contact_checkpoints(world, start, end, allied, checkpoints, telemetry);
                 write_row(0, contact_key(plan), state.features(plan, start), outcome, &trajectory);
             }
         }
@@ -1186,7 +1244,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned contact preview tick count"));
     let checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--preview-checkpoints="))
         .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned contact preview checkpoint")).collect());
-    let include_exchange = flags.clone().any(|arg| arg == "--preview-exchange");
+    let telemetry = PreviewTelemetry {
+        exchange: flags.clone().any(|arg| arg == "--preview-exchange"),
+        maneuver: flags.clone().any(|arg| arg == "--preview-maneuver"),
+    };
     let forecast_ticks = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ticks="))
         .map(|value| value.parse::<u32>().expect("unsigned contact forecast tick count"));
     let forecast_limit = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-limit="))
@@ -1239,7 +1300,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(checkpoints.is_empty() || (policies.is_empty() && preview_ticks.is_none()
             && checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
             "contact checkpoints need increasing positive offsets and an unweighted action table");
-    assert!(!include_exchange || !checkpoints.is_empty(), "exchange observations need --preview-checkpoints");
+    assert!(!telemetry.exchange || !checkpoints.is_empty(), "exchange observations need --preview-checkpoints");
+    assert!(!telemetry.maneuver || (!checkpoints.is_empty() && followup_delay.is_none()),
+            "maneuver observations need --preview-checkpoints without follow-up options");
     assert!(!forecast_batch || (forecast_ticks.is_some() && policies.len() >= 2 && screen.is_none()
             && screen_weights.is_none()),
             "forecast batch needs at least two static weights and a shared horizon");
@@ -1300,7 +1363,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     }
     let (mixed, family) = arena_options(flags.filter(|arg| {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
-            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange" | "--label-paired-moves"
+            | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange"
+            | "--preview-maneuver" | "--label-paired-moves"
             | "--forecast-fixed-swap")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
@@ -1364,7 +1428,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         }
         contact_trials(arena, &model, &opponent, allied, after_shot, contact_delay,
                        &policies, preview_ticks, &checkpoints, forecast, forecast_stats, batch_slots,
-                       include_context, include_exchange, mode,
+                       include_context, telemetry, mode,
                        label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]))
     }).collect();
     let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
@@ -1381,8 +1445,11 @@ pub(super) fn probe_adaptive(args: &[String]) {
     if !checkpoints.is_empty() {
         text.push_str("\ttrajectory");
     }
-    if include_exchange {
+    if telemetry.exchange {
         text.push_str("\texchange");
+    }
+    if telemetry.maneuver {
+        text.push_str("\tmaneuver");
     }
     if forecast_stats {
         text.push_str("\tforecast_work");
