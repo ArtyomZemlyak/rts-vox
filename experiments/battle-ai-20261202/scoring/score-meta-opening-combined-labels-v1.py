@@ -48,14 +48,23 @@ def sources():
     return chosen
 
 
-def add_hybrids(seed, mixed, controls, context_table, old_states, family):
+def add_hybrids(seed, mixed, controls, context_table, old_states, family, *, only=None):
     states = {(s["arena"], s["side"]): s for s in old_states
               if family is None or transfer.ARENA.fullmatch(s["arena"])[2] == family}
     descriptions = {key: json.loads(row["candidate_features"]) for key, row in context_table.items()}
     options = {key: tuple(a for a in COMBINED if descriptions[(*key, a)][0]) for key in states}
+    if only is not None:
+        assert only.keys() == options.keys()
+        assert all(selected <= set(options[key]) for key, selected in only.items())
+        options = {key: tuple(a for a in choices if a in only[key]) for key, choices in options.items()}
     assert all(descriptions[(*key, parent)][0] for key, choices in options.items()
                for parent in (COMBINED[a] for a in choices))
     expected = {(*key, a) for key, actions in options.items() for a in actions}
+    if not expected:
+        for state in states.values():
+            state["terminal"] = {opp: dict(zip(state["actions"], y, strict=True))
+                                 for opp, y in state["outcomes"].items()}
+        return states, options, {}, {}
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
     plan = sparse.plan(Path(f"combined-{prefix}-preview.tsv"), {key: a or (BASELINE,) for key, a in options.items()})
     offsets = ",".join(map(str, sparse.CHECKPOINTS))

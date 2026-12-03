@@ -1,0 +1,355 @@
+{
+  "run": "rts-vox-meta-combined-parts-v1",
+  "generation": "bc53a83340e1152b8da1bd2c7076eb23f8fd065c124c426b185548521d85eb3c",
+  "report_version": 30,
+  "raw_sha256": "125da646240c38ed6d1c3adbf7694ef902fa45e09a6ca370a83915d8b66f5ef9",
+  "assets": {
+    "scorer": "4a1db6d4d3e083edd798d8243fe0a798ddf3c6a3cd755df559f96bc0b2e97991",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "coverage": "8b4335d0e603e4ee7cbe79023ed4cf5793993fbdbffae5decd86d3e96f1434cd",
+    "fresh_reader": "8abb5e9391a26b886a1d2ee0e6d8d01659d0b0e8240e9f7c940e1284842812c6",
+    "fresh": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+    "frozen_fit": "641b2c1527fa2c7f284790cc7eb4b2f7c9b808925c96c285b845702d37f962ae",
+    "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+    "pair_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "sparse_reader": "bc3867cb141259ba817656b686eb74b659489e077df91138b99039dff19fc3d1",
+    "recorded": "6ad835df47c7756e366c8021c8c48587c313752ed303905038c2072e56194073",
+    "label_reader": "8f2122ca3c77713efebc9fb5910d3e929a38ccbbb8b924d7ab3f352e6614f70d",
+    "completed_labels": "db9129932d116ddc1c981efeea1ad3c8cc96a53d244f2d765cccf62fa0f82c6d",
+    "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+    "value_reader": "3f596463978706b959e0122f3a3e11224a86d88cec786844b31d7a1911b6d23d",
+    "combined_reader": "35497b6e4f057661e0876d1b814b806e0b20e264d4fccac399c452d7189834e5",
+    "combined_labels": "56f559b2485e34f20dccaca7dce3e5326a09bc67faf64d8501118b7f854e92a2"
+  },
+  "counts": {
+    "v18": {
+      "witnesses": 12,
+      "stricter": 10
+    },
+    "salvo": {
+      "witnesses": 4,
+      "stricter": 3
+    }
+  },
+  "jobs": [
+    {
+      "seed": 20264751,
+      "mixed": false,
+      "cases": [
+        {
+          "arena": "approach_ridge_20264751_00",
+          "side": "Enemy",
+          "opponent": "v18",
+          "hybrid": 10,
+          "previous": -1,
+          "base": -1,
+          "route": 1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": false,
+          "interaction_points": 0.0
+        }
+      ],
+      "tables": {
+        "v18": {
+          "table": "sparse-opening-20264751-standard-combined-components-v18.tsv",
+          "sha256": "def73b0c17dd4aa5cd983b8b068ab3302045a474bc3642817cfc5e9795bb9db0",
+          "rows": 21,
+          "cpu_seconds": 21.796875,
+          "wall_seconds": 13.967591699998593
+        },
+        "v18-plan": {
+          "table": "combined-components-20264751-standard-v18.tsv",
+          "sha256": "aaffecd902aa2004b501ada6e91ce64dcf509d63ffa573ad0e73006ea71a1fc9"
+        }
+      }
+    },
+    {
+      "seed": 20264751,
+      "mixed": true,
+      "cases": [
+        {
+          "arena": "generated_spider_20264751_00",
+          "side": "Allied",
+          "opponent": "v18",
+          "hybrid": 11,
+          "previous": 0,
+          "base": -1,
+          "route": 0,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 0.5
+        }
+      ],
+      "tables": {
+        "v18": {
+          "table": "sparse-opening-20264751-mixed-combined-components-v18.tsv",
+          "sha256": "f02af358ac23636bef04a06f93b2ef6a7a104df2bd3e855d571f02f551878309",
+          "rows": 21,
+          "cpu_seconds": 14.703125,
+          "wall_seconds": 7.338285299978452
+        },
+        "v18-plan": {
+          "table": "combined-components-20264751-mixed-v18.tsv",
+          "sha256": "2365837c4240c22c9d379d24fca64a40f23f449e084e3720b921d87965138ca4"
+        }
+      }
+    },
+    {
+      "seed": 20264754,
+      "mixed": false,
+      "cases": [
+        {
+          "arena": "generated_crossing_20264754_00",
+          "side": "Allied",
+          "opponent": "v18",
+          "hybrid": 8,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.0
+        },
+        {
+          "arena": "generated_ridge_20264754_00",
+          "side": "Allied",
+          "opponent": "v18",
+          "hybrid": 9,
+          "previous": 0,
+          "base": 0,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.5
+        },
+        {
+          "arena": "generated_ridge_20264754_00",
+          "side": "Enemy",
+          "opponent": "v18",
+          "hybrid": 8,
+          "previous": 0,
+          "base": 0,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.5
+        }
+      ],
+      "tables": {
+        "v18": {
+          "table": "sparse-opening-20264754-standard-combined-components-v18.tsv",
+          "sha256": "274853f73eda9c062ffba1b16c0baa69b99fcc73e64a5a177678faf0ac91c498",
+          "rows": 20,
+          "cpu_seconds": 17.25,
+          "wall_seconds": 9.721635099995183
+        },
+        "v18-plan": {
+          "table": "combined-components-20264754-standard-v18.tsv",
+          "sha256": "d9289eb6830f5da878651aa0c7c75bf4fee69fe1d261b44f03ffeba2577ce9f8"
+        }
+      }
+    },
+    {
+      "seed": 20264754,
+      "mixed": true,
+      "cases": [],
+      "tables": {}
+    },
+    {
+      "seed": 20264756,
+      "mixed": false,
+      "cases": [
+        {
+          "arena": "approach_open_20264756_00",
+          "side": "Enemy",
+          "opponent": "v18",
+          "hybrid": 8,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.0
+        },
+        {
+          "arena": "approach_open_20264756_00",
+          "side": "Enemy",
+          "opponent": "v18",
+          "hybrid": 9,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.0
+        },
+        {
+          "arena": "approach_open_20264756_00",
+          "side": "Enemy",
+          "opponent": "v18",
+          "hybrid": 10,
+          "previous": -1,
+          "base": -1,
+          "route": 1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": false,
+          "interaction_points": 0.0
+        },
+        {
+          "arena": "approach_open_20264756_00",
+          "side": "Enemy",
+          "opponent": "salvo",
+          "hybrid": 8,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.0
+        },
+        {
+          "arena": "approach_open_20264756_00",
+          "side": "Enemy",
+          "opponent": "salvo",
+          "hybrid": 9,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.0
+        },
+        {
+          "arena": "approach_open_20264756_00",
+          "side": "Enemy",
+          "opponent": "salvo",
+          "hybrid": 10,
+          "previous": -1,
+          "base": -1,
+          "route": 1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": false,
+          "interaction_points": 0.0
+        },
+        {
+          "arena": "approach_ridge_20264756_00",
+          "side": "Allied",
+          "opponent": "v18",
+          "hybrid": 10,
+          "previous": 0,
+          "base": -1,
+          "route": 0,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 0.5
+        },
+        {
+          "arena": "approach_ridge_20264756_00",
+          "side": "Allied",
+          "opponent": "salvo",
+          "hybrid": 10,
+          "previous": 0,
+          "base": -1,
+          "route": 0,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 0.5
+        },
+        {
+          "arena": "generated_crossing_20264756_00",
+          "side": "Enemy",
+          "opponent": "v18",
+          "hybrid": 8,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 0,
+          "stronger_than_components": true,
+          "interaction_points": 0.5
+        },
+        {
+          "arena": "generated_ridge_20264756_00",
+          "side": "Allied",
+          "opponent": "v18",
+          "hybrid": 8,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 1,
+          "stronger_than_components": true,
+          "interaction_points": 1.0
+        },
+        {
+          "arena": "generated_ridge_20264756_00",
+          "side": "Allied",
+          "opponent": "v18",
+          "hybrid": 9,
+          "previous": -1,
+          "base": -1,
+          "route": -1,
+          "salvo": -1,
+          "combined": 0,
+          "stronger_than_components": true,
+          "interaction_points": 0.5
+        }
+      ],
+      "tables": {
+        "v18": {
+          "table": "sparse-opening-20264756-standard-combined-components-v18.tsv",
+          "sha256": "c40f1f42e11598612a22f56715e3b6486baf270ffdc611d9cf7ec293f23c50fa",
+          "rows": 22,
+          "cpu_seconds": 24.390625,
+          "wall_seconds": 15.209762900019996
+        },
+        "v18-plan": {
+          "table": "combined-components-20264756-standard-v18.tsv",
+          "sha256": "9809beedf0d250cac1e15e72918b41791f57a5cf3b3381d7f40c09836a8bf0c9"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264756-standard-combined-components-salvo.tsv",
+          "sha256": "a7bc97a080c680eef6f11b4238082741c4a3a8c4cc6d2cdb87ad912e1ddea797",
+          "rows": 22,
+          "cpu_seconds": 31.09375,
+          "wall_seconds": 19.85920539998915
+        },
+        "salvo-plan": {
+          "table": "combined-components-20264756-standard-salvo.tsv",
+          "sha256": "45b3605fd7d133491ed5985acdd413df822c5380001611efd5c525c16683de9c"
+        }
+      }
+    },
+    {
+      "seed": 20264756,
+      "mixed": true,
+      "cases": [],
+      "tables": {}
+    }
+  ],
+  "tables_checked": 10,
+  "cpu_seconds": 109.234375
+}

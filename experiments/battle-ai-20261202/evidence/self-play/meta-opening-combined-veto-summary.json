@@ -1,0 +1,352 @@
+{
+  "run": "rts-vox-meta-combined-veto-v1",
+  "generation": "2db37957d41af5544f22506ddf830acdb53a65c58cf9fd767077652d30377928",
+  "report_version": 31,
+  "raw_sha256": "623e58e020e806467ef438da55d87acdbc28ab87663e8127f37f0ba3b30bcf63",
+  "assets": {
+    "scorer": "3b4a4352891f1bb23205b62fdc0e85bf1ebe76eae20e8a2a6a0e1bb3af4c958e",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "coverage": "8b4335d0e603e4ee7cbe79023ed4cf5793993fbdbffae5decd86d3e96f1434cd",
+    "fresh_reader": "8abb5e9391a26b886a1d2ee0e6d8d01659d0b0e8240e9f7c940e1284842812c6",
+    "fresh": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+    "frozen_fit": "641b2c1527fa2c7f284790cc7eb4b2f7c9b808925c96c285b845702d37f962ae",
+    "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+    "pair_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "sparse_reader": "bc3867cb141259ba817656b686eb74b659489e077df91138b99039dff19fc3d1",
+    "recorded": "6ad835df47c7756e366c8021c8c48587c313752ed303905038c2072e56194073",
+    "label_reader": "8f2122ca3c77713efebc9fb5910d3e929a38ccbbb8b924d7ab3f352e6614f70d",
+    "completed_labels": "db9129932d116ddc1c981efeea1ad3c8cc96a53d244f2d765cccf62fa0f82c6d",
+    "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+    "value_reader": "3f596463978706b959e0122f3a3e11224a86d88cec786844b31d7a1911b6d23d",
+    "combined_reader": "b372b8e0e1d20dabc1abfe519264921ac561360688954b639a6fafd03cb155b6",
+    "combined_labels": "56f559b2485e34f20dccaca7dce3e5326a09bc67faf64d8501118b7f854e92a2",
+    "fit_reader": "8b7eac42b675b8fdf0ce584802244e110876eec91c0217df242e315a8a6fe889"
+  },
+  "modes": [
+    "fixed-320",
+    "combine-fixed-route",
+    "learned-veto"
+  ],
+  "reports": {
+    "seed": {
+      "overall": {
+        "v18": {
+          "points": {
+            "fixed-320": 0.6333333333333333,
+            "combine-fixed-route": 0.6541666666666667,
+            "learned-veto": 0.6541666666666667
+          },
+          "work": {
+            "fixed-320": 90585,
+            "combine-fixed-route": 90324,
+            "learned-veto": 90323
+          }
+        },
+        "salvo": {
+          "points": {
+            "fixed-320": 0.65,
+            "combine-fixed-route": 0.6625,
+            "learned-veto": 0.6625
+          },
+          "work": {
+            "fixed-320": 90585,
+            "combine-fixed-route": 90324,
+            "learned-veto": 90323
+          }
+        }
+      },
+      "comparisons": {
+        "v18": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "p_holm": 1.0
+        },
+        "salvo": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "p_holm": 1.0
+        }
+      },
+      "vetoes": 1
+    },
+    "family": {
+      "overall": {
+        "v18": {
+          "points": {
+            "fixed-320": 0.6333333333333333,
+            "combine-fixed-route": 0.6541666666666667,
+            "learned-veto": 0.6541666666666667
+          },
+          "work": {
+            "fixed-320": 90585,
+            "combine-fixed-route": 90324,
+            "learned-veto": 90324
+          }
+        },
+        "salvo": {
+          "points": {
+            "fixed-320": 0.65,
+            "combine-fixed-route": 0.6625,
+            "learned-veto": 0.6625
+          },
+          "work": {
+            "fixed-320": 90585,
+            "combine-fixed-route": 90324,
+            "learned-veto": 90324
+          }
+        }
+      },
+      "comparisons": {
+        "v18": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "p_holm": 1.0
+        },
+        "salvo": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "p_holm": 1.0
+        }
+      },
+      "vetoes": 0
+    },
+    "mixed": {
+      "overall": {
+        "v18": {
+          "points": {
+            "fixed-320": 0.6333333333333333,
+            "combine-fixed-route": 0.6541666666666667,
+            "learned-veto": 0.6541666666666667
+          },
+          "work": {
+            "fixed-320": 90585,
+            "combine-fixed-route": 90324,
+            "learned-veto": 90324
+          }
+        },
+        "salvo": {
+          "points": {
+            "fixed-320": 0.65,
+            "combine-fixed-route": 0.6625,
+            "learned-veto": 0.6625
+          },
+          "work": {
+            "fixed-320": 90585,
+            "combine-fixed-route": 90324,
+            "learned-veto": 90324
+          }
+        }
+      },
+      "comparisons": {
+        "v18": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "p_holm": 1.0
+        },
+        "salvo": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved": 0,
+          "regressed": 0,
+          "p_holm": 1.0
+        }
+      },
+      "vetoes": 0
+    }
+  },
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.8148499910021201,
+      "cuda": 1.2992999982088804
+    },
+    "coefficient_parity": true,
+    "examples": 118,
+    "return_to_route_would_gain": 3,
+    "return_to_route_would_harm": 5
+  },
+  "weights": [
+    [
+      46,
+      15,
+      35,
+      41,
+      35,
+      41,
+      0,
+      0,
+      -44,
+      -56,
+      26,
+      0,
+      20,
+      101,
+      95,
+      0,
+      -103,
+      -112,
+      41,
+      36,
+      106,
+      -109,
+      -6,
+      -16,
+      0,
+      0,
+      0,
+      0,
+      155,
+      0,
+      -139,
+      0,
+      0,
+      0,
+      0,
+      15,
+      0,
+      0,
+      0,
+      0,
+      15,
+      0,
+      0,
+      0,
+      15,
+      4,
+      47,
+      -53,
+      4,
+      -97,
+      -89,
+      -70,
+      0,
+      0,
+      0,
+      0,
+      0,
+      50,
+      -14,
+      77,
+      0,
+      0,
+      0,
+      0,
+      0,
+      50,
+      -14,
+      77,
+      15,
+      47,
+      -68,
+      -48,
+      47,
+      -120,
+      -74,
+      -120
+    ],
+    [
+      119,
+      40,
+      -18,
+      4,
+      -18,
+      4,
+      0,
+      0,
+      -283,
+      -268,
+      106,
+      197,
+      -11,
+      26,
+      50,
+      0,
+      -220,
+      -190,
+      -148,
+      -127,
+      -210,
+      -304,
+      100,
+      219,
+      0,
+      0,
+      0,
+      0,
+      106,
+      0,
+      -66,
+      0,
+      0,
+      0,
+      0,
+      40,
+      0,
+      0,
+      0,
+      0,
+      40,
+      0,
+      0,
+      0,
+      40,
+      10,
+      46,
+      -61,
+      -82,
+      167,
+      231,
+      289,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -35,
+      22,
+      87,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -35,
+      22,
+      87,
+      40,
+      -98,
+      63,
+      39,
+      -98,
+      192,
+      169,
+      192
+    ]
+  ]
+}

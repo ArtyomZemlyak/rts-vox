@@ -1,0 +1,369 @@
+{
+  "run": "rts-vox-meta-combined-labels-v1",
+  "generation": "efb4c7f0c589fe46795088368910a9033c3b57ec67c0b711ef00b31e08b6a078",
+  "report_version": 30,
+  "raw_sha256": "56f559b2485e34f20dccaca7dce3e5326a09bc67faf64d8501118b7f854e92a2",
+  "assets": {
+    "scorer": "35497b6e4f057661e0876d1b814b806e0b20e264d4fccac399c452d7189834e5",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "coverage": "8b4335d0e603e4ee7cbe79023ed4cf5793993fbdbffae5decd86d3e96f1434cd",
+    "fresh_reader": "8abb5e9391a26b886a1d2ee0e6d8d01659d0b0e8240e9f7c940e1284842812c6",
+    "fresh": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+    "frozen_fit": "641b2c1527fa2c7f284790cc7eb4b2f7c9b808925c96c285b845702d37f962ae",
+    "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+    "pair_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "sparse_reader": "bc3867cb141259ba817656b686eb74b659489e077df91138b99039dff19fc3d1",
+    "recorded": "6ad835df47c7756e366c8021c8c48587c313752ed303905038c2072e56194073",
+    "label_reader": "8f2122ca3c77713efebc9fb5910d3e929a38ccbbb8b924d7ab3f352e6614f70d",
+    "completed_labels": "db9129932d116ddc1c981efeea1ad3c8cc96a53d244f2d765cccf62fa0f82c6d",
+    "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+    "value_reader": "3f596463978706b959e0122f3a3e11224a86d88cec786844b31d7a1911b6d23d"
+  },
+  "modes": [
+    "fixed-320",
+    "combine-fixed-route",
+    "replacement-oracle"
+  ],
+  "combined": {
+    "8": 3,
+    "9": 4,
+    "10": 5,
+    "11": 6
+  },
+  "jobs": [
+    {
+      "seed": 20264751,
+      "mixed": false,
+      "tables": {
+        "preview": {
+          "table": "sparse-opening-20264751-standard-combined-preview.tsv",
+          "sha256": "daa54fdf7b83bb1e94909502ae4bf5a5799585b0ca88087acce01e9deb691383",
+          "rows": 63,
+          "cpu_seconds": 81.109375,
+          "wall_seconds": 51.14659439999377
+        },
+        "preview_plan": {
+          "table": "combined-20264751-standard-preview.tsv",
+          "sha256": "81adae36447efde8f968abcf5c474cc480f7022403464997d4d9e143929fa671"
+        },
+        "v18": {
+          "table": "sparse-opening-20264751-standard-combined-v18.tsv",
+          "sha256": "bf22c4baa31e290ef061f310a25875105fbe215133a97264f0adf694d21e7f38",
+          "rows": 45,
+          "cpu_seconds": 95.75,
+          "wall_seconds": 77.67719190000207
+        },
+        "v18_plan": {
+          "table": "combined-20264751-standard-v18-plan.tsv",
+          "sha256": "5c829c3a2d6fee9c0c32c2dff53697a27c9d41100ca62e6f8c645568f933454b"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264751-standard-combined-salvo.tsv",
+          "sha256": "e66921b2058f38d0105a534e4ff54fd09e834278a8685653c413ff2a7bb55459",
+          "rows": 63,
+          "cpu_seconds": 120.90625,
+          "wall_seconds": 140.6329274000018
+        },
+        "salvo_plan": {
+          "table": "combined-20264751-standard-salvo-plan.tsv",
+          "sha256": "81adae36447efde8f968abcf5c474cc480f7022403464997d4d9e143929fa671"
+        },
+        "features": {
+          "table": "sparse-opening-20264751-standard-features.tsv",
+          "sha256": "7ad426a29e45a8b4ab444173a1df1a88092c745b647edd096200993f8396267e",
+          "rows": 240,
+          "cpu_seconds": 4.828125,
+          "wall_seconds": 2.2623845000052825
+        }
+      }
+    },
+    {
+      "seed": 20264751,
+      "mixed": true,
+      "tables": {
+        "preview": {
+          "table": "sparse-opening-20264751-mixed-combined-preview.tsv",
+          "sha256": "db5d0aa12b04de4c7fbcbf621d0e1691d07c314507886fb724d88acaa9ef8162",
+          "rows": 66,
+          "cpu_seconds": 66.578125,
+          "wall_seconds": 43.52489450000576
+        },
+        "preview_plan": {
+          "table": "combined-20264751-mixed-preview.tsv",
+          "sha256": "bd96572097e2494179b7e5cd5de746e97ca857871d380a8152b4cfd89aacc83c"
+        },
+        "v18": {
+          "table": "sparse-opening-20264751-mixed-combined-v18.tsv",
+          "sha256": "0d345c748813b4cc91338e54e6f3665c9574d74a2247417e2ea072a3ad6e2996",
+          "rows": 28,
+          "cpu_seconds": 32.359375,
+          "wall_seconds": 20.514888300007442
+        },
+        "v18_plan": {
+          "table": "combined-20264751-mixed-v18-plan.tsv",
+          "sha256": "7ab74b42ce4944f6b6c1590d3e4ffff932c6f661827192301fa5224b579ed1e5"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264751-mixed-combined-salvo.tsv",
+          "sha256": "0f13756fca062fc9fda30364e8b7ccdd4cf85a3d1bef6357af5165a22010f7ad",
+          "rows": 66,
+          "cpu_seconds": 74.171875,
+          "wall_seconds": 51.20185529999435
+        },
+        "salvo_plan": {
+          "table": "combined-20264751-mixed-salvo-plan.tsv",
+          "sha256": "bd96572097e2494179b7e5cd5de746e97ca857871d380a8152b4cfd89aacc83c"
+        },
+        "features": {
+          "table": "sparse-opening-20264751-mixed-features.tsv",
+          "sha256": "73fe76ed28b8dc70619a052b4edb60b642380455e643cf5532f02b008606d77d",
+          "rows": 240,
+          "cpu_seconds": 4.90625,
+          "wall_seconds": 2.272130500001367
+        }
+      }
+    },
+    {
+      "seed": 20264754,
+      "mixed": false,
+      "tables": {
+        "preview": {
+          "table": "sparse-opening-20264754-standard-combined-preview.tsv",
+          "sha256": "c10bdf4c328de32f93af7f4e0687fd047885dbe2fd48bc64cea8daa55fdc2041",
+          "rows": 60,
+          "cpu_seconds": 74.8125,
+          "wall_seconds": 53.69961000001058
+        },
+        "preview_plan": {
+          "table": "combined-20264754-standard-preview.tsv",
+          "sha256": "f50799058d02335e1f999a7dbd4997585d6d1c45b25b36241d9ab028e2c3e60c"
+        },
+        "v18": {
+          "table": "sparse-opening-20264754-standard-combined-v18.tsv",
+          "sha256": "81b6f361361f6828233487a95ae4131cb35657952a15c22ed2ea7dee94c728a1",
+          "rows": 43,
+          "cpu_seconds": 75.34375,
+          "wall_seconds": 59.911574600002496
+        },
+        "v18_plan": {
+          "table": "combined-20264754-standard-v18-plan.tsv",
+          "sha256": "67a70f367ca85ea1fd1da00c849dbaca1f8bbca313fd4b9ae05c1dd52f016765"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264754-standard-combined-salvo.tsv",
+          "sha256": "e8914461e16ef21211203dc16af96155b254f700d64dcbc52c55f52b36a015e6",
+          "rows": 60,
+          "cpu_seconds": 95.125,
+          "wall_seconds": 130.32715259998804
+        },
+        "salvo_plan": {
+          "table": "combined-20264754-standard-salvo-plan.tsv",
+          "sha256": "f50799058d02335e1f999a7dbd4997585d6d1c45b25b36241d9ab028e2c3e60c"
+        },
+        "features": {
+          "table": "sparse-opening-20264754-standard-features.tsv",
+          "sha256": "67642f4a297e5c9a63f4416fe1ec49af22eb0a0dc09fe22aedc2740a31bd9841",
+          "rows": 240,
+          "cpu_seconds": 5.03125,
+          "wall_seconds": 2.2611956000037026
+        }
+      }
+    },
+    {
+      "seed": 20264754,
+      "mixed": true,
+      "tables": {
+        "preview": {
+          "table": "sparse-opening-20264754-mixed-combined-preview.tsv",
+          "sha256": "02e431b0c7152b509b7b9acf4fb4c534284f8ee8f998de1db295993c18bd5868",
+          "rows": 56,
+          "cpu_seconds": 53.140625,
+          "wall_seconds": 91.10124689998338
+        },
+        "preview_plan": {
+          "table": "combined-20264754-mixed-preview.tsv",
+          "sha256": "9d4eb0a57cdefbe1f02b0cf09d5a4ae51868952c29be05916bc452faed16c204"
+        },
+        "v18": {
+          "table": "sparse-opening-20264754-mixed-combined-v18.tsv",
+          "sha256": "57e6f19b5173ee389530fbfa7d6ee01b191ec8dc0b3d414e4ec87db004ad7c06",
+          "rows": 31,
+          "cpu_seconds": 37.875,
+          "wall_seconds": 44.23829430001206
+        },
+        "v18_plan": {
+          "table": "combined-20264754-mixed-v18-plan.tsv",
+          "sha256": "d559638dc8f8d0198e1e82b18c1996e47d6a5d805784d52be1302367e16c3c13"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264754-mixed-combined-salvo.tsv",
+          "sha256": "d9bf88e7bcaedb51e4e2f558f089ad2265c2d67f26f310c6f6a270de0d0dc34b",
+          "rows": 56,
+          "cpu_seconds": 64.359375,
+          "wall_seconds": 51.61498050001683
+        },
+        "salvo_plan": {
+          "table": "combined-20264754-mixed-salvo-plan.tsv",
+          "sha256": "9d4eb0a57cdefbe1f02b0cf09d5a4ae51868952c29be05916bc452faed16c204"
+        },
+        "features": {
+          "table": "sparse-opening-20264754-mixed-features.tsv",
+          "sha256": "55e3fdc9130377f059d8f1e9f1db97fa168a858409702e3dbb39a10dd4a33251",
+          "rows": 240,
+          "cpu_seconds": 4.890625,
+          "wall_seconds": 1.8153423000185285
+        }
+      }
+    },
+    {
+      "seed": 20264756,
+      "mixed": false,
+      "tables": {
+        "preview": {
+          "table": "sparse-opening-20264756-standard-combined-preview.tsv",
+          "sha256": "7b1b77d7b9b4a017074736ae6f6c323dfdc93a649e4cb9efa362bb7f057c6e5c",
+          "rows": 60,
+          "cpu_seconds": 72.203125,
+          "wall_seconds": 47.17743199999677
+        },
+        "preview_plan": {
+          "table": "combined-20264756-standard-preview.tsv",
+          "sha256": "5b3ee95875ea16ed92086e403f017a75384d020c3e3e9e8c973f42dd139934c6"
+        },
+        "v18": {
+          "table": "sparse-opening-20264756-standard-combined-v18.tsv",
+          "sha256": "eaa670e156ebd20f05c57eef260b88b261a6f50c4ccc5b2c55b9a367191bfb17",
+          "rows": 37,
+          "cpu_seconds": 55.515625,
+          "wall_seconds": 44.163934799988056
+        },
+        "v18_plan": {
+          "table": "combined-20264756-standard-v18-plan.tsv",
+          "sha256": "5ab01e5ae288010458aabcd8f6f59bb0a278840bb7ece957e9e43bbe114ea858"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264756-standard-combined-salvo.tsv",
+          "sha256": "5b134412f59bb3361de4713fe0c28030d411c6de42847a1eef37860e72967668",
+          "rows": 60,
+          "cpu_seconds": 90.796875,
+          "wall_seconds": 58.551697199989576
+        },
+        "salvo_plan": {
+          "table": "combined-20264756-standard-salvo-plan.tsv",
+          "sha256": "5b3ee95875ea16ed92086e403f017a75384d020c3e3e9e8c973f42dd139934c6"
+        },
+        "features": {
+          "table": "sparse-opening-20264756-standard-features.tsv",
+          "sha256": "4c8fd5d2f06c6c06078ccd6277d0b02025d5902f2bc9563b9715fa009c2d11c2",
+          "rows": 240,
+          "cpu_seconds": 5.390625,
+          "wall_seconds": 1.5050666000170168
+        }
+      }
+    },
+    {
+      "seed": 20264756,
+      "mixed": true,
+      "tables": {
+        "preview": {
+          "table": "sparse-opening-20264756-mixed-combined-preview.tsv",
+          "sha256": "5f1f290955440d4ede047a1fbe6b0e0cdd2de7ecece6164172e4738127028fe6",
+          "rows": 62,
+          "cpu_seconds": 77.421875,
+          "wall_seconds": 53.37824359998922
+        },
+        "preview_plan": {
+          "table": "combined-20264756-mixed-preview.tsv",
+          "sha256": "dc7fabd45a51f533ed8c505b81d7efedb6bb8b553a60ce65fe96fa6400a6e5bd"
+        },
+        "v18": {
+          "table": "sparse-opening-20264756-mixed-combined-v18.tsv",
+          "sha256": "2ae033a9ed953bcd6d006eaef2588b43c972af43b0c51b7cba75891cda6b2d30",
+          "rows": 25,
+          "cpu_seconds": 26.015625,
+          "wall_seconds": 16.115419999987353
+        },
+        "v18_plan": {
+          "table": "combined-20264756-mixed-v18-plan.tsv",
+          "sha256": "0a5cf0228eb6485cbb16395e6008430a31b95ced6eac7e08dc9fa8983019f814"
+        },
+        "salvo": {
+          "table": "sparse-opening-20264756-mixed-combined-salvo.tsv",
+          "sha256": "7c1c33f169fb94b8a219d87aba3e6099a714c56581f63cf97ca7bb6883ebee79",
+          "rows": 62,
+          "cpu_seconds": 76.046875,
+          "wall_seconds": 50.20092570001725
+        },
+        "salvo_plan": {
+          "table": "combined-20264756-mixed-salvo-plan.tsv",
+          "sha256": "dc7fabd45a51f533ed8c505b81d7efedb6bb8b553a60ce65fe96fa6400a6e5bd"
+        },
+        "features": {
+          "table": "sparse-opening-20264756-mixed-features.tsv",
+          "sha256": "357e6eae0960035aa22a990eb83bb174ef4eeba35ff50eb4dcdccab0ccb44b40",
+          "rows": 240,
+          "cpu_seconds": 5.09375,
+          "wall_seconds": 1.9624845999933314
+        }
+      }
+    }
+  ],
+  "summary": {
+    "v18": {
+      "points": {
+        "fixed-320": 0.6333333333333333,
+        "combine-fixed-route": 0.6541666666666667,
+        "replacement-oracle": 0.7041666666666667
+      },
+      "old_ceiling": 0.6625,
+      "expanded_ceiling": 0.7166666666666667,
+      "added_windows": 9,
+      "changed_games": 11,
+      "work": {
+        "fixed-320": 90585,
+        "combine-fixed-route": 90324,
+        "replacement-oracle": 90808
+      }
+    },
+    "salvo": {
+      "points": {
+        "fixed-320": 0.65,
+        "combine-fixed-route": 0.6625,
+        "replacement-oracle": 0.7125
+      },
+      "old_ceiling": 0.7125,
+      "expanded_ceiling": 0.725,
+      "added_windows": 2,
+      "changed_games": 9,
+      "work": {
+        "fixed-320": 90585,
+        "combine-fixed-route": 90324,
+        "replacement-oracle": 90604
+      }
+    }
+  },
+  "tables_checked": 42,
+  "movement": {
+    "8": 118,
+    "9": 118,
+    "10": 65,
+    "11": 64
+  },
+  "attacks": {
+    "8": 53,
+    "9": 55,
+    "10": 25,
+    "11": 28
+  },
+  "cpu_seconds": 1299.671875
+}
