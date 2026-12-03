@@ -62,11 +62,19 @@ def nominees(descriptors, ranks, weights):
     return root, result
 
 
-def measure(seed, mixed, paths, ranks, weights, family=None, *, partial_worker=None):
+def measure(seed, mixed, paths, ranks, weights, family=None, *, partial_worker=None, action_flags=(),
+            action_count=combined.ACTION_COUNT, nominate=nominees):
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
-    desc, features = combined.execute(seed, mixed, paths, "features",
-                                     ("--meta-order-features", "--meta-order-context"), family=family)
-    context, pairs = nominees(desc, ranks, weights)
+
+    def execute(name, options, opponent="v18"):
+        if partial_worker is None:
+            assert not action_flags and action_count == combined.ACTION_COUNT
+            return combined.execute(seed, mixed, paths, name, options, opponent, family)
+        return sparse.execute(seed, mixed, paths, name, ("--meta-combined-orders", *action_flags, *options),
+                              opponent, family, worker=partial_worker, action_count=action_count)
+
+    desc, features = execute("features", ("--meta-order-features", "--meta-order-context"))
+    context, pairs = nominate(desc, ranks, weights)
     plans = {}
 
     def run(name, actions, *, preview=False, opponent="v18"):
@@ -77,11 +85,8 @@ def measure(seed, mixed, paths, ranks, weights, family=None, *, partial_worker=N
             offsets = ",".join(map(str, sparse.CHECKPOINTS))
             opts += ("--meta-order-preview", f"--meta-order-checkpoints={offsets}")
         if partial_worker is not None:
-            rows, artifact = sparse.execute(seed, mixed, paths, name,
-                                            ("--meta-combined-orders", "--meta-order-plan-partial", *opts),
-                                            opponent, family, worker=partial_worker, action_count=combined.ACTION_COUNT)
-        else:
-            rows, artifact = combined.execute(seed, mixed, paths, name, opts, opponent, family)
+            opts += ("--meta-order-plan-partial",)
+        rows, artifact = execute(name, opts, opponent)
         assert rows.keys() == {(*key, a) for key, values in actions.items() for a in values}
         assert all(json.loads(row["features"]) == context[key[:2]] for key, row in rows.items())
         return rows, artifact

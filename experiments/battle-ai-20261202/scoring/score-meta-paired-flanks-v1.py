@@ -4,7 +4,9 @@ import json
 import os
 import sys
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from statistics import mean
@@ -33,9 +35,9 @@ OPPONENTS = fresh.OPPONENTS
 MODES = ("fixed-320", "combine-fixed-route", "steady-flanks", "reactive-flanks", "learned-flanks")
 
 
-def create_controls():
+def create_controls(action_count=ACTION_COUNT):
     controls = fresh.create_controls()
-    extension = ",0" * (len(PAIR_ACTIONS) * (sparse.corpus.INPUTS + 1))
+    extension = ",0" * ((action_count - combined.ACTION_COUNT) * (sparse.corpus.INPUTS + 1))
     for path in controls.values():
         path.write_text(path.read_text(encoding="ascii") + extension, encoding="ascii")
     return controls
@@ -73,19 +75,41 @@ def inputs(context, pairs, geometry):
     return result
 
 
+def check_geometry(geo):
+    assert geo[STEADY] == geo[REACTIVE]
+    assert not geo[STEADY][0] or geo[STEADY][1] == 2
+
+
+@dataclass(frozen=True)
+class OpeningStudy:
+    worker: Path
+    flags: tuple[str, ...]
+    new_actions: tuple[int, ...]
+    variants: Callable
+    inputs: Callable
+    check_geometry: Callable
+
+    @property
+    def action_count(self):
+        return combined.ACTION_COUNT + len(self.new_actions)
+
+
+PAIRED_STUDY = OpeningStudy(WORKER, ("--meta-paired-flanks",), PAIR_ACTIONS, variants, inputs, check_geometry)
+
+
 def source_jobs(seeds):
     return [job for job in json.loads(SOURCE.read_bytes())["jobs"] if job["seed"] in seeds]
 
 
-def collect(job, controls, weights=None, family=None):
+def collect(job, controls, weights=None, family=None, *, study=PAIRED_STUDY):
     seed, mixed = job["seed"], job["mixed"]
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
     artifacts = {}
 
     def execute(name, options, opponent="v18"):
         rows, artifacts[name] = sparse.execute(seed, mixed, controls, name,
-                                              ("--meta-combined-orders", "--meta-paired-flanks", *options),
-                                              opponent, family, worker=WORKER, action_count=ACTION_COUNT)
+                                              ("--meta-combined-orders", *study.flags, *options),
+                                              opponent, family, worker=study.worker, action_count=study.action_count)
         return rows
 
     def replay(name, requests, options, opponent="v18"):
@@ -107,19 +131,18 @@ def collect(job, controls, weights=None, family=None):
             continue
         for state in case["states"]:
             key = case["arena"], state["side"]
-            geo = {a: json.loads(described[(*key, a)]["candidate_features"]) for a in range(ACTION_COUNT)}
-            assert geo[STEADY] == geo[REACTIVE]
-            assert not geo[STEADY][0] or geo[STEADY][1] == 2
+            geo = {a: json.loads(described[(*key, a)]["candidate_features"]) for a in range(study.action_count)}
+            study.check_geometry(geo)
             context = json.loads(described[(*key, BASELINE)]["features"])
-            pairs, fixed = variants(state, geo)
-            x = inputs(context, pairs, geo)
+            pairs, fixed = study.variants(state, geo)
+            x = study.inputs(context, pairs, geo)
             learned = 0 if weights is None else fit.cautious({i: row @ weights / absolute.VALUE_SCALE
                                                               for i, row in x.items()}, fit.MARGIN)
             trial = list(range(len(pairs))) if weights is None else sorted({0, *fixed, learned})
             states[key] = dict(context=context, geometry=geo, pairs=pairs, fixed=fixed, learned=learned,
                                tested=trial, old_actions=state["actions"], old_work=state["work"],
                                deployment=case["deployment"], family=case["family"])
-            preview_requests[key] = {a for i in trial for a in pairs[i] if a in PAIR_ACTIONS}
+            preview_requests[key] = {a for i in trial for a in pairs[i] if a in study.new_actions}
     assert len(states) == (4 if family else 20)
     checkpoints = ",".join(map(str, sparse.CHECKPOINTS))
     preview = replay("flank-preview", preview_requests, ("--meta-order-preview", f"--meta-order-checkpoints={checkpoints}"))
@@ -174,9 +197,10 @@ def collect(job, controls, weights=None, family=None):
     return dict(seed=seed, mixed=mixed, states=result, tables=artifacts)
 
 
-def summarize(jobs, model=False):
+def summarize(jobs, model=False, modes=MODES, new_actions=PAIR_ACTIONS):
     cases = {}
-    modes = MODES if model else MODES[:-1]
+    if not model:
+        modes = modes[:-1]
     for job in jobs:
         for s in job["states"]:
             selected = (*s["fixed"], s["learned"]) if model else s["fixed"]
@@ -199,7 +223,7 @@ def summarize(jobs, model=False):
         selected = [c for c in cases if opp == "pooled" or c["opponent"] == opp]
         pairs[opp] = {mode: absolute.audit.paired(selected, mode, "combine-fixed-route", modes) for mode in modes[2:]}
     all_states = [s for c in cases for s in c["states"]]
-    actions = {mode: dict(Counter(s["actions"][i] for s in all_states if s["actions"][i] in PAIR_ACTIONS))
+    actions = {mode: dict(Counter(s["actions"][i] for s in all_states if s["actions"][i] in new_actions))
                for i, mode in enumerate(modes)}
     by_opponent = {opp: [s for c in cases if c["opponent"] == opp for s in c["states"]] for opp in OPPONENTS}
     ceilings = {opp: mean((s["best_known"] + 1) / 2 for s in rows) for opp, rows in by_opponent.items()}

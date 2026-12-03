@@ -373,6 +373,20 @@ pub(in super::super) const META_ORDER_ACTIONS: [&str; 6] = [
 pub(in super::super) const META_COMBINED_ROUTES: [&str; 4] = ["left", "right", "pressure", "cover"];
 const FIRST_PAIRED_ORDER: usize = META_ORDER_ACTIONS.len() + META_COMBINED_ROUTES.len();
 pub(in super::super) const META_PAIRED_ORDERS: usize = 2;
+const REACTIVE_FLANKS: [(&str, FlankRelease); 4] = [
+    ("left", FlankRelease::FiringLane),
+    ("right", FlankRelease::FiringLane),
+    ("left", FlankRelease::LoadedInLane),
+    ("right", FlankRelease::LoadedInLane),
+];
+pub(in super::super) const META_REACTIVE_ORDERS: usize = REACTIVE_FLANKS.len();
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlankRelease {
+    Arrival,
+    FiringLane,
+    LoadedInLane,
+}
 
 fn paired_flank_routes(world: &BlastRange, observation: &Observation, allied: bool) -> Option<[Route; 2]> {
     let left = flank_routes(world, observation, allied, -1);
@@ -401,6 +415,7 @@ fn paired_flank_routes(world: &BlastRange, observation: &Observation, allied: bo
 pub(in super::super) struct OpeningOrderPolicy {
     plan: Plan,
     previous_target: Option<usize>,
+    release: FlankRelease,
 }
 
 impl OpeningOrderPolicy {
@@ -410,15 +425,17 @@ impl OpeningOrderPolicy {
         allied: bool,
         ticks: u32,
         action: usize,
+        paired_flanks: bool,
     ) -> Option<Self> {
-        if action >= FIRST_PAIRED_ORDER {
+        let reactive_start = FIRST_PAIRED_ORDER + usize::from(paired_flanks) * META_PAIRED_ORDERS;
+        if (FIRST_PAIRED_ORDER..reactive_start).contains(&action) {
             let routes = paired_flank_routes(world, observation, allied)?;
             return Some(Self::paired(routes, action == FIRST_PAIRED_ORDER + 1));
         }
         if META_ORDER_ACTIONS.get(action) == Some(&"joint-salvo-live") {
-            return Self::from_branches(&[], action);
+            return Self::from_branches(&[], action, reactive_start);
         }
-        Self::from_branches(&branches(world, observation, allied, ticks), action)
+        Self::from_branches(&branches(world, observation, allied, ticks), action, reactive_start)
     }
 
     pub(in super::super) fn all(
@@ -427,14 +444,16 @@ impl OpeningOrderPolicy {
         allied: bool,
         ticks: u32,
         count: usize,
+        paired_flanks: bool,
     ) -> impl Iterator<Item = Option<Self>> {
         let branches = branches(world, observation, allied, ticks);
-        let paired = (count > FIRST_PAIRED_ORDER).then(|| paired_flank_routes(world, observation, allied)).flatten();
+        let reactive_start = FIRST_PAIRED_ORDER + usize::from(paired_flanks) * META_PAIRED_ORDERS;
+        let paired = paired_flanks.then(|| paired_flank_routes(world, observation, allied)).flatten();
         (0..count).map(move |action| {
-            if action < FIRST_PAIRED_ORDER {
-                Self::from_branches(&branches, action)
-            } else {
+            if (FIRST_PAIRED_ORDER..reactive_start).contains(&action) {
                 paired.map(|routes| Self::paired(routes, action == FIRST_PAIRED_ORDER + 1))
+            } else {
+                Self::from_branches(&branches, action, reactive_start)
             }
         })
     }
@@ -449,15 +468,18 @@ impl OpeningOrderPolicy {
                 move_while_reloading: false,
             },
             previous_target: None,
+            release: FlankRelease::Arrival,
         }
     }
 
-    fn from_branches(branches: &[Branch], action: usize) -> Option<Self> {
+    fn from_branches(branches: &[Branch], action: usize, reactive_start: usize) -> Option<Self> {
         let combined = action >= META_ORDER_ACTIONS.len();
-        let name = if combined {
-            META_COMBINED_ROUTES[action - META_ORDER_ACTIONS.len()]
+        let (name, release) = if action >= reactive_start {
+            *REACTIVE_FLANKS.get(action - reactive_start)?
+        } else if combined {
+            (META_COMBINED_ROUTES[action - META_ORDER_ACTIONS.len()], FlankRelease::Arrival)
         } else {
-            META_ORDER_ACTIONS[action]
+            (META_ORDER_ACTIONS[action], FlankRelease::Arrival)
         };
         let salvo = Targeting::CooperativeSalvo { initial: [None; 4] };
         let plan = if name == "joint-salvo-live" {
@@ -478,7 +500,7 @@ impl OpeningOrderPolicy {
             }
             plan
         };
-        Some(Self { plan, previous_target: None })
+        Some(Self { plan, previous_target: None, release })
     }
 
     pub(in super::super) fn describe(&self, proposals: &[Decision]) -> [i32; 8] {
@@ -512,6 +534,16 @@ impl OpeningOrderPolicy {
         if self.plan.strategy.assigns_positions() && !self.plan.routes.is_empty() {
             let ready = positions::ready_shooters(world, observation, allied);
             self.plan.routes.retain(|route| !ready.contains(&route.actor));
+        } else if self.release != FlankRelease::Arrival {
+            self.plan.routes.retain(|route| {
+                let actor = &observation.units[route.actor];
+                let ready = self.release == FlankRelease::FiringLane
+                    || world.battle_reload_until(route.actor).is_some_and(|until| until <= observation.decision_tick);
+                !(actor.alive && actor.armed && ready && observation.units.iter().any(|enemy| {
+                    enemy.alive && enemy.armed && enemy.allied != allied
+                        && fire_line(world, actor, height(world, actor), enemy)
+                }))
+            });
         }
         self.plan.routes.retain(|route| {
             dist_euclid(observation.units[route.actor].position, route.point) > 40

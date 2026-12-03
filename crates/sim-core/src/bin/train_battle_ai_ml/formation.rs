@@ -9,7 +9,9 @@ mod positions;
 mod search;
 pub(super) use positions::firing_terrain;
 pub(super) use search::{benchmark_search, probe_replan, probe_search};
-pub(super) use search::{OpeningOrderPolicy, META_COMBINED_ROUTES, META_ORDER_ACTIONS, META_PAIRED_ORDERS};
+pub(super) use search::{
+    OpeningOrderPolicy, META_COMBINED_ROUTES, META_ORDER_ACTIONS, META_PAIRED_ORDERS, META_REACTIVE_ORDERS,
+};
 
 const INPUTS: usize = META_INPUTS + 6;
 const FEATURE_SCALE: i64 = 127;
