@@ -1,0 +1,496 @@
+{
+  "run": "rts-vox-meta-horizon-transfer-v2",
+  "generation": "3806b041fc391fd76b5f68fe9283e2b1df446d65ad516aa0c5db99ee416ac1a0",
+  "report_version": 30,
+  "raw_sha256": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+  "assets": {
+    "scorer": "8abb5e9391a26b886a1d2ee0e6d8d01659d0b0e8240e9f7c940e1284842812c6",
+    "worker": "e88d8130fd07e49a3a3c9cabf0b62db600b4a23ea4aa2b108a1fb4b39273a50e",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "confirmation": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "relative_fit": "02f65e028edab1b74121e578a7edb9008e7bdf62b9c807d1e31f96f53a307709",
+    "feature_worker": "4e7ca6fafe056d16ceafb90a46b175201f90ab319226dfdc9a832a7125590902",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "seeds": [
+    20264741,
+    20264742
+  ],
+  "modes": [
+    "v18",
+    "fixed-320",
+    "learned-320",
+    "learned-both-160",
+    "all-320",
+    "shared-oracle"
+  ],
+  "work": {
+    "fixed-320": 66508,
+    "learned-320": 66230,
+    "learned-both-160": 74224,
+    "all-320": 157782
+  },
+  "tables": [
+    {
+      "seed": 20264741,
+      "mixed": false,
+      "kind": "features",
+      "table": "meta-opening-20264741-standard-features.tsv",
+      "sha256": "40a28a4442bd10938b8de2117debead50707885baf0615ed80b92dd747564255",
+      "rows": 160,
+      "cpu_seconds": 9.71875
+    },
+    {
+      "seed": 20264741,
+      "mixed": false,
+      "kind": "rules",
+      "table": "meta-opening-transfer-20264741-standard-rules.tsv",
+      "sha256": "1bdcda58ed69f3e7a6852d127505337abbfe82fbb96c9114a7e369ad7d5decdc",
+      "rows": 160,
+      "cpu_seconds": 420.484375
+    },
+    {
+      "seed": 20264741,
+      "mixed": false,
+      "kind": "v18",
+      "table": "meta-opening-transfer-20264741-standard-v18.tsv",
+      "sha256": "4420d3e8f3f8b26e3d5a18035049a7a977755bb2a7bd1d3c6e8717222d294462",
+      "rows": 160,
+      "cpu_seconds": 456.90625
+    },
+    {
+      "seed": 20264741,
+      "mixed": true,
+      "kind": "features",
+      "table": "meta-opening-20264741-mixed-features.tsv",
+      "sha256": "5556c938d4ce2293e3c7b6548fc9fd81e9dec772c7bbb5b80c2d71535c2492b0",
+      "rows": 160,
+      "cpu_seconds": 9.5
+    },
+    {
+      "seed": 20264741,
+      "mixed": true,
+      "kind": "rules",
+      "table": "meta-opening-transfer-20264741-mixed-rules.tsv",
+      "sha256": "2b6e9706ed8f531ddf8155575af4782d191143b8dd9324f606940693bb266aa7",
+      "rows": 160,
+      "cpu_seconds": 384.4375
+    },
+    {
+      "seed": 20264741,
+      "mixed": true,
+      "kind": "v18",
+      "table": "meta-opening-transfer-20264741-mixed-v18.tsv",
+      "sha256": "950827adfa3de34f750e0c0a8c49f11761300247a6ccf21b6662e16c018d9b09",
+      "rows": 160,
+      "cpu_seconds": 390.71875
+    },
+    {
+      "seed": 20264742,
+      "mixed": false,
+      "kind": "features",
+      "table": "meta-opening-20264742-standard-features.tsv",
+      "sha256": "c1a8950edfeabcfa0e684aa6bc29e3d0bdaa68f1d3d4f8f9eb82c8f11b037cae",
+      "rows": 160,
+      "cpu_seconds": 9.9375
+    },
+    {
+      "seed": 20264742,
+      "mixed": false,
+      "kind": "rules",
+      "table": "meta-opening-transfer-20264742-standard-rules.tsv",
+      "sha256": "c1f7ad1483927065732a04c7d665c89f1eeb078da372822d24338ab865db9747",
+      "rows": 160,
+      "cpu_seconds": 394.9375
+    },
+    {
+      "seed": 20264742,
+      "mixed": false,
+      "kind": "v18",
+      "table": "meta-opening-transfer-20264742-standard-v18.tsv",
+      "sha256": "9dbdcced59e37c3243a37c676d64976b2027d0fb8a946dd17309cde15c4826b2",
+      "rows": 160,
+      "cpu_seconds": 422.75
+    },
+    {
+      "seed": 20264742,
+      "mixed": true,
+      "kind": "features",
+      "table": "meta-opening-20264742-mixed-features.tsv",
+      "sha256": "0115a470742d1864c35c3cea6808459a737700caf2aa6d07cec288b84bcb4375",
+      "rows": 160,
+      "cpu_seconds": 9.1875
+    },
+    {
+      "seed": 20264742,
+      "mixed": true,
+      "kind": "rules",
+      "table": "meta-opening-transfer-20264742-mixed-rules.tsv",
+      "sha256": "179108a9eddf6af5f142b27a5255a5aa6dfea2a88312e18caff04a620a0544cf",
+      "rows": 160,
+      "cpu_seconds": 513.9375
+    },
+    {
+      "seed": 20264742,
+      "mixed": true,
+      "kind": "v18",
+      "table": "meta-opening-transfer-20264742-mixed-v18.tsv",
+      "sha256": "8f5faf00a44760423c8c88d06dd2faf104e3ff85535f826de037528f4fbf2a70",
+      "rows": 160,
+      "cpu_seconds": 503.578125
+    }
+  ],
+  "cases": 80,
+  "states": 160,
+  "tables_checked": 12,
+  "cpu_seconds": 3526.09375,
+  "report": {
+    "points": {
+      "v18": 0.540625,
+      "fixed-320": 0.6,
+      "learned-320": 0.6125,
+      "learned-both-160": 0.55,
+      "all-320": 0.665625,
+      "shared-oracle": 0.7875
+    },
+    "groups": {
+      "opponent": {
+        "rules": {
+          "v18": 0.58125,
+          "fixed-320": 0.58125,
+          "learned-320": 0.61875,
+          "learned-both-160": 0.58125,
+          "all-320": 0.65,
+          "shared-oracle": 0.83125
+        },
+        "v18": {
+          "v18": 0.5,
+          "fixed-320": 0.61875,
+          "learned-320": 0.60625,
+          "learned-both-160": 0.51875,
+          "all-320": 0.68125,
+          "shared-oracle": 0.74375
+        }
+      },
+      "opponent_deployment": {
+        "rules/approach": {
+          "v18": 0.6375,
+          "fixed-320": 0.5125,
+          "learned-320": 0.6375,
+          "learned-both-160": 0.6375,
+          "all-320": 0.575,
+          "shared-oracle": 0.875
+        },
+        "rules/close": {
+          "v18": 0.525,
+          "fixed-320": 0.65,
+          "learned-320": 0.6,
+          "learned-both-160": 0.525,
+          "all-320": 0.725,
+          "shared-oracle": 0.7875
+        },
+        "v18/approach": {
+          "v18": 0.5,
+          "fixed-320": 0.625,
+          "learned-320": 0.625,
+          "learned-both-160": 0.525,
+          "all-320": 0.675,
+          "shared-oracle": 0.775
+        },
+        "v18/close": {
+          "v18": 0.5,
+          "fixed-320": 0.6125,
+          "learned-320": 0.5875,
+          "learned-both-160": 0.5125,
+          "all-320": 0.6875,
+          "shared-oracle": 0.7125
+        }
+      },
+      "opponent_family": {
+        "rules/crossing": {
+          "v18": 0.5625,
+          "fixed-320": 0.59375,
+          "learned-320": 0.59375,
+          "learned-both-160": 0.5625,
+          "all-320": 0.625,
+          "shared-oracle": 0.75
+        },
+        "rules/open": {
+          "v18": 0.71875,
+          "fixed-320": 0.625,
+          "learned-320": 0.8125,
+          "learned-both-160": 0.65625,
+          "all-320": 0.625,
+          "shared-oracle": 0.875
+        },
+        "rules/ridge": {
+          "v18": 0.4375,
+          "fixed-320": 0.5,
+          "learned-320": 0.5625,
+          "learned-both-160": 0.4375,
+          "all-320": 0.5625,
+          "shared-oracle": 0.78125
+        },
+        "rules/shield": {
+          "v18": 0.53125,
+          "fixed-320": 0.46875,
+          "learned-320": 0.5625,
+          "learned-both-160": 0.53125,
+          "all-320": 0.59375,
+          "shared-oracle": 0.75
+        },
+        "rules/spider": {
+          "v18": 0.65625,
+          "fixed-320": 0.71875,
+          "learned-320": 0.5625,
+          "learned-both-160": 0.71875,
+          "all-320": 0.84375,
+          "shared-oracle": 1.0
+        },
+        "v18/crossing": {
+          "v18": 0.5,
+          "fixed-320": 0.65625,
+          "learned-320": 0.65625,
+          "learned-both-160": 0.5625,
+          "all-320": 0.6875,
+          "shared-oracle": 0.71875
+        },
+        "v18/open": {
+          "v18": 0.5,
+          "fixed-320": 0.65625,
+          "learned-320": 0.65625,
+          "learned-both-160": 0.5,
+          "all-320": 0.6875,
+          "shared-oracle": 0.75
+        },
+        "v18/ridge": {
+          "v18": 0.5,
+          "fixed-320": 0.59375,
+          "learned-320": 0.65625,
+          "learned-both-160": 0.5,
+          "all-320": 0.6875,
+          "shared-oracle": 0.75
+        },
+        "v18/shield": {
+          "v18": 0.5,
+          "fixed-320": 0.59375,
+          "learned-320": 0.5,
+          "learned-both-160": 0.5,
+          "all-320": 0.71875,
+          "shared-oracle": 0.78125
+        },
+        "v18/spider": {
+          "v18": 0.5,
+          "fixed-320": 0.59375,
+          "learned-320": 0.5625,
+          "learned-both-160": 0.53125,
+          "all-320": 0.625,
+          "shared-oracle": 0.71875
+        }
+      },
+      "opponent_roster": {
+        "rules/mixed": {
+          "v18": 0.525,
+          "fixed-320": 0.5625,
+          "learned-320": 0.5875,
+          "learned-both-160": 0.5125,
+          "all-320": 0.55,
+          "shared-oracle": 0.7125
+        },
+        "rules/standard": {
+          "v18": 0.6375,
+          "fixed-320": 0.6,
+          "learned-320": 0.65,
+          "learned-both-160": 0.65,
+          "all-320": 0.75,
+          "shared-oracle": 0.95
+        },
+        "v18/mixed": {
+          "v18": 0.5,
+          "fixed-320": 0.5375,
+          "learned-320": 0.5375,
+          "learned-both-160": 0.5,
+          "all-320": 0.5625,
+          "shared-oracle": 0.65
+        },
+        "v18/standard": {
+          "v18": 0.5,
+          "fixed-320": 0.7,
+          "learned-320": 0.675,
+          "learned-both-160": 0.5375,
+          "all-320": 0.8,
+          "shared-oracle": 0.8375
+        }
+      }
+    },
+    "comparisons": {
+      "rules/learned-320/v18": {
+        "delta_points": 0.0375,
+        "seeds": 10,
+        "exact_one_sided_p": 0.1953125,
+        "improved_games": 9,
+        "regressed_games": 3,
+        "p_holm": 1.0
+      },
+      "rules/learned-320/fixed-320": {
+        "delta_points": 0.0375,
+        "seeds": 10,
+        "exact_one_sided_p": 0.28125,
+        "improved_games": 8,
+        "regressed_games": 5,
+        "p_holm": 1.0
+      },
+      "rules/learned-both-160/v18": {
+        "delta_points": 0.0,
+        "seeds": 10,
+        "exact_one_sided_p": 0.625,
+        "improved_games": 3,
+        "regressed_games": 3,
+        "p_holm": 1.0
+      },
+      "rules/learned-both-160/fixed-320": {
+        "delta_points": 0.0,
+        "seeds": 10,
+        "exact_one_sided_p": 0.5625,
+        "improved_games": 7,
+        "regressed_games": 9,
+        "p_holm": 1.0
+      },
+      "rules/all-320/v18": {
+        "delta_points": 0.06875,
+        "seeds": 10,
+        "exact_one_sided_p": 0.07421875,
+        "improved_games": 14,
+        "regressed_games": 6,
+        "p_holm": 0.59375
+      },
+      "rules/all-320/fixed-320": {
+        "delta_points": 0.06875,
+        "seeds": 10,
+        "exact_one_sided_p": 0.015625,
+        "improved_games": 11,
+        "regressed_games": 3,
+        "p_holm": 0.15625
+      },
+      "v18/learned-320/v18": {
+        "delta_points": 0.10625,
+        "seeds": 10,
+        "exact_one_sided_p": 0.0126953125,
+        "improved_games": 15,
+        "regressed_games": 2,
+        "p_holm": 0.1396484375
+      },
+      "v18/learned-320/fixed-320": {
+        "delta_points": -0.0125,
+        "seeds": 10,
+        "exact_one_sided_p": 0.75,
+        "improved_games": 2,
+        "regressed_games": 4,
+        "p_holm": 1.0
+      },
+      "v18/learned-both-160/v18": {
+        "delta_points": 0.01875,
+        "seeds": 10,
+        "exact_one_sided_p": 0.25,
+        "improved_games": 4,
+        "regressed_games": 2,
+        "p_holm": 1.0
+      },
+      "v18/learned-both-160/fixed-320": {
+        "delta_points": -0.1,
+        "seeds": 10,
+        "exact_one_sided_p": 0.9921875,
+        "improved_games": 2,
+        "regressed_games": 15,
+        "p_holm": 1.0
+      },
+      "v18/all-320/v18": {
+        "delta_points": 0.18125,
+        "seeds": 10,
+        "exact_one_sided_p": 0.0029296875,
+        "improved_games": 22,
+        "regressed_games": 2,
+        "p_holm": 0.03515625
+      },
+      "v18/all-320/fixed-320": {
+        "delta_points": 0.0625,
+        "seeds": 10,
+        "exact_one_sided_p": 0.03125,
+        "improved_games": 8,
+        "regressed_games": 1,
+        "p_holm": 0.28125
+      }
+    },
+    "actions": {
+      "v18": {
+        "rules": 0,
+        "v18": 160,
+        "focus": 0,
+        "left": 0,
+        "right": 0,
+        "pressure": 0,
+        "cover": 0,
+        "joint-salvo-live": 0
+      },
+      "fixed-320": {
+        "rules": 14,
+        "v18": 102,
+        "focus": 0,
+        "left": 0,
+        "right": 18,
+        "pressure": 0,
+        "cover": 26,
+        "joint-salvo-live": 0
+      },
+      "learned-320": {
+        "rules": 14,
+        "v18": 108,
+        "focus": 0,
+        "left": 6,
+        "right": 6,
+        "pressure": 2,
+        "cover": 16,
+        "joint-salvo-live": 8
+      },
+      "learned-both-160": {
+        "rules": 2,
+        "v18": 138,
+        "focus": 0,
+        "left": 0,
+        "right": 16,
+        "pressure": 0,
+        "cover": 2,
+        "joint-salvo-live": 2
+      },
+      "all-320": {
+        "rules": 12,
+        "v18": 78,
+        "focus": 8,
+        "left": 18,
+        "right": 16,
+        "pressure": 12,
+        "cover": 12,
+        "joint-salvo-live": 4
+      },
+      "shared-oracle": {
+        "rules": 80,
+        "v18": 20,
+        "focus": 24,
+        "left": 20,
+        "right": 10,
+        "pressure": 0,
+        "cover": 4,
+        "joint-salvo-live": 2
+      }
+    }
+  }
+}
