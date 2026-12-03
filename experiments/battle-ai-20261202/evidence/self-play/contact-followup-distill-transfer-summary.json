@@ -1,0 +1,2925 @@
+{
+  "assets": {
+    "scorer": "885a23dfb4a4669219d272dffcb9d945af5d332f0448797e4884be08a6d015d7",
+    "source": "03b2f6c6835218f7e1cc3ff010f84a0f1fc1125ff6e85e21ec0b5f7d99b9092a",
+    "fitted": "1ee5e778f4e589373bac28f18d38a24057941b6a94edc7d89da70dfaf889dc56",
+    "training": "310b805edb252746208a6ac9626d810ad5bec85ba4b813d3f94cb493e8153112",
+    "selection": "00fc28622959e6817d5f9b1fcac42ffa3e5271fbd300a4fd5b272d1bed855be6",
+    "worker": "d5d40248ecbdd70ede476648b5b00e29c61f0e344d2a0c7336d9c641733200f5",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "extension": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "progressive": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "phases": "6614cce371ba1a8dbf5e0511a8cd3b71c27e11a3ae3340bfd212f34fc39ebe52"
+  },
+  "modes": [
+    "fixed-first",
+    "continue",
+    "fixed-80",
+    "all-three-320",
+    "fixed-80-1",
+    "fixed-160-1",
+    "distill-80-1",
+    "distill-80-1-guard"
+  ],
+  "overall": {
+    "games": 80,
+    "points": {
+      "fixed-first": 0.68125,
+      "continue": 0.73125,
+      "fixed-80": 0.73125,
+      "all-three-320": 0.8125,
+      "fixed-80-1": 0.7875,
+      "fixed-160-1": 0.76875,
+      "distill-80-1": 0.775,
+      "distill-80-1-guard": 0.775
+    },
+    "ticks": {
+      "fixed-first": 65520,
+      "continue": 65416,
+      "fixed-80": 77919,
+      "all-three-320": 141219,
+      "fixed-80-1": 114045,
+      "fixed-160-1": 118852,
+      "distill-80-1": 113942,
+      "distill-80-1-guard": 113861
+    },
+    "comparisons": {
+      "fixed-160-1/fixed-80": {
+        "delta_points": 0.0375,
+        "seeds": 20,
+        "exact_one_sided_p": 0.125,
+        "games": 80,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 4,
+        "regressed_games": 0,
+        "points": {
+          "fixed-160-1": 0.76875,
+          "fixed-80": 0.73125
+        },
+        "forecast_ticks": {
+          "fixed-160-1": 118852,
+          "fixed-80": 77919
+        },
+        "p_holm": 0.625
+      },
+      "fixed-160-1/all-three-320": {
+        "delta_points": -0.04375,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 0,
+        "regressed_games": 5,
+        "points": {
+          "fixed-160-1": 0.76875,
+          "all-three-320": 0.8125
+        },
+        "forecast_ticks": {
+          "fixed-160-1": 118852,
+          "all-three-320": 141219
+        },
+        "p_holm": 1.0
+      },
+      "distill-80-1/fixed-80-1": {
+        "delta_points": -0.0125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.875,
+        "games": 80,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 1,
+        "regressed_games": 3,
+        "points": {
+          "distill-80-1": 0.775,
+          "fixed-80-1": 0.7875
+        },
+        "forecast_ticks": {
+          "distill-80-1": 113942,
+          "fixed-80-1": 114045
+        },
+        "p_holm": 1.0
+      },
+      "distill-80-1-guard/fixed-80-1": {
+        "delta_points": -0.0125,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 1,
+        "minimum_attainable_p": 0.5,
+        "improved_games": 0,
+        "regressed_games": 2,
+        "points": {
+          "distill-80-1-guard": 0.775,
+          "fixed-80-1": 0.7875
+        },
+        "forecast_ticks": {
+          "distill-80-1-guard": 113861,
+          "fixed-80-1": 114045
+        },
+        "p_holm": 1.0
+      },
+      "distill-80-1-guard/fixed-160-1": {
+        "delta_points": 0.00625,
+        "seeds": 20,
+        "exact_one_sided_p": 0.5,
+        "games": 80,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 1,
+        "regressed_games": 1,
+        "points": {
+          "distill-80-1-guard": 0.775,
+          "fixed-160-1": 0.76875
+        },
+        "forecast_ticks": {
+          "distill-80-1-guard": 113861,
+          "fixed-160-1": 118852
+        },
+        "p_holm": 1.0
+      },
+      "distill-80-1-guard/fixed-first": {
+        "delta_points": 0.09375,
+        "seeds": 20,
+        "exact_one_sided_p": 0.03125,
+        "games": 80,
+        "decisive_seeds": 5,
+        "minimum_attainable_p": 0.03125,
+        "improved_games": 10,
+        "regressed_games": 1,
+        "points": {
+          "distill-80-1-guard": 0.775,
+          "fixed-first": 0.68125
+        },
+        "forecast_ticks": {
+          "distill-80-1-guard": 113861,
+          "fixed-first": 65520
+        },
+        "p_holm": 0.1875
+      }
+    },
+    "extra_ticks_vs_fallback": {
+      "fixed-first": -12399,
+      "continue": -12503,
+      "fixed-80": 0,
+      "all-three-320": 63300,
+      "fixed-80-1": 36126,
+      "fixed-160-1": 40933,
+      "distill-80-1": 36023,
+      "distill-80-1-guard": 35942
+    },
+    "exploratory_full_vs_short": {
+      "delta_points": 0.08125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.015625,
+      "games": 80,
+      "decisive_seeds": 6,
+      "minimum_attainable_p": 0.015625,
+      "improved_games": 9,
+      "regressed_games": 0,
+      "points": {
+        "all-three-320": 0.8125,
+        "fixed-80": 0.73125
+      },
+      "forecast_ticks": {
+        "all-three-320": 141219,
+        "fixed-80": 77919
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.71875,
+          "continue": 0.9375,
+          "fixed-80": 0.9375,
+          "all-three-320": 1.0,
+          "fixed-80-1": 1.0,
+          "fixed-160-1": 1.0,
+          "distill-80-1": 1.0,
+          "distill-80-1-guard": 1.0
+        },
+        "ticks": {
+          "fixed-first": 10400,
+          "continue": 11403,
+          "fixed-80": 13885,
+          "all-three-320": 24299,
+          "fixed-80-1": 19427,
+          "fixed-160-1": 20049,
+          "distill-80-1": 19522,
+          "distill-80-1-guard": 19461
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 1.0,
+              "fixed-80": 0.9375
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 20049,
+              "fixed-80": 13885
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 1.0,
+              "all-three-320": 1.0
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 20049,
+              "all-three-320": 24299
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1": 1.0,
+              "fixed-80-1": 1.0
+            },
+            "forecast_ticks": {
+              "distill-80-1": 19522,
+              "fixed-80-1": 19427
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 1.0,
+              "fixed-80-1": 1.0
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 19461,
+              "fixed-80-1": 19427
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 1.0,
+              "fixed-160-1": 1.0
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 19461,
+              "fixed-160-1": 20049
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.28125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.125,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 1.0,
+              "fixed-first": 0.71875
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 19461,
+              "fixed-first": 10400
+            },
+            "p_holm": 0.75
+          }
+        }
+      },
+      "open": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.75,
+          "continue": 0.6875,
+          "fixed-80": 0.6875,
+          "all-three-320": 0.75,
+          "fixed-80-1": 0.75,
+          "fixed-160-1": 0.6875,
+          "distill-80-1": 0.6875,
+          "distill-80-1-guard": 0.75
+        },
+        "ticks": {
+          "fixed-first": 14537,
+          "continue": 13440,
+          "fixed-80": 15984,
+          "all-three-320": 28817,
+          "fixed-80-1": 23641,
+          "fixed-160-1": 25101,
+          "distill-80-1": 23753,
+          "distill-80-1-guard": 23615
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.6875,
+              "fixed-80": 0.6875
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 25101,
+              "fixed-80": 15984
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "fixed-160-1": 0.6875,
+              "all-three-320": 0.75
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 25101,
+              "all-three-320": 28817
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": -0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.6875,
+              "fixed-80-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1": 23753,
+              "fixed-80-1": 23641
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-80-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 23615,
+              "fixed-80-1": 23641
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-160-1": 0.6875
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 23615,
+              "fixed-160-1": 25101
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-first": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 23615,
+              "fixed-first": 14537
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.65625,
+          "continue": 0.625,
+          "fixed-80": 0.625,
+          "all-three-320": 0.75,
+          "fixed-80-1": 0.71875,
+          "fixed-160-1": 0.75,
+          "distill-80-1": 0.71875,
+          "distill-80-1-guard": 0.71875
+        },
+        "ticks": {
+          "fixed-first": 13004,
+          "continue": 12996,
+          "fixed-80": 15470,
+          "all-three-320": 28933,
+          "fixed-80-1": 23200,
+          "fixed-160-1": 24460,
+          "distill-80-1": 22922,
+          "distill-80-1-guard": 22922
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.75,
+              "fixed-80": 0.625
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 24460,
+              "fixed-80": 15470
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.75,
+              "all-three-320": 0.75
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 24460,
+              "all-three-320": 28933
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1": 0.71875,
+              "fixed-80-1": 0.71875
+            },
+            "forecast_ticks": {
+              "distill-80-1": 22922,
+              "fixed-80-1": 23200
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.71875,
+              "fixed-80-1": 0.71875
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 22922,
+              "fixed-80-1": 23200
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": -0.03125,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.71875,
+              "fixed-160-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 22922,
+              "fixed-160-1": 24460
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.71875,
+              "fixed-first": 0.65625
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 22922,
+              "fixed-first": 13004
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "shield": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.53125,
+          "continue": 0.65625,
+          "fixed-80": 0.65625,
+          "all-three-320": 0.8125,
+          "fixed-80-1": 0.71875,
+          "fixed-160-1": 0.65625,
+          "distill-80-1": 0.71875,
+          "distill-80-1-guard": 0.65625
+        },
+        "ticks": {
+          "fixed-first": 17646,
+          "continue": 17115,
+          "fixed-80": 19659,
+          "all-three-320": 35461,
+          "fixed-80-1": 28816,
+          "fixed-160-1": 31296,
+          "distill-80-1": 28816,
+          "distill-80-1-guard": 28816
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.65625,
+              "fixed-80": 0.65625
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 31296,
+              "fixed-80": 19659
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.15625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 4,
+            "points": {
+              "fixed-160-1": 0.65625,
+              "all-three-320": 0.8125
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 31296,
+              "all-three-320": 35461
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 0.75,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 1,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.71875,
+              "fixed-80-1": 0.71875
+            },
+            "forecast_ticks": {
+              "distill-80-1": 28816,
+              "fixed-80-1": 28816
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": -0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1-guard": 0.65625,
+              "fixed-80-1": 0.71875
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 28816,
+              "fixed-80-1": 28816
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.65625,
+              "fixed-160-1": 0.65625
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 28816,
+              "fixed-160-1": 31296
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.65625,
+              "fixed-first": 0.53125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 28816,
+              "fixed-first": 17646
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "spider": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.75,
+          "continue": 0.75,
+          "fixed-80": 0.75,
+          "all-three-320": 0.75,
+          "fixed-80-1": 0.75,
+          "fixed-160-1": 0.75,
+          "distill-80-1": 0.75,
+          "distill-80-1-guard": 0.75
+        },
+        "ticks": {
+          "fixed-first": 9933,
+          "continue": 10462,
+          "fixed-80": 12921,
+          "all-three-320": 23709,
+          "fixed-80-1": 18961,
+          "fixed-160-1": 17946,
+          "distill-80-1": 18929,
+          "distill-80-1-guard": 19047
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.75,
+              "fixed-80": 0.75
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 17946,
+              "fixed-80": 12921
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.75,
+              "all-three-320": 0.75
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 17946,
+              "all-three-320": 23709
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1": 0.75,
+              "fixed-80-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1": 18929,
+              "fixed-80-1": 18961
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-80-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 19047,
+              "fixed-80-1": 18961
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-160-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 19047,
+              "fixed-160-1": 17946
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-first": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 19047,
+              "fixed-first": 9933
+            },
+            "p_holm": 1.0
+          }
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.7125,
+          "continue": 0.675,
+          "fixed-80": 0.675,
+          "all-three-320": 0.7875,
+          "fixed-80-1": 0.7625,
+          "fixed-160-1": 0.7375,
+          "distill-80-1": 0.7625,
+          "distill-80-1-guard": 0.7625
+        },
+        "ticks": {
+          "fixed-first": 34403,
+          "continue": 34198,
+          "fixed-80": 40448,
+          "all-three-320": 74466,
+          "fixed-80-1": 59626,
+          "fixed-160-1": 63983,
+          "distill-80-1": 59701,
+          "distill-80-1-guard": 59598
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.7375,
+              "fixed-80": 0.675
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 63983,
+              "fixed-80": 40448
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "fixed-160-1": 0.7375,
+              "all-three-320": 0.7875
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 63983,
+              "all-three-320": 74466
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 0.75,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 1,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.7625,
+              "fixed-80-1": 0.7625
+            },
+            "forecast_ticks": {
+              "distill-80-1": 59701,
+              "fixed-80-1": 59626
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.7625,
+              "fixed-80-1": 0.7625
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 59598,
+              "fixed-80-1": 59626
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.7625,
+              "fixed-160-1": 0.7375
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 59598,
+              "fixed-160-1": 63983
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.7625,
+              "fixed-first": 0.7125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 59598,
+              "fixed-first": 34403
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "close": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.65,
+          "continue": 0.7875,
+          "fixed-80": 0.7875,
+          "all-three-320": 0.8375,
+          "fixed-80-1": 0.8125,
+          "fixed-160-1": 0.8,
+          "distill-80-1": 0.7875,
+          "distill-80-1-guard": 0.7875
+        },
+        "ticks": {
+          "fixed-first": 31117,
+          "continue": 31218,
+          "fixed-80": 37471,
+          "all-three-320": 66753,
+          "fixed-80-1": 54419,
+          "fixed-160-1": 54869,
+          "distill-80-1": 54241,
+          "distill-80-1-guard": 54263
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.8,
+              "fixed-80": 0.7875
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 54869,
+              "fixed-80": 37471
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.0375,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 3,
+            "points": {
+              "fixed-160-1": 0.8,
+              "all-three-320": 0.8375
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 54869,
+              "all-three-320": 66753
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.7875,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 54241,
+              "fixed-80-1": 54419
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1-guard": 0.7875,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 54263,
+              "fixed-80-1": 54419
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": -0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.7875,
+              "fixed-160-1": 0.8
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 54263,
+              "fixed-160-1": 54869
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.1375,
+            "seeds": 10,
+            "exact_one_sided_p": 0.125,
+            "games": 40,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 7,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.7875,
+              "fixed-first": 0.65
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 54263,
+              "fixed-first": 31117
+            },
+            "p_holm": 0.75
+          }
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.65,
+          "continue": 0.7125,
+          "fixed-80": 0.7125,
+          "all-three-320": 0.8,
+          "fixed-80-1": 0.7625,
+          "fixed-160-1": 0.75,
+          "distill-80-1": 0.775,
+          "distill-80-1-guard": 0.75
+        },
+        "ticks": {
+          "fixed-first": 32734,
+          "continue": 32404,
+          "fixed-80": 38627,
+          "all-three-320": 70235,
+          "fixed-80-1": 56645,
+          "fixed-160-1": 58346,
+          "distill-80-1": 56553,
+          "distill-80-1-guard": 56485
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0375,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.75,
+              "fixed-80": 0.7125
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 58346,
+              "fixed-80": 38627
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.05,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 3,
+            "points": {
+              "fixed-160-1": 0.75,
+              "all-three-320": 0.8
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 58346,
+              "all-three-320": 70235
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 1,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.775,
+              "fixed-80-1": 0.7625
+            },
+            "forecast_ticks": {
+              "distill-80-1": 56553,
+              "fixed-80-1": 56645
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": -0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-80-1": 0.7625
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 56485,
+              "fixed-80-1": 56645
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-160-1": 0.75
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 56485,
+              "fixed-160-1": 58346
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.1,
+            "seeds": 20,
+            "exact_one_sided_p": 0.0625,
+            "games": 40,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.75,
+              "fixed-first": 0.65
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 56485,
+              "fixed-first": 32734
+            },
+            "p_holm": 0.375
+          }
+        }
+      },
+      "v18": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.7125,
+          "continue": 0.75,
+          "fixed-80": 0.75,
+          "all-three-320": 0.825,
+          "fixed-80-1": 0.8125,
+          "fixed-160-1": 0.7875,
+          "distill-80-1": 0.775,
+          "distill-80-1-guard": 0.8
+        },
+        "ticks": {
+          "fixed-first": 32786,
+          "continue": 33012,
+          "fixed-80": 39292,
+          "all-three-320": 70984,
+          "fixed-80-1": 57400,
+          "fixed-160-1": 60506,
+          "distill-80-1": 57389,
+          "distill-80-1-guard": 57376
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0375,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.7875,
+              "fixed-80": 0.75
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 60506,
+              "fixed-80": 39292
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.0375,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "fixed-160-1": 0.7875,
+              "all-three-320": 0.825
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 60506,
+              "all-three-320": 70984
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": -0.0375,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.775,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 57389,
+              "fixed-80-1": 57400
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": -0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.8,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 57376,
+              "fixed-80-1": 57400
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 1,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.8,
+              "fixed-160-1": 0.7875
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 57376,
+              "fixed-160-1": 60506
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.0625,
+            "games": 40,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.8,
+              "fixed-first": 0.7125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 57376,
+              "fixed-first": 32786
+            },
+            "p_holm": 0.375
+          }
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.85,
+          "continue": 0.9,
+          "fixed-80": 0.9,
+          "all-three-320": 0.9875,
+          "fixed-80-1": 0.9625,
+          "fixed-160-1": 0.9375,
+          "distill-80-1": 0.9625,
+          "distill-80-1-guard": 0.9625
+        },
+        "ticks": {
+          "fixed-first": 35913,
+          "continue": 36561,
+          "fixed-80": 42921,
+          "all-three-320": 78644,
+          "fixed-80-1": 63766,
+          "fixed-160-1": 66980,
+          "distill-80-1": 63671,
+          "distill-80-1-guard": 63608
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0375,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.9375,
+              "fixed-80": 0.9
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 66980,
+              "fixed-80": 42921
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "fixed-160-1": 0.9375,
+              "all-three-320": 0.9875
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 66980,
+              "all-three-320": 78644
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 0.75,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 1,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.9625,
+              "fixed-80-1": 0.9625
+            },
+            "forecast_ticks": {
+              "distill-80-1": 63671,
+              "fixed-80-1": 63766
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.9625,
+              "fixed-80-1": 0.9625
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 63608,
+              "fixed-80-1": 63766
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": 0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.9625,
+              "fixed-160-1": 0.9375
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 63608,
+              "fixed-160-1": 66980
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.1125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.125,
+            "games": 40,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 7,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.9625,
+              "fixed-first": 0.85
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 63608,
+              "fixed-first": 35913
+            },
+            "p_holm": 0.75
+          }
+        }
+      },
+      "True": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.5125,
+          "continue": 0.5625,
+          "fixed-80": 0.5625,
+          "all-three-320": 0.6375,
+          "fixed-80-1": 0.6125,
+          "fixed-160-1": 0.6,
+          "distill-80-1": 0.5875,
+          "distill-80-1-guard": 0.5875
+        },
+        "ticks": {
+          "fixed-first": 29607,
+          "continue": 28855,
+          "fixed-80": 34998,
+          "all-three-320": 62575,
+          "fixed-80-1": 50279,
+          "fixed-160-1": 51872,
+          "distill-80-1": 50271,
+          "distill-80-1-guard": 50253
+        },
+        "comparisons": {
+          "fixed-160-1/fixed-80": {
+            "delta_points": 0.0375,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-160-1": 0.6,
+              "fixed-80": 0.5625
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 51872,
+              "fixed-80": 34998
+            },
+            "p_holm": 1.0
+          },
+          "fixed-160-1/all-three-320": {
+            "delta_points": -0.0375,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 3,
+            "points": {
+              "fixed-160-1": 0.6,
+              "all-three-320": 0.6375
+            },
+            "forecast_ticks": {
+              "fixed-160-1": 51872,
+              "all-three-320": 62575
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.5875,
+              "fixed-80-1": 0.6125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 50271,
+              "fixed-80-1": 50279
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1-guard": 0.5875,
+              "fixed-80-1": 0.6125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 50253,
+              "fixed-80-1": 50279
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": -0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.5875,
+              "fixed-160-1": 0.6
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 50253,
+              "fixed-160-1": 51872
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-first": {
+            "delta_points": 0.075,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.5875,
+              "fixed-first": 0.5125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 50253,
+              "fixed-first": 29607
+            },
+            "p_holm": 1.0
+          }
+        }
+      }
+    }
+  },
+  "cpu_seconds": {
+    "scout": 686.484375,
+    "preview": 840.078125,
+    "label": 384.265625
+  },
+  "changed_cases": [
+    {
+      "seed": 20264446,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        1,
+        1,
+        -1,
+        -1,
+        1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          871,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264448,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "side": "Allied",
+      "outcomes": [
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          4
+        ],
+        [
+          640,
+          0,
+          1914,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1594,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264448,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          616,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          695,
+          0,
+          4
+        ],
+        [
+          640,
+          0,
+          1573,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1093,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1253,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1093,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1093,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264449,
+      "family": "shield",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "side": "Allied",
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        1,
+        -1,
+        -1,
+        1,
+        -1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          638,
+          0,
+          2
+        ],
+        [
+          320,
+          0,
+          638,
+          0,
+          2
+        ],
+        [
+          400,
+          0,
+          717,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1595,
+          0,
+          5
+        ],
+        [
+          640,
+          0,
+          1115,
+          0,
+          5
+        ],
+        [
+          640,
+          0,
+          1275,
+          0,
+          5
+        ],
+        [
+          640,
+          0,
+          1115,
+          0,
+          5
+        ],
+        [
+          640,
+          0,
+          1115,
+          0,
+          5
+        ]
+      ]
+    },
+    {
+      "seed": 20264453,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Allied",
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        0,
+        -1,
+        0,
+        -1,
+        -1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          194,
+          0,
+          472,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          4
+        ],
+        [
+          480,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          954,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          1114,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          954,
+          0,
+          6
+        ],
+        [
+          480,
+          0,
+          954,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264454,
+      "family": "shield",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        0,
+        0,
+        -1,
+        -1,
+        -1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264454,
+      "family": "shield",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Enemy",
+      "outcomes": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264454,
+      "family": "shield",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Allied",
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        0,
+        0,
+        -1,
+        -1,
+        -1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          4
+        ],
+        [
+          640,
+          0,
+          1754,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1434,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ],
+        [
+          640,
+          0,
+          1274,
+          0,
+          6
+        ]
+      ]
+    },
+    {
+      "seed": 20264457,
+      "family": "crossing",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          3
+        ],
+        [
+          1,
+          0,
+          3
+        ],
+        [
+          1,
+          0,
+          3
+        ],
+        [
+          1,
+          0,
+          3
+        ]
+      ],
+      "work": [
+        [
+          130,
+          0,
+          474,
+          0,
+          3
+        ],
+        [
+          130,
+          0,
+          474,
+          0,
+          3
+        ],
+        [
+          210,
+          0,
+          553,
+          0,
+          4
+        ],
+        [
+          375,
+          0,
+          1324,
+          0,
+          6
+        ],
+        [
+          375,
+          0,
+          951,
+          0,
+          6
+        ],
+        [
+          375,
+          0,
+          1111,
+          0,
+          6
+        ],
+        [
+          375,
+          0,
+          951,
+          0,
+          6
+        ],
+        [
+          375,
+          0,
+          951,
+          0,
+          6
+        ]
+      ]
+    }
+  ],
+  "run": "rts-vox-followup-distill-xfer-v1",
+  "report_version": 30,
+  "index_sha256": "db4b3b13b4ea6b4fa757b8b4999d02f63220521909819057223474d4d425e15c",
+  "verified_tables": {
+    "followup-distill-open-20264441-rules-scout.tsv": "16115036ee49dfe5cc229b85bce3b9e6104a5097bf2cce0e10b3ea9fbac076f0",
+    "followup-distill-open-20264441-rules-preview.tsv": "1ad44de9495cbe055d539ff9b5d424c9e8eb057fbeb347846ac63e189590943f",
+    "followup-distill-open-20264441-rules-label.tsv": "56eecdc4db065c5b837ad71c50fb629aa3b31a9c8c4b5ce32786b6fc676e4aa9",
+    "followup-distill-open-20264441-v18-scout.tsv": "16115036ee49dfe5cc229b85bce3b9e6104a5097bf2cce0e10b3ea9fbac076f0",
+    "followup-distill-open-20264441-v18-preview.tsv": "1d10ff53e7b191450791b5e22bfff0d2a7b15f5e277522956f870c7d8986fcb4",
+    "followup-distill-open-20264441-v18-label.tsv": "56eecdc4db065c5b837ad71c50fb629aa3b31a9c8c4b5ce32786b6fc676e4aa9",
+    "followup-distill-crossing-20264442-rules-scout.tsv": "ff4eec932aa1bea9e8400524474e985049ac6c0eed7690b09347ca2410990f9a",
+    "followup-distill-crossing-20264442-rules-preview.tsv": "67a13dda24fe07c52c658be72c47d3f2a0d7196030abda89b629011b0d1e5708",
+    "followup-distill-crossing-20264442-rules-label.tsv": "466e5a1fdc7f27aa5ab46f76772a15eebbecf9e1b0f637720eff37ad3eef379f",
+    "followup-distill-crossing-20264442-v18-scout.tsv": "ff4eec932aa1bea9e8400524474e985049ac6c0eed7690b09347ca2410990f9a",
+    "followup-distill-crossing-20264442-v18-preview.tsv": "c38cb3a0dfaf2a8d7756b30d748660ce8ed21f66efcdd23d3d9d77e9fb6d1eae",
+    "followup-distill-crossing-20264442-v18-label.tsv": "466e5a1fdc7f27aa5ab46f76772a15eebbecf9e1b0f637720eff37ad3eef379f",
+    "followup-distill-ridge-20264443-rules-scout.tsv": "1eccc778d7c8dd0b3bf3cb4705eb2a492e76f0779a64b9764404b3568c413b3b",
+    "followup-distill-ridge-20264443-rules-preview.tsv": "b838c46742fe11cb329ebaff9abee0bbdcd625c6e914fdf9088d84e0c8e2a8ae",
+    "followup-distill-ridge-20264443-rules-label.tsv": "80a9a1dc12db32d775af891fe1e00599572cd7ffb97faed92741912363442e4b",
+    "followup-distill-ridge-20264443-v18-scout.tsv": "1eccc778d7c8dd0b3bf3cb4705eb2a492e76f0779a64b9764404b3568c413b3b",
+    "followup-distill-ridge-20264443-v18-preview.tsv": "3e92e4f4d2169e80b0c3d0ccb28dd06601a26d3aa887eb34cf27eaf795ea72bb",
+    "followup-distill-ridge-20264443-v18-label.tsv": "0c9e5b0950acac56a687eac5312853a96c9e084090b24e1bdd7ae2801a54ddf0",
+    "followup-distill-shield-20264444-rules-scout.tsv": "1b62a2cefef6530ace8b6f0c7c344152fefc08c027895d86a1bb536545d450f1",
+    "followup-distill-shield-20264444-rules-preview.tsv": "20638410ed6bb8b5dd95a88e932f1d398c37916c98203462e94b5e9409cf123c",
+    "followup-distill-shield-20264444-rules-label.tsv": "48f3c2aa72223a07cfb9b12d580a3be34e50d114b2de1c68984c9475ab3d0e23",
+    "followup-distill-shield-20264444-v18-scout.tsv": "af7b3d7da302b80f83ae3f179822de0aa27c04fc074813e41ad746efd3635f03",
+    "followup-distill-shield-20264444-v18-preview.tsv": "3e70a6a9312f5d1f3564e1a07ca29809fd2d9d14b234a16c013c8cf3220e61b9",
+    "followup-distill-shield-20264444-v18-label.tsv": "a44f4e8047ba0e2600795f4af244ab836e034101cf2ddc802c7b49c0a5708b78",
+    "followup-distill-spider-20264445-rules-scout.tsv": "bd079fd5ecbb0ac1796257352dcf89461d062d213db3cc0fc6aeb69aa874f2f3",
+    "followup-distill-spider-20264445-rules-preview.tsv": "a96da650404b85724d451ee2e14cc2d1d95a405fa14cf09578b426292717f56e",
+    "followup-distill-spider-20264445-rules-label.tsv": "b701c9e83df7775561b684dd98a8f0f6d2a38728efde6f25191742ac74c9ae5f",
+    "followup-distill-spider-20264445-v18-scout.tsv": "099b9ffdddf8b0ea39436bd8fd8210b7d56f12ed651e5bbd6675e4e20db944d0",
+    "followup-distill-spider-20264445-v18-preview.tsv": "e0d49b7d82a9d32aa923baee794e451575f4122e9b247ce879ccdf971905fdda",
+    "followup-distill-spider-20264445-v18-label.tsv": "dfd0711fc195b00cab4e8dba26fd6358e0c8b0185a6c0f88099ddac0f98cbbb5",
+    "followup-distill-open-20264446-rules-scout.tsv": "18b461cbc1648ec6223b3395b62b497303a016abebf25cb6375eea4338dff8a2",
+    "followup-distill-open-20264446-rules-preview.tsv": "6d53894b98d14e2a575c11b54f5e97e186fd47c28c9dcf1f2e792bd02b496f2f",
+    "followup-distill-open-20264446-rules-label.tsv": "a88a12fc0323887b05fd9b0fb450e6e3afac0cf860b3a268f2e6f956e2b39f14",
+    "followup-distill-open-20264446-v18-scout.tsv": "4ff214b8d1464a013c64b13840953adf99a0e2b41cb9935e61107df4d5129521",
+    "followup-distill-open-20264446-v18-preview.tsv": "531efc710dcf941deb18a90544c98ed1153d9e54ef3c55f24238cbb8d304bb6e",
+    "followup-distill-open-20264446-v18-label.tsv": "10e9c1889805f78e3b562b973545b917d9ceb45d8616a27bd0861da30e08f539",
+    "followup-distill-crossing-20264447-rules-scout.tsv": "77be307e325dfa349394ffd24c648ffd05f6b971a9b7f9b54484ffe60fb84db8",
+    "followup-distill-crossing-20264447-rules-preview.tsv": "032fc45eb0fdab5455bb16abcb2438a4f0b5eea8ad197cbb12734e35c6901b38",
+    "followup-distill-crossing-20264447-rules-label.tsv": "8cb1121a27d6486e685ed0f4e6c7ff420d52308b9ecf378cceb5fe8e9fb64116",
+    "followup-distill-crossing-20264447-v18-scout.tsv": "c69996dd0a1c970b7452130b85ca174b0cb8b6629ed9fe1c86ec366838a304eb",
+    "followup-distill-crossing-20264447-v18-preview.tsv": "672b787378d8a6aa33b6d2c6d4b9de2933fe2578209e66ef15eeef76770db764",
+    "followup-distill-crossing-20264447-v18-label.tsv": "8b1da6745c2f3b1cda768c3c2fa2d441cefaee488e8728e0cac269f30aba3ff8",
+    "followup-distill-ridge-20264448-rules-scout.tsv": "8dec8b415528481ab7e296a10b7e59692368a7b6bacfde8c8d8707e55fccfa97",
+    "followup-distill-ridge-20264448-rules-preview.tsv": "8328c391ea2ca8053dc069d317c2df6d8ccbf739746a2e749d8b0c7a93839560",
+    "followup-distill-ridge-20264448-rules-label.tsv": "31ad1c7abda61fa9c6bfa4ce8d2104c5aa16f6e07335f170dd0f777f13e3582d",
+    "followup-distill-ridge-20264448-v18-scout.tsv": "f1c16783e29177effb42d70f2bb09d158ad8bf71d80385c14cdc199d2e0e746d",
+    "followup-distill-ridge-20264448-v18-preview.tsv": "194765c3a6f208cc6db28af994e37ffb37cc87863e4a858bee4335bd88ba0781",
+    "followup-distill-ridge-20264448-v18-label.tsv": "28e84eef82b8f1dd1d4502d43bd21f613b33c2ab876bfa9c30f3f7d6f6ce41c7",
+    "followup-distill-shield-20264449-rules-scout.tsv": "b10732cbf884ff94e38152a7b4a64c2a83ef1ce99e5350d990e1cc2f7759a095",
+    "followup-distill-shield-20264449-rules-preview.tsv": "f6cff1c266bd5b78c8c31443ae1dd23ca7992cc1e16639f08b7dc396c1b20b6a",
+    "followup-distill-shield-20264449-rules-label.tsv": "6f88aae615a5596a1156374a643c6c7635f4c450f6447c128e924bb7beb28358",
+    "followup-distill-shield-20264449-v18-scout.tsv": "34189776732c8a5f4a26d5344e22adcd146207efbc2e112aa6b093de1b984294",
+    "followup-distill-shield-20264449-v18-preview.tsv": "c2e1f4bf9beed4a90e65612978e03cb423fc4d1b521ae4bf0f74fa6adc6813cb",
+    "followup-distill-shield-20264449-v18-label.tsv": "9ffd7e7f4b39bf54a86fcbf03c20e983888d0e9444c5054c64acca7ca701322b",
+    "followup-distill-spider-20264450-rules-scout.tsv": "dc796d65c860f10b0331bf239806115a517c0c3d4849711299e82a39c8249228",
+    "followup-distill-spider-20264450-rules-preview.tsv": "f7bb2668922c43ea3c20ec56b1ffdcac0af581f808cd16a0e864bd9258ac5f87",
+    "followup-distill-spider-20264450-rules-label.tsv": "596a91e8e1375fd766ca423f12b61ca9a080583983458b2c5260d44390d3d3e0",
+    "followup-distill-spider-20264450-v18-scout.tsv": "ff8d2a30b055b99984f6c8420accb8ba9b21403bec5d09563444ad186b551660",
+    "followup-distill-spider-20264450-v18-preview.tsv": "c75df5dfa6d46276c060454f4e235355454cfe6c55887a2cf395566583853dfe",
+    "followup-distill-spider-20264450-v18-label.tsv": "1e64a72bc3917b40472ddfad8e90f0daeb92285d8a95c9613b8f395128f6f2af",
+    "followup-distill-open-20264451-rules-scout.tsv": "872d8143033f17b189181ba34e78d702c6fae423f2bf7d3d86a64611259e7897",
+    "followup-distill-open-20264451-rules-preview.tsv": "a30299f8cf0d58ea108f0364bc5c4b670d9e77cf1e5bafd47bb117885478507e",
+    "followup-distill-open-20264451-rules-label.tsv": "0d739b432da155498ecea520f8e6806433eba40df92ec47f5506b33220ed403a",
+    "followup-distill-open-20264451-v18-scout.tsv": "872d8143033f17b189181ba34e78d702c6fae423f2bf7d3d86a64611259e7897",
+    "followup-distill-open-20264451-v18-preview.tsv": "a30299f8cf0d58ea108f0364bc5c4b670d9e77cf1e5bafd47bb117885478507e",
+    "followup-distill-open-20264451-v18-label.tsv": "0d739b432da155498ecea520f8e6806433eba40df92ec47f5506b33220ed403a",
+    "followup-distill-crossing-20264452-rules-scout.tsv": "0b00c95be98f0ba073e0add4ae348c808b1b8ee89e3a93c2069592483277c3b8",
+    "followup-distill-crossing-20264452-rules-preview.tsv": "0d119ed3195984425abba645a49aa6f789890633ea61b211354ee097ac3bd331",
+    "followup-distill-crossing-20264452-rules-label.tsv": "7643e3d702d394a8a04ccd46bac99574c2df9d296e36e0c0e87a9dda70690c82",
+    "followup-distill-crossing-20264452-v18-scout.tsv": "0b00c95be98f0ba073e0add4ae348c808b1b8ee89e3a93c2069592483277c3b8",
+    "followup-distill-crossing-20264452-v18-preview.tsv": "eb6d1d9ed3d2063dfe9162b0f0c47801f65ba38c158b7afad35ecbe191d8a7ec",
+    "followup-distill-crossing-20264452-v18-label.tsv": "7643e3d702d394a8a04ccd46bac99574c2df9d296e36e0c0e87a9dda70690c82",
+    "followup-distill-ridge-20264453-rules-scout.tsv": "78071bce538bdd340ab4ae4c59e505105a9dae88abc505134d52ed4b243ff3b2",
+    "followup-distill-ridge-20264453-rules-preview.tsv": "f7c8eea00aec4aac5d298a6eef5273ce5566bf966db9ad9c703ccb0255f11712",
+    "followup-distill-ridge-20264453-rules-label.tsv": "18b398db62600cbf299fb885bce62ee9d0ccda82e07f8a3012db8c481945979f",
+    "followup-distill-ridge-20264453-v18-scout.tsv": "78071bce538bdd340ab4ae4c59e505105a9dae88abc505134d52ed4b243ff3b2",
+    "followup-distill-ridge-20264453-v18-preview.tsv": "24b18986881b15ee37689cf4634c5b3cb1cf2cecd542111e42184811b01d3b52",
+    "followup-distill-ridge-20264453-v18-label.tsv": "ee19afcb4ccd38da5687db9328e2f7680dc122d0b40f25bf9cfefa8324a128a9",
+    "followup-distill-shield-20264454-rules-scout.tsv": "7c1699809eedb4ae2a51304c99c999bf451b59e63027b7d1859e88aebb11a68b",
+    "followup-distill-shield-20264454-rules-preview.tsv": "ae4ec5071c51ad63032a0b63780e9904a14e22ffde8e5aa4e594f3e27e085f09",
+    "followup-distill-shield-20264454-rules-label.tsv": "cda2df17ada926050f9b622afc450c2916be708292477f20bbeb45b6c7388051",
+    "followup-distill-shield-20264454-v18-scout.tsv": "44dcfdddc861f642ada6b132509934b1f1e1fe987dde262d6fae50d0cfccefc1",
+    "followup-distill-shield-20264454-v18-preview.tsv": "628789392e39b32d950dbddacca34cbb1effe32785af0b1e4e30d510f3f0a024",
+    "followup-distill-shield-20264454-v18-label.tsv": "c679b3ae155bc76a66965ffd8ba1a3c7f6b4d82eb3ae810a0fd34f9338d98d40",
+    "followup-distill-spider-20264455-rules-scout.tsv": "3cbb438ab157921c608fab5cc3107f39c499bac8986b1e31468a08c62870061c",
+    "followup-distill-spider-20264455-rules-preview.tsv": "4a82a1d7382966a694311ca3be2d8cb9023dce4074608bd1ae7c3e5b0d7002c6",
+    "followup-distill-spider-20264455-rules-label.tsv": "0ca7d2e2ac021ec085d0fe6e33e7eb2cf5b7afc2c17789d2a2e21019ffa2bc27",
+    "followup-distill-spider-20264455-v18-scout.tsv": "38eb6a3e8ce924e6ebfb8aa3e58d95f663da6f508347e3cea3901e416b743c0d",
+    "followup-distill-spider-20264455-v18-preview.tsv": "f7c00f53cc4f112697913d22e3060838ba05ed6b051ccc708b25c9824698759c",
+    "followup-distill-spider-20264455-v18-label.tsv": "3a3c8a3da37eb8fd9683ff93a2991ef37f0c3652883588ced36574af144d6446",
+    "followup-distill-open-20264456-rules-scout.tsv": "af30f52f54a57cc6b69294fa0ce38703cdef983330fe3f4323a32181be7d8201",
+    "followup-distill-open-20264456-rules-preview.tsv": "03d215143f0de8fb61683073ba5274888179f14110f64850e243d9dc4517fdb7",
+    "followup-distill-open-20264456-rules-label.tsv": "f8b5448d760f49a0775b4a24df6f237f224bf85640490124946593c10c3666bf",
+    "followup-distill-open-20264456-v18-scout.tsv": "feefc241a33981543f11862bd280608e5149ba5f36a36c703dcf2bff860fb3a8",
+    "followup-distill-open-20264456-v18-preview.tsv": "3b4f35cb0ebf16aa3fe6efd92e3810fe6b63291493ad981add2705bf96b9530f",
+    "followup-distill-open-20264456-v18-label.tsv": "f3cf1e11fa1fdce699129722e8c599aad21cadb591aec017cbfb6225fdaf461c",
+    "followup-distill-crossing-20264457-rules-scout.tsv": "90396b8c6f504b9c42f5bba3962048f0a5406ca7da66c8675feb879e863b064b",
+    "followup-distill-crossing-20264457-rules-preview.tsv": "cf768a75172c54b85243bbd5dd401439a7e00925f7af1a99d19057d25dd6c7fa",
+    "followup-distill-crossing-20264457-rules-label.tsv": "648384d7988aa0cd6ad75d898dd8e69eac1137c5d316fb2c05ebd693156cd381",
+    "followup-distill-crossing-20264457-v18-scout.tsv": "e01d740658eea0477c5dc261581345e416c9af66f2c75638958cbf460e2d39cf",
+    "followup-distill-crossing-20264457-v18-preview.tsv": "d66188ceff39feafc6c1372027ab166ee4a9b2a053c9b0731c35bc35dd65e7f2",
+    "followup-distill-crossing-20264457-v18-label.tsv": "702eeb09b06f9a56ad089641de1397dd7820b0aa7887357d24466076cc9a1954",
+    "followup-distill-ridge-20264458-rules-scout.tsv": "43db230acc8fa52b34cb49e4619ef8c6280e0a346612b27393bceddd0dc080d8",
+    "followup-distill-ridge-20264458-rules-preview.tsv": "2e9c2e995dbbfd736ac4168058f675c65755b89ae01cafbad8065c8c36af82d4",
+    "followup-distill-ridge-20264458-rules-label.tsv": "1bbb843f2be51460e32632af5a5d0e2981d20e2243a72eda32809a08199499e9",
+    "followup-distill-ridge-20264458-v18-scout.tsv": "3ef07f66b499ce9c27cddd426e3b1c80f4d668f8099988ea54948e2e13ca52e4",
+    "followup-distill-ridge-20264458-v18-preview.tsv": "02f2a76aff18c2a060c0fac9a6b7931e5b4beb75ac6684f1bf7834cb631f120c",
+    "followup-distill-ridge-20264458-v18-label.tsv": "05130ec35db4fc1884f0f2003c9a02becb0e12ccf1f0862a64f67bfb54958f0f",
+    "followup-distill-shield-20264459-rules-scout.tsv": "be8e073efa68b773ae44f1ba9cc3e405a9d963ae4a548bb7ac69e5be719e41b6",
+    "followup-distill-shield-20264459-rules-preview.tsv": "d4bbcd8dae9d59a1ef4583063a405833a07cafdd2ada1b03f27176cf366619d4",
+    "followup-distill-shield-20264459-rules-label.tsv": "f53bc7cd695bdfd0b06436d1a53b9fb125842e052ff9b42836e7c779e4aa516d",
+    "followup-distill-shield-20264459-v18-scout.tsv": "9a563f20bea657dc4a6373667eaabfaa69e24f5ee4dad1bb5f2a6d5e51528b45",
+    "followup-distill-shield-20264459-v18-preview.tsv": "e8a40b35ebe9b0e3eee86d4194227bb5a58597b3acd6bd5513749d8c6d795fb1",
+    "followup-distill-shield-20264459-v18-label.tsv": "5f90f9624c31a60dff28b4762da7b4e3802d1df9d12fd69b97118b643acacf54",
+    "followup-distill-spider-20264460-rules-scout.tsv": "f12a47d2cdd4e3c0c9057adfbd260a2b2aede8e6e73581424a0a355d2ab728b6",
+    "followup-distill-spider-20264460-rules-preview.tsv": "2f3f79b2f4a94302d9644bf8d8be545a087456713ac5a5b90d0653bece01dd77",
+    "followup-distill-spider-20264460-rules-label.tsv": "7c779b187f5aad43d88a3a0115b44b9776fa409c7c0a39babb7f34f5a0c01b89",
+    "followup-distill-spider-20264460-v18-scout.tsv": "f56520c4d68bfffe2fd5d57c955246fe96fd793dc3dcc1ca3289d49dca7dd600",
+    "followup-distill-spider-20264460-v18-preview.tsv": "67dfe5f43b13ef8e878d530a5dc536fb3b90f0f26dab7686fdc8748c4cc683e1",
+    "followup-distill-spider-20264460-v18-label.tsv": "1b1ace4aba5732972065a98a3ed5b2eab4d654438e5ba9f1ce5ce6ad53118828"
+  }
+}

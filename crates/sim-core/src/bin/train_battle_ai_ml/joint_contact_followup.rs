@@ -25,6 +25,7 @@ pub(super) struct Options<'a> {
     pub(super) features_only: bool,
     pub(super) phases_only: bool,
     pub(super) selected_labels: Option<&'a BTreeSet<[usize; 3]>>,
+    pub(super) fixed_routes: Option<usize>,
     pub(super) checkpoints: &'a [u32],
 }
 
@@ -34,23 +35,34 @@ fn write_checkpoint(output: &mut String, elapsed: u32, outcome: MatchOutcome) {
            outcome.own_dmg_pct, outcome.opp_dmg_pct, outcome.score).unwrap();
 }
 
-fn write_phases(output: &mut String, world: &mut BlastRange, start: u32, end: Option<u32>, allied: bool) {
-    let Some(end) = end else {
+fn write_phases(
+    output: &mut String,
+    world: &mut BlastRange,
+    first_end: Option<u32>,
+    checkpoints: &[u32],
+    match_end: u32,
+    allied: bool,
+) {
+    let Some(first_end) = first_end else {
         output.push_str("\t[]\t[]\t[]\n");
         return;
     };
     world.battle.trace_fire(true);
+    let start = world.tick;
+    let early = start.saturating_add(LABEL_HORIZON / 2).min(first_end);
+    let deadlines = [early, first_end].into_iter()
+        .chain(checkpoints.iter().map(|&offset| first_end.saturating_add(offset - LABEL_HORIZON).min(match_end)));
     let mut trace = String::new();
-    let mut exchange = [[0; 12]; 2];
-    let mut maneuver = [[0; 16]; 2];
-    for (index, deadline) in [start.saturating_add(LABEL_HORIZON / 2).min(end), end].into_iter().enumerate() {
+    let mut exchange = Vec::with_capacity(2 + checkpoints.len());
+    let mut maneuver = Vec::with_capacity(2 + checkpoints.len());
+    for (index, deadline) in deadlines.enumerate() {
         let outcome = advance_contact_preview(world, deadline, allied);
         if index != 0 {
             trace.push(',');
         }
         write_checkpoint(&mut trace, world.tick - start, outcome);
-        exchange[index] = exchange_inputs(world, allied);
-        maneuver[index] = maneuver_inputs(world, allied);
+        exchange.push(exchange_inputs(world, allied));
+        maneuver.push(maneuver_inputs(world, allied));
     }
     writeln!(output, "\t[{trace}]\t{exchange:?}\t{maneuver:?}").unwrap();
 }
@@ -126,8 +138,7 @@ pub(super) fn trials(
         if options.features_only || options.phases_only {
             write!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}", arena.name).unwrap();
             if options.phases_only {
-                let start = world.tick;
-                write_phases(&mut output, &mut world, start, forecast_end, allied);
+                write_phases(&mut output, &mut world, forecast_end, options.checkpoints, end, allied);
             } else {
                 output.push('\n');
             }
@@ -173,7 +184,15 @@ pub(super) fn trials(
             let contexts = context::context(&second_world, &second);
             write_row(tick, CONTINUE, [0; FEATURE_COUNT], [0; context::COUNT], second_world, forecast_end);
             let mut moves = Vec::new();
-            for candidate in second.contact_options() {
+            let mut candidates = second.contact_options();
+            if options.fixed_routes.is_some() {
+                candidates.retain(|plan| matches!(plan, Plan::Move(_)));
+                candidates.sort_unstable();
+            }
+            for candidate in candidates {
+                if options.fixed_routes.is_some_and(|limit| moves.len() >= limit) {
+                    break;
+                }
                 let action = contact_key(candidate);
                 let requested = wants_label(action);
                 if !requested && !needed_parent(candidate) {
@@ -186,6 +205,9 @@ pub(super) fn trials(
                 if requested {
                     write_row(tick, action, second.features(candidate, deadline), contexts[&action], world, forecast_end);
                 }
+            }
+            if options.fixed_routes.is_some() {
+                return output;
             }
             for candidate in second.paired_moves(&moves) {
                 let action = contact_key(candidate);

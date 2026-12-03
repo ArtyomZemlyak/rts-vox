@@ -40,10 +40,10 @@ def requested(rows):
             for side in SIDES}
 
 
-def run(case, path, first, flags, after_continue):
+def run(case, path, first, flags, after_continue, *, worker=WORKER):
     family, seed, deployment, mixed, opponent = (case[k] for k in KEYS)
     keys = ":".join(",".join(map(str, first[side])) for side in SIDES)
-    command = [str(WORKER), "--probe-adaptive-contact", str(current.contact.MODEL), str(path), str(seed), "1",
+    command = [str(worker), "--probe-adaptive-contact", str(current.contact.MODEL), str(path), str(seed), "1",
                deployment, "--family", family, "--expanded-menu",
                f"--followup-after-order={current.followup.DELAY}", f"--followup-first-orders={keys}", *flags]
     if after_continue:

@@ -1,0 +1,1470 @@
+{
+  "assets": {
+    "scorer": "7d80c2d15ba687082c1e8abef7f11af389c58cc23e337fa30edb6101928f0422",
+    "source": "310b805edb252746208a6ac9626d810ad5bec85ba4b813d3f94cb493e8153112",
+    "reader": "b236e0f965db59cff0d431beee9bf1f554ca3cf6febad274ccc0e50f1622f37d",
+    "features": "ce47466006ad25d00a4999a223253eeb5db8e043966cb4e972241e78d20e02da",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "extension": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "progressive": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0"
+  },
+  "modes": [
+    "fixed-80",
+    "all-three-320",
+    "fixed-80-1",
+    "fixed-160-1",
+    "distill-80-1",
+    "distill-80-1-guard"
+  ],
+  "reports": {
+    "seed": {
+      "summary": {
+        "points": {
+          "fixed-80": 0.79375,
+          "all-three-320": 0.83125,
+          "fixed-80-1": 0.8125,
+          "fixed-160-1": 0.83125,
+          "distill-80-1": 0.8125,
+          "distill-80-1-guard": 0.81875
+        },
+        "ticks": {
+          "fixed-80": 11897,
+          "all-three-320": 75969,
+          "fixed-80-1": 48270,
+          "fixed-160-1": 52983,
+          "distill-80-1": 48836,
+          "distill-80-1-guard": 48447
+        },
+        "comparisons": {
+          "distill-80-1/fixed-80": {
+            "delta_points": 0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1": 0.8125,
+              "fixed-80": 0.79375
+            },
+            "forecast_ticks": {
+              "distill-80-1": 48836,
+              "fixed-80": 11897
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 0.625,
+            "games": 80,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.8125,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 48836,
+              "fixed-80-1": 48270
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-160-1": {
+            "delta_points": -0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.8125,
+              "fixed-160-1": 0.83125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 48836,
+              "fixed-160-1": 52983
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.1875,
+            "games": 80,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.81875,
+              "fixed-80": 0.79375
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48447,
+              "fixed-80": 11897
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.81875,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48447,
+              "fixed-80-1": 48270
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": -0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1-guard": 0.81875,
+              "fixed-160-1": 0.83125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48447,
+              "fixed-160-1": 52983
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "active_orders": {
+        "fixed-80": 3,
+        "all-three-320": 17,
+        "fixed-80-1": 11,
+        "fixed-160-1": 13,
+        "distill-80-1": 11,
+        "distill-80-1-guard": 13
+      },
+      "changed_cases": [
+        {
+          "seed": 20264310,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            0,
+            0,
+            1,
+            1,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        },
+        {
+          "seed": 20264312,
+          "family": "crossing",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            0,
+            1,
+            0,
+            1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "seed": 20264312,
+          "family": "crossing",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            0,
+            1,
+            0,
+            1,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264316,
+          "family": "open",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "outcomes": [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264319,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264320,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "outcomes": [
+            -1,
+            1,
+            1,
+            1,
+            -1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    "family": {
+      "summary": {
+        "points": {
+          "fixed-80": 0.79375,
+          "all-three-320": 0.83125,
+          "fixed-80-1": 0.8125,
+          "fixed-160-1": 0.83125,
+          "distill-80-1": 0.80625,
+          "distill-80-1-guard": 0.8125
+        },
+        "ticks": {
+          "fixed-80": 11897,
+          "all-three-320": 75969,
+          "fixed-80-1": 48270,
+          "fixed-160-1": 52983,
+          "distill-80-1": 48824,
+          "distill-80-1-guard": 48391
+        },
+        "comparisons": {
+          "distill-80-1/fixed-80": {
+            "delta_points": 0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1": 0.80625,
+              "fixed-80": 0.79375
+            },
+            "forecast_ticks": {
+              "distill-80-1": 48824,
+              "fixed-80": 11897
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": -0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.6875,
+            "games": 80,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 3,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.80625,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 48824,
+              "fixed-80-1": 48270
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-160-1": {
+            "delta_points": -0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1": 0.80625,
+              "fixed-160-1": 0.83125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 48824,
+              "fixed-160-1": 52983
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80": {
+            "delta_points": 0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25,
+            "games": 80,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.8125,
+              "fixed-80": 0.79375
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48391,
+              "fixed-80": 11897
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 0.75,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.8125,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48391,
+              "fixed-80-1": 48270
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": -0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "distill-80-1-guard": 0.8125,
+              "fixed-160-1": 0.83125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48391,
+              "fixed-160-1": 52983
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "active_orders": {
+        "fixed-80": 3,
+        "all-three-320": 17,
+        "fixed-80-1": 11,
+        "fixed-160-1": 13,
+        "distill-80-1": 11,
+        "distill-80-1-guard": 13
+      },
+      "changed_cases": [
+        {
+          "seed": 20264310,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            0,
+            0,
+            1,
+            1,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        },
+        {
+          "seed": 20264312,
+          "family": "crossing",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            0,
+            1,
+            0,
+            1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "seed": 20264312,
+          "family": "crossing",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            0,
+            1,
+            0,
+            1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ]
+        },
+        {
+          "seed": 20264316,
+          "family": "open",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "outcomes": [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264319,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            1,
+            1,
+            1,
+            -1,
+            -1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264320,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "outcomes": [
+            -1,
+            1,
+            1,
+            1,
+            -1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    },
+    "cohort": {
+      "summary": {
+        "points": {
+          "fixed-80": 0.79375,
+          "all-three-320": 0.83125,
+          "fixed-80-1": 0.8125,
+          "fixed-160-1": 0.83125,
+          "distill-80-1": 0.8,
+          "distill-80-1-guard": 0.8125
+        },
+        "ticks": {
+          "fixed-80": 11897,
+          "all-three-320": 75969,
+          "fixed-80-1": 48270,
+          "fixed-160-1": 52983,
+          "distill-80-1": 49023,
+          "distill-80-1-guard": 48404
+        },
+        "comparisons": {
+          "distill-80-1/fixed-80": {
+            "delta_points": 0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 1,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.8,
+              "fixed-80": 0.79375
+            },
+            "forecast_ticks": {
+              "distill-80-1": 49023,
+              "fixed-80": 11897
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-80-1": {
+            "delta_points": -0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 0,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1": 0.8,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 49023,
+              "fixed-80-1": 48270
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1/fixed-160-1": {
+            "delta_points": -0.03125,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 0,
+            "regressed_games": 4,
+            "points": {
+              "distill-80-1": 0.8,
+              "fixed-160-1": 0.83125
+            },
+            "forecast_ticks": {
+              "distill-80-1": 49023,
+              "fixed-160-1": 52983
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80": {
+            "delta_points": 0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25,
+            "games": 80,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "distill-80-1-guard": 0.8125,
+              "fixed-80": 0.79375
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48404,
+              "fixed-80": 11897
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-80-1": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "distill-80-1-guard": 0.8125,
+              "fixed-80-1": 0.8125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48404,
+              "fixed-80-1": 48270
+            },
+            "p_holm": 1.0
+          },
+          "distill-80-1-guard/fixed-160-1": {
+            "delta_points": -0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 3,
+            "points": {
+              "distill-80-1-guard": 0.8125,
+              "fixed-160-1": 0.83125
+            },
+            "forecast_ticks": {
+              "distill-80-1-guard": 48404,
+              "fixed-160-1": 52983
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "active_orders": {
+        "fixed-80": 3,
+        "all-three-320": 17,
+        "fixed-80-1": 11,
+        "fixed-160-1": 13,
+        "distill-80-1": 8,
+        "distill-80-1-guard": 11
+      },
+      "changed_cases": [
+        {
+          "seed": 20264310,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        },
+        {
+          "seed": 20264312,
+          "family": "crossing",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            0,
+            1,
+            0,
+            1,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264312,
+          "family": "crossing",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            0,
+            1,
+            0,
+            1,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264316,
+          "family": "open",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "outcomes": [
+            0,
+            1,
+            0,
+            0,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264319,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ]
+        },
+        {
+          "seed": 20264320,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "outcomes": [
+            -1,
+            1,
+            1,
+            1,
+            -1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "weights": [
+    -1135,
+    -284,
+    414,
+    350,
+    -483,
+    -284,
+    -726,
+    783,
+    -203,
+    -683,
+    -570,
+    -451,
+    366,
+    22,
+    -229,
+    -102,
+    100,
+    -205,
+    -1318,
+    1240,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    48,
+    713,
+    938,
+    1117,
+    -23,
+    16,
+    25,
+    1239,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    256,
+    618,
+    435,
+    292,
+    -179,
+    -428,
+    -294,
+    117,
+    -217,
+    3,
+    0,
+    0,
+    346,
+    -3,
+    -319,
+    611,
+    118,
+    -20,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    96,
+    205,
+    734,
+    -221,
+    -201,
+    -624,
+    -467,
+    23,
+    -319,
+    233,
+    -105,
+    -376,
+    668,
+    -1665,
+    72,
+    288,
+    -430,
+    -170,
+    -93,
+    -473,
+    226,
+    -866,
+    803,
+    -184,
+    8,
+    -712,
+    573,
+    -4,
+    -1260,
+    326,
+    909,
+    -36,
+    384,
+    674,
+    -192,
+    135,
+    185,
+    41,
+    205,
+    -1290,
+    -240,
+    198,
+    -2071
+  ],
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 4.335699995863251,
+      "cuda": 2.2333999950205907
+    },
+    "coefficient_parity": true,
+    "examples": 433
+  },
+  "run": "rts-vox-followup-distill-v1",
+  "report_version": 31,
+  "index_sha256": "1ee5e778f4e589373bac28f18d38a24057941b6a94edc7d89da70dfaf889dc56"
+}
