@@ -1,0 +1,5159 @@
+{
+  "run": "rts-vox-contact-telemetry-fresh-v1",
+  "report_version": 30,
+  "index_sha256": "8797f62278db50e6365c9ee67f668b0d90a35ae754f0df9a36931386d1db2440",
+  "assets": {
+    "worker": "84f44187a8bdb0710deac20c3fedffb9099fd79d1aab123318407bd893bc9921",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "scorer": "9d195e75b4aee1e6482c402a2be22ce6fab7a1faf91b7980f12091ede591bc52",
+    "transfer": "d0a673083f2bcd7755516a30bc839431788715c2250651f5768025a027a422eb",
+    "after": "4fba5b5bc56f1f39a9fbe45e6319c0143ae05b45741e57e3b331ddff1de87437",
+    "pool": "962adde59fb3a52619110c4ea77c36ae6cb9e3adb8ec1bda70a3efe1e6796c83",
+    "after-fit": "09e71681dd2e594acdbdc48364ed80c112025ca0de65ee272245a5ac10124491",
+    "pair-fit": "c3e9d098c25f98e5edd14fafd4f9c926148f0609132729744aa543e07d9ab220",
+    "ridge-fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "recent": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+    "ridge": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263",
+    "long-scorer": "893df4fc069414c1c609d3b5503fd8e1dd5f9cd7b42ac250dbd55baa9dd96d07",
+    "selective-scorer": "3e1d67e7fb90355ae81ab856634171bb8e72af8a7188f6e8697a071cadd5abb4",
+    "scout-worker": "92ba82c81bb20ddf10c9058e42558fc99629fdc7d1826ce01dae011b263a9e25",
+    "transfer-scorer": "8ab54b9465be635fe759f3dbb9455ef060c9dc61afa0b8be78342d78e4f03f42",
+    "transfer-labels": "7fc9d8ea081cb03531eecefae8646777e735507486b49c8d8121b6455ebc36aa"
+  },
+  "cohort": "fresh",
+  "states": 80,
+  "checkpoints": [
+    40,
+    80,
+    160,
+    320,
+    4294967295
+  ],
+  "cpu_seconds": {
+    "scout": 474.375,
+    "label": 1821.71875
+  },
+  "cases": [
+    {
+      "family": "open",
+      "seed": 20264241,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              12,
+              19
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              12,
+              19
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264241-rules.tsv",
+      "sha256": "3df925d9686f553b70e3e772c279372c42834811b19822aad40469fdbaf0bf40",
+      "scout_tables": {
+        "maneuver-open-20264241-rules-scout.tsv": "bc107998bbe0e446c16b73d0979fc454d2742527a8a44e834ee902ddd8d355a7"
+      },
+      "cpu_seconds": {
+        "scout": 7.828125,
+        "label": 8.140625
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264241,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              12,
+              19
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              12,
+              19
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264241-v18.tsv",
+      "sha256": "3df925d9686f553b70e3e772c279372c42834811b19822aad40469fdbaf0bf40",
+      "scout_tables": {
+        "maneuver-open-20264241-v18-scout.tsv": "bc107998bbe0e446c16b73d0979fc454d2742527a8a44e834ee902ddd8d355a7"
+      },
+      "cpu_seconds": {
+        "scout": 8.296875,
+        "label": 8.28125
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264242,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              7
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              11
+            ],
+            [
+              4,
+              4,
+              7
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              8
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264242-rules.tsv",
+      "sha256": "08f7de49bc2e43aea6a25b3fa3e0c5a4f9ab7b92e9a87ed24460fc156c63aea0",
+      "scout_tables": {
+        "maneuver-crossing-20264242-rules-scout.tsv": "ac78ac4004c7bfd6a4f3740b4fda7a001ace44c5156ff097509cf75fde788b4e"
+      },
+      "cpu_seconds": {
+        "scout": 8.3125,
+        "label": 40.125
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264242,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              7
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              11
+            ],
+            [
+              4,
+              4,
+              7
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              8
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264242-v18.tsv",
+      "sha256": "a8efacb27bfce5022224aef506c7c295c107861de0dc94af32d94c6794458fdf",
+      "scout_tables": {
+        "maneuver-crossing-20264242-v18-scout.tsv": "ac78ac4004c7bfd6a4f3740b4fda7a001ace44c5156ff097509cf75fde788b4e"
+      },
+      "cpu_seconds": {
+        "scout": 8.1875,
+        "label": 40.265625
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264243,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              11
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              9
+            ],
+            [
+              4,
+              8,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264243-rules.tsv",
+      "sha256": "c25fb8f0c8e2a9e5b753138ab9ff6590d13e2bf9ab4da5e48cb230bb79d6f6ae",
+      "scout_tables": {
+        "maneuver-ridge-20264243-rules-scout.tsv": "b35cbb9a60df28c5cea179b2b9399829efabb2e297b328e6f99bdd0eb8b8a77c"
+      },
+      "cpu_seconds": {
+        "scout": 7.703125,
+        "label": 33.3125
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264243,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              11
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              9
+            ],
+            [
+              4,
+              8,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264243-v18.tsv",
+      "sha256": "880198ebb76836706937ad81623402c6f39105346a84982ec226b834dcdd891c",
+      "scout_tables": {
+        "maneuver-ridge-20264243-v18-scout.tsv": "b35cbb9a60df28c5cea179b2b9399829efabb2e297b328e6f99bdd0eb8b8a77c"
+      },
+      "cpu_seconds": {
+        "scout": 7.796875,
+        "label": 33.21875
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264244,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              1,
+              12
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              15
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              15
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264244-rules.tsv",
+      "sha256": "d59f59cdaaac904898f7e36b2490108434c0e517a83b49d9a9087cf95c96634a",
+      "scout_tables": {
+        "maneuver-shield-20264244-rules-scout.tsv": "02679171b14dc5754e1784483a01bed7dc33c0a09ff25a6c6b537eb7fd047117"
+      },
+      "cpu_seconds": {
+        "scout": 7.609375,
+        "label": 30.296875
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264244,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              1,
+              12
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              15
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              15
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264244-v18.tsv",
+      "sha256": "2c49f94d77004a35dd7f9df7cd7a47e39a880fac2563cf982fba9ecdadba1b30",
+      "scout_tables": {
+        "maneuver-shield-20264244-v18-scout.tsv": "02679171b14dc5754e1784483a01bed7dc33c0a09ff25a6c6b537eb7fd047117"
+      },
+      "cpu_seconds": {
+        "scout": 7.9375,
+        "label": 32.9375
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264245,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              8,
+              16
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              9
+            ],
+            [
+              4,
+              2,
+              8
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264245-rules.tsv",
+      "sha256": "2e9ed3a4df94024ad596c334381b9425829cdf6c3541df4cfa07ec7714c2239f",
+      "scout_tables": {
+        "maneuver-spider-20264245-rules-scout.tsv": "dcbd76b7f70a752a0ac7f4f33a1a6b642954822dc2974b5274fa4abd96ccef52"
+      },
+      "cpu_seconds": {
+        "scout": 8.046875,
+        "label": 67.6875
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264245,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              1,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              8,
+              16
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              9
+            ],
+            [
+              4,
+              2,
+              8
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264245-v18.tsv",
+      "sha256": "86cf25443d8be336a0c0c016a40942d932c4401d9fc94a2aa8bd6d21afab2fde",
+      "scout_tables": {
+        "maneuver-spider-20264245-v18-scout.tsv": "dcbd76b7f70a752a0ac7f4f33a1a6b642954822dc2974b5274fa4abd96ccef52"
+      },
+      "cpu_seconds": {
+        "scout": 8.625,
+        "label": 60.5625
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264246,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264246-rules.tsv",
+      "sha256": "5dffe8d7109dd48a651fb54a78203578d0342ccc2e2bff8d8a6f16225f6ae348",
+      "scout_tables": {
+        "maneuver-open-20264246-rules-scout.tsv": "cb4ca73f6873d0e3262761d101b3e2178e3ffd3e186ada2009bf04a6081ecca2"
+      },
+      "cpu_seconds": {
+        "scout": 16.0,
+        "label": 21.40625
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264246,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264246-v18.tsv",
+      "sha256": "48eaf4bb8070fb9bca725977c2bf7b9c5a58e26a6394d398bdae588dbf81c27b",
+      "scout_tables": {
+        "maneuver-open-20264246-v18-scout.tsv": "cb4ca73f6873d0e3262761d101b3e2178e3ffd3e186ada2009bf04a6081ecca2"
+      },
+      "cpu_seconds": {
+        "scout": 14.890625,
+        "label": 18.25
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264247,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264247-rules.tsv",
+      "sha256": "0e80832a86f59951d07babb05b81f7249972818190d5c1d79f2a372a776c9639",
+      "scout_tables": {
+        "maneuver-crossing-20264247-rules-scout.tsv": "e40c8561112425755a56cc6c8cb2983bddd91734599e03d554bb80c2a263f057"
+      },
+      "cpu_seconds": {
+        "scout": 20.296875,
+        "label": 41.03125
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264247,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              10
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              3
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264247-v18.tsv",
+      "sha256": "d01cedd6212aa060f09ebb2d7bcbababe18c2ece013cc138d1121727877fc205",
+      "scout_tables": {
+        "maneuver-crossing-20264247-v18-scout.tsv": "e40c8561112425755a56cc6c8cb2983bddd91734599e03d554bb80c2a263f057"
+      },
+      "cpu_seconds": {
+        "scout": 20.34375,
+        "label": 30.078125
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264248,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              17
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              17
+            ],
+            [
+              4,
+              11,
+              17
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              18
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              11
+            ],
+            [
+              4,
+              2,
+              18
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264248-rules.tsv",
+      "sha256": "b8c2aa54a0ab343e8ebe56791c77bba03fab742ef8f3c4affef886c358f7908b",
+      "scout_tables": {
+        "maneuver-ridge-20264248-rules-scout.tsv": "a3530b92069b14a8a4df33e9aa8a30bfc4f48c10da43ed21a0f6fdd3999c1795"
+      },
+      "cpu_seconds": {
+        "scout": 19.90625,
+        "label": 54.515625
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264248,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              17
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              17
+            ],
+            [
+              4,
+              11,
+              17
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              15
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              15
+            ],
+            [
+              4,
+              11,
+              15
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264248-v18.tsv",
+      "sha256": "8f4289735e7f3daca7d98e9511a9d756c74ce6b118df45608baa58b39446a6fc",
+      "scout_tables": {
+        "maneuver-ridge-20264248-v18-scout.tsv": "bb44aeb4709ed44b6db6afd9bbb87bc72381d29eebfc7858a350ea43ecab3810"
+      },
+      "cpu_seconds": {
+        "scout": 19.734375,
+        "label": 54.484375
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264249,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264249-rules.tsv",
+      "sha256": "cb5b9e0057451780eaf2c39b1595eff16aac594145fd18a3459d71fbc5e28856",
+      "scout_tables": {
+        "maneuver-shield-20264249-rules-scout.tsv": "00000716a824802baf4d4482d7fafc5677171892f4f585ced136ba64ba39226e"
+      },
+      "cpu_seconds": {
+        "scout": 12.34375,
+        "label": 54.921875
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264249,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264249-v18.tsv",
+      "sha256": "30d98d7f67b7e49b6c1d03d3b70d3ad198506e97e784c9e64632d69947c21f87",
+      "scout_tables": {
+        "maneuver-shield-20264249-v18-scout.tsv": "00000716a824802baf4d4482d7fafc5677171892f4f585ced136ba64ba39226e"
+      },
+      "cpu_seconds": {
+        "scout": 12.390625,
+        "label": 50.734375
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264250,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264250-rules.tsv",
+      "sha256": "2fa7936972a5cf082cb3e6c44c25489ff03799c8a818b92a89bd9169d76db11e",
+      "scout_tables": {
+        "maneuver-spider-20264250-rules-scout.tsv": "6fd4d9ccb7dea7b25d54c24abc4ee7bad28e7871a1b0ebc2caeac912f8cf3624"
+      },
+      "cpu_seconds": {
+        "scout": 14.21875,
+        "label": 121.875
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264250,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264250-v18.tsv",
+      "sha256": "6e42a5e9dc670026116f2545d1f08a75b0404dbbdc7bc971e2af03cb40ad580c",
+      "scout_tables": {
+        "maneuver-spider-20264250-v18-scout.tsv": "6fd4d9ccb7dea7b25d54c24abc4ee7bad28e7871a1b0ebc2caeac912f8cf3624"
+      },
+      "cpu_seconds": {
+        "scout": 13.90625,
+        "label": 118.859375
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264251,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              1,
+              0
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              12,
+              14
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              4,
+              1,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              4,
+              1,
+              3
+            ],
+            [
+              4,
+              8,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264251-rules.tsv",
+      "sha256": "928fcef4ab5d572c2b04b7d15c42a9cc3a72c646361f88f4a3f67f2d64ab0f3b",
+      "scout_tables": {
+        "maneuver-open-20264251-rules-scout.tsv": "50aa3fade392da495b60d1639abd375958695db2dc42706623664ae06d39139d"
+      },
+      "cpu_seconds": {
+        "scout": 7.15625,
+        "label": 9.40625
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264251,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              1,
+              0
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              12,
+              14
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              2,
+              1,
+              0
+            ],
+            [
+              4,
+              1,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              4,
+              1,
+              3
+            ],
+            [
+              4,
+              8,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264251-v18.tsv",
+      "sha256": "0dafe473706ebeee87243a90570f8879925780a59967165421dfbc68210fa98f",
+      "scout_tables": {
+        "maneuver-open-20264251-v18-scout.tsv": "50aa3fade392da495b60d1639abd375958695db2dc42706623664ae06d39139d"
+      },
+      "cpu_seconds": {
+        "scout": 7.59375,
+        "label": 9.71875
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264252,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              2,
+              4
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              9
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              4,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              9,
+              10
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264252-rules.tsv",
+      "sha256": "860bd54b27af6f4d6bada088816856a59dda158b5d3d5daea2872b7a0b395602",
+      "scout_tables": {
+        "maneuver-crossing-20264252-rules-scout.tsv": "c77983fd659fadd2bf3b051adf9fb5ee47e3f3afbc53d07183b4f067a7c0f047"
+      },
+      "cpu_seconds": {
+        "scout": 8.546875,
+        "label": 38.171875
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264252,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              2,
+              4
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              9
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              4,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              9,
+              10
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264252-v18.tsv",
+      "sha256": "53ff44f4bc55f4fad75c23a6551707c1cb4f47a12d2a0d4669dbcdb592eb548a",
+      "scout_tables": {
+        "maneuver-crossing-20264252-v18-scout.tsv": "c77983fd659fadd2bf3b051adf9fb5ee47e3f3afbc53d07183b4f067a7c0f047"
+      },
+      "cpu_seconds": {
+        "scout": 8.5625,
+        "label": 40.140625
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264253,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              8
+            ],
+            [
+              4,
+              2,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264253-rules.tsv",
+      "sha256": "95deb1fe24fdb6c4af8828abc481418445bc91e66c2e22fcb847bac3beda470f",
+      "scout_tables": {
+        "maneuver-ridge-20264253-rules-scout.tsv": "b526bc818cda0cf30c3bbf21ad656cf98a5f9c9623dfbaea1523427a17758013"
+      },
+      "cpu_seconds": {
+        "scout": 5.3125,
+        "label": 37.703125
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264253,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              8
+            ],
+            [
+              4,
+              2,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264253-v18.tsv",
+      "sha256": "bce8d6a631bbc2950dd80ed66c3ef9abb79d0fd841f17ab62a82523b8fde9c8f",
+      "scout_tables": {
+        "maneuver-ridge-20264253-v18-scout.tsv": "b526bc818cda0cf30c3bbf21ad656cf98a5f9c9623dfbaea1523427a17758013"
+      },
+      "cpu_seconds": {
+        "scout": 5.0625,
+        "label": 32.90625
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264254,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              6
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264254-rules.tsv",
+      "sha256": "ba1c8ce74e16354183383c9dcc26e39009d7c116858e5bd82953247295e377e0",
+      "scout_tables": {
+        "maneuver-shield-20264254-rules-scout.tsv": "c089a548ed5fde4a461e02f4482344da7f3e27de78a2b2cf8d87fdfc863d9f1d"
+      },
+      "cpu_seconds": {
+        "scout": 5.546875,
+        "label": 42.390625
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264254,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              6
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264254-v18.tsv",
+      "sha256": "69b7f0393292d172b2dda6623bd9cec973ec1628f86cabb67b93163634656525",
+      "scout_tables": {
+        "maneuver-shield-20264254-v18-scout.tsv": "c089a548ed5fde4a461e02f4482344da7f3e27de78a2b2cf8d87fdfc863d9f1d"
+      },
+      "cpu_seconds": {
+        "scout": 5.421875,
+        "label": 31.171875
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264255,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              8,
+              11
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              11
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              11
+            ],
+            [
+              4,
+              3,
+              12
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264255-rules.tsv",
+      "sha256": "886ee84b0168743be90206a48ad1feae60d3d17cb8ccb271d29618e70fb0ebc4",
+      "scout_tables": {
+        "maneuver-spider-20264255-rules-scout.tsv": "f797f3ef7d1914bf3027cf896bab0c4330077220a374f420d2853a8ada2f8daa"
+      },
+      "cpu_seconds": {
+        "scout": 8.203125,
+        "label": 19.921875
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264255,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              2,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              8,
+              11
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              11
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              11
+            ],
+            [
+              4,
+              3,
+              12
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264255-v18.tsv",
+      "sha256": "73179e287e65fc9fb6305e8c0eff2fd4331a2edcfe8d035a4f08abdbeae78bd1",
+      "scout_tables": {
+        "maneuver-spider-20264255-v18-scout.tsv": "f797f3ef7d1914bf3027cf896bab0c4330077220a374f420d2853a8ada2f8daa"
+      },
+      "cpu_seconds": {
+        "scout": 8.109375,
+        "label": 17.609375
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264256,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              2,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              4,
+              9
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              8
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              8
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              8
+            ],
+            [
+              4,
+              8,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264256-rules.tsv",
+      "sha256": "72fc3429e9b670208ee71bd72c7b7e3ad4f99a17ec5462f8157eaab6c6444223",
+      "scout_tables": {
+        "maneuver-open-20264256-rules-scout.tsv": "f227b0a769a502f294cb2983127ec526e1a089dd375eef2bf08bda0a98af7e4b"
+      },
+      "cpu_seconds": {
+        "scout": 14.75,
+        "label": 27.53125
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264256,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              2,
+              0,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              4,
+              9
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              8
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              8
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              8
+            ],
+            [
+              4,
+              8,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-open-20264256-v18.tsv",
+      "sha256": "b2f64dfee263d5f0642dc9c7435856e9219fbe5517ebd030a1a0cf28cd3fcbb9",
+      "scout_tables": {
+        "maneuver-open-20264256-v18-scout.tsv": "f227b0a769a502f294cb2983127ec526e1a089dd375eef2bf08bda0a98af7e4b"
+      },
+      "cpu_seconds": {
+        "scout": 14.96875,
+        "label": 23.375
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264257,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 80
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              8
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              1,
+              2
+            ],
+            [
+              4,
+              2,
+              8
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264257-rules.tsv",
+      "sha256": "fd6702515340cd5a36b3c08f715aeecd54254bc2e03b2d8b0cab7032f6c137e0",
+      "scout_tables": {
+        "maneuver-crossing-20264257-rules-scout.tsv": "477640e3881fc69c78c50818059e087ead9a8714e5e67605535ee99d308943fd"
+      },
+      "cpu_seconds": {
+        "scout": 12.8125,
+        "label": 41.984375
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264257,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 80
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              3,
+              8
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              3,
+              8
+            ],
+            [
+              4,
+              3,
+              9
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-crossing-20264257-v18.tsv",
+      "sha256": "e2c4a688a5bd97c942e7e8753a7670f9c407b0a41acfa17fdeeecc329e55e871",
+      "scout_tables": {
+        "maneuver-crossing-20264257-v18-scout.tsv": "1fcf8b1e788acb48819d194622972b924d89245de7304c88860518e5f1541cf6"
+      },
+      "cpu_seconds": {
+        "scout": 12.90625,
+        "label": 45.578125
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264258,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              12
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              12
+            ],
+            [
+              4,
+              7,
+              12
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              1,
+              9
+            ],
+            [
+              4,
+              1,
+              10
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264258-rules.tsv",
+      "sha256": "5a4d2eefd51a56f84c1972baa8610820011f1769ccac104c14d2c3afa9b150a4",
+      "scout_tables": {
+        "maneuver-ridge-20264258-rules-scout.tsv": "155f83888a8579d5fb68292df38e5179775978609415ce5161f7e56bbf5b6bdd"
+      },
+      "cpu_seconds": {
+        "scout": 24.484375,
+        "label": 40.4375
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264258,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 60,
+        "Enemy": 60
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              12
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              4,
+              2,
+              12
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              3
+            ],
+            [
+              4,
+              0,
+              3
+            ]
+          ],
+          "expanded-refit": [
+            [
+              4,
+              0,
+              3
+            ],
+            [
+              4,
+              1,
+              9
+            ],
+            [
+              4,
+              1,
+              10
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-ridge-20264258-v18.tsv",
+      "sha256": "25f82f6913862caba145839a103a0f47ee929d6fd0315ec39980da9a493fd581",
+      "scout_tables": {
+        "maneuver-ridge-20264258-v18-scout.tsv": "ede98668177f84738b2c2edced7ec7ca59a33a1f72640041d7922e4cf5a6a04c"
+      },
+      "cpu_seconds": {
+        "scout": 22.375,
+        "label": 34.578125
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264259,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              4
+            ],
+            [
+              4,
+              4,
+              9
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264259-rules.tsv",
+      "sha256": "5751d97fdf9c3ed314c37bd8d1a3284f699b539eae20ea877ea11d464870fdd6",
+      "scout_tables": {
+        "maneuver-shield-20264259-rules-scout.tsv": "30549b084ee8bcf1a6cf03bd1f42ecca37c5690ac21628350c1c35ba777979ba"
+      },
+      "cpu_seconds": {
+        "scout": 14.625,
+        "label": 64.96875
+      }
+    },
+    {
+      "family": "shield",
+      "seed": 20264259,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              9
+            ]
+          ],
+          "expanded-refit": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              4
+            ],
+            [
+              4,
+              4,
+              9
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              5
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              4
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-shield-20264259-v18.tsv",
+      "sha256": "f73b183bd04423bea52d22555c6e08caf6e4f86b296b5910a801d932e7abf68c",
+      "scout_tables": {
+        "maneuver-shield-20264259-v18-scout.tsv": "30549b084ee8bcf1a6cf03bd1f42ecca37c5690ac21628350c1c35ba777979ba"
+      },
+      "cpu_seconds": {
+        "scout": 14.71875,
+        "label": 60.0625
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264260,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264260-rules.tsv",
+      "sha256": "edc7b7119ffb81cb3529f1fa41d8fb4ce74e5bef658a8d236b7b6838960e7652",
+      "scout_tables": {
+        "maneuver-spider-20264260-rules-scout.tsv": "3f0c5c2030ec895349d46c8c75346019ded41cf6435a9880295959c9128e76b7"
+      },
+      "cpu_seconds": {
+        "scout": 14.515625,
+        "label": 145.953125
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264260,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "ticks": {
+        "Allied": 0,
+        "Enemy": 0
+      },
+      "slates": {
+        "Allied": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        },
+        "Enemy": {
+          "fixed-three": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "ridge-slate": [
+            [
+              2,
+              0,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "expanded-refit": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              5
+            ]
+          ]
+        }
+      },
+      "table": "maneuver-spider-20264260-v18.tsv",
+      "sha256": "3b8461f841101ed3117d5903fe0378c57e2d9de914d61c5adb05393209bb7f72",
+      "scout_tables": {
+        "maneuver-spider-20264260-v18-scout.tsv": "3f0c5c2030ec895349d46c8c75346019ded41cf6435a9880295959c9128e76b7"
+      },
+      "cpu_seconds": {
+        "scout": 14.328125,
+        "label": 137.125
+      }
+    }
+  ]
+}

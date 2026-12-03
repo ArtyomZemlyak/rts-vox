@@ -1,0 +1,3670 @@
+{
+  "run": "rts-vox-contact-telemetry-transfer-v1",
+  "report_version": 30,
+  "index_sha256": "931a3c1cf7a37ee1f9d664e6cff23f0ccab187ef7666ac5fa12234af1908fa75",
+  "assets": {
+    "scorer": "1ddbf3b37f8cc0d6f83614233a30555baa221ba4f3ad45fdf7fa6c2084caacfe",
+    "corpus": "9d195e75b4aee1e6482c402a2be22ce6fab7a1faf91b7980f12091ede591bc52",
+    "after": "4fba5b5bc56f1f39a9fbe45e6319c0143ae05b45741e57e3b331ddff1de87437",
+    "exchange": "d1f0b3031036fe37abec62d6b21d75eb41ad46a7859e1e889f6cd458bc8d5847",
+    "history": "ec413ca28d51c7c6b507827d24f98dc460a38539f9d9816f414a2925f03dbc69",
+    "ridge": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "pair-fit": "c3e9d098c25f98e5edd14fafd4f9c926148f0609132729744aa543e07d9ab220",
+    "fresh": "8797f62278db50e6365c9ee67f668b0d90a35ae754f0df9a36931386d1db2440",
+    "fit": "4e726e3b677bf1fb8c2dcad92f01b6281a26b9550658eea3783e51e55fa4a6fc"
+  },
+  "states": 80,
+  "reports": {
+    "fixed-three": {
+      "policies": {
+        "heuristic": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "terminal-rule": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "score-only": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "with-exchange": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "with-maneuver": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        }
+      },
+      "oracle": 0.76875,
+      "ranking_diagnostics": {
+        "score-only": {
+          "direction_correct": 69,
+          "different_terminal_outcomes": 83,
+          "no_margin_points": 0.675
+        },
+        "with-exchange": {
+          "direction_correct": 68,
+          "different_terminal_outcomes": 83,
+          "no_margin_points": 0.63125
+        },
+        "with-maneuver": {
+          "direction_correct": 68,
+          "different_terminal_outcomes": 83,
+          "no_margin_points": 0.65625
+        }
+      },
+      "matched": {
+        "score-only/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-exchange/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-exchange/score-only": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/score-only": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/with-exchange": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "ridge-slate": {
+      "policies": {
+        "heuristic": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "terminal-rule": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "score-only": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "with-exchange": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "with-maneuver": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        }
+      },
+      "oracle": 0.80625,
+      "ranking_diagnostics": {
+        "score-only": {
+          "direction_correct": 73,
+          "different_terminal_outcomes": 83,
+          "no_margin_points": 0.70625
+        },
+        "with-exchange": {
+          "direction_correct": 67,
+          "different_terminal_outcomes": 83,
+          "no_margin_points": 0.65625
+        },
+        "with-maneuver": {
+          "direction_correct": 65,
+          "different_terminal_outcomes": 83,
+          "no_margin_points": 0.65
+        }
+      },
+      "matched": {
+        "score-only/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-exchange/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-exchange/score-only": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/score-only": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/with-exchange": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "expanded-refit": {
+      "policies": {
+        "heuristic": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "terminal-rule": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "score-only": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 0
+        },
+        "with-exchange": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 1
+        },
+        "with-maneuver": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "changes": 1
+        }
+      },
+      "oracle": 0.76875,
+      "ranking_diagnostics": {
+        "score-only": {
+          "direction_correct": 73,
+          "different_terminal_outcomes": 81,
+          "no_margin_points": 0.70625
+        },
+        "with-exchange": {
+          "direction_correct": 66,
+          "different_terminal_outcomes": 81,
+          "no_margin_points": 0.66875
+        },
+        "with-maneuver": {
+          "direction_correct": 65,
+          "different_terminal_outcomes": 81,
+          "no_margin_points": 0.68125
+        }
+      },
+      "matched": {
+        "score-only/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-exchange/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-exchange/score-only": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/heuristic": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/score-only": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        },
+        "with-maneuver/with-exchange": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.6875,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 12,
+              "different_terminal_outcomes": 17,
+              "no_margin_points": 0.5
+            },
+            "with-exchange": {
+              "direction_correct": 14,
+              "different_terminal_outcomes": 17,
+              "no_margin_points": 0.59375
+            },
+            "with-maneuver": {
+              "direction_correct": 14,
+              "different_terminal_outcomes": 17,
+              "no_margin_points": 0.59375
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.78125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 14,
+              "different_terminal_outcomes": 15,
+              "no_margin_points": 0.75
+            },
+            "with-exchange": {
+              "direction_correct": 14,
+              "different_terminal_outcomes": 15,
+              "no_margin_points": 0.71875
+            },
+            "with-maneuver": {
+              "direction_correct": 12,
+              "different_terminal_outcomes": 15,
+              "no_margin_points": 0.6875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.78125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.78125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 16,
+              "no_margin_points": 0.78125
+            },
+            "with-exchange": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 16,
+              "no_margin_points": 0.78125
+            },
+            "with-maneuver": {
+              "direction_correct": 14,
+              "different_terminal_outcomes": 16,
+              "no_margin_points": 0.75
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "open": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.75,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 9,
+              "different_terminal_outcomes": 12,
+              "no_margin_points": 0.625
+            },
+            "with-exchange": {
+              "direction_correct": 8,
+              "different_terminal_outcomes": 12,
+              "no_margin_points": 0.5
+            },
+            "with-maneuver": {
+              "direction_correct": 9,
+              "different_terminal_outcomes": 12,
+              "no_margin_points": 0.6875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.75,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 9,
+              "different_terminal_outcomes": 9,
+              "no_margin_points": 0.75
+            },
+            "with-exchange": {
+              "direction_correct": 9,
+              "different_terminal_outcomes": 9,
+              "no_margin_points": 0.75
+            },
+            "with-maneuver": {
+              "direction_correct": 9,
+              "different_terminal_outcomes": 9,
+              "no_margin_points": 0.75
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.75,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 8,
+              "different_terminal_outcomes": 10,
+              "no_margin_points": 0.6875
+            },
+            "with-exchange": {
+              "direction_correct": 7,
+              "different_terminal_outcomes": 10,
+              "no_margin_points": 0.625
+            },
+            "with-maneuver": {
+              "direction_correct": 7,
+              "different_terminal_outcomes": 10,
+              "no_margin_points": 0.625
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "ridge": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.75,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 13,
+              "different_terminal_outcomes": 14,
+              "no_margin_points": 0.71875
+            },
+            "with-exchange": {
+              "direction_correct": 11,
+              "different_terminal_outcomes": 14,
+              "no_margin_points": 0.59375
+            },
+            "with-maneuver": {
+              "direction_correct": 10,
+              "different_terminal_outcomes": 14,
+              "no_margin_points": 0.53125
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.65625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.65625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.65625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.65625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.65625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.8125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 20,
+              "different_terminal_outcomes": 24,
+              "no_margin_points": 0.65625
+            },
+            "with-exchange": {
+              "direction_correct": 20,
+              "different_terminal_outcomes": 24,
+              "no_margin_points": 0.59375
+            },
+            "with-maneuver": {
+              "direction_correct": 20,
+              "different_terminal_outcomes": 24,
+              "no_margin_points": 0.59375
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.59375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.6875,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 21,
+              "different_terminal_outcomes": 23,
+              "no_margin_points": 0.625
+            },
+            "with-exchange": {
+              "direction_correct": 18,
+              "different_terminal_outcomes": 23,
+              "no_margin_points": 0.59375
+            },
+            "with-maneuver": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 23,
+              "no_margin_points": 0.625
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "shield": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.71875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.71875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.71875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.71875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.71875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.78125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 21,
+              "no_margin_points": 0.65625
+            },
+            "with-exchange": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 21,
+              "no_margin_points": 0.59375
+            },
+            "with-maneuver": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 21,
+              "no_margin_points": 0.59375
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.875,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 13,
+              "different_terminal_outcomes": 16,
+              "no_margin_points": 0.6875
+            },
+            "with-exchange": {
+              "direction_correct": 8,
+              "different_terminal_outcomes": 16,
+              "no_margin_points": 0.53125
+            },
+            "with-maneuver": {
+              "direction_correct": 8,
+              "different_terminal_outcomes": 16,
+              "no_margin_points": 0.53125
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.875,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 15,
+              "different_terminal_outcomes": 18,
+              "no_margin_points": 0.75
+            },
+            "with-exchange": {
+              "direction_correct": 12,
+              "different_terminal_outcomes": 18,
+              "no_margin_points": 0.65625
+            },
+            "with-maneuver": {
+              "direction_correct": 12,
+              "different_terminal_outcomes": 18,
+              "no_margin_points": 0.65625
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "spider": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.875,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 19,
+              "no_margin_points": 0.875
+            },
+            "with-exchange": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 19,
+              "no_margin_points": 0.875
+            },
+            "with-maneuver": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 19,
+              "no_margin_points": 0.875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.8125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 17,
+              "different_terminal_outcomes": 19,
+              "no_margin_points": 0.6875
+            },
+            "with-exchange": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 19,
+              "no_margin_points": 0.6875
+            },
+            "with-maneuver": {
+              "direction_correct": 16,
+              "different_terminal_outcomes": 19,
+              "no_margin_points": 0.6875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            },
+            "with-maneuver": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            }
+          },
+          "oracle": 0.75,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 13,
+              "different_terminal_outcomes": 14,
+              "no_margin_points": 0.6875
+            },
+            "with-exchange": {
+              "direction_correct": 13,
+              "different_terminal_outcomes": 14,
+              "no_margin_points": 0.6875
+            },
+            "with-maneuver": {
+              "direction_correct": 13,
+              "different_terminal_outcomes": 14,
+              "no_margin_points": 0.75
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.8125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 45,
+              "no_margin_points": 0.675
+            },
+            "with-exchange": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 45,
+              "no_margin_points": 0.6375
+            },
+            "with-maneuver": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 45,
+              "no_margin_points": 0.6375
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.85,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 38,
+              "different_terminal_outcomes": 46,
+              "no_margin_points": 0.675
+            },
+            "with-exchange": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 46,
+              "no_margin_points": 0.6375
+            },
+            "with-maneuver": {
+              "direction_correct": 32,
+              "different_terminal_outcomes": 46,
+              "no_margin_points": 0.625
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.825,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 44,
+              "different_terminal_outcomes": 52,
+              "no_margin_points": 0.7
+            },
+            "with-exchange": {
+              "direction_correct": 40,
+              "different_terminal_outcomes": 52,
+              "no_margin_points": 0.6375
+            },
+            "with-maneuver": {
+              "direction_correct": 39,
+              "different_terminal_outcomes": 52,
+              "no_margin_points": 0.6625
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "close": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.725,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 35,
+              "different_terminal_outcomes": 38,
+              "no_margin_points": 0.675
+            },
+            "with-exchange": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 38,
+              "no_margin_points": 0.625
+            },
+            "with-maneuver": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 38,
+              "no_margin_points": 0.675
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.7625,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 35,
+              "different_terminal_outcomes": 37,
+              "no_margin_points": 0.7375
+            },
+            "with-exchange": {
+              "direction_correct": 33,
+              "different_terminal_outcomes": 37,
+              "no_margin_points": 0.675
+            },
+            "with-maneuver": {
+              "direction_correct": 33,
+              "different_terminal_outcomes": 37,
+              "no_margin_points": 0.675
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            },
+            "with-maneuver": {
+              "points": 0.6875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            }
+          },
+          "oracle": 0.7125,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 29,
+              "different_terminal_outcomes": 29,
+              "no_margin_points": 0.7125
+            },
+            "with-exchange": {
+              "direction_correct": 26,
+              "different_terminal_outcomes": 29,
+              "no_margin_points": 0.7
+            },
+            "with-maneuver": {
+              "direction_correct": 26,
+              "different_terminal_outcomes": 29,
+              "no_margin_points": 0.7
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.7625,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 30,
+              "different_terminal_outcomes": 35,
+              "no_margin_points": 0.7
+            },
+            "with-exchange": {
+              "direction_correct": 28,
+              "different_terminal_outcomes": 35,
+              "no_margin_points": 0.6375
+            },
+            "with-maneuver": {
+              "direction_correct": 27,
+              "different_terminal_outcomes": 35,
+              "no_margin_points": 0.6375
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7875,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.8375,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 36,
+              "different_terminal_outcomes": 42,
+              "no_margin_points": 0.725
+            },
+            "with-exchange": {
+              "direction_correct": 33,
+              "different_terminal_outcomes": 42,
+              "no_margin_points": 0.7
+            },
+            "with-maneuver": {
+              "direction_correct": 31,
+              "different_terminal_outcomes": 42,
+              "no_margin_points": 0.6875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.8125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.8375,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 42,
+              "different_terminal_outcomes": 46,
+              "no_margin_points": 0.7625
+            },
+            "with-exchange": {
+              "direction_correct": 38,
+              "different_terminal_outcomes": 46,
+              "no_margin_points": 0.725
+            },
+            "with-maneuver": {
+              "direction_correct": 37,
+              "different_terminal_outcomes": 46,
+              "no_margin_points": 0.75
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "v18": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.75,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.775,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 39,
+              "different_terminal_outcomes": 48,
+              "no_margin_points": 0.65
+            },
+            "with-exchange": {
+              "direction_correct": 40,
+              "different_terminal_outcomes": 48,
+              "no_margin_points": 0.625
+            },
+            "with-maneuver": {
+              "direction_correct": 41,
+              "different_terminal_outcomes": 48,
+              "no_margin_points": 0.675
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.7125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.775,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 37,
+              "different_terminal_outcomes": 41,
+              "no_margin_points": 0.6875
+            },
+            "with-exchange": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 41,
+              "no_margin_points": 0.6125
+            },
+            "with-maneuver": {
+              "direction_correct": 34,
+              "different_terminal_outcomes": 41,
+              "no_margin_points": 0.6125
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.6625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.6625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.6625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.6625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            },
+            "with-maneuver": {
+              "points": 0.6625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            }
+          },
+          "oracle": 0.7,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 31,
+              "different_terminal_outcomes": 35,
+              "no_margin_points": 0.65
+            },
+            "with-exchange": {
+              "direction_correct": 28,
+              "different_terminal_outcomes": 35,
+              "no_margin_points": 0.6125
+            },
+            "with-maneuver": {
+              "direction_correct": 28,
+              "different_terminal_outcomes": 35,
+              "no_margin_points": 0.6125
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 20,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      }
+    },
+    "mixed": {
+      "false": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.8375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.8375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.8375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.8375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.8375,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.9,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 51,
+              "different_terminal_outcomes": 62,
+              "no_margin_points": 0.7625
+            },
+            "with-exchange": {
+              "direction_correct": 49,
+              "different_terminal_outcomes": 62,
+              "no_margin_points": 0.675
+            },
+            "with-maneuver": {
+              "direction_correct": 49,
+              "different_terminal_outcomes": 62,
+              "no_margin_points": 0.725
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.925,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.925,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.925,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.925,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.925,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.975,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 55,
+              "different_terminal_outcomes": 61,
+              "no_margin_points": 0.85
+            },
+            "with-exchange": {
+              "direction_correct": 50,
+              "different_terminal_outcomes": 61,
+              "no_margin_points": 0.8
+            },
+            "with-maneuver": {
+              "direction_correct": 50,
+              "different_terminal_outcomes": 61,
+              "no_margin_points": 0.8
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.8625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.8625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.8625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.8625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            },
+            "with-maneuver": {
+              "points": 0.8625,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 1
+            }
+          },
+          "oracle": 0.9,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 48,
+              "different_terminal_outcomes": 56,
+              "no_margin_points": 0.775
+            },
+            "with-exchange": {
+              "direction_correct": 45,
+              "different_terminal_outcomes": 56,
+              "no_margin_points": 0.7375
+            },
+            "with-maneuver": {
+              "direction_correct": 46,
+              "different_terminal_outcomes": 56,
+              "no_margin_points": 0.775
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      },
+      "true": {
+        "fixed-three": {
+          "policies": {
+            "heuristic": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.6375,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 18,
+              "different_terminal_outcomes": 21,
+              "no_margin_points": 0.5875
+            },
+            "with-exchange": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 21,
+              "no_margin_points": 0.5875
+            },
+            "with-maneuver": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 21,
+              "no_margin_points": 0.5875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "ridge-slate": {
+          "policies": {
+            "heuristic": {
+              "points": 0.575,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.575,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.575,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.575,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.575,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.6375,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 18,
+              "different_terminal_outcomes": 22,
+              "no_margin_points": 0.5625
+            },
+            "with-exchange": {
+              "direction_correct": 17,
+              "different_terminal_outcomes": 22,
+              "no_margin_points": 0.5125
+            },
+            "with-maneuver": {
+              "direction_correct": 15,
+              "different_terminal_outcomes": 22,
+              "no_margin_points": 0.5
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        },
+        "expanded-refit": {
+          "policies": {
+            "heuristic": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "terminal-rule": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "score-only": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-exchange": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            },
+            "with-maneuver": {
+              "points": 0.6125,
+              "improved": 0,
+              "regressed": 0,
+              "changes": 0
+            }
+          },
+          "oracle": 0.6375,
+          "ranking_diagnostics": {
+            "score-only": {
+              "direction_correct": 25,
+              "different_terminal_outcomes": 25,
+              "no_margin_points": 0.6375
+            },
+            "with-exchange": {
+              "direction_correct": 21,
+              "different_terminal_outcomes": 25,
+              "no_margin_points": 0.6
+            },
+            "with-maneuver": {
+              "direction_correct": 19,
+              "different_terminal_outcomes": 25,
+              "no_margin_points": 0.5875
+            }
+          },
+          "matched": {
+            "score-only/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-exchange/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/heuristic": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/score-only": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            },
+            "with-maneuver/with-exchange": {
+              "delta_points": 0.0,
+              "seeds": 10,
+              "exact_one_sided_p": 1.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "shortlist_audit": {
+    "open": {
+      "points": {
+        "fixed-three": 0.75,
+        "ridge-slate": 0.75,
+        "expanded-refit": 0.75
+      },
+      "ceiling": {
+        "best_union": 0.75,
+        "reachable_union": 0.75,
+        "best_ridge": 0.75
+      },
+      "matched_against_fixed": {
+        "ridge-slate": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0
+        },
+        "expanded-refit": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "better_order_in_ridge": 0,
+      "better_order_only_in_other_lists": 0
+    },
+    "crossing": {
+      "points": {
+        "fixed-three": 0.59375,
+        "ridge-slate": 0.78125,
+        "expanded-refit": 0.78125
+      },
+      "ceiling": {
+        "best_union": 0.84375,
+        "reachable_union": 0.84375,
+        "best_ridge": 0.78125
+      },
+      "matched_against_fixed": {
+        "ridge-slate": {
+          "delta_points": 0.1875,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25
+        },
+        "expanded-refit": {
+          "delta_points": 0.1875,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25
+        }
+      },
+      "better_order_in_ridge": 0,
+      "better_order_only_in_other_lists": 1
+    },
+    "ridge": {
+      "points": {
+        "fixed-three": 0.6875,
+        "ridge-slate": 0.65625,
+        "expanded-refit": 0.59375
+      },
+      "ceiling": {
+        "best_union": 0.8125,
+        "reachable_union": 0.78125,
+        "best_ridge": 0.8125
+      },
+      "matched_against_fixed": {
+        "ridge-slate": {
+          "delta_points": -0.03125,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0
+        },
+        "expanded-refit": {
+          "delta_points": -0.09375,
+          "seeds": 4,
+          "exact_one_sided_p": 0.9375
+        }
+      },
+      "better_order_in_ridge": 4,
+      "better_order_only_in_other_lists": 0
+    },
+    "shield": {
+      "points": {
+        "fixed-three": 0.71875,
+        "ridge-slate": 0.75,
+        "expanded-refit": 0.8125
+      },
+      "ceiling": {
+        "best_union": 0.875,
+        "reachable_union": 0.875,
+        "best_ridge": 0.875
+      },
+      "matched_against_fixed": {
+        "ridge-slate": {
+          "delta_points": 0.03125,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5
+        },
+        "expanded-refit": {
+          "delta_points": 0.09375,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25
+        }
+      },
+      "better_order_in_ridge": 2,
+      "better_order_only_in_other_lists": 0
+    },
+    "spider": {
+      "points": {
+        "fixed-three": 0.875,
+        "ridge-slate": 0.8125,
+        "expanded-refit": 0.75
+      },
+      "ceiling": {
+        "best_union": 0.875,
+        "reachable_union": 0.875,
+        "best_ridge": 0.8125
+      },
+      "matched_against_fixed": {
+        "ridge-slate": {
+          "delta_points": -0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0
+        },
+        "expanded-refit": {
+          "delta_points": -0.125,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "better_order_in_ridge": 0,
+      "better_order_only_in_other_lists": 1
+    },
+    "all": {
+      "points": {
+        "fixed-three": 0.725,
+        "ridge-slate": 0.75,
+        "expanded-refit": 0.7375
+      },
+      "ceiling": {
+        "best_union": 0.83125,
+        "reachable_union": 0.825,
+        "best_ridge": 0.80625
+      },
+      "matched_against_fixed": {
+        "ridge-slate": {
+          "delta_points": 0.025,
+          "seeds": 20,
+          "exact_one_sided_p": 0.328125
+        },
+        "expanded-refit": {
+          "delta_points": 0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.44921875
+        }
+      },
+      "better_order_in_ridge": 6,
+      "better_order_only_in_other_lists": 2
+    }
+  },
+  "forecast_misses": [
+    {
+      "seed": 20264248,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "tick": 60,
+      "current": [
+        4,
+        0,
+        2
+      ],
+      "current_points": 0.0,
+      "current_gain_160_320": [
+        316.4785,
+        0.0504
+      ],
+      "better": [
+        {
+          "order": [
+            2,
+            0,
+            2
+          ],
+          "points": 1.0,
+          "gain_160_320": [
+            316.4501,
+            316.5251
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20264249,
+      "family": "shield",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Allied",
+      "tick": 0,
+      "current": [
+        4,
+        4,
+        5
+      ],
+      "current_points": 0.0,
+      "current_gain_160_320": [
+        -0.1451,
+        315.6363
+      ],
+      "better": [
+        {
+          "order": [
+            3,
+            0,
+            0
+          ],
+          "points": 1.0,
+          "gain_160_320": [
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20264253,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "tick": 0,
+      "current": [
+        3,
+        0,
+        0
+      ],
+      "current_points": 0.0,
+      "current_gain_160_320": [
+        0.0,
+        0.0
+      ],
+      "better": [
+        {
+          "order": [
+            0,
+            0,
+            0
+          ],
+          "points": 0.5,
+          "gain_160_320": [
+            1.4205,
+            -312.3834
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20264253,
+      "family": "ridge",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": true,
+      "side": "Enemy",
+      "tick": 0,
+      "current": [
+        4,
+        2,
+        9
+      ],
+      "current_points": 0.5,
+      "current_gain_160_320": [
+        22.7092,
+        -217.7791
+      ],
+      "better": [
+        {
+          "order": [
+            2,
+            0,
+            2
+          ],
+          "points": 1.0,
+          "gain_160_320": [
+            -1.7286,
+            0.8431
+          ]
+        },
+        {
+          "order": [
+            3,
+            0,
+            0
+          ],
+          "points": 1.0,
+          "gain_160_320": [
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20264258,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Allied",
+      "tick": 60,
+      "current": [
+        2,
+        0,
+        0
+      ],
+      "current_points": 0.0,
+      "current_gain_160_320": [
+        737.6891,
+        638.2588
+      ],
+      "better": [
+        {
+          "order": [
+            4,
+            0,
+            3
+          ],
+          "points": 0.5,
+          "gain_160_320": [
+            432.9504,
+            638.379
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20264259,
+      "family": "shield",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Enemy",
+      "tick": 0,
+      "current": [
+        4,
+        4,
+        5
+      ],
+      "current_points": 0.0,
+      "current_gain_160_320": [
+        50.0342,
+        -380.7373
+      ],
+      "better": [
+        {
+          "order": [
+            2,
+            0,
+            4
+          ],
+          "points": 1.0,
+          "gain_160_320": [
+            49.9042,
+            303.1249
+          ]
+        }
+      ]
+    }
+  ],
+  "changed_decisions": [
+    {
+      "seed": 20264245,
+      "family": "spider",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Allied",
+      "slates": {
+        "fixed-three": {
+          "orders": {
+            "heuristic": [
+              1,
+              0,
+              0
+            ],
+            "terminal-rule": [
+              1,
+              0,
+              0
+            ],
+            "score-only": [
+              1,
+              0,
+              0
+            ],
+            "with-exchange": [
+              1,
+              0,
+              0
+            ],
+            "with-maneuver": [
+              1,
+              0,
+              0
+            ]
+          },
+          "points": {
+            "heuristic": 1.0,
+            "terminal-rule": 1.0,
+            "score-only": 1.0,
+            "with-exchange": 1.0,
+            "with-maneuver": 1.0
+          },
+          "oracle": 1.0,
+          "ranks": {
+            "score-only": {
+              "best": [
+                1,
+                0,
+                0
+              ],
+              "correct": 2,
+              "ambiguous": 2
+            },
+            "with-exchange": {
+              "best": [
+                1,
+                0,
+                0
+              ],
+              "correct": 2,
+              "ambiguous": 2
+            },
+            "with-maneuver": {
+              "best": [
+                1,
+                0,
+                0
+              ],
+              "correct": 2,
+              "ambiguous": 2
+            }
+          },
+          "no_margin_points": {
+            "score-only": 1.0,
+            "with-exchange": 1.0,
+            "with-maneuver": 1.0
+          }
+        },
+        "ridge-slate": {
+          "orders": {
+            "heuristic": [
+              1,
+              0,
+              1
+            ],
+            "terminal-rule": [
+              1,
+              0,
+              1
+            ],
+            "score-only": [
+              1,
+              0,
+              1
+            ],
+            "with-exchange": [
+              1,
+              0,
+              1
+            ],
+            "with-maneuver": [
+              1,
+              0,
+              1
+            ]
+          },
+          "points": {
+            "heuristic": 1.0,
+            "terminal-rule": 1.0,
+            "score-only": 1.0,
+            "with-exchange": 1.0,
+            "with-maneuver": 1.0
+          },
+          "oracle": 1.0,
+          "ranks": {
+            "score-only": {
+              "best": [
+                1,
+                0,
+                1
+              ],
+              "correct": 3,
+              "ambiguous": 3
+            },
+            "with-exchange": {
+              "best": [
+                1,
+                0,
+                1
+              ],
+              "correct": 3,
+              "ambiguous": 3
+            },
+            "with-maneuver": {
+              "best": [
+                1,
+                0,
+                1
+              ],
+              "correct": 3,
+              "ambiguous": 3
+            }
+          },
+          "no_margin_points": {
+            "score-only": 1.0,
+            "with-exchange": 1.0,
+            "with-maneuver": 1.0
+          }
+        },
+        "expanded-refit": {
+          "orders": {
+            "heuristic": [
+              2,
+              1,
+              2
+            ],
+            "terminal-rule": [
+              2,
+              1,
+              2
+            ],
+            "score-only": [
+              2,
+              1,
+              2
+            ],
+            "with-exchange": [
+              4,
+              0,
+              2
+            ],
+            "with-maneuver": [
+              4,
+              0,
+              2
+            ]
+          },
+          "points": {
+            "heuristic": 0.0,
+            "terminal-rule": 0.0,
+            "score-only": 0.0,
+            "with-exchange": 0.0,
+            "with-maneuver": 0.0
+          },
+          "oracle": 0.0,
+          "ranks": {
+            "score-only": {
+              "best": [
+                4,
+                0,
+                2
+              ],
+              "correct": 0,
+              "ambiguous": 0
+            },
+            "with-exchange": {
+              "best": [
+                4,
+                0,
+                2
+              ],
+              "correct": 0,
+              "ambiguous": 0
+            },
+            "with-maneuver": {
+              "best": [
+                4,
+                0,
+                2
+              ],
+              "correct": 0,
+              "ambiguous": 0
+            }
+          },
+          "no_margin_points": {
+            "score-only": 0.0,
+            "with-exchange": 0.0,
+            "with-maneuver": 0.0
+          }
+        }
+      }
+    }
+  ]
+}

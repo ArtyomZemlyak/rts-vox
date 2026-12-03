@@ -1,0 +1,480 @@
+{
+  "run": "rts-vox-contact-near-tie-v1",
+  "report_version": 30,
+  "index_sha256": "3bf7f008c09575541eb3ae82f2bc36842758a1ff6a4daabea13a8732f505aec0",
+  "assets": {
+    "scorer": "db5910a71c3751c2bc5a10db524ede3b8ccf69c6388aaa9adca977ab9efcb2f3",
+    "models": "1ddbf3b37f8cc0d6f83614233a30555baa221ba4f3ad45fdf7fa6c2084caacfe",
+    "corpus": "9d195e75b4aee1e6482c402a2be22ce6fab7a1faf91b7980f12091ede591bc52",
+    "history": "ec413ca28d51c7c6b507827d24f98dc460a38539f9d9816f414a2925f03dbc69",
+    "fresh": "8797f62278db50e6365c9ee67f668b0d90a35ae754f0df9a36931386d1db2440"
+  },
+  "results": {
+    "history": {
+      "states": 72,
+      "report": {
+        "fixed-three": {
+          "points": {
+            "heuristic": 0.6319444444444444,
+            "near-tie": 0.6388888888888888
+          },
+          "improved": 1,
+          "regressed": 0,
+          "rechecked": 3,
+          "changed": 2,
+          "planned_extra_ticks": 960,
+          "matched": {
+            "delta_points": 0.006944444444444444,
+            "seeds": 18,
+            "exact_one_sided_p": 0.5
+          }
+        },
+        "ridge-slate": {
+          "points": {
+            "heuristic": 0.7291666666666666,
+            "near-tie": 0.7291666666666666
+          },
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 6,
+          "changed": 0,
+          "planned_extra_ticks": 1920,
+          "matched": {
+            "delta_points": 0.0,
+            "seeds": 18,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "expanded-refit": {
+          "points": {
+            "heuristic": 0.7361111111111112,
+            "near-tie": 0.7361111111111112
+          },
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 6,
+          "changed": 2,
+          "planned_extra_ticks": 1920,
+          "matched": {
+            "delta_points": 0.0,
+            "seeds": 18,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "outcome_changes": [
+        {
+          "seed": 20264061,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": true,
+          "side": "Enemy",
+          "slates": {
+            "fixed-three": {
+              "points": [
+                0.5,
+                1.0
+              ],
+              "original": [
+                0,
+                0,
+                0
+              ],
+              "updated": [
+                2,
+                0,
+                0
+              ],
+              "rechecked": [
+                2,
+                0,
+                0
+              ],
+              "planned_extra_ticks": 320
+            },
+            "ridge-slate": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                2,
+                0,
+                0
+              ],
+              "updated": [
+                2,
+                0,
+                0
+              ],
+              "rechecked": null,
+              "planned_extra_ticks": 0
+            },
+            "expanded-refit": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                4,
+                3,
+                16
+              ],
+              "updated": [
+                4,
+                3,
+                16
+              ],
+              "rechecked": null,
+              "planned_extra_ticks": 0
+            }
+          }
+        }
+      ]
+    },
+    "fresh": {
+      "states": 80,
+      "report": {
+        "fixed-three": {
+          "points": {
+            "heuristic": 0.725,
+            "near-tie": 0.7375
+          },
+          "improved": 1,
+          "regressed": 0,
+          "rechecked": 15,
+          "changed": 5,
+          "planned_extra_ticks": 4800,
+          "matched": {
+            "delta_points": 0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5
+          }
+        },
+        "ridge-slate": {
+          "points": {
+            "heuristic": 0.75,
+            "near-tie": 0.775
+          },
+          "improved": 2,
+          "regressed": 0,
+          "rechecked": 13,
+          "changed": 5,
+          "planned_extra_ticks": 4160,
+          "matched": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25
+          }
+        },
+        "expanded-refit": {
+          "points": {
+            "heuristic": 0.7375,
+            "near-tie": 0.725
+          },
+          "improved": 0,
+          "regressed": 1,
+          "rechecked": 11,
+          "changed": 1,
+          "planned_extra_ticks": 3520,
+          "matched": {
+            "delta_points": -0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "outcome_changes": [
+        {
+          "seed": 20264246,
+          "family": "open",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": false,
+          "side": "Enemy",
+          "slates": {
+            "fixed-three": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                1,
+                0,
+                0
+              ],
+              "updated": [
+                1,
+                0,
+                0
+              ],
+              "rechecked": null,
+              "planned_extra_ticks": 0
+            },
+            "ridge-slate": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                2,
+                0,
+                4
+              ],
+              "updated": [
+                2,
+                0,
+                4
+              ],
+              "rechecked": null,
+              "planned_extra_ticks": 0
+            },
+            "expanded-refit": {
+              "points": [
+                1.0,
+                0.0
+              ],
+              "original": [
+                2,
+                0,
+                4
+              ],
+              "updated": [
+                4,
+                1,
+                4
+              ],
+              "rechecked": [
+                4,
+                1,
+                4
+              ],
+              "planned_extra_ticks": 320
+            }
+          }
+        },
+        {
+          "seed": 20264247,
+          "family": "crossing",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "slates": {
+            "fixed-three": {
+              "points": [
+                0.0,
+                1.0
+              ],
+              "original": [
+                1,
+                0,
+                1
+              ],
+              "updated": [
+                1,
+                0,
+                3
+              ],
+              "rechecked": [
+                1,
+                0,
+                3
+              ],
+              "planned_extra_ticks": 320
+            },
+            "ridge-slate": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                4,
+                0,
+                3
+              ],
+              "updated": [
+                4,
+                0,
+                3
+              ],
+              "rechecked": [
+                1,
+                0,
+                3
+              ],
+              "planned_extra_ticks": 320
+            },
+            "expanded-refit": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                4,
+                0,
+                3
+              ],
+              "updated": [
+                4,
+                0,
+                3
+              ],
+              "rechecked": [
+                1,
+                0,
+                3
+              ],
+              "planned_extra_ticks": 320
+            }
+          }
+        },
+        {
+          "seed": 20264248,
+          "family": "ridge",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": false,
+          "side": "Enemy",
+          "slates": {
+            "fixed-three": {
+              "points": [
+                0.0,
+                0.0
+              ],
+              "original": [
+                3,
+                0,
+                0
+              ],
+              "updated": [
+                3,
+                0,
+                0
+              ],
+              "rechecked": null,
+              "planned_extra_ticks": 0
+            },
+            "ridge-slate": {
+              "points": [
+                0.0,
+                1.0
+              ],
+              "original": [
+                4,
+                0,
+                2
+              ],
+              "updated": [
+                2,
+                0,
+                2
+              ],
+              "rechecked": [
+                2,
+                0,
+                2
+              ],
+              "planned_extra_ticks": 320
+            },
+            "expanded-refit": {
+              "points": [
+                0.0,
+                0.0
+              ],
+              "original": [
+                4,
+                0,
+                2
+              ],
+              "updated": [
+                4,
+                0,
+                2
+              ],
+              "rechecked": null,
+              "planned_extra_ticks": 0
+            }
+          }
+        },
+        {
+          "seed": 20264259,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": true,
+          "side": "Enemy",
+          "slates": {
+            "fixed-three": {
+              "points": [
+                0.0,
+                0.0
+              ],
+              "original": [
+                0,
+                0,
+                0
+              ],
+              "updated": [
+                1,
+                0,
+                1
+              ],
+              "rechecked": [
+                1,
+                0,
+                1
+              ],
+              "planned_extra_ticks": 320
+            },
+            "ridge-slate": {
+              "points": [
+                0.0,
+                1.0
+              ],
+              "original": [
+                4,
+                4,
+                5
+              ],
+              "updated": [
+                2,
+                0,
+                4
+              ],
+              "rechecked": [
+                2,
+                0,
+                4
+              ],
+              "planned_extra_ticks": 320
+            },
+            "expanded-refit": {
+              "points": [
+                1.0,
+                1.0
+              ],
+              "original": [
+                2,
+                0,
+                4
+              ],
+              "updated": [
+                2,
+                0,
+                4
+              ],
+              "rechecked": [
+                0,
+                0,
+                0
+              ],
+              "planned_extra_ticks": 320
+            }
+          }
+        }
+      ]
+    }
+  }
+}
