@@ -11,7 +11,7 @@ pub(super) use positions::firing_terrain;
 pub(super) use search::{benchmark_search, probe_replan, probe_search};
 pub(super) use search::{
     OpeningOrderPolicy, META_COMBINED_ROUTES, META_ORDER_ACTIONS, META_PAIRED_ORDERS, META_REACTIVE_ORDERS,
-    META_ROLE_ORDERS,
+    META_FORMATION_ORDERS, META_ROLE_ORDERS,
 };
 
 const INPUTS: usize = META_INPUTS + 6;
@@ -673,7 +673,7 @@ fn continue_aim(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ShotCommitment {
     actor: usize,
     target: usize,

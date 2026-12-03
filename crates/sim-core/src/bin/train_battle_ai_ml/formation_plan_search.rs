@@ -381,6 +381,7 @@ const REACTIVE_FLANKS: [(&str, FlankRelease); 4] = [
 ];
 pub(in super::super) const META_REACTIVE_ORDERS: usize = REACTIVE_FLANKS.len();
 pub(in super::super) const META_ROLE_ORDERS: usize = 6;
+pub(in super::super) const META_FORMATION_ORDERS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlankRelease {
@@ -418,6 +419,7 @@ pub(in super::super) struct OpeningOrderPolicy {
     previous_target: Option<usize>,
     release: FlankRelease,
     first_attack: Option<(usize, usize)>,
+    committed: [Option<ShotCommitment>; 2],
 }
 
 impl OpeningOrderPolicy {
@@ -428,7 +430,11 @@ impl OpeningOrderPolicy {
         ticks: u32,
         action: usize,
         paired_flanks: bool,
+        formation_start: usize,
     ) -> Option<Self> {
+        if let Some(formation) = action.checked_sub(formation_start) {
+            return Self::formation_option(world, observation, allied, formation);
+        }
         let reactive_start = FIRST_PAIRED_ORDER + usize::from(paired_flanks) * META_PAIRED_ORDERS;
         if (FIRST_PAIRED_ORDER..reactive_start).contains(&action) {
             let routes = paired_flank_routes(world, observation, allied)?;
@@ -448,17 +454,65 @@ impl OpeningOrderPolicy {
         ticks: u32,
         count: usize,
         paired_flanks: bool,
+        formation_start: usize,
     ) -> impl Iterator<Item = Option<Self>> + 'a {
         let branches = branches(world, observation, allied, ticks);
         let reactive_start = FIRST_PAIRED_ORDER + usize::from(paired_flanks) * META_PAIRED_ORDERS;
         let paired = paired_flanks.then(|| paired_flank_routes(world, observation, allied)).flatten();
         (0..count).map(move |action| {
-            if (FIRST_PAIRED_ORDER..reactive_start).contains(&action) {
+            if let Some(formation) = action.checked_sub(formation_start) {
+                Self::formation_option(world, observation, allied, formation)
+            } else if (FIRST_PAIRED_ORDER..reactive_start).contains(&action) {
                 paired.map(|routes| Self::paired(routes, action == FIRST_PAIRED_ORDER + 1))
             } else {
                 Self::single(&branches, world, observation, allied, action, reactive_start)
             }
         })
+    }
+
+    fn formation_option(
+        world: &BlastRange,
+        observation: &Observation,
+        allied: bool,
+        formation: usize,
+    ) -> Option<Self> {
+        let mut policy = Self {
+            plan: base_contact_branch([0; super::INPUTS]).plan,
+            previous_target: None,
+            release: FlankRelease::Arrival,
+            first_attack: None,
+            committed: [None; 2],
+        };
+        match formation {
+            0 | 1 => {
+                let mut choices = vec![base_contact_branch([0; super::INPUTS])];
+                append_coordinated_approach(&mut choices, world, observation, allied, formation == 0);
+                policy.plan = choices.into_iter().nth(1)?.plan;
+            }
+            2 => {
+                let model = world.battle_ai_ml_tuning(allied);
+                let ordinary = decide_tactical_ml(
+                    world, world.enemy_ai_tuning(), world.enemy_ai_radii(), observation, allied, model,
+                );
+                let available = available_shooters(world, observation, &ordinary);
+                let (actors, target) = choose_ready_pair(world, observation, allied, &available)?;
+                policy.plan.targeting = Targeting::Autonomous;
+                policy.committed = actors.map(|actor| Some(ShotCommitment {
+                    actor, target, release_after: u64::from(world.battle.actors[actor].fired) + 1,
+                }));
+            }
+            3 => {
+                let routes = positions::suppression_routes(world, observation, allied);
+                if routes.is_empty() {
+                    return None;
+                }
+                policy.plan.routes = routes;
+                policy.plan.targeting = Targeting::CooperativeSalvo { initial: [None; 4] };
+                policy.release = FlankRelease::LoadedInLane;
+            }
+            _ => return None,
+        }
+        Some(policy)
     }
 
     fn single(
@@ -512,6 +566,7 @@ impl OpeningOrderPolicy {
             previous_target: None,
             release: FlankRelease::Arrival,
             first_attack: None,
+            committed: [None; 2],
         }
     }
 
@@ -543,7 +598,7 @@ impl OpeningOrderPolicy {
             }
             plan
         };
-        Some(Self { plan, previous_target: None, release, first_attack: None })
+        Some(Self { plan, previous_target: None, release, first_attack: None, committed: [None; 2] })
     }
 
     pub(in super::super) fn describe(&self, proposals: &[Decision]) -> [i32; 8] {
@@ -575,7 +630,13 @@ impl OpeningOrderPolicy {
         allied: bool,
     ) -> Vec<Decision> {
         if self.plan.strategy.assigns_positions() && !self.plan.routes.is_empty() {
-            let ready = positions::ready_shooters(world, observation, allied);
+            let target = self.plan.targeting.shared_target();
+            if target.is_some_and(|id| !observation.units[id].alive || !observation.units[id].armed) {
+                self.plan.routes.clear();
+            }
+            let ready = positions::ready_shooters_with_cover(
+                world, observation, allied, target, matches!(self.plan.targeting, Targeting::Screened(_)),
+            );
             self.plan.routes.retain(|route| !ready.contains(&route.actor));
         } else if self.release != FlankRelease::Arrival {
             self.plan.routes.retain(|route| {
@@ -610,6 +671,9 @@ impl OpeningOrderPolicy {
         );
         if matches!(self.plan.targeting, Targeting::CooperativeSalvo { .. }) {
             targeting::update_salvo_with_moves(world, observation, allied, &mut proposals);
+        }
+        if self.committed.iter().any(Option::is_some) {
+            continue_salvo(world, observation, &mut self.committed, &mut proposals, None);
         }
         if let Some((actor, target)) = self.first_attack.take() {
             let order = AiOrder::Attack(target);

@@ -1,0 +1,901 @@
+{
+  "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c",
+  "labels": {
+    "run_id": "rts-vox-meta-formation-labels-v1",
+    "generation": "ff0898423c324a1d110a4572220426b6cd4d3c5b57ea0881242835d5f6c82a4b",
+    "inject": {
+      "command_id": "cmd_06f9bb56653d9db7a869a022b3a17804",
+      "event_seq": 8
+    },
+    "final_report_seq": 30,
+    "report_http_status": 200,
+    "raw_index": "meta-opening-formation-labels-index.json",
+    "raw_sha256": "9f6bff161399601cccdfd30b268141a3430980fa6b8072b918e413318c93612f"
+  },
+  "fit": {
+    "run_id": "rts-vox-meta-formations-v1",
+    "generation": "f12892484017c03dfc5dc0fcb065b2bdd184826e9e50e99c6092df3f0afa2818",
+    "inject": {
+      "command_id": "cmd_76d750039d865226c559a51609acd31d",
+      "event_seq": 8
+    },
+    "final_report_seq": 31,
+    "report_http_status": 200,
+    "raw_index": "meta-opening-formations-index.json",
+    "raw_sha256": "22eb0d6b1b3df3b0e8729c05541c7e33de3eb69b5e7c7e5e98057ec209d13d0f"
+  },
+  "verified_tables": 188,
+  "coverage": {
+    "covered": 103,
+    "approach": 105,
+    "volley": 63,
+    "withdraw": 24,
+    "preview_rows": 295,
+    "v18/prior": 152,
+    "v18/simulated": 112,
+    "v18/resolved": 183,
+    "salvo/prior": 152,
+    "salvo/simulated": 44,
+    "salvo-or-pressure/prior": 152,
+    "salvo-or-pressure/same-policy": 19,
+    "salvo-or-pressure/simulated": 25
+  },
+  "label_cpu_seconds": 1193.640625,
+  "cpu_by_stage": {
+    "descriptors": 120.125,
+    "preview": 539.828125,
+    "terminal": 533.6875
+  },
+  "worker_sha256": "a8f8b1375a42ad179e25d9aa20cf258cb7d6af38aae34035ac2da53f71faab68",
+  "scorer_sha256": "926e01173692f17dad076ee8080f6d08303ea06efacec9c4643365f96076524a",
+  "training": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.7777777777777778,
+          "fixed-160-400": 0.6388888888888888,
+          "covered": 0.6527777777777778,
+          "approach": 0.6388888888888888,
+          "volley": 0.6388888888888888,
+          "withdraw": 0.6388888888888888,
+          "geometry": 0.6388888888888888,
+          "learned": 0.7916666666666666,
+          "oracle": 0.875
+        },
+        "open": {
+          "fixed-320": 0.7916666666666666,
+          "fixed-160-400": 0.7777777777777778,
+          "covered": 0.875,
+          "approach": 0.875,
+          "volley": 0.7638888888888888,
+          "withdraw": 0.7777777777777778,
+          "geometry": 0.8333333333333334,
+          "learned": 0.7777777777777778,
+          "oracle": 0.9027777777777778
+        },
+        "ridge": {
+          "fixed-320": 0.7222222222222222,
+          "fixed-160-400": 0.6944444444444444,
+          "covered": 0.7083333333333334,
+          "approach": 0.6805555555555556,
+          "volley": 0.6944444444444444,
+          "withdraw": 0.6944444444444444,
+          "geometry": 0.6944444444444444,
+          "learned": 0.7361111111111112,
+          "oracle": 0.7361111111111112
+        },
+        "shield": {
+          "fixed-320": 0.5833333333333334,
+          "fixed-160-400": 0.5833333333333334,
+          "covered": 0.5833333333333334,
+          "approach": 0.5833333333333334,
+          "volley": 0.5833333333333334,
+          "withdraw": 0.5833333333333334,
+          "geometry": 0.5833333333333334,
+          "learned": 0.5833333333333334,
+          "oracle": 0.5833333333333334
+        },
+        "spider": {
+          "fixed-320": 0.4722222222222222,
+          "fixed-160-400": 0.4861111111111111,
+          "covered": 0.5277777777777778,
+          "approach": 0.5138888888888888,
+          "volley": 0.4861111111111111,
+          "withdraw": 0.4861111111111111,
+          "geometry": 0.4861111111111111,
+          "learned": 0.5277777777777778,
+          "oracle": 0.5277777777777778
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.6833333333333333,
+          "fixed-160-400": 0.625,
+          "covered": 0.6583333333333333,
+          "approach": 0.6416666666666667,
+          "volley": 0.625,
+          "withdraw": 0.625,
+          "geometry": 0.6416666666666667,
+          "learned": 0.675,
+          "oracle": 0.725
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.6,
+          "fixed-160-400": 0.5916666666666667,
+          "covered": 0.625,
+          "approach": 0.6,
+          "volley": 0.5916666666666667,
+          "withdraw": 0.5916666666666667,
+          "geometry": 0.6083333333333333,
+          "learned": 0.6416666666666667,
+          "oracle": 0.675
+        },
+        "v18": {
+          "fixed-320": 0.725,
+          "fixed-160-400": 0.6916666666666667,
+          "covered": 0.725,
+          "approach": 0.7333333333333333,
+          "volley": 0.6833333333333333,
+          "withdraw": 0.6916666666666667,
+          "geometry": 0.6916666666666667,
+          "learned": 0.7333333333333333,
+          "oracle": 0.775
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.6888888888888889,
+          "fixed-160-400": 0.6166666666666667,
+          "covered": 0.6722222222222223,
+          "approach": 0.6555555555555556,
+          "volley": 0.6166666666666667,
+          "withdraw": 0.6166666666666667,
+          "geometry": 0.6444444444444445,
+          "learned": 0.7,
+          "oracle": 0.7611111111111111
+        },
+        "generated": {
+          "fixed-320": 0.65,
+          "fixed-160-400": 0.6555555555555556,
+          "covered": 0.6666666666666666,
+          "approach": 0.6611111111111111,
+          "volley": 0.65,
+          "withdraw": 0.6555555555555556,
+          "geometry": 0.65,
+          "learned": 0.6666666666666666,
+          "oracle": 0.6888888888888889
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.6,
+          "fixed-160-400": 0.5722222222222222,
+          "covered": 0.6333333333333333,
+          "approach": 0.6,
+          "volley": 0.5722222222222222,
+          "withdraw": 0.5722222222222222,
+          "geometry": 0.6055555555555555,
+          "learned": 0.6222222222222222,
+          "oracle": 0.6555555555555556
+        },
+        "standard": {
+          "fixed-320": 0.7388888888888889,
+          "fixed-160-400": 0.7,
+          "covered": 0.7055555555555556,
+          "approach": 0.7166666666666667,
+          "volley": 0.6944444444444444,
+          "withdraw": 0.7,
+          "geometry": 0.6888888888888889,
+          "learned": 0.7444444444444445,
+          "oracle": 0.7944444444444444
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "fixed-320": {
+          "delta_points": 0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 0.125
+        },
+        "fixed-160-400": {
+          "delta_points": 0.04722222222222222,
+          "seeds": 6,
+          "exact_one_sided_p": 0.03125
+        },
+        "geometry": {
+          "delta_points": 0.03611111111111111,
+          "seeds": 6,
+          "exact_one_sided_p": 0.03125
+        }
+      },
+      "crossing": {
+        "fixed-320": {
+          "delta_points": 0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-160-400": {
+          "delta_points": 0.1527777777777778,
+          "seeds": 6,
+          "exact_one_sided_p": 0.125
+        },
+        "geometry": {
+          "delta_points": 0.1527777777777778,
+          "seeds": 6,
+          "exact_one_sided_p": 0.0625
+        }
+      },
+      "open": {
+        "fixed-320": {
+          "delta_points": -0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": -0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.875
+        }
+      },
+      "ridge": {
+        "fixed-320": {
+          "delta_points": 0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-160-400": {
+          "delta_points": 0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "geometry": {
+          "delta_points": 0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        }
+      },
+      "shield": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "spider": {
+        "fixed-320": {
+          "delta_points": 0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "fixed-160-400": {
+          "delta_points": 0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "geometry": {
+          "delta_points": 0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 49044,
+      "fixed-160-400": 45562,
+      "covered": 45596,
+      "approach": 45794,
+      "volley": 45377,
+      "withdraw": 45337,
+      "geometry": 45728,
+      "learned": 45447,
+      "oracle": 45689
+    },
+    "nominated": {
+      "fixed-320/fixed-320": 60,
+      "fixed-160-400/fixed-160-400": 60,
+      "covered/covered": 52,
+      "approach/approach": 54,
+      "volley/volley": 32,
+      "withdraw/withdraw": 13,
+      "geometry/volley": 30,
+      "learned/covered": 29,
+      "oracle/fixed-160-400": 49,
+      "covered/fixed-160-400": 8,
+      "approach/fixed-160-400": 6,
+      "withdraw/fixed-160-400": 47,
+      "learned/fixed-160-400": 17,
+      "volley/fixed-160-400": 28,
+      "geometry/covered": 24,
+      "learned/approach": 14,
+      "oracle/covered": 8,
+      "oracle/approach": 3,
+      "geometry/withdraw": 6
+    },
+    "executed_variants": {
+      "approach/approach": 9,
+      "volley/volley": 2,
+      "geometry/volley": 2,
+      "oracle/approach": 2,
+      "covered/covered": 11,
+      "learned/covered": 3,
+      "oracle/covered": 6,
+      "geometry/covered": 5,
+      "learned/approach": 1
+    },
+    "direct_v18_improvements": {
+      "covered": 7,
+      "approach": 6,
+      "volley": 0,
+      "withdraw": 0
+    },
+    "points": {
+      "fixed-320": 0.6694444444444444,
+      "fixed-160-400": 0.6361111111111111,
+      "covered": 0.6694444444444444,
+      "approach": 0.6583333333333333,
+      "volley": 0.6333333333333333,
+      "withdraw": 0.6361111111111111,
+      "geometry": 0.6472222222222223,
+      "learned": 0.6833333333333333,
+      "oracle": 0.725
+    }
+  },
+  "transfer": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.9027777777777778,
+          "fixed-160-400": 0.9027777777777778,
+          "covered": 0.9166666666666666,
+          "approach": 0.9166666666666666,
+          "volley": 0.8333333333333334,
+          "withdraw": 0.9027777777777778,
+          "geometry": 0.8333333333333334,
+          "learned": 0.8611111111111112,
+          "oracle": 0.9166666666666666
+        },
+        "open": {
+          "fixed-320": 0.875,
+          "fixed-160-400": 0.9027777777777778,
+          "covered": 0.8472222222222222,
+          "approach": 0.7916666666666666,
+          "volley": 0.8888888888888888,
+          "withdraw": 0.9027777777777778,
+          "geometry": 0.8333333333333334,
+          "learned": 0.875,
+          "oracle": 0.9027777777777778
+        },
+        "ridge": {
+          "fixed-320": 0.6111111111111112,
+          "fixed-160-400": 0.7361111111111112,
+          "covered": 0.7222222222222222,
+          "approach": 0.7361111111111112,
+          "volley": 0.7222222222222222,
+          "withdraw": 0.7361111111111112,
+          "geometry": 0.7222222222222222,
+          "learned": 0.6666666666666666,
+          "oracle": 0.7916666666666666
+        },
+        "shield": {
+          "fixed-320": 0.5416666666666666,
+          "fixed-160-400": 0.5138888888888888,
+          "covered": 0.5138888888888888,
+          "approach": 0.5972222222222222,
+          "volley": 0.5138888888888888,
+          "withdraw": 0.5138888888888888,
+          "geometry": 0.5138888888888888,
+          "learned": 0.5138888888888888,
+          "oracle": 0.5972222222222222
+        },
+        "spider": {
+          "fixed-320": 0.8333333333333334,
+          "fixed-160-400": 0.8333333333333334,
+          "covered": 0.8333333333333334,
+          "approach": 0.8333333333333334,
+          "volley": 0.8333333333333334,
+          "withdraw": 0.8333333333333334,
+          "geometry": 0.8333333333333334,
+          "learned": 0.8333333333333334,
+          "oracle": 0.8333333333333334
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.75,
+          "fixed-160-400": 0.7916666666666666,
+          "covered": 0.8,
+          "approach": 0.7916666666666666,
+          "volley": 0.7833333333333333,
+          "withdraw": 0.7916666666666666,
+          "geometry": 0.7833333333333333,
+          "learned": 0.7583333333333333,
+          "oracle": 0.825
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.7333333333333333,
+          "fixed-160-400": 0.7416666666666667,
+          "covered": 0.7166666666666667,
+          "approach": 0.725,
+          "volley": 0.7333333333333333,
+          "withdraw": 0.7416666666666667,
+          "geometry": 0.7,
+          "learned": 0.7083333333333334,
+          "oracle": 0.775
+        },
+        "v18": {
+          "fixed-320": 0.775,
+          "fixed-160-400": 0.8,
+          "covered": 0.7833333333333333,
+          "approach": 0.8083333333333333,
+          "volley": 0.7583333333333333,
+          "withdraw": 0.8,
+          "geometry": 0.7583333333333333,
+          "learned": 0.7833333333333333,
+          "oracle": 0.825
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.75,
+          "fixed-160-400": 0.7833333333333333,
+          "covered": 0.7611111111111111,
+          "approach": 0.7555555555555555,
+          "volley": 0.7833333333333333,
+          "withdraw": 0.7833333333333333,
+          "geometry": 0.7611111111111111,
+          "learned": 0.75,
+          "oracle": 0.8166666666666667
+        },
+        "generated": {
+          "fixed-320": 0.7555555555555555,
+          "fixed-160-400": 0.7722222222222223,
+          "covered": 0.7722222222222223,
+          "approach": 0.7944444444444444,
+          "volley": 0.7333333333333333,
+          "withdraw": 0.7722222222222223,
+          "geometry": 0.7333333333333333,
+          "learned": 0.75,
+          "oracle": 0.8
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.7222222222222222,
+          "fixed-160-400": 0.7388888888888889,
+          "covered": 0.7111111111111111,
+          "approach": 0.7222222222222222,
+          "volley": 0.7222222222222222,
+          "withdraw": 0.7388888888888889,
+          "geometry": 0.7111111111111111,
+          "learned": 0.7388888888888889,
+          "oracle": 0.7388888888888889
+        },
+        "standard": {
+          "fixed-320": 0.7833333333333333,
+          "fixed-160-400": 0.8166666666666667,
+          "covered": 0.8222222222222222,
+          "approach": 0.8277777777777777,
+          "volley": 0.7944444444444444,
+          "withdraw": 0.8166666666666667,
+          "geometry": 0.7833333333333333,
+          "learned": 0.7611111111111111,
+          "oracle": 0.8777777777777778
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "fixed-320": {
+          "delta_points": -0.002777777777777778,
+          "seeds": 6,
+          "exact_one_sided_p": 0.546875
+        },
+        "fixed-160-400": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.875
+        },
+        "geometry": {
+          "delta_points": 0.002777777777777778,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "crossing": {
+        "fixed-320": {
+          "delta_points": -0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "fixed-160-400": {
+          "delta_points": -0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "geometry": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "open": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "fixed-160-400": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "ridge": {
+        "fixed-320": {
+          "delta_points": 0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.375
+        },
+        "fixed-160-400": {
+          "delta_points": -0.06944444444444445,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": -0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        }
+      },
+      "shield": {
+        "fixed-320": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "spider": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 46844,
+      "fixed-160-400": 44260,
+      "covered": 44371,
+      "approach": 44275,
+      "volley": 43517,
+      "withdraw": 44235,
+      "geometry": 44053,
+      "learned": 44315,
+      "oracle": 43989
+    },
+    "nominated": {
+      "fixed-320/fixed-320": 60,
+      "fixed-160-400/fixed-160-400": 60,
+      "covered/covered": 51,
+      "approach/approach": 51,
+      "volley/fixed-160-400": 29,
+      "withdraw/fixed-160-400": 49,
+      "geometry/covered": 28,
+      "learned/covered": 31,
+      "oracle/fixed-160-400": 57,
+      "covered/fixed-160-400": 9,
+      "approach/fixed-160-400": 9,
+      "volley/volley": 31,
+      "geometry/volley": 24,
+      "learned/fixed-160-400": 22,
+      "learned/approach": 7,
+      "withdraw/withdraw": 11,
+      "geometry/withdraw": 5,
+      "oracle/approach": 2,
+      "geometry/approach": 3,
+      "oracle/covered": 1
+    },
+    "executed_variants": {
+      "covered/covered": 5,
+      "approach/approach": 8,
+      "geometry/covered": 2,
+      "learned/covered": 4,
+      "oracle/approach": 2,
+      "geometry/approach": 1,
+      "oracle/covered": 1
+    },
+    "direct_v18_improvements": {
+      "covered": 2,
+      "approach": 3,
+      "volley": 0,
+      "withdraw": 0
+    },
+    "points": {
+      "fixed-320": 0.7527777777777778,
+      "fixed-160-400": 0.7777777777777778,
+      "covered": 0.7666666666666667,
+      "approach": 0.775,
+      "volley": 0.7583333333333333,
+      "withdraw": 0.7777777777777778,
+      "geometry": 0.7472222222222222,
+      "learned": 0.75,
+      "oracle": 0.8083333333333333
+    }
+  },
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.5803499952889979,
+      "cuda": 0.8233999978983775
+    },
+    "coefficient_parity": true,
+    "examples": 302
+  },
+  "weights": [
+    2,
+    132,
+    86,
+    -97,
+    -119,
+    -52,
+    194,
+    154,
+    -184,
+    96,
+    217,
+    11,
+    1,
+    23,
+    105,
+    -54,
+    22,
+    -36,
+    -102,
+    -36,
+    0,
+    -39,
+    172,
+    -81,
+    -5,
+    -14,
+    0,
+    -35,
+    -33,
+    0,
+    1,
+    -179,
+    152,
+    -24,
+    -130,
+    -121,
+    -33,
+    -118,
+    0,
+    -64,
+    130,
+    -224,
+    98,
+    -49,
+    0,
+    -70,
+    -16,
+    0,
+    0,
+    47,
+    204,
+    -77,
+    38,
+    -100,
+    60,
+    -97,
+    0,
+    9,
+    47,
+    -146,
+    92,
+    -23,
+    0,
+    -67,
+    10,
+    0
+  ],
+  "available_headroom": {
+    "pooled": {
+      "starts": 60,
+      "improvable_vs_either_fixed": 3,
+      "gain_over_either_fixed_twice": 11,
+      "covered/legal": 51,
+      "covered/direct_v18_gain": 2,
+      "covered/end_result_gain": 2,
+      "approach/legal": 51,
+      "approach/direct_v18_gain": 3,
+      "approach/end_result_gain": 3,
+      "volley/legal": 31,
+      "volley/direct_v18_gain": 0,
+      "volley/end_result_gain": 1,
+      "withdraw/legal": 11,
+      "withdraw/direct_v18_gain": 0,
+      "withdraw/end_result_gain": 0
+    },
+    "crossing": {
+      "starts": 12,
+      "improvable_vs_either_fixed": 1,
+      "gain_over_either_fixed_twice": 1,
+      "covered/legal": 11,
+      "covered/direct_v18_gain": 1,
+      "covered/end_result_gain": 1,
+      "approach/legal": 11,
+      "approach/direct_v18_gain": 1,
+      "approach/end_result_gain": 1,
+      "volley/legal": 6,
+      "volley/direct_v18_gain": 0,
+      "volley/end_result_gain": 0
+    },
+    "open": {
+      "starts": 12,
+      "improvable_vs_either_fixed": 0,
+      "gain_over_either_fixed_twice": 0,
+      "volley/legal": 7,
+      "volley/direct_v18_gain": 0,
+      "volley/end_result_gain": 0,
+      "covered/legal": 6,
+      "covered/direct_v18_gain": 0,
+      "covered/end_result_gain": 0,
+      "approach/legal": 6,
+      "approach/direct_v18_gain": 0,
+      "approach/end_result_gain": 0,
+      "withdraw/legal": 1,
+      "withdraw/direct_v18_gain": 0,
+      "withdraw/end_result_gain": 0
+    },
+    "ridge": {
+      "starts": 12,
+      "improvable_vs_either_fixed": 1,
+      "gain_over_either_fixed_twice": 4,
+      "covered/legal": 12,
+      "covered/direct_v18_gain": 1,
+      "covered/end_result_gain": 1,
+      "approach/legal": 12,
+      "approach/direct_v18_gain": 1,
+      "approach/end_result_gain": 1,
+      "volley/legal": 6,
+      "volley/direct_v18_gain": 0,
+      "volley/end_result_gain": 1,
+      "withdraw/legal": 1,
+      "withdraw/direct_v18_gain": 0,
+      "withdraw/end_result_gain": 0
+    },
+    "shield": {
+      "starts": 12,
+      "improvable_vs_either_fixed": 1,
+      "gain_over_either_fixed_twice": 6,
+      "covered/legal": 11,
+      "covered/direct_v18_gain": 0,
+      "covered/end_result_gain": 0,
+      "approach/legal": 11,
+      "approach/direct_v18_gain": 1,
+      "approach/end_result_gain": 1,
+      "volley/legal": 6,
+      "volley/direct_v18_gain": 0,
+      "volley/end_result_gain": 0,
+      "withdraw/legal": 3,
+      "withdraw/direct_v18_gain": 0,
+      "withdraw/end_result_gain": 0
+    },
+    "spider": {
+      "starts": 12,
+      "improvable_vs_either_fixed": 0,
+      "gain_over_either_fixed_twice": 0,
+      "covered/legal": 11,
+      "covered/direct_v18_gain": 0,
+      "covered/end_result_gain": 0,
+      "approach/legal": 11,
+      "approach/direct_v18_gain": 0,
+      "approach/end_result_gain": 0,
+      "withdraw/legal": 6,
+      "withdraw/direct_v18_gain": 0,
+      "withdraw/end_result_gain": 0,
+      "volley/legal": 6,
+      "volley/direct_v18_gain": 0,
+      "volley/end_result_gain": 0
+    }
+  },
+  "checks": {
+    "fast_test_index_sha256": "06ee27cb5dde8e6201de2129ceed71dc5ad6763e1e1b413a7ed8f3e2fe5d12b4",
+    "native_smoke_sha256": "59d91e0fb2aa25ce019c6a8ec0ed0551ff9b77021272ab9ec97b3f7cf885fcb7",
+    "legacy_parity": {
+      "matched_hashes": 8,
+      "legacy_action_count": 22,
+      "old": {
+        "table": "sparse-opening-20264761-standard-old.tsv",
+        "sha256": "da5eaca6c31498df4874546d163f6ff74c96012c2d5c0205f7f7cdccc237fb04",
+        "rows": 8,
+        "cpu_seconds": 3.28125,
+        "wall_seconds": 3.070402200013632
+      },
+      "new": {
+        "table": "sparse-opening-20264761-standard-new.tsv",
+        "sha256": "da5eaca6c31498df4874546d163f6ff74c96012c2d5c0205f7f7cdccc237fb04",
+        "rows": 8,
+        "cpu_seconds": 3.625,
+        "wall_seconds": 2.2626010999956634
+      }
+    },
+    "semantics": {
+      "data": {
+        "table": "sparse-opening-20264761-mixed-formation-semantics.tsv",
+        "sha256": "f79bf54142017f4530d7b526c82c7bcc04ddc077c90909b43b5c1476c5202515",
+        "rows": 4,
+        "cpu_seconds": 33.59375,
+        "wall_seconds": 30.969295299990335
+      },
+      "descriptors": {
+        "covered": {
+          "moves": 2,
+          "attacks": 2,
+          "targets": 1,
+          "end_hash": "01b914cf3a6845fe"
+        },
+        "approach": {
+          "moves": 2,
+          "attacks": 2,
+          "targets": 1,
+          "end_hash": "ac67b619b0d6697d"
+        },
+        "volley": {
+          "moves": 0,
+          "attacks": 2,
+          "targets": 1,
+          "end_hash": "f3306c9179410cd7"
+        },
+        "withdraw": {
+          "moves": 2,
+          "attacks": 2,
+          "targets": 2,
+          "end_hash": "ec2bff650292b4c7"
+        }
+      }
+    }
+  }
+}
