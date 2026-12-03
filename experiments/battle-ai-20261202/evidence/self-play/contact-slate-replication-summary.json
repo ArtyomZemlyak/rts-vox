@@ -1,0 +1,2708 @@
+{
+  "run": "rts-vox-slate-replication-v1",
+  "report_version": 30,
+  "index_sha256": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+  "previous_sha256": "0183d065acc936b83b01620e8b2933bf8ab95ea2ccbf4c8bebc14b6f472d303e",
+  "states": 80,
+  "policies": {
+    "control": {
+      "points": 0.5125,
+      "gains": 0,
+      "losses": 0,
+      "actions": {},
+      "forecast_ticks": 0,
+      "branches": 0,
+      "extended_branches": 0,
+      "extra": 0
+    },
+    "fixed-three": {
+      "points": 0.61875,
+      "gains": 13,
+      "losses": 4,
+      "actions": {
+        "target": 11,
+        "route": 27,
+        "joint": 2
+      },
+      "forecast_ticks": 70206,
+      "branches": 238,
+      "extended_branches": 115,
+      "extra": 1
+    },
+    "ordinary-three": {
+      "points": 0.725,
+      "gains": 19,
+      "losses": 1,
+      "actions": {
+        "joint": 10,
+        "route": 28
+      },
+      "forecast_ticks": 68219,
+      "branches": 238,
+      "extended_branches": 106,
+      "extra": 20
+    },
+    "ridge-slate": {
+      "points": 0.74375,
+      "gains": 22,
+      "losses": 2,
+      "actions": {
+        "paired-route": 21,
+        "route": 17,
+        "target": 2,
+        "joint": 4
+      },
+      "forecast_ticks": 67315,
+      "branches": 238,
+      "extended_branches": 98,
+      "extra": 29
+    },
+    "expected-slate": {
+      "points": 0.7375,
+      "gains": 20,
+      "losses": 1,
+      "actions": {
+        "paired-route": 4,
+        "route": 38,
+        "joint": 2
+      },
+      "forecast_ticks": 67638,
+      "branches": 238,
+      "extended_branches": 97,
+      "extra": 23
+    }
+  },
+  "cpu_seconds": {
+    "shared-batch": 1571.015625
+  },
+  "ridge_replication_points": 0.74375,
+  "strata": {
+    "open": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.4375,
+        "gains": 0,
+        "losses": 1,
+        "actions": {
+          "target": 7,
+          "route": 2
+        },
+        "forecast_ticks": 14221,
+        "branches": 48,
+        "extended_branches": 28,
+        "extra": 0
+      },
+      "ordinary-three": {
+        "points": 0.6875,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "joint": 4,
+          "route": 4
+        },
+        "forecast_ticks": 14261,
+        "branches": 48,
+        "extended_branches": 32,
+        "extra": 6
+      },
+      "ridge-slate": {
+        "points": 0.6875,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "paired-route": 5,
+          "route": 3,
+          "joint": 2
+        },
+        "forecast_ticks": 13728,
+        "branches": 48,
+        "extended_branches": 28,
+        "extra": 8
+      },
+      "expected-slate": {
+        "points": 0.6875,
+        "gains": 4,
+        "losses": 1,
+        "actions": {
+          "paired-route": 2,
+          "route": 6,
+          "joint": 2
+        },
+        "forecast_ticks": 13883,
+        "branches": 48,
+        "extended_branches": 30,
+        "extra": 8
+      }
+    },
+    "crossing": {
+      "control": {
+        "points": 0.4375,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.5,
+        "gains": 3,
+        "losses": 2,
+        "actions": {
+          "target": 2,
+          "route": 8
+        },
+        "forecast_ticks": 11908,
+        "branches": 48,
+        "extended_branches": 17,
+        "extra": 0
+      },
+      "ordinary-three": {
+        "points": 0.75,
+        "gains": 5,
+        "losses": 0,
+        "actions": {
+          "route": 6
+        },
+        "forecast_ticks": 11473,
+        "branches": 48,
+        "extended_branches": 9,
+        "extra": 1
+      },
+      "ridge-slate": {
+        "points": 0.75,
+        "gains": 5,
+        "losses": 0,
+        "actions": {
+          "route": 4,
+          "paired-route": 2
+        },
+        "forecast_ticks": 11826,
+        "branches": 48,
+        "extended_branches": 11,
+        "extra": 3
+      },
+      "expected-slate": {
+        "points": 0.75,
+        "gains": 5,
+        "losses": 0,
+        "actions": {
+          "route": 5,
+          "paired-route": 2
+        },
+        "forecast_ticks": 11679,
+        "branches": 48,
+        "extended_branches": 11,
+        "extra": 2
+      }
+    },
+    "ridge": {
+      "control": {
+        "points": 0.53125,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.78125,
+        "gains": 5,
+        "losses": 0,
+        "actions": {
+          "route": 6,
+          "joint": 2
+        },
+        "forecast_ticks": 16768,
+        "branches": 48,
+        "extended_branches": 31,
+        "extra": 0
+      },
+      "ordinary-three": {
+        "points": 0.65625,
+        "gains": 2,
+        "losses": 0,
+        "actions": {
+          "route": 6,
+          "joint": 4
+        },
+        "forecast_ticks": 15523,
+        "branches": 48,
+        "extended_branches": 25,
+        "extra": 6
+      },
+      "ridge-slate": {
+        "points": 0.65625,
+        "gains": 3,
+        "losses": 0,
+        "actions": {
+          "paired-route": 5,
+          "route": 5,
+          "target": 1
+        },
+        "forecast_ticks": 17033,
+        "branches": 48,
+        "extended_branches": 32,
+        "extra": 6
+      },
+      "expected-slate": {
+        "points": 0.6875,
+        "gains": 3,
+        "losses": 0,
+        "actions": {
+          "route": 11
+        },
+        "forecast_ticks": 16018,
+        "branches": 48,
+        "extended_branches": 27,
+        "extra": 5
+      }
+    },
+    "shield": {
+      "control": {
+        "points": 0.53125,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.625,
+        "gains": 2,
+        "losses": 1,
+        "actions": {
+          "route": 4,
+          "target": 1
+        },
+        "forecast_ticks": 16552,
+        "branches": 46,
+        "extended_branches": 34,
+        "extra": 1
+      },
+      "ordinary-three": {
+        "points": 0.71875,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "route": 4,
+          "joint": 2
+        },
+        "forecast_ticks": 15512,
+        "branches": 46,
+        "extended_branches": 32,
+        "extra": 5
+      },
+      "ridge-slate": {
+        "points": 0.8125,
+        "gains": 6,
+        "losses": 1,
+        "actions": {
+          "route": 2,
+          "paired-route": 5,
+          "joint": 1,
+          "target": 1
+        },
+        "forecast_ticks": 13966,
+        "branches": 46,
+        "extended_branches": 22,
+        "extra": 7
+      },
+      "expected-slate": {
+        "points": 0.75,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "route": 8
+        },
+        "forecast_ticks": 15314,
+        "branches": 46,
+        "extended_branches": 25,
+        "extra": 4
+      }
+    },
+    "spider": {
+      "control": {
+        "points": 0.5625,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.75,
+        "gains": 3,
+        "losses": 0,
+        "actions": {
+          "route": 7,
+          "target": 1
+        },
+        "forecast_ticks": 10757,
+        "branches": 48,
+        "extended_branches": 5,
+        "extra": 0
+      },
+      "ordinary-three": {
+        "points": 0.8125,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "route": 8
+        },
+        "forecast_ticks": 11450,
+        "branches": 48,
+        "extended_branches": 8,
+        "extra": 2
+      },
+      "ridge-slate": {
+        "points": 0.8125,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "paired-route": 4,
+          "route": 3,
+          "joint": 1
+        },
+        "forecast_ticks": 10762,
+        "branches": 48,
+        "extended_branches": 5,
+        "extra": 5
+      },
+      "expected-slate": {
+        "points": 0.8125,
+        "gains": 4,
+        "losses": 0,
+        "actions": {
+          "route": 8
+        },
+        "forecast_ticks": 10744,
+        "branches": 48,
+        "extended_branches": 4,
+        "extra": 4
+      }
+    },
+    "rules": {
+      "control": {
+        "points": 0.525,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.6125,
+        "gains": 6,
+        "losses": 2,
+        "actions": {
+          "target": 6,
+          "route": 12,
+          "joint": 1
+        },
+        "forecast_ticks": 34808,
+        "branches": 119,
+        "extended_branches": 56,
+        "extra": 0
+      },
+      "ordinary-three": {
+        "points": 0.7125,
+        "gains": 9,
+        "losses": 1,
+        "actions": {
+          "joint": 7,
+          "route": 13
+        },
+        "forecast_ticks": 33590,
+        "branches": 119,
+        "extended_branches": 50,
+        "extra": 10
+      },
+      "ridge-slate": {
+        "points": 0.725,
+        "gains": 10,
+        "losses": 1,
+        "actions": {
+          "paired-route": 11,
+          "route": 8,
+          "joint": 3,
+          "target": 1
+        },
+        "forecast_ticks": 33963,
+        "branches": 119,
+        "extended_branches": 50,
+        "extra": 17
+      },
+      "expected-slate": {
+        "points": 0.7,
+        "gains": 8,
+        "losses": 1,
+        "actions": {
+          "paired-route": 2,
+          "route": 17,
+          "joint": 2
+        },
+        "forecast_ticks": 33467,
+        "branches": 119,
+        "extended_branches": 46,
+        "extra": 11
+      }
+    },
+    "v18": {
+      "control": {
+        "points": 0.5,
+        "gains": 0,
+        "losses": 0,
+        "actions": {},
+        "forecast_ticks": 0,
+        "branches": 0,
+        "extended_branches": 0,
+        "extra": 0
+      },
+      "fixed-three": {
+        "points": 0.625,
+        "gains": 7,
+        "losses": 2,
+        "actions": {
+          "target": 5,
+          "route": 15,
+          "joint": 1
+        },
+        "forecast_ticks": 35398,
+        "branches": 119,
+        "extended_branches": 59,
+        "extra": 1
+      },
+      "ordinary-three": {
+        "points": 0.7375,
+        "gains": 10,
+        "losses": 0,
+        "actions": {
+          "joint": 3,
+          "route": 15
+        },
+        "forecast_ticks": 34629,
+        "branches": 119,
+        "extended_branches": 56,
+        "extra": 10
+      },
+      "ridge-slate": {
+        "points": 0.7625,
+        "gains": 12,
+        "losses": 1,
+        "actions": {
+          "paired-route": 10,
+          "target": 1,
+          "route": 9,
+          "joint": 1
+        },
+        "forecast_ticks": 33352,
+        "branches": 119,
+        "extended_branches": 48,
+        "extra": 12
+      },
+      "expected-slate": {
+        "points": 0.775,
+        "gains": 12,
+        "losses": 0,
+        "actions": {
+          "paired-route": 2,
+          "route": 21
+        },
+        "forecast_ticks": 34171,
+        "branches": 119,
+        "extended_branches": 51,
+        "extra": 12
+      }
+    }
+  },
+  "paired": {
+    "ridge-slate": {
+      "fixed-three": {
+        "delta_points": 0.125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.0625
+      },
+      "ordinary-three": {
+        "delta_points": 0.01875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.375
+      }
+    },
+    "expected-slate": {
+      "fixed-three": {
+        "delta_points": 0.11875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.046875
+      },
+      "ordinary-three": {
+        "delta_points": 0.0125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.375
+      }
+    }
+  },
+  "matched": {
+    "ridge-slate/fixed-three": {
+      "overall": {
+        "delta_points": 0.125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.0625,
+        "games": 80,
+        "decisive_seeds": 7,
+        "minimum_attainable_p": 0.0078125,
+        "improved_games": 13,
+        "regressed_games": 2,
+        "points": {
+          "ridge-slate": 0.74375,
+          "fixed-three": 0.61875
+        },
+        "forecast_ticks": {
+          "ridge-slate": 67315,
+          "fixed-three": 70206
+        }
+      },
+      "family": {
+        "crossing": {
+          "delta_points": 0.25,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "fixed-three": 0.5
+          },
+          "forecast_ticks": {
+            "ridge-slate": 11826,
+            "fixed-three": 11908
+          },
+          "p_holm": 1.0
+        },
+        "open": {
+          "delta_points": 0.25,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.6875,
+            "fixed-three": 0.4375
+          },
+          "forecast_ticks": {
+            "ridge-slate": 13728,
+            "fixed-three": 14221
+          },
+          "p_holm": 1.0
+        },
+        "ridge": {
+          "delta_points": -0.125,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.65625,
+            "fixed-three": 0.78125
+          },
+          "forecast_ticks": {
+            "ridge-slate": 17033,
+            "fixed-three": 16768
+          },
+          "p_holm": 1.0
+        },
+        "shield": {
+          "delta_points": 0.1875,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.8125,
+            "fixed-three": 0.625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 13966,
+            "fixed-three": 16552
+          },
+          "p_holm": 1.0
+        },
+        "spider": {
+          "delta_points": 0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.8125,
+            "fixed-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 10762,
+            "fixed-three": 10757
+          },
+          "p_holm": 1.0
+        }
+      },
+      "deployment": {
+        "approach": {
+          "delta_points": 0.075,
+          "seeds": 10,
+          "exact_one_sided_p": 0.25,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.7625,
+            "fixed-three": 0.6875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 37823,
+            "fixed-three": 38639
+          },
+          "p_holm": 0.3125
+        },
+        "close": {
+          "delta_points": 0.175,
+          "seeds": 10,
+          "exact_one_sided_p": 0.15625,
+          "games": 40,
+          "decisive_seeds": 5,
+          "minimum_attainable_p": 0.03125,
+          "improved_games": 9,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.725,
+            "fixed-three": 0.55
+          },
+          "forecast_ticks": {
+            "ridge-slate": 29492,
+            "fixed-three": 31567
+          },
+          "p_holm": 0.3125
+        }
+      },
+      "opponent": {
+        "rules": {
+          "delta_points": 0.1125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.09375,
+          "games": 40,
+          "decisive_seeds": 6,
+          "minimum_attainable_p": 0.015625,
+          "improved_games": 6,
+          "regressed_games": 1,
+          "points": {
+            "ridge-slate": 0.725,
+            "fixed-three": 0.6125
+          },
+          "forecast_ticks": {
+            "ridge-slate": 33963,
+            "fixed-three": 34808
+          },
+          "p_holm": 0.109375
+        },
+        "v18": {
+          "delta_points": 0.1375,
+          "seeds": 20,
+          "exact_one_sided_p": 0.0546875,
+          "games": 40,
+          "decisive_seeds": 7,
+          "minimum_attainable_p": 0.0078125,
+          "improved_games": 7,
+          "regressed_games": 1,
+          "points": {
+            "ridge-slate": 0.7625,
+            "fixed-three": 0.625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 33352,
+            "fixed-three": 35398
+          },
+          "p_holm": 0.109375
+        }
+      },
+      "family_and_deployment": {
+        "crossing/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "fixed-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 7308,
+            "fixed-three": 6189
+          },
+          "p_holm": 1.0
+        },
+        "crossing/close": {
+          "delta_points": 0.5,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "fixed-three": 0.25
+          },
+          "forecast_ticks": {
+            "ridge-slate": 4518,
+            "fixed-three": 5719
+          },
+          "p_holm": 1.0
+        },
+        "open/approach": {
+          "delta_points": 0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.625,
+            "fixed-three": 0.375
+          },
+          "forecast_ticks": {
+            "ridge-slate": 7896,
+            "fixed-three": 8043
+          },
+          "p_holm": 1.0
+        },
+        "open/close": {
+          "delta_points": 0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "fixed-three": 0.5
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5832,
+            "fixed-three": 6178
+          },
+          "p_holm": 1.0
+        },
+        "ridge/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.6875,
+            "fixed-three": 0.6875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 9225,
+            "fixed-three": 10053
+          },
+          "p_holm": 1.0
+        },
+        "ridge/close": {
+          "delta_points": -0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.625,
+            "fixed-three": 0.875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 7808,
+            "fixed-three": 6715
+          },
+          "p_holm": 1.0
+        },
+        "shield/approach": {
+          "delta_points": 0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.875,
+            "fixed-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 8298,
+            "fixed-three": 9258
+          },
+          "p_holm": 1.0
+        },
+        "shield/close": {
+          "delta_points": 0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "fixed-three": 0.5
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5668,
+            "fixed-three": 7294
+          },
+          "p_holm": 1.0
+        },
+        "spider/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.875,
+            "fixed-three": 0.875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5096,
+            "fixed-three": 5096
+          },
+          "p_holm": 1.0
+        },
+        "spider/close": {
+          "delta_points": 0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "fixed-three": 0.625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5666,
+            "fixed-three": 5661
+          },
+          "p_holm": 1.0
+        }
+      },
+      "rules_below_half": []
+    },
+    "ridge-slate/ordinary-three": {
+      "overall": {
+        "delta_points": 0.01875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.375,
+        "games": 80,
+        "decisive_seeds": 5,
+        "minimum_attainable_p": 0.03125,
+        "improved_games": 6,
+        "regressed_games": 3,
+        "points": {
+          "ridge-slate": 0.74375,
+          "ordinary-three": 0.725
+        },
+        "forecast_ticks": {
+          "ridge-slate": 67315,
+          "ordinary-three": 68219
+        }
+      },
+      "family": {
+        "crossing": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 11826,
+            "ordinary-three": 11473
+          },
+          "p_holm": 1.0
+        },
+        "open": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.6875,
+            "ordinary-three": 0.6875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 13728,
+            "ordinary-three": 14261
+          },
+          "p_holm": 1.0
+        },
+        "ridge": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 0.625,
+          "games": 16,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 3,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.65625,
+            "ordinary-three": 0.65625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 17033,
+            "ordinary-three": 15523
+          },
+          "p_holm": 1.0
+        },
+        "shield": {
+          "delta_points": 0.09375,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 3,
+          "regressed_games": 1,
+          "points": {
+            "ridge-slate": 0.8125,
+            "ordinary-three": 0.71875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 13966,
+            "ordinary-three": 15512
+          },
+          "p_holm": 1.0
+        },
+        "spider": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.8125,
+            "ordinary-three": 0.8125
+          },
+          "forecast_ticks": {
+            "ridge-slate": 10762,
+            "ordinary-three": 11450
+          },
+          "p_holm": 1.0
+        }
+      },
+      "deployment": {
+        "approach": {
+          "delta_points": 0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 0.25,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 4,
+          "regressed_games": 1,
+          "points": {
+            "ridge-slate": 0.7625,
+            "ordinary-three": 0.725
+          },
+          "forecast_ticks": {
+            "ridge-slate": 37823,
+            "ordinary-three": 38761
+          },
+          "p_holm": 0.5
+        },
+        "close": {
+          "delta_points": 0.0,
+          "seeds": 10,
+          "exact_one_sided_p": 0.625,
+          "games": 40,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.725,
+            "ordinary-three": 0.725
+          },
+          "forecast_ticks": {
+            "ridge-slate": 29492,
+            "ordinary-three": 29458
+          },
+          "p_holm": 0.625
+        }
+      },
+      "opponent": {
+        "rules": {
+          "delta_points": 0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.5,
+          "games": 40,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "points": {
+            "ridge-slate": 0.725,
+            "ordinary-three": 0.7125
+          },
+          "forecast_ticks": {
+            "ridge-slate": 33963,
+            "ordinary-three": 33590
+          },
+          "p_holm": 0.8125
+        },
+        "v18": {
+          "delta_points": 0.025,
+          "seeds": 20,
+          "exact_one_sided_p": 0.40625,
+          "games": 40,
+          "decisive_seeds": 5,
+          "minimum_attainable_p": 0.03125,
+          "improved_games": 4,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.7625,
+            "ordinary-three": 0.7375
+          },
+          "forecast_ticks": {
+            "ridge-slate": 33352,
+            "ordinary-three": 34629
+          },
+          "p_holm": 0.8125
+        }
+      },
+      "family_and_deployment": {
+        "crossing/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 7308,
+            "ordinary-three": 6669
+          },
+          "p_holm": 1.0
+        },
+        "crossing/close": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 4518,
+            "ordinary-three": 4804
+          },
+          "p_holm": 1.0
+        },
+        "open/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.625,
+            "ordinary-three": 0.625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 7896,
+            "ordinary-three": 7899
+          },
+          "p_holm": 1.0
+        },
+        "open/close": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5832,
+            "ordinary-three": 6362
+          },
+          "p_holm": 1.0
+        },
+        "ridge/approach": {
+          "delta_points": 0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.6875,
+            "ordinary-three": 0.5625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 9225,
+            "ordinary-three": 9576
+          },
+          "p_holm": 1.0
+        },
+        "ridge/close": {
+          "delta_points": -0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.75,
+          "games": 8,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 1,
+          "regressed_games": 2,
+          "points": {
+            "ridge-slate": 0.625,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 7808,
+            "ordinary-three": 5947
+          },
+          "p_holm": 1.0
+        },
+        "shield/approach": {
+          "delta_points": 0.0625,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 1,
+          "points": {
+            "ridge-slate": 0.875,
+            "ordinary-three": 0.8125
+          },
+          "forecast_ticks": {
+            "ridge-slate": 8298,
+            "ordinary-three": 8938
+          },
+          "p_holm": 1.0
+        },
+        "shield/close": {
+          "delta_points": 0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "ordinary-three": 0.625
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5668,
+            "ordinary-three": 6574
+          },
+          "p_holm": 1.0
+        },
+        "spider/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.875,
+            "ordinary-three": 0.875
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5096,
+            "ordinary-three": 5679
+          },
+          "p_holm": 1.0
+        },
+        "spider/close": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "ridge-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "ridge-slate": 5666,
+            "ordinary-three": 5771
+          },
+          "p_holm": 1.0
+        }
+      },
+      "rules_below_half": []
+    },
+    "expected-slate/fixed-three": {
+      "overall": {
+        "delta_points": 0.11875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.046875,
+        "games": 80,
+        "decisive_seeds": 7,
+        "minimum_attainable_p": 0.0078125,
+        "improved_games": 12,
+        "regressed_games": 4,
+        "points": {
+          "expected-slate": 0.7375,
+          "fixed-three": 0.61875
+        },
+        "forecast_ticks": {
+          "expected-slate": 67638,
+          "fixed-three": 70206
+        }
+      },
+      "family": {
+        "crossing": {
+          "delta_points": 0.25,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.5
+          },
+          "forecast_ticks": {
+            "expected-slate": 11679,
+            "fixed-three": 11908
+          },
+          "p_holm": 1.0
+        },
+        "open": {
+          "delta_points": 0.25,
+          "seeds": 4,
+          "exact_one_sided_p": 0.25,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.6875,
+            "fixed-three": 0.4375
+          },
+          "forecast_ticks": {
+            "expected-slate": 13883,
+            "fixed-three": 14221
+          },
+          "p_holm": 1.0
+        },
+        "ridge": {
+          "delta_points": -0.09375,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 3,
+          "points": {
+            "expected-slate": 0.6875,
+            "fixed-three": 0.78125
+          },
+          "forecast_ticks": {
+            "expected-slate": 16018,
+            "fixed-three": 16768
+          },
+          "p_holm": 1.0
+        },
+        "shield": {
+          "delta_points": 0.125,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 3,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.625
+          },
+          "forecast_ticks": {
+            "expected-slate": 15314,
+            "fixed-three": 16552
+          },
+          "p_holm": 1.0
+        },
+        "spider": {
+          "delta_points": 0.0625,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.8125,
+            "fixed-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 10744,
+            "fixed-three": 10757
+          },
+          "p_holm": 1.0
+        }
+      },
+      "deployment": {
+        "approach": {
+          "delta_points": 0.025,
+          "seeds": 10,
+          "exact_one_sided_p": 0.5,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 3,
+          "regressed_games": 3,
+          "points": {
+            "expected-slate": 0.7125,
+            "fixed-three": 0.6875
+          },
+          "forecast_ticks": {
+            "expected-slate": 39133,
+            "fixed-three": 38639
+          },
+          "p_holm": 0.5
+        },
+        "close": {
+          "delta_points": 0.2125,
+          "seeds": 10,
+          "exact_one_sided_p": 0.0625,
+          "games": 40,
+          "decisive_seeds": 5,
+          "minimum_attainable_p": 0.03125,
+          "improved_games": 9,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.7625,
+            "fixed-three": 0.55
+          },
+          "forecast_ticks": {
+            "expected-slate": 28505,
+            "fixed-three": 31567
+          },
+          "p_holm": 0.125
+        }
+      },
+      "opponent": {
+        "rules": {
+          "delta_points": 0.0875,
+          "seeds": 20,
+          "exact_one_sided_p": 0.15625,
+          "games": 40,
+          "decisive_seeds": 6,
+          "minimum_attainable_p": 0.015625,
+          "improved_games": 5,
+          "regressed_games": 2,
+          "points": {
+            "expected-slate": 0.7,
+            "fixed-three": 0.6125
+          },
+          "forecast_ticks": {
+            "expected-slate": 33467,
+            "fixed-three": 34808
+          },
+          "p_holm": 0.15625
+        },
+        "v18": {
+          "delta_points": 0.15,
+          "seeds": 20,
+          "exact_one_sided_p": 0.03515625,
+          "games": 40,
+          "decisive_seeds": 8,
+          "minimum_attainable_p": 0.00390625,
+          "improved_games": 7,
+          "regressed_games": 2,
+          "points": {
+            "expected-slate": 0.775,
+            "fixed-three": 0.625
+          },
+          "forecast_ticks": {
+            "expected-slate": 34171,
+            "fixed-three": 35398
+          },
+          "p_holm": 0.0703125
+        }
+      },
+      "family_and_deployment": {
+        "crossing/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 6819,
+            "fixed-three": 6189
+          },
+          "p_holm": 1.0
+        },
+        "crossing/close": {
+          "delta_points": 0.5,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 4,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.25
+          },
+          "forecast_ticks": {
+            "expected-slate": 4860,
+            "fixed-three": 5719
+          },
+          "p_holm": 1.0
+        },
+        "open/approach": {
+          "delta_points": 0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.625,
+            "fixed-three": 0.375
+          },
+          "forecast_ticks": {
+            "expected-slate": 8067,
+            "fixed-three": 8043
+          },
+          "p_holm": 1.0
+        },
+        "open/close": {
+          "delta_points": 0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.5
+          },
+          "forecast_ticks": {
+            "expected-slate": 5816,
+            "fixed-three": 6178
+          },
+          "p_holm": 1.0
+        },
+        "ridge/approach": {
+          "delta_points": -0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "expected-slate": 0.5625,
+            "fixed-three": 0.6875
+          },
+          "forecast_ticks": {
+            "expected-slate": 9573,
+            "fixed-three": 10053
+          },
+          "p_holm": 1.0
+        },
+        "ridge/close": {
+          "delta_points": -0.0625,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.8125,
+            "fixed-three": 0.875
+          },
+          "forecast_ticks": {
+            "expected-slate": 6445,
+            "fixed-three": 6715
+          },
+          "p_holm": 1.0
+        },
+        "shield/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 1,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 9578,
+            "fixed-three": 9258
+          },
+          "p_holm": 1.0
+        },
+        "shield/close": {
+          "delta_points": 0.25,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.5
+          },
+          "forecast_ticks": {
+            "expected-slate": 5736,
+            "fixed-three": 7294
+          },
+          "p_holm": 1.0
+        },
+        "spider/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.875,
+            "fixed-three": 0.875
+          },
+          "forecast_ticks": {
+            "expected-slate": 5096,
+            "fixed-three": 5096
+          },
+          "p_holm": 1.0
+        },
+        "spider/close": {
+          "delta_points": 0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "fixed-three": 0.625
+          },
+          "forecast_ticks": {
+            "expected-slate": 5648,
+            "fixed-three": 5661
+          },
+          "p_holm": 1.0
+        }
+      },
+      "rules_below_half": [
+        {
+          "family": "ridge",
+          "seed": 20263898,
+          "deployment": "approach",
+          "points": 0.25
+        },
+        {
+          "family": "shield",
+          "seed": 20263899,
+          "deployment": "approach",
+          "points": 0.25
+        }
+      ]
+    },
+    "expected-slate/ordinary-three": {
+      "overall": {
+        "delta_points": 0.0125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.375,
+        "games": 80,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 2,
+        "regressed_games": 1,
+        "points": {
+          "expected-slate": 0.7375,
+          "ordinary-three": 0.725
+        },
+        "forecast_ticks": {
+          "expected-slate": 67638,
+          "ordinary-three": 68219
+        }
+      },
+      "family": {
+        "crossing": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 11679,
+            "ordinary-three": 11473
+          },
+          "p_holm": 1.0
+        },
+        "open": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.6875,
+            "ordinary-three": 0.6875
+          },
+          "forecast_ticks": {
+            "expected-slate": 13883,
+            "ordinary-three": 14261
+          },
+          "p_holm": 1.0
+        },
+        "ridge": {
+          "delta_points": 0.03125,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.6875,
+            "ordinary-three": 0.65625
+          },
+          "forecast_ticks": {
+            "expected-slate": 16018,
+            "ordinary-three": 15523
+          },
+          "p_holm": 1.0
+        },
+        "shield": {
+          "delta_points": 0.03125,
+          "seeds": 4,
+          "exact_one_sided_p": 0.5,
+          "games": 16,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 1,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.71875
+          },
+          "forecast_ticks": {
+            "expected-slate": 15314,
+            "ordinary-three": 15512
+          },
+          "p_holm": 1.0
+        },
+        "spider": {
+          "delta_points": 0.0,
+          "seeds": 4,
+          "exact_one_sided_p": 1.0,
+          "games": 16,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.8125,
+            "ordinary-three": 0.8125
+          },
+          "forecast_ticks": {
+            "expected-slate": 10744,
+            "ordinary-three": 11450
+          },
+          "p_holm": 1.0
+        }
+      },
+      "deployment": {
+        "approach": {
+          "delta_points": -0.0125,
+          "seeds": 10,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.7125,
+            "ordinary-three": 0.725
+          },
+          "forecast_ticks": {
+            "expected-slate": 39133,
+            "ordinary-three": 38761
+          },
+          "p_holm": 1.0
+        },
+        "close": {
+          "delta_points": 0.0375,
+          "seeds": 10,
+          "exact_one_sided_p": 0.25,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.7625,
+            "ordinary-three": 0.725
+          },
+          "forecast_ticks": {
+            "expected-slate": 28505,
+            "ordinary-three": 29458
+          },
+          "p_holm": 0.5
+        }
+      },
+      "opponent": {
+        "rules": {
+          "delta_points": -0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 40,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.7,
+            "ordinary-three": 0.7125
+          },
+          "forecast_ticks": {
+            "expected-slate": 33467,
+            "ordinary-three": 33590
+          },
+          "p_holm": 1.0
+        },
+        "v18": {
+          "delta_points": 0.0375,
+          "seeds": 20,
+          "exact_one_sided_p": 0.25,
+          "games": 40,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 2,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.775,
+            "ordinary-three": 0.7375
+          },
+          "forecast_ticks": {
+            "expected-slate": 34171,
+            "ordinary-three": 34629
+          },
+          "p_holm": 0.5
+        }
+      },
+      "family_and_deployment": {
+        "crossing/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 6819,
+            "ordinary-three": 6669
+          },
+          "p_holm": 1.0
+        },
+        "crossing/close": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 4860,
+            "ordinary-three": 4804
+          },
+          "p_holm": 1.0
+        },
+        "open/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.625,
+            "ordinary-three": 0.625
+          },
+          "forecast_ticks": {
+            "expected-slate": 8067,
+            "ordinary-three": 7899
+          },
+          "p_holm": 1.0
+        },
+        "open/close": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 5816,
+            "ordinary-three": 6362
+          },
+          "p_holm": 1.0
+        },
+        "ridge/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.5625,
+            "ordinary-three": 0.5625
+          },
+          "forecast_ticks": {
+            "expected-slate": 9573,
+            "ordinary-three": 9576
+          },
+          "p_holm": 1.0
+        },
+        "ridge/close": {
+          "delta_points": 0.0625,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.8125,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 6445,
+            "ordinary-three": 5947
+          },
+          "p_holm": 1.0
+        },
+        "shield/approach": {
+          "delta_points": -0.0625,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.8125
+          },
+          "forecast_ticks": {
+            "expected-slate": 9578,
+            "ordinary-three": 8938
+          },
+          "p_holm": 1.0
+        },
+        "shield/close": {
+          "delta_points": 0.125,
+          "seeds": 2,
+          "exact_one_sided_p": 0.5,
+          "games": 8,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.625
+          },
+          "forecast_ticks": {
+            "expected-slate": 5736,
+            "ordinary-three": 6574
+          },
+          "p_holm": 1.0
+        },
+        "spider/approach": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.875,
+            "ordinary-three": 0.875
+          },
+          "forecast_ticks": {
+            "expected-slate": 5096,
+            "ordinary-three": 5679
+          },
+          "p_holm": 1.0
+        },
+        "spider/close": {
+          "delta_points": 0.0,
+          "seeds": 2,
+          "exact_one_sided_p": 1.0,
+          "games": 8,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "expected-slate": 0.75,
+            "ordinary-three": 0.75
+          },
+          "forecast_ticks": {
+            "expected-slate": 5648,
+            "ordinary-three": 5771
+          },
+          "p_holm": 1.0
+        }
+      },
+      "rules_below_half": [
+        {
+          "family": "ridge",
+          "seed": 20263898,
+          "deployment": "approach",
+          "points": 0.25
+        },
+        {
+          "family": "shield",
+          "seed": 20263899,
+          "deployment": "approach",
+          "points": 0.25
+        }
+      ]
+    }
+  },
+  "descriptive_pooled": {
+    "ridge-slate/fixed-three": {
+      "points": {
+        "ridge-slate": 0.753125,
+        "fixed-three": 0.678125
+      },
+      "delta_points": 0.075,
+      "forecast_ticks": {
+        "ridge-slate": 132401,
+        "fixed-three": 138270
+      },
+      "family": {
+        "crossing": {
+          "ridge-slate": 0.8125,
+          "fixed-three": 0.65625
+        },
+        "open": {
+          "ridge-slate": 0.75,
+          "fixed-three": 0.59375
+        },
+        "ridge": {
+          "ridge-slate": 0.6875,
+          "fixed-three": 0.765625
+        },
+        "shield": {
+          "ridge-slate": 0.765625,
+          "fixed-three": 0.65625
+        },
+        "spider": {
+          "ridge-slate": 0.75,
+          "fixed-three": 0.71875
+        }
+      },
+      "ranges": {
+        "approach": {
+          "ridge-slate": 0.73125,
+          "fixed-three": 0.68125
+        },
+        "close": {
+          "ridge-slate": 0.775,
+          "fixed-three": 0.675
+        }
+      }
+    },
+    "ridge-slate/ordinary-three": {
+      "points": {
+        "ridge-slate": 0.753125,
+        "ordinary-three": 0.71875
+      },
+      "delta_points": 0.034375,
+      "forecast_ticks": {
+        "ridge-slate": 132401,
+        "ordinary-three": 134531
+      },
+      "family": {
+        "crossing": {
+          "ridge-slate": 0.8125,
+          "ordinary-three": 0.75
+        },
+        "open": {
+          "ridge-slate": 0.75,
+          "ordinary-three": 0.71875
+        },
+        "ridge": {
+          "ridge-slate": 0.6875,
+          "ordinary-three": 0.6875
+        },
+        "shield": {
+          "ridge-slate": 0.765625,
+          "ordinary-three": 0.6875
+        },
+        "spider": {
+          "ridge-slate": 0.75,
+          "ordinary-three": 0.75
+        }
+      },
+      "ranges": {
+        "approach": {
+          "ridge-slate": 0.73125,
+          "ordinary-three": 0.675
+        },
+        "close": {
+          "ridge-slate": 0.775,
+          "ordinary-three": 0.7625
+        }
+      }
+    },
+    "expected-slate/fixed-three": {
+      "points": {
+        "expected-slate": 0.746875,
+        "fixed-three": 0.678125
+      },
+      "delta_points": 0.06875,
+      "forecast_ticks": {
+        "expected-slate": 135671,
+        "fixed-three": 138270
+      },
+      "family": {
+        "crossing": {
+          "expected-slate": 0.78125,
+          "fixed-three": 0.65625
+        },
+        "open": {
+          "expected-slate": 0.75,
+          "fixed-three": 0.59375
+        },
+        "ridge": {
+          "expected-slate": 0.703125,
+          "fixed-three": 0.765625
+        },
+        "shield": {
+          "expected-slate": 0.75,
+          "fixed-three": 0.65625
+        },
+        "spider": {
+          "expected-slate": 0.75,
+          "fixed-three": 0.71875
+        }
+      },
+      "ranges": {
+        "approach": {
+          "expected-slate": 0.6875,
+          "fixed-three": 0.68125
+        },
+        "close": {
+          "expected-slate": 0.80625,
+          "fixed-three": 0.675
+        }
+      }
+    },
+    "expected-slate/ordinary-three": {
+      "points": {
+        "expected-slate": 0.746875,
+        "ordinary-three": 0.71875
+      },
+      "delta_points": 0.028125,
+      "forecast_ticks": {
+        "expected-slate": 135671,
+        "ordinary-three": 134531
+      },
+      "family": {
+        "crossing": {
+          "expected-slate": 0.78125,
+          "ordinary-three": 0.75
+        },
+        "open": {
+          "expected-slate": 0.75,
+          "ordinary-three": 0.71875
+        },
+        "ridge": {
+          "expected-slate": 0.703125,
+          "ordinary-three": 0.6875
+        },
+        "shield": {
+          "expected-slate": 0.75,
+          "ordinary-three": 0.6875
+        },
+        "spider": {
+          "expected-slate": 0.75,
+          "ordinary-three": 0.75
+        }
+      },
+      "ranges": {
+        "approach": {
+          "expected-slate": 0.6875,
+          "ordinary-three": 0.675
+        },
+        "close": {
+          "expected-slate": 0.80625,
+          "ordinary-three": 0.7625
+        }
+      }
+    }
+  },
+  "ridge_diagnostics": [
+    {
+      "seed": 20263803,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Allied",
+      "fixed_order": [
+        1,
+        0,
+        0
+      ],
+      "model_orders": [
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          1
+        ],
+        [
+          4,
+          1,
+          2
+        ]
+      ],
+      "model_order": [
+        3,
+        0,
+        0
+      ],
+      "fixed_order_in_model_slate": false,
+      "fixed_outcome": 0,
+      "model_outcome": -1
+    },
+    {
+      "seed": 20263803,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "fixed_order": [
+        1,
+        0,
+        0
+      ],
+      "model_orders": [
+        [
+          2,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          1
+        ],
+        [
+          4,
+          1,
+          2
+        ]
+      ],
+      "model_order": [
+        3,
+        0,
+        0
+      ],
+      "fixed_order_in_model_slate": false,
+      "fixed_outcome": 0,
+      "model_outcome": -1
+    },
+    {
+      "seed": 20263808,
+      "deployment": "approach",
+      "opponent": "v18",
+      "side": "Enemy",
+      "fixed_order": [
+        1,
+        0,
+        0
+      ],
+      "model_orders": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          7
+        ],
+        [
+          4,
+          0,
+          1
+        ]
+      ],
+      "model_order": [
+        1,
+        0,
+        7
+      ],
+      "fixed_order_in_model_slate": true,
+      "fixed_outcome": 1,
+      "model_outcome": 0
+    },
+    {
+      "seed": 20263813,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Allied",
+      "fixed_order": [
+        3,
+        0,
+        0
+      ],
+      "model_orders": [
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          3
+        ],
+        [
+          4,
+          0,
+          3
+        ]
+      ],
+      "model_order": [
+        2,
+        0,
+        3
+      ],
+      "fixed_order_in_model_slate": false,
+      "fixed_outcome": -1,
+      "model_outcome": 1
+    },
+    {
+      "seed": 20263883,
+      "deployment": "close",
+      "opponent": "rules",
+      "side": "Enemy",
+      "fixed_order": [
+        2,
+        0,
+        0
+      ],
+      "model_orders": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          9
+        ],
+        [
+          4,
+          8,
+          9
+        ]
+      ],
+      "model_order": [
+        1,
+        0,
+        9
+      ],
+      "fixed_order_in_model_slate": false,
+      "fixed_outcome": 1,
+      "model_outcome": -1
+    },
+    {
+      "seed": 20263883,
+      "deployment": "close",
+      "opponent": "v18",
+      "side": "Enemy",
+      "fixed_order": [
+        1,
+        0,
+        0
+      ],
+      "model_orders": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          9
+        ],
+        [
+          4,
+          8,
+          9
+        ]
+      ],
+      "model_order": [
+        0,
+        0,
+        0
+      ],
+      "fixed_order_in_model_slate": false,
+      "fixed_outcome": 1,
+      "model_outcome": -1
+    }
+  ],
+  "ridge_preforecast_observations": {
+    "index_sha256": "db988c749bb93ee377f597f17261a5101a1e1180e8dc8092c2656fb9a3512aa5",
+    "regressed_rows": [
+      {
+        "cohort": "AX",
+        "seed": 20263803,
+        "opponent": "rules",
+        "deployment": "close",
+        "side": "Allied",
+        "fixed_order": [
+          1,
+          0,
+          0
+        ],
+        "position": 1,
+        "proposed": [
+          [
+            2,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            2
+          ]
+        ],
+        "present": false,
+        "observation_sha256": "1dcf31dd98a85c96a4496eced76421a69fac18781c554af560418a6833608a3a"
+      },
+      {
+        "cohort": "AX",
+        "seed": 20263803,
+        "opponent": "v18",
+        "deployment": "close",
+        "side": "Allied",
+        "fixed_order": [
+          1,
+          0,
+          0
+        ],
+        "position": 1,
+        "proposed": [
+          [
+            2,
+            0,
+            1
+          ],
+          [
+            4,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            2
+          ]
+        ],
+        "present": false,
+        "observation_sha256": "1dcf31dd98a85c96a4496eced76421a69fac18781c554af560418a6833608a3a"
+      },
+      {
+        "cohort": "AX",
+        "seed": 20263808,
+        "opponent": "v18",
+        "deployment": "approach",
+        "side": "Enemy",
+        "fixed_order": [
+          1,
+          0,
+          0
+        ],
+        "position": 1,
+        "proposed": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            7
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ],
+        "present": true,
+        "observation_sha256": "575e01207506e22560f300adf269a85aafa9ffb0364b68d366f5578d946945c7"
+      },
+      {
+        "cohort": "AY",
+        "seed": 20263883,
+        "opponent": "rules",
+        "deployment": "close",
+        "side": "Enemy",
+        "fixed_order": [
+          2,
+          0,
+          0
+        ],
+        "position": 3,
+        "proposed": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            9
+          ],
+          [
+            4,
+            8,
+            9
+          ]
+        ],
+        "present": false,
+        "observation_sha256": "1b2954c9b13bfc3c78df1979d5da143d366f7f4618113ced4e394a9ed2b249ec"
+      },
+      {
+        "cohort": "AY",
+        "seed": 20263883,
+        "opponent": "v18",
+        "deployment": "close",
+        "side": "Enemy",
+        "fixed_order": [
+          1,
+          0,
+          0
+        ],
+        "position": 1,
+        "proposed": [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            9
+          ],
+          [
+            4,
+            8,
+            9
+          ]
+        ],
+        "present": false,
+        "observation_sha256": "1b2954c9b13bfc3c78df1979d5da143d366f7f4618113ced4e394a9ed2b249ec"
+      }
+    ]
+  }
+}

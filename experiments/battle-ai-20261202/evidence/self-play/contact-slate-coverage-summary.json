@@ -1,0 +1,519 @@
+{
+  "run": "rts-vox-contact-slate-coverage-v1",
+  "report_version": 30,
+  "index_sha256": "286f46122454df386396d2cfc3a48dd45d49ee16adb4870e1e0071570e2b2dcd",
+  "assets": {
+    "scorer": "d42b704153d8d6ad410376c178fcf65aeef303817864119c9143c10a9065dbbf",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "audit": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "sight": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+    "proposal": "ec3071fd9cb47b878eb9cbe11f1c6a32eb5783ae896334510daf5a4ef30e02ce",
+    "slate": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "previous_fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9"
+  },
+  "cohorts": {
+    "train": {
+      "summary": {
+        "games": 128,
+        "map_starts": 32,
+        "points": {
+          "fixed-three": 0.71875,
+          "ordinary-three": 0.7734375,
+          "ridge-slate": 0.8203125,
+          "expected-slate": 0.85546875,
+          "restricted": 0.85546875,
+          "least_restricted": 0.85546875,
+          "full_menu": 0.86328125,
+          "terminal": 0.875
+        },
+        "excluded_outcomes": 2,
+        "recoverable_by_expansion": 0,
+        "mean_menu": 11.3046875,
+        "mean_pool": 6.5546875,
+        "improvable_by_type": {
+          "target": 0,
+          "route": 1,
+          "target-and-route": 0,
+          "two-routes": 2
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 24,
+            "map_starts": 6,
+            "points": {
+              "fixed-three": 0.8125,
+              "ordinary-three": 0.8958333333333334,
+              "ridge-slate": 0.9375,
+              "expected-slate": 0.9583333333333334,
+              "restricted": 0.9583333333333334,
+              "least_restricted": 0.9583333333333334,
+              "full_menu": 0.9583333333333334,
+              "terminal": 0.9583333333333334
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 10.916666666666666,
+            "mean_pool": 6.625,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          },
+          "open": {
+            "games": 28,
+            "map_starts": 7,
+            "points": {
+              "fixed-three": 0.6785714285714286,
+              "ordinary-three": 0.8571428571428571,
+              "ridge-slate": 0.8571428571428571,
+              "expected-slate": 0.8571428571428571,
+              "restricted": 0.8571428571428571,
+              "least_restricted": 0.8571428571428571,
+              "full_menu": 0.8571428571428571,
+              "terminal": 0.8571428571428571
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 13.571428571428571,
+            "mean_pool": 7,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          },
+          "ridge": {
+            "games": 32,
+            "map_starts": 8,
+            "points": {
+              "fixed-three": 0.71875,
+              "ordinary-three": 0.6875,
+              "ridge-slate": 0.765625,
+              "expected-slate": 0.84375,
+              "restricted": 0.84375,
+              "least_restricted": 0.84375,
+              "full_menu": 0.859375,
+              "terminal": 0.875
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 9.96875,
+            "mean_pool": 6.3125,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          },
+          "shield": {
+            "games": 20,
+            "map_starts": 5,
+            "points": {
+              "fixed-three": 0.65,
+              "ordinary-three": 0.65,
+              "ridge-slate": 0.675,
+              "expected-slate": 0.725,
+              "restricted": 0.725,
+              "least_restricted": 0.725,
+              "full_menu": 0.75,
+              "terminal": 0.8
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 10.4,
+            "mean_pool": 6.1,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 1,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          },
+          "spider": {
+            "games": 24,
+            "map_starts": 6,
+            "points": {
+              "fixed-three": 0.7291666666666666,
+              "ordinary-three": 0.7708333333333334,
+              "ridge-slate": 0.8541666666666666,
+              "expected-slate": 0.875,
+              "restricted": 0.875,
+              "least_restricted": 0.875,
+              "full_menu": 0.875,
+              "terminal": 0.875
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 11.583333333333334,
+            "mean_pool": 6.666666666666667,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 68,
+            "map_starts": 17,
+            "points": {
+              "fixed-three": 0.7205882352941176,
+              "ordinary-three": 0.75,
+              "ridge-slate": 0.7867647058823529,
+              "expected-slate": 0.8235294117647058,
+              "restricted": 0.8235294117647058,
+              "least_restricted": 0.8235294117647058,
+              "full_menu": 0.8308823529411765,
+              "terminal": 0.8529411764705882
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 9.014705882352942,
+            "mean_pool": 5.838235294117647,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          },
+          "close": {
+            "games": 60,
+            "map_starts": 15,
+            "points": {
+              "fixed-three": 0.7166666666666667,
+              "ordinary-three": 0.8,
+              "ridge-slate": 0.8583333333333333,
+              "expected-slate": 0.8916666666666667,
+              "restricted": 0.8916666666666667,
+              "least_restricted": 0.8916666666666667,
+              "full_menu": 0.9,
+              "terminal": 0.9
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 13.9,
+            "mean_pool": 7.366666666666666,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 1,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 64,
+            "map_starts": 32,
+            "points": {
+              "fixed-three": 0.765625,
+              "ordinary-three": 0.796875,
+              "ridge-slate": 0.84375,
+              "expected-slate": 0.875,
+              "restricted": 0.875,
+              "least_restricted": 0.875,
+              "full_menu": 0.8828125,
+              "terminal": 0.890625
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 11.3125,
+            "mean_pool": 6.546875,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 1,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          },
+          "v18": {
+            "games": 64,
+            "map_starts": 32,
+            "points": {
+              "fixed-three": 0.671875,
+              "ordinary-three": 0.75,
+              "ridge-slate": 0.796875,
+              "expected-slate": 0.8359375,
+              "restricted": 0.8359375,
+              "least_restricted": 0.8359375,
+              "full_menu": 0.84375,
+              "terminal": 0.859375
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 11.296875,
+            "mean_pool": 6.5625,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          }
+        }
+      }
+    },
+    "difficult": {
+      "summary": {
+        "games": 48,
+        "map_starts": 12,
+        "points": {
+          "fixed-three": 0.5625,
+          "ordinary-three": 0.59375,
+          "ridge-slate": 0.6041666666666666,
+          "expected-slate": 0.625,
+          "restricted": 0.65625,
+          "least_restricted": 0.65625,
+          "full_menu": 0.6770833333333334,
+          "terminal": 0.6770833333333334
+        },
+        "excluded_outcomes": 2,
+        "recoverable_by_expansion": 0,
+        "mean_menu": 14.020833333333334,
+        "mean_pool": 7.1875,
+        "improvable_by_type": {
+          "target": 0,
+          "route": 0,
+          "target-and-route": 0,
+          "two-routes": 2
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 8,
+            "map_starts": 2,
+            "points": {
+              "fixed-three": 0.5,
+              "ordinary-three": 0.5,
+              "ridge-slate": 0.5,
+              "expected-slate": 0.5,
+              "restricted": 0.5,
+              "least_restricted": 0.5,
+              "full_menu": 0.5,
+              "terminal": 0.5
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 9.5,
+            "mean_pool": 5.5,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          },
+          "open": {
+            "games": 12,
+            "map_starts": 3,
+            "points": {
+              "fixed-three": 0.5,
+              "ordinary-three": 0.5,
+              "ridge-slate": 0.5,
+              "expected-slate": 0.5,
+              "restricted": 0.5,
+              "least_restricted": 0.5,
+              "full_menu": 0.5,
+              "terminal": 0.5
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 17.833333333333332,
+            "mean_pool": 8,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          },
+          "ridge": {
+            "games": 8,
+            "map_starts": 2,
+            "points": {
+              "fixed-three": 0.5,
+              "ordinary-three": 0.625,
+              "ridge-slate": 0.5,
+              "expected-slate": 0.6875,
+              "restricted": 0.6875,
+              "least_restricted": 0.6875,
+              "full_menu": 0.6875,
+              "terminal": 0.6875
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 11.625,
+            "mean_pool": 6.625,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          },
+          "shield": {
+            "games": 12,
+            "map_starts": 3,
+            "points": {
+              "fixed-three": 0.625,
+              "ordinary-three": 0.7083333333333334,
+              "ridge-slate": 0.6666666666666666,
+              "expected-slate": 0.7083333333333334,
+              "restricted": 0.7083333333333334,
+              "least_restricted": 0.7083333333333334,
+              "full_menu": 0.7916666666666666,
+              "terminal": 0.7916666666666666
+            },
+            "excluded_outcomes": 2,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 13.5,
+            "mean_pool": 7.5,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 2
+            }
+          },
+          "spider": {
+            "games": 8,
+            "map_starts": 2,
+            "points": {
+              "fixed-three": 0.6875,
+              "ordinary-three": 0.625,
+              "ridge-slate": 0.875,
+              "expected-slate": 0.75,
+              "restricted": 0.9375,
+              "least_restricted": 0.9375,
+              "full_menu": 0.9375,
+              "terminal": 0.9375
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 16,
+            "mean_pool": 7.75,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 20,
+            "map_starts": 5,
+            "points": {
+              "fixed-three": 0.525,
+              "ordinary-three": 0.525,
+              "ridge-slate": 0.575,
+              "expected-slate": 0.525,
+              "restricted": 0.6,
+              "least_restricted": 0.6,
+              "full_menu": 0.65,
+              "terminal": 0.65
+            },
+            "excluded_outcomes": 2,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 11.45,
+            "mean_pool": 6.55,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 2
+            }
+          },
+          "close": {
+            "games": 28,
+            "map_starts": 7,
+            "points": {
+              "fixed-three": 0.5892857142857143,
+              "ordinary-three": 0.6428571428571429,
+              "ridge-slate": 0.625,
+              "expected-slate": 0.6964285714285714,
+              "restricted": 0.6964285714285714,
+              "least_restricted": 0.6964285714285714,
+              "full_menu": 0.6964285714285714,
+              "terminal": 0.6964285714285714
+            },
+            "excluded_outcomes": 0,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 15.857142857142858,
+            "mean_pool": 7.642857142857143,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 0
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 24,
+            "map_starts": 12,
+            "points": {
+              "fixed-three": 0.6041666666666666,
+              "ordinary-three": 0.5833333333333334,
+              "ridge-slate": 0.5833333333333334,
+              "expected-slate": 0.6041666666666666,
+              "restricted": 0.625,
+              "least_restricted": 0.625,
+              "full_menu": 0.6458333333333334,
+              "terminal": 0.6458333333333334
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 14,
+            "mean_pool": 7.166666666666667,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          },
+          "v18": {
+            "games": 24,
+            "map_starts": 12,
+            "points": {
+              "fixed-three": 0.5208333333333334,
+              "ordinary-three": 0.6041666666666666,
+              "ridge-slate": 0.625,
+              "expected-slate": 0.6458333333333334,
+              "restricted": 0.6875,
+              "least_restricted": 0.6875,
+              "full_menu": 0.7083333333333334,
+              "terminal": 0.7083333333333334
+            },
+            "excluded_outcomes": 1,
+            "recoverable_by_expansion": 0,
+            "mean_menu": 14.041666666666666,
+            "mean_pool": 7.208333333333333,
+            "improvable_by_type": {
+              "target": 0,
+              "route": 0,
+              "target-and-route": 0,
+              "two-routes": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1132,6 +1132,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let fixed_swap = flags.clone().any(|arg| arg == "--forecast-fixed-swap");
     let slate_prior = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-slate-prior="))
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast slate prior").trim()));
+    let anchored_slate = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-slate-anchor="))
+        .map(|value| value.parse::<usize>().expect("zero-based anchored slate policy index"));
     let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
         DecisionMode::PairedMoveLabels
@@ -1215,9 +1217,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(slate_prior.is_none() || (forecast_ticks.is_some() && pair_specs.is_empty()
         && policies.iter().any(|weights| weights.len() == forecast::SLATE_WIDTH)),
         "slate forecasts need a 186-coefficient model and no paired-slot overrides");
+    assert!(anchored_slate.is_none_or(|index| slate_prior.is_some()
+        && (forecast_batch || index == 0)
+        && policies.get(index).is_some_and(|weights| weights.len() == forecast::SLATE_WIDTH)),
+        "an anchored slate needs the index of a configured slate policy");
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot)
-        .map(|settings| settings.with_fixed_swap(fixed_swap).with_slate_prior(slate_prior.as_deref()));
+        .map(|settings| settings.with_fixed_swap(fixed_swap).with_slate_prior(slate_prior.as_deref(), anchored_slate));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
     }
@@ -1270,6 +1276,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-paired-slot=")
             && !arg.starts_with("--forecast-slate-prior=")
+            && !arg.starts_with("--forecast-slate-anchor=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
             && arg.as_str() != "--pair-geometry-only"

@@ -1,0 +1,2010 @@
+{
+  "run": "rts-vox-native-router-v1",
+  "report_version": 31,
+  "index_sha256": "04dfc379ca9d8c6e9e4e1c6e6b7b0b634da98529cd9ccc13e7071a16985366da",
+  "observation_files": 160,
+  "assets": {
+    "worker": "456946fa4d138d2f2321427b2a251c4171b3884d46577565760250a53fd4e8de",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "scorer": "05dfc83e73dd1f990f903b3854b1087d2bede2b9c90d6afae05bb3eccb7f51b8",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "paired": "a695de14fbcd87c83e26fcaf2df100d652511cc5b4cff5972919101f32846299",
+    "direct-pair": "467195c538edb955e27ab4645ecf6a4cc9710c56a3d314ba5637397c0f1795c4",
+    "fixed-swap": "8ad44f3a2c6b0704a3fe14eaebb945496605040e6b760f5e6abdb2b5d75cd3af",
+    "whole-slate": "0183d065acc936b83b01620e8b2933bf8ab95ea2ccbf4c8bebc14b6f472d303e"
+  },
+  "reports": {
+    "cohort": {
+      "games": 320,
+      "map_starts": 80,
+      "policies": {
+        "fixed-three": {
+          "points": 0.7015625,
+          "forecast_ticks": 269424
+        },
+        "ordinary-three": {
+          "points": 0.7046875,
+          "forecast_ticks": 265404
+        },
+        "summary-router": {
+          "points": 0.7078125,
+          "forecast_ticks": 265125,
+          "selected_ordinary": 169
+        },
+        "feature-router": {
+          "points": 0.7046875,
+          "forecast_ticks": 265859,
+          "selected_ordinary": 170
+        }
+      },
+      "oracle": 0.75625,
+      "differing": 45,
+      "strata": {
+        "cohort": {
+          "direct-pair": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.725,
+                "forecast_ticks": 65555
+              },
+              "ordinary-three": {
+                "points": 0.66875,
+                "forecast_ticks": 64242
+              },
+              "summary-router": {
+                "points": 0.66875,
+                "forecast_ticks": 63784,
+                "selected_ordinary": 60
+              },
+              "feature-router": {
+                "points": 0.68125,
+                "forecast_ticks": 65096,
+                "selected_ordinary": 48
+              }
+            },
+            "oracle": 0.75625,
+            "differing": 12
+          },
+          "fixed-swap": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.68125,
+                "forecast_ticks": 68325
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 68314
+              },
+              "summary-router": {
+                "points": 0.7375,
+                "forecast_ticks": 69119,
+                "selected_ordinary": 41
+              },
+              "feature-router": {
+                "points": 0.7125,
+                "forecast_ticks": 70214,
+                "selected_ordinary": 32
+              }
+            },
+            "oracle": 0.7625,
+            "differing": 14
+          },
+          "paired": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "forecast_ticks": 67480
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 66536
+              },
+              "summary-router": {
+                "points": 0.69375,
+                "forecast_ticks": 65538,
+                "selected_ordinary": 28
+              },
+              "feature-router": {
+                "points": 0.69375,
+                "forecast_ticks": 64619,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.7375,
+            "differing": 9
+          },
+          "whole-slate": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "forecast_ticks": 68064
+              },
+              "ordinary-three": {
+                "points": 0.7125,
+                "forecast_ticks": 66312
+              },
+              "summary-router": {
+                "points": 0.73125,
+                "forecast_ticks": 66684,
+                "selected_ordinary": 40
+              },
+              "feature-router": {
+                "points": 0.73125,
+                "forecast_ticks": 65930,
+                "selected_ordinary": 50
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 10
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "forecast_ticks": 38482
+              },
+              "ordinary-three": {
+                "points": 0.703125,
+                "forecast_ticks": 38572
+              },
+              "summary-router": {
+                "points": 0.6875,
+                "forecast_ticks": 38339,
+                "selected_ordinary": 34
+              },
+              "feature-router": {
+                "points": 0.703125,
+                "forecast_ticks": 38720,
+                "selected_ordinary": 31
+              }
+            },
+            "oracle": 0.71875,
+            "differing": 4
+          },
+          "open": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6640625,
+                "forecast_ticks": 54612
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55165
+              },
+              "summary-router": {
+                "points": 0.7109375,
+                "forecast_ticks": 54946,
+                "selected_ordinary": 50
+              },
+              "feature-router": {
+                "points": 0.6953125,
+                "forecast_ticks": 53560,
+                "selected_ordinary": 48
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 11
+          },
+          "ridge": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6953125,
+                "forecast_ticks": 66255
+              },
+              "ordinary-three": {
+                "points": 0.640625,
+                "forecast_ticks": 66935
+              },
+              "summary-router": {
+                "points": 0.671875,
+                "forecast_ticks": 65559,
+                "selected_ordinary": 29
+              },
+              "feature-router": {
+                "points": 0.6484375,
+                "forecast_ticks": 65561,
+                "selected_ordinary": 34
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 15
+          },
+          "shield": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.734375,
+                "forecast_ticks": 59036
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55740
+              },
+              "summary-router": {
+                "points": 0.7109375,
+                "forecast_ticks": 57299,
+                "selected_ordinary": 22
+              },
+              "feature-router": {
+                "points": 0.71875,
+                "forecast_ticks": 58327,
+                "selected_ordinary": 21
+              }
+            },
+            "oracle": 0.7890625,
+            "differing": 13
+          },
+          "spider": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7265625,
+                "forecast_ticks": 51039
+              },
+              "ordinary-three": {
+                "points": 0.7578125,
+                "forecast_ticks": 48992
+              },
+              "summary-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 48982,
+                "selected_ordinary": 34
+              },
+              "feature-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 49691,
+                "selected_ordinary": 36
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 2
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "forecast_ticks": 148379
+              },
+              "ordinary-three": {
+                "points": 0.653125,
+                "forecast_ticks": 150670
+              },
+              "summary-router": {
+                "points": 0.675,
+                "forecast_ticks": 148417,
+                "selected_ordinary": 65
+              },
+              "feature-router": {
+                "points": 0.665625,
+                "forecast_ticks": 149895,
+                "selected_ordinary": 76
+              }
+            },
+            "oracle": 0.7125,
+            "differing": 19
+          },
+          "close": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.73125,
+                "forecast_ticks": 121045
+              },
+              "ordinary-three": {
+                "points": 0.75625,
+                "forecast_ticks": 114734
+              },
+              "summary-router": {
+                "points": 0.740625,
+                "forecast_ticks": 116708,
+                "selected_ordinary": 104
+              },
+              "feature-router": {
+                "points": 0.74375,
+                "forecast_ticks": 115964,
+                "selected_ordinary": 94
+              }
+            },
+            "oracle": 0.8,
+            "differing": 26
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "forecast_ticks": 135171
+              },
+              "ordinary-three": {
+                "points": 0.728125,
+                "forecast_ticks": 131904
+              },
+              "summary-router": {
+                "points": 0.734375,
+                "forecast_ticks": 132612,
+                "selected_ordinary": 85
+              },
+              "feature-router": {
+                "points": 0.71875,
+                "forecast_ticks": 132736,
+                "selected_ordinary": 85
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 20
+          },
+          "v18": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.684375,
+                "forecast_ticks": 134253
+              },
+              "ordinary-three": {
+                "points": 0.68125,
+                "forecast_ticks": 133500
+              },
+              "summary-router": {
+                "points": 0.68125,
+                "forecast_ticks": 132513,
+                "selected_ordinary": 84
+              },
+              "feature-router": {
+                "points": 0.690625,
+                "forecast_ticks": 133123,
+                "selected_ordinary": 85
+              }
+            },
+            "oracle": 0.74375,
+            "differing": 25
+          }
+        }
+      }
+    },
+    "family": {
+      "games": 320,
+      "map_starts": 80,
+      "policies": {
+        "fixed-three": {
+          "points": 0.7015625,
+          "forecast_ticks": 269424
+        },
+        "ordinary-three": {
+          "points": 0.7046875,
+          "forecast_ticks": 265404
+        },
+        "summary-router": {
+          "points": 0.7046875,
+          "forecast_ticks": 268025,
+          "selected_ordinary": 157
+        },
+        "feature-router": {
+          "points": 0.7078125,
+          "forecast_ticks": 266530,
+          "selected_ordinary": 178
+        }
+      },
+      "oracle": 0.75625,
+      "differing": 45,
+      "strata": {
+        "cohort": {
+          "direct-pair": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.725,
+                "forecast_ticks": 65555
+              },
+              "ordinary-three": {
+                "points": 0.66875,
+                "forecast_ticks": 64242
+              },
+              "summary-router": {
+                "points": 0.66875,
+                "forecast_ticks": 64073,
+                "selected_ordinary": 41
+              },
+              "feature-router": {
+                "points": 0.66875,
+                "forecast_ticks": 64985,
+                "selected_ordinary": 48
+              }
+            },
+            "oracle": 0.75625,
+            "differing": 12
+          },
+          "fixed-swap": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.68125,
+                "forecast_ticks": 68325
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 68314
+              },
+              "summary-router": {
+                "points": 0.73125,
+                "forecast_ticks": 68583,
+                "selected_ordinary": 42
+              },
+              "feature-router": {
+                "points": 0.74375,
+                "forecast_ticks": 68402,
+                "selected_ordinary": 44
+              }
+            },
+            "oracle": 0.7625,
+            "differing": 14
+          },
+          "paired": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "forecast_ticks": 67480
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 66536
+              },
+              "summary-router": {
+                "points": 0.69375,
+                "forecast_ticks": 68413,
+                "selected_ordinary": 34
+              },
+              "feature-router": {
+                "points": 0.69375,
+                "forecast_ticks": 65490,
+                "selected_ordinary": 46
+              }
+            },
+            "oracle": 0.7375,
+            "differing": 9
+          },
+          "whole-slate": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "forecast_ticks": 68064
+              },
+              "ordinary-three": {
+                "points": 0.7125,
+                "forecast_ticks": 66312
+              },
+              "summary-router": {
+                "points": 0.725,
+                "forecast_ticks": 66956,
+                "selected_ordinary": 40
+              },
+              "feature-router": {
+                "points": 0.725,
+                "forecast_ticks": 67653,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 10
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "forecast_ticks": 38482
+              },
+              "ordinary-three": {
+                "points": 0.703125,
+                "forecast_ticks": 38572
+              },
+              "summary-router": {
+                "points": 0.6875,
+                "forecast_ticks": 38251,
+                "selected_ordinary": 26
+              },
+              "feature-router": {
+                "points": 0.6875,
+                "forecast_ticks": 38249,
+                "selected_ordinary": 25
+              }
+            },
+            "oracle": 0.71875,
+            "differing": 4
+          },
+          "open": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6640625,
+                "forecast_ticks": 54612
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55165
+              },
+              "summary-router": {
+                "points": 0.6953125,
+                "forecast_ticks": 56582,
+                "selected_ordinary": 44
+              },
+              "feature-router": {
+                "points": 0.6953125,
+                "forecast_ticks": 56954,
+                "selected_ordinary": 42
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 11
+          },
+          "ridge": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6953125,
+                "forecast_ticks": 66255
+              },
+              "ordinary-three": {
+                "points": 0.640625,
+                "forecast_ticks": 66935
+              },
+              "summary-router": {
+                "points": 0.65625,
+                "forecast_ticks": 67923,
+                "selected_ordinary": 42
+              },
+              "feature-router": {
+                "points": 0.6796875,
+                "forecast_ticks": 65175,
+                "selected_ordinary": 44
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 15
+          },
+          "shield": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.734375,
+                "forecast_ticks": 59036
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55740
+              },
+              "summary-router": {
+                "points": 0.7265625,
+                "forecast_ticks": 57408,
+                "selected_ordinary": 21
+              },
+              "feature-router": {
+                "points": 0.71875,
+                "forecast_ticks": 57092,
+                "selected_ordinary": 25
+              }
+            },
+            "oracle": 0.7890625,
+            "differing": 13
+          },
+          "spider": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7265625,
+                "forecast_ticks": 51039
+              },
+              "ordinary-three": {
+                "points": 0.7578125,
+                "forecast_ticks": 48992
+              },
+              "summary-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 47861,
+                "selected_ordinary": 24
+              },
+              "feature-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 49060,
+                "selected_ordinary": 42
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 2
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "forecast_ticks": 148379
+              },
+              "ordinary-three": {
+                "points": 0.653125,
+                "forecast_ticks": 150670
+              },
+              "summary-router": {
+                "points": 0.675,
+                "forecast_ticks": 149876,
+                "selected_ordinary": 53
+              },
+              "feature-router": {
+                "points": 0.68125,
+                "forecast_ticks": 149805,
+                "selected_ordinary": 70
+              }
+            },
+            "oracle": 0.7125,
+            "differing": 19
+          },
+          "close": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.73125,
+                "forecast_ticks": 121045
+              },
+              "ordinary-three": {
+                "points": 0.75625,
+                "forecast_ticks": 114734
+              },
+              "summary-router": {
+                "points": 0.734375,
+                "forecast_ticks": 118149,
+                "selected_ordinary": 104
+              },
+              "feature-router": {
+                "points": 0.734375,
+                "forecast_ticks": 116725,
+                "selected_ordinary": 108
+              }
+            },
+            "oracle": 0.8,
+            "differing": 26
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "forecast_ticks": 135171
+              },
+              "ordinary-three": {
+                "points": 0.728125,
+                "forecast_ticks": 131904
+              },
+              "summary-router": {
+                "points": 0.728125,
+                "forecast_ticks": 133640,
+                "selected_ordinary": 79
+              },
+              "feature-router": {
+                "points": 0.73125,
+                "forecast_ticks": 133479,
+                "selected_ordinary": 91
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 20
+          },
+          "v18": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.684375,
+                "forecast_ticks": 134253
+              },
+              "ordinary-three": {
+                "points": 0.68125,
+                "forecast_ticks": 133500
+              },
+              "summary-router": {
+                "points": 0.68125,
+                "forecast_ticks": 134385,
+                "selected_ordinary": 78
+              },
+              "feature-router": {
+                "points": 0.684375,
+                "forecast_ticks": 133051,
+                "selected_ordinary": 87
+              }
+            },
+            "oracle": 0.74375,
+            "differing": 25
+          }
+        }
+      }
+    },
+    "deployment": {
+      "games": 320,
+      "map_starts": 80,
+      "policies": {
+        "fixed-three": {
+          "points": 0.7015625,
+          "forecast_ticks": 269424
+        },
+        "ordinary-three": {
+          "points": 0.7046875,
+          "forecast_ticks": 265404
+        },
+        "summary-router": {
+          "points": 0.6890625,
+          "forecast_ticks": 267508,
+          "selected_ordinary": 188
+        },
+        "feature-router": {
+          "points": 0.6828125,
+          "forecast_ticks": 271107,
+          "selected_ordinary": 180
+        }
+      },
+      "oracle": 0.75625,
+      "differing": 45,
+      "strata": {
+        "cohort": {
+          "direct-pair": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.725,
+                "forecast_ticks": 65555
+              },
+              "ordinary-three": {
+                "points": 0.66875,
+                "forecast_ticks": 64242
+              },
+              "summary-router": {
+                "points": 0.68125,
+                "forecast_ticks": 64685,
+                "selected_ordinary": 48
+              },
+              "feature-router": {
+                "points": 0.66875,
+                "forecast_ticks": 65963,
+                "selected_ordinary": 42
+              }
+            },
+            "oracle": 0.75625,
+            "differing": 12
+          },
+          "fixed-swap": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.68125,
+                "forecast_ticks": 68325
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 68314
+              },
+              "summary-router": {
+                "points": 0.7,
+                "forecast_ticks": 68110,
+                "selected_ordinary": 52
+              },
+              "feature-router": {
+                "points": 0.68125,
+                "forecast_ticks": 69258,
+                "selected_ordinary": 48
+              }
+            },
+            "oracle": 0.7625,
+            "differing": 14
+          },
+          "paired": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "forecast_ticks": 67480
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 66536
+              },
+              "summary-router": {
+                "points": 0.65625,
+                "forecast_ticks": 67441,
+                "selected_ordinary": 44
+              },
+              "feature-router": {
+                "points": 0.6875,
+                "forecast_ticks": 67321,
+                "selected_ordinary": 50
+              }
+            },
+            "oracle": 0.7375,
+            "differing": 9
+          },
+          "whole-slate": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "forecast_ticks": 68064
+              },
+              "ordinary-three": {
+                "points": 0.7125,
+                "forecast_ticks": 66312
+              },
+              "summary-router": {
+                "points": 0.71875,
+                "forecast_ticks": 67272,
+                "selected_ordinary": 44
+              },
+              "feature-router": {
+                "points": 0.69375,
+                "forecast_ticks": 68565,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 10
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "forecast_ticks": 38482
+              },
+              "ordinary-three": {
+                "points": 0.703125,
+                "forecast_ticks": 38572
+              },
+              "summary-router": {
+                "points": 0.6875,
+                "forecast_ticks": 38262,
+                "selected_ordinary": 56
+              },
+              "feature-router": {
+                "points": 0.6875,
+                "forecast_ticks": 38862,
+                "selected_ordinary": 38
+              }
+            },
+            "oracle": 0.71875,
+            "differing": 4
+          },
+          "open": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6640625,
+                "forecast_ticks": 54612
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55165
+              },
+              "summary-router": {
+                "points": 0.6484375,
+                "forecast_ticks": 55429,
+                "selected_ordinary": 22
+              },
+              "feature-router": {
+                "points": 0.6484375,
+                "forecast_ticks": 57942,
+                "selected_ordinary": 32
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 11
+          },
+          "ridge": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6953125,
+                "forecast_ticks": 66255
+              },
+              "ordinary-three": {
+                "points": 0.640625,
+                "forecast_ticks": 66935
+              },
+              "summary-router": {
+                "points": 0.671875,
+                "forecast_ticks": 65071,
+                "selected_ordinary": 42
+              },
+              "feature-router": {
+                "points": 0.6328125,
+                "forecast_ticks": 65231,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 15
+          },
+          "shield": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.734375,
+                "forecast_ticks": 59036
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55740
+              },
+              "summary-router": {
+                "points": 0.7109375,
+                "forecast_ticks": 58151,
+                "selected_ordinary": 30
+              },
+              "feature-router": {
+                "points": 0.6875,
+                "forecast_ticks": 59233,
+                "selected_ordinary": 32
+              }
+            },
+            "oracle": 0.7890625,
+            "differing": 13
+          },
+          "spider": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7265625,
+                "forecast_ticks": 51039
+              },
+              "ordinary-three": {
+                "points": 0.7578125,
+                "forecast_ticks": 48992
+              },
+              "summary-router": {
+                "points": 0.7265625,
+                "forecast_ticks": 50595,
+                "selected_ordinary": 38
+              },
+              "feature-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 49839,
+                "selected_ordinary": 38
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 2
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "forecast_ticks": 148379
+              },
+              "ordinary-three": {
+                "points": 0.653125,
+                "forecast_ticks": 150670
+              },
+              "summary-router": {
+                "points": 0.65,
+                "forecast_ticks": 147959,
+                "selected_ordinary": 116
+              },
+              "feature-router": {
+                "points": 0.65625,
+                "forecast_ticks": 151236,
+                "selected_ordinary": 122
+              }
+            },
+            "oracle": 0.7125,
+            "differing": 19
+          },
+          "close": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.73125,
+                "forecast_ticks": 121045
+              },
+              "ordinary-three": {
+                "points": 0.75625,
+                "forecast_ticks": 114734
+              },
+              "summary-router": {
+                "points": 0.728125,
+                "forecast_ticks": 119549,
+                "selected_ordinary": 72
+              },
+              "feature-router": {
+                "points": 0.709375,
+                "forecast_ticks": 119871,
+                "selected_ordinary": 58
+              }
+            },
+            "oracle": 0.8,
+            "differing": 26
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "forecast_ticks": 135171
+              },
+              "ordinary-three": {
+                "points": 0.728125,
+                "forecast_ticks": 131904
+              },
+              "summary-router": {
+                "points": 0.721875,
+                "forecast_ticks": 133663,
+                "selected_ordinary": 94
+              },
+              "feature-router": {
+                "points": 0.7125,
+                "forecast_ticks": 134959,
+                "selected_ordinary": 90
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 20
+          },
+          "v18": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.684375,
+                "forecast_ticks": 134253
+              },
+              "ordinary-three": {
+                "points": 0.68125,
+                "forecast_ticks": 133500
+              },
+              "summary-router": {
+                "points": 0.65625,
+                "forecast_ticks": 133845,
+                "selected_ordinary": 94
+              },
+              "feature-router": {
+                "points": 0.653125,
+                "forecast_ticks": 136148,
+                "selected_ordinary": 90
+              }
+            },
+            "oracle": 0.74375,
+            "differing": 25
+          }
+        }
+      }
+    },
+    "opponent": {
+      "games": 320,
+      "map_starts": 80,
+      "policies": {
+        "fixed-three": {
+          "points": 0.7015625,
+          "forecast_ticks": 269424
+        },
+        "ordinary-three": {
+          "points": 0.7046875,
+          "forecast_ticks": 265404
+        },
+        "summary-router": {
+          "points": 0.715625,
+          "forecast_ticks": 266475,
+          "selected_ordinary": 185
+        },
+        "feature-router": {
+          "points": 0.721875,
+          "forecast_ticks": 263419,
+          "selected_ordinary": 169
+        }
+      },
+      "oracle": 0.75625,
+      "differing": 45,
+      "strata": {
+        "cohort": {
+          "direct-pair": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.725,
+                "forecast_ticks": 65555
+              },
+              "ordinary-three": {
+                "points": 0.66875,
+                "forecast_ticks": 64242
+              },
+              "summary-router": {
+                "points": 0.675,
+                "forecast_ticks": 64002,
+                "selected_ordinary": 48
+              },
+              "feature-router": {
+                "points": 0.69375,
+                "forecast_ticks": 64977,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.75625,
+            "differing": 12
+          },
+          "fixed-swap": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.68125,
+                "forecast_ticks": 68325
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 68314
+              },
+              "summary-router": {
+                "points": 0.74375,
+                "forecast_ticks": 68690,
+                "selected_ordinary": 50
+              },
+              "feature-router": {
+                "points": 0.7375,
+                "forecast_ticks": 67727,
+                "selected_ordinary": 42
+              }
+            },
+            "oracle": 0.7625,
+            "differing": 14
+          },
+          "paired": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "forecast_ticks": 67480
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 66536
+              },
+              "summary-router": {
+                "points": 0.7125,
+                "forecast_ticks": 67207,
+                "selected_ordinary": 43
+              },
+              "feature-router": {
+                "points": 0.725,
+                "forecast_ticks": 64248,
+                "selected_ordinary": 47
+              }
+            },
+            "oracle": 0.7375,
+            "differing": 9
+          },
+          "whole-slate": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "forecast_ticks": 68064
+              },
+              "ordinary-three": {
+                "points": 0.7125,
+                "forecast_ticks": 66312
+              },
+              "summary-router": {
+                "points": 0.73125,
+                "forecast_ticks": 66576,
+                "selected_ordinary": 44
+              },
+              "feature-router": {
+                "points": 0.73125,
+                "forecast_ticks": 66467,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 10
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "forecast_ticks": 38482
+              },
+              "ordinary-three": {
+                "points": 0.703125,
+                "forecast_ticks": 38572
+              },
+              "summary-router": {
+                "points": 0.703125,
+                "forecast_ticks": 38489,
+                "selected_ordinary": 38
+              },
+              "feature-router": {
+                "points": 0.703125,
+                "forecast_ticks": 38921,
+                "selected_ordinary": 30
+              }
+            },
+            "oracle": 0.71875,
+            "differing": 4
+          },
+          "open": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6640625,
+                "forecast_ticks": 54612
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55165
+              },
+              "summary-router": {
+                "points": 0.703125,
+                "forecast_ticks": 56121,
+                "selected_ordinary": 52
+              },
+              "feature-router": {
+                "points": 0.7109375,
+                "forecast_ticks": 54951,
+                "selected_ordinary": 49
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 11
+          },
+          "ridge": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6953125,
+                "forecast_ticks": 66255
+              },
+              "ordinary-three": {
+                "points": 0.640625,
+                "forecast_ticks": 66935
+              },
+              "summary-router": {
+                "points": 0.6953125,
+                "forecast_ticks": 66340,
+                "selected_ordinary": 33
+              },
+              "feature-router": {
+                "points": 0.6875,
+                "forecast_ticks": 65393,
+                "selected_ordinary": 31
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 15
+          },
+          "shield": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.734375,
+                "forecast_ticks": 59036
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55740
+              },
+              "summary-router": {
+                "points": 0.71875,
+                "forecast_ticks": 56821,
+                "selected_ordinary": 26
+              },
+              "feature-router": {
+                "points": 0.75,
+                "forecast_ticks": 55948,
+                "selected_ordinary": 19
+              }
+            },
+            "oracle": 0.7890625,
+            "differing": 13
+          },
+          "spider": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7265625,
+                "forecast_ticks": 51039
+              },
+              "ordinary-three": {
+                "points": 0.7578125,
+                "forecast_ticks": 48992
+              },
+              "summary-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 48704,
+                "selected_ordinary": 36
+              },
+              "feature-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 48206,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 2
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "forecast_ticks": 148379
+              },
+              "ordinary-three": {
+                "points": 0.653125,
+                "forecast_ticks": 150670
+              },
+              "summary-router": {
+                "points": 0.678125,
+                "forecast_ticks": 149398,
+                "selected_ordinary": 70
+              },
+              "feature-router": {
+                "points": 0.675,
+                "forecast_ticks": 148566,
+                "selected_ordinary": 68
+              }
+            },
+            "oracle": 0.7125,
+            "differing": 19
+          },
+          "close": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.73125,
+                "forecast_ticks": 121045
+              },
+              "ordinary-three": {
+                "points": 0.75625,
+                "forecast_ticks": 114734
+              },
+              "summary-router": {
+                "points": 0.753125,
+                "forecast_ticks": 117077,
+                "selected_ordinary": 115
+              },
+              "feature-router": {
+                "points": 0.76875,
+                "forecast_ticks": 114853,
+                "selected_ordinary": 101
+              }
+            },
+            "oracle": 0.8,
+            "differing": 26
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "forecast_ticks": 135171
+              },
+              "ordinary-three": {
+                "points": 0.728125,
+                "forecast_ticks": 131904
+              },
+              "summary-router": {
+                "points": 0.7375,
+                "forecast_ticks": 132710,
+                "selected_ordinary": 82
+              },
+              "feature-router": {
+                "points": 0.7375,
+                "forecast_ticks": 132152,
+                "selected_ordinary": 72
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 20
+          },
+          "v18": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.684375,
+                "forecast_ticks": 134253
+              },
+              "ordinary-three": {
+                "points": 0.68125,
+                "forecast_ticks": 133500
+              },
+              "summary-router": {
+                "points": 0.69375,
+                "forecast_ticks": 133765,
+                "selected_ordinary": 103
+              },
+              "feature-router": {
+                "points": 0.70625,
+                "forecast_ticks": 131267,
+                "selected_ordinary": 97
+              }
+            },
+            "oracle": 0.74375,
+            "differing": 25
+          }
+        }
+      }
+    },
+    "seed-group": {
+      "games": 320,
+      "map_starts": 80,
+      "policies": {
+        "fixed-three": {
+          "points": 0.7015625,
+          "forecast_ticks": 269424
+        },
+        "ordinary-three": {
+          "points": 0.7046875,
+          "forecast_ticks": 265404
+        },
+        "summary-router": {
+          "points": 0.7046875,
+          "forecast_ticks": 263909,
+          "selected_ordinary": 167
+        },
+        "feature-router": {
+          "points": 0.6984375,
+          "forecast_ticks": 267629,
+          "selected_ordinary": 162
+        }
+      },
+      "oracle": 0.75625,
+      "differing": 45,
+      "strata": {
+        "cohort": {
+          "direct-pair": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.725,
+                "forecast_ticks": 65555
+              },
+              "ordinary-three": {
+                "points": 0.66875,
+                "forecast_ticks": 64242
+              },
+              "summary-router": {
+                "points": 0.68125,
+                "forecast_ticks": 64333,
+                "selected_ordinary": 49
+              },
+              "feature-router": {
+                "points": 0.66875,
+                "forecast_ticks": 64973,
+                "selected_ordinary": 43
+              }
+            },
+            "oracle": 0.75625,
+            "differing": 12
+          },
+          "fixed-swap": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.68125,
+                "forecast_ticks": 68325
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 68314
+              },
+              "summary-router": {
+                "points": 0.73125,
+                "forecast_ticks": 67813,
+                "selected_ordinary": 48
+              },
+              "feature-router": {
+                "points": 0.71875,
+                "forecast_ticks": 68784,
+                "selected_ordinary": 43
+              }
+            },
+            "oracle": 0.7625,
+            "differing": 14
+          },
+          "paired": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "forecast_ticks": 67480
+              },
+              "ordinary-three": {
+                "points": 0.71875,
+                "forecast_ticks": 66536
+              },
+              "summary-router": {
+                "points": 0.69375,
+                "forecast_ticks": 65295,
+                "selected_ordinary": 32
+              },
+              "feature-router": {
+                "points": 0.69375,
+                "forecast_ticks": 65952,
+                "selected_ordinary": 40
+              }
+            },
+            "oracle": 0.7375,
+            "differing": 9
+          },
+          "whole-slate": {
+            "games": 80,
+            "map_starts": 20,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "forecast_ticks": 68064
+              },
+              "ordinary-three": {
+                "points": 0.7125,
+                "forecast_ticks": 66312
+              },
+              "summary-router": {
+                "points": 0.7125,
+                "forecast_ticks": 66468,
+                "selected_ordinary": 38
+              },
+              "feature-router": {
+                "points": 0.7125,
+                "forecast_ticks": 67920,
+                "selected_ordinary": 36
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 10
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "forecast_ticks": 38482
+              },
+              "ordinary-three": {
+                "points": 0.703125,
+                "forecast_ticks": 38572
+              },
+              "summary-router": {
+                "points": 0.6875,
+                "forecast_ticks": 37903,
+                "selected_ordinary": 26
+              },
+              "feature-router": {
+                "points": 0.6875,
+                "forecast_ticks": 38730,
+                "selected_ordinary": 25
+              }
+            },
+            "oracle": 0.71875,
+            "differing": 4
+          },
+          "open": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6640625,
+                "forecast_ticks": 54612
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55165
+              },
+              "summary-router": {
+                "points": 0.7109375,
+                "forecast_ticks": 55666,
+                "selected_ordinary": 58
+              },
+              "feature-router": {
+                "points": 0.6796875,
+                "forecast_ticks": 56870,
+                "selected_ordinary": 44
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 11
+          },
+          "ridge": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6953125,
+                "forecast_ticks": 66255
+              },
+              "ordinary-three": {
+                "points": 0.640625,
+                "forecast_ticks": 66935
+              },
+              "summary-router": {
+                "points": 0.6484375,
+                "forecast_ticks": 64557,
+                "selected_ordinary": 32
+              },
+              "feature-router": {
+                "points": 0.6484375,
+                "forecast_ticks": 65055,
+                "selected_ordinary": 41
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 15
+          },
+          "shield": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.734375,
+                "forecast_ticks": 59036
+              },
+              "ordinary-three": {
+                "points": 0.7109375,
+                "forecast_ticks": 55740
+              },
+              "summary-router": {
+                "points": 0.71875,
+                "forecast_ticks": 57092,
+                "selected_ordinary": 21
+              },
+              "feature-router": {
+                "points": 0.71875,
+                "forecast_ticks": 57416,
+                "selected_ordinary": 18
+              }
+            },
+            "oracle": 0.7890625,
+            "differing": 13
+          },
+          "spider": {
+            "games": 64,
+            "map_starts": 16,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7265625,
+                "forecast_ticks": 51039
+              },
+              "ordinary-three": {
+                "points": 0.7578125,
+                "forecast_ticks": 48992
+              },
+              "summary-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 48691,
+                "selected_ordinary": 30
+              },
+              "feature-router": {
+                "points": 0.7578125,
+                "forecast_ticks": 49558,
+                "selected_ordinary": 34
+              }
+            },
+            "oracle": 0.7578125,
+            "differing": 2
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.671875,
+                "forecast_ticks": 148379
+              },
+              "ordinary-three": {
+                "points": 0.653125,
+                "forecast_ticks": 150670
+              },
+              "summary-router": {
+                "points": 0.68125,
+                "forecast_ticks": 148614,
+                "selected_ordinary": 55
+              },
+              "feature-router": {
+                "points": 0.675,
+                "forecast_ticks": 149660,
+                "selected_ordinary": 64
+              }
+            },
+            "oracle": 0.7125,
+            "differing": 19
+          },
+          "close": {
+            "games": 160,
+            "map_starts": 40,
+            "policies": {
+              "fixed-three": {
+                "points": 0.73125,
+                "forecast_ticks": 121045
+              },
+              "ordinary-three": {
+                "points": 0.75625,
+                "forecast_ticks": 114734
+              },
+              "summary-router": {
+                "points": 0.728125,
+                "forecast_ticks": 115295,
+                "selected_ordinary": 112
+              },
+              "feature-router": {
+                "points": 0.721875,
+                "forecast_ticks": 117969,
+                "selected_ordinary": 98
+              }
+            },
+            "oracle": 0.8,
+            "differing": 26
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.71875,
+                "forecast_ticks": 135171
+              },
+              "ordinary-three": {
+                "points": 0.728125,
+                "forecast_ticks": 131904
+              },
+              "summary-router": {
+                "points": 0.728125,
+                "forecast_ticks": 132364,
+                "selected_ordinary": 85
+              },
+              "feature-router": {
+                "points": 0.71875,
+                "forecast_ticks": 134131,
+                "selected_ordinary": 82
+              }
+            },
+            "oracle": 0.76875,
+            "differing": 20
+          },
+          "v18": {
+            "games": 160,
+            "map_starts": 80,
+            "policies": {
+              "fixed-three": {
+                "points": 0.684375,
+                "forecast_ticks": 134253
+              },
+              "ordinary-three": {
+                "points": 0.68125,
+                "forecast_ticks": 133500
+              },
+              "summary-router": {
+                "points": 0.68125,
+                "forecast_ticks": 131545,
+                "selected_ordinary": 82
+              },
+              "feature-router": {
+                "points": 0.678125,
+                "forecast_ticks": 133498,
+                "selected_ordinary": 80
+              }
+            },
+            "oracle": 0.74375,
+            "differing": 25
+          }
+        }
+      }
+    }
+  },
+  "weights": {
+    "summary-router": [
+      -846,
+      83,
+      94,
+      -678,
+      -115,
+      -42,
+      -183,
+      225
+    ],
+    "feature-router": [
+      -992,
+      133,
+      112,
+      -328,
+      0,
+      178,
+      -511,
+      333,
+      0,
+      0,
+      0,
+      0,
+      -36,
+      -392,
+      -283,
+      -382,
+      133,
+      406,
+      32,
+      -125,
+      -190,
+      -110,
+      -319,
+      -309,
+      577,
+      -168,
+      183,
+      -9,
+      0,
+      -435,
+      0,
+      -252,
+      0,
+      -42,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      215,
+      -128,
+      0,
+      0,
+      0,
+      209,
+      0,
+      0,
+      -32,
+      65,
+      -81,
+      -586,
+      102,
+      67,
+      471,
+      -180,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -135,
+      18,
+      -395,
+      119,
+      -592,
+      -588,
+      292,
+      354,
+      302,
+      -94,
+      161,
+      -100,
+      -43,
+      179,
+      -109,
+      -237,
+      0,
+      0,
+      0,
+      -1,
+      0,
+      -224,
+      -113,
+      -64,
+      0,
+      0,
+      25,
+      0,
+      0,
+      34,
+      152,
+      13,
+      125
+    ]
+  },
+  "observation_cpu_seconds": 1114.5,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 2.8408499929355457,
+      "cuda": 1.7875500052468851
+    },
+    "coefficient_parity": true
+  }
+}

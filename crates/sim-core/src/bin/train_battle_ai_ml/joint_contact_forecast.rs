@@ -60,6 +60,7 @@ pub(super) struct Settings<'a> {
     pair_slot: Option<PairSlot<'a>>,
     fixed_swap: bool,
     slate_prior: Option<&'a [i32]>,
+    anchored_slate: Option<usize>,
 }
 
 impl<'a> Settings<'a> {
@@ -79,14 +80,14 @@ impl<'a> Settings<'a> {
         Self { fixed_swap, ..self }
     }
 
-    pub(super) fn with_slate_prior(self, slate_prior: Option<&'a [i32]>) -> Self {
+    pub(super) fn with_slate_prior(self, slate_prior: Option<&'a [i32]>, anchored_slate: Option<usize>) -> Self {
         assert!(slate_prior.is_none_or(|prior| prior.len() == INTERACTION_FEATURE_COUNT
             && prior.iter().all(|w| (-1_000_000..=1_000_000).contains(w))
             && self.limit == 3 && self.horizon == 160 && self.early_stop.is_none()
             && self.diversity.is_none() && self.calibration.is_none() && self.pair_slot.is_none()
             && matches!(self.ranker, Ranker::Static(_))),
             "slate scoring needs a bounded 90-weight prior and three unscreened 160-tick forecasts");
-        Self { slate_prior, ..self }
+        Self { slate_prior, anchored_slate, ..self }
     }
 
     fn uses_fixed_swap(self, weights: &[i32]) -> bool {
@@ -221,7 +222,7 @@ pub(super) fn settings<'a>(
         && weights.len() == CALIBRATION_WIDTH && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w))),
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
     Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration,
-                    pair_slot: None, fixed_swap: false, slate_prior: None }
+                    pair_slot: None, fixed_swap: false, slate_prior: None, anchored_slate: None }
         .with_paired_slot(pair_slot))
 }
 
@@ -418,19 +419,31 @@ fn learned_slate(
     origin: &impl Fn() -> BlastRange,
     prior: &[i32],
     weights: &[i32],
+    anchored: bool,
 ) -> Vec<Plan> {
     let mut admitted = BTreeMap::new();
     let mut accept = |plan| *admitted.entry(plan)
         .or_insert_with(|| apply_contact_plan(origin(), state, plan).is_some());
     let ordinary: Vec<_> = rank_plans(plans, state, Ranker::Static(prior), contexts).into_iter()
         .filter(|&plan| accept(plan)).take(4).collect();
-    if ordinary.len() < 3 || weights.iter().all(|&weight| weight == 0) {
+    let zero_weights = weights.iter().all(|&weight| weight == 0);
+    if ordinary.len() < 3 || (!anchored && zero_weights) {
         return ordinary.into_iter().take(3).collect();
     }
-    let mut leader = [ordinary[0], ordinary[1], ordinary[2]];
-    leader.sort_unstable();
+    let mut ordinary_leader = [ordinary[0], ordinary[1], ordinary[2]];
+    ordinary_leader.sort_unstable();
     let fixed: Vec<_> = rank_plans(plans, state, Ranker::Fixed, contexts).into_iter()
         .filter(|&plan| accept(plan)).take(4).collect();
+    let anchor = anchored.then(|| fixed[0]);
+    let mut leader = ordinary_leader;
+    if let Some(anchor) = anchor {
+        let mut others = ordinary.iter().copied().filter(|&plan| plan != anchor);
+        leader = [anchor, others.next().unwrap(), others.next().unwrap()];
+        leader.sort_unstable();
+        if zero_weights {
+            return leader.into();
+        }
+    }
     let mut pool: BTreeSet<_> = ordinary.into_iter().chain(fixed.iter().copied()).collect();
     let features: BTreeMap<_, _> = plans.iter().map(|&plan| (plan, rank_features(state, plan, contexts))).collect();
     let moves: Vec<_> = plans.iter().filter_map(|plan| match plan { Plan::Move(id) => Some(*id), _ => None }).collect();
@@ -470,16 +483,20 @@ fn learned_slate(
         (sums, spread, kinds)
     };
     let (base_sums, base_spread, base_kinds) = aggregate(leader);
+    let fixed_overlap = |slate: [Plan; 3]| slate.iter()
+        .filter(|plan| fixed.iter().take(3).any(|p| p == *plan)).count() as i64;
+    // The fitted features subtract the fallback's overlap only when it differs from the ordinary slate.
+    let base_overlap = if leader == ordinary_leader { 0 } else { fixed_overlap(leader) };
     let mut best = (Reverse(0), leader);
     for (i, &first) in pool.iter().enumerate() {
         for (j, &second) in pool.iter().enumerate().skip(i + 1) {
             for &third in &pool[j + 1..] {
                 let slate = [first, second, third];
-                if slate == leader {
+                if slate == leader || anchor.is_some_and(|plan| !slate.contains(&plan)) {
                     continue;
                 }
                 let (sums, spread, kinds) = aggregate(slate);
-                let overlap = slate.iter().filter(|plan| fixed.iter().take(3).any(|p| p == *plan)).count() as i64;
+                let overlap = fixed_overlap(slate) - base_overlap;
                 let flags = std::iter::once(CONTACT_FEATURE_SCALE)
                     .chain(kinds.into_iter().zip(base_kinds).map(|(new, old)| CONTACT_FEATURE_SCALE * (new - old)))
                     .chain(std::iter::once(CONTACT_FEATURE_SCALE * overlap));
@@ -723,7 +740,8 @@ pub(super) fn select(
             }
         }
         (None, Ranker::Static(weights)) if weights.len() == SLATE_WIDTH && settings.slate_prior.is_some() => {
-            let slate = learned_slate(&plans, state, contexts, origin, settings.slate_prior.expect("validated slate prior"), weights);
+            let slate = learned_slate(&plans, state, contexts, origin, settings.slate_prior.expect("validated slate prior"),
+                                      weights, settings.anchored_slate == Some(0));
             work.slate = slate.iter().copied().map(contact_key).collect();
             for plan in slate {
                 consider(plan, apply_contact_plan(origin(), state, plan).expect("accepted slate plan"));
@@ -877,7 +895,7 @@ pub(super) fn select_batch(
                     visit(plan, Some(world));
                 }
             } else if let Some(prior) = settings.slate_prior.filter(|_| weights.len() == SLATE_WIDTH) {
-                let slate = learned_slate(&plans, state, contexts, origin, prior, weights);
+                let slate = learned_slate(&plans, state, contexts, origin, prior, weights, settings.anchored_slate == Some(index));
                 work.slate = slate.iter().copied().map(contact_key).collect();
                 for plan in slate {
                     assert!(!matches!(visit(plan, None), Visit::Reject), "replay accepted slate plan");
