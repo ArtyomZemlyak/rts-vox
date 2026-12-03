@@ -1,0 +1,151 @@
+{
+  "assets": {
+    "scorer": "75585bd5dd5466b56281bb21daf759f6824b1014e52a0755fa82245f4402cb08",
+    "worker": "38ca90d656fc11c933eb2622fe70a7ba38dc1462fc127e0574390872983b7e86",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "table_reader": "1578cbf345f01933c233a7206b5867ac2ddfc78038d72a1320dd1ff2504f6dac",
+    "current": "c7866a85020a96008c2985d79f55c0367aafbf0854e8b942bda4b997ce99ca2f",
+    "recorded": "3da274aeaaed375e68cb805ced2dfed385b17717471a3cf8fa8c8a7457abf313"
+  },
+  "summary": {
+    "tables": 80,
+    "routes": 749,
+    "cpu_seconds": 1233.53125
+  },
+  "run": "rts-vox-followup-phases-v1",
+  "report_version": 30,
+  "index_sha256": "448a1a89b32b1fc09a433d961346a40000a4c79d43c3848f6f295620b79db137",
+  "cohorts": {
+    "current": {
+      "tables": 40,
+      "starts": 20,
+      "routes": 382,
+      "cpu_seconds": 581.40625
+    },
+    "recorded": {
+      "tables": 40,
+      "starts": 10,
+      "routes": 367,
+      "cpu_seconds": 652.125
+    }
+  },
+  "paired_benchmark": {
+    "seed": 20264301,
+    "family": "open",
+    "opponent": "rules",
+    "rounds": [
+      {
+        "mode": "phases",
+        "cpu_seconds": 4.328125,
+        "rows": 12,
+        "digest": "ffb1af920820e9169f4e9c2555bd31cb220788fc549b7c690023c85bd14abb72"
+      },
+      {
+        "mode": "full",
+        "cpu_seconds": 7.28125,
+        "rows": 12,
+        "digest": "a88bc05d918ae207c4a8152b57d2660858c2bf1d18943bbea1f3ff610fd41df1"
+      },
+      {
+        "mode": "full",
+        "cpu_seconds": 7.015625,
+        "rows": 12,
+        "digest": "a88bc05d918ae207c4a8152b57d2660858c2bf1d18943bbea1f3ff610fd41df1"
+      },
+      {
+        "mode": "phases",
+        "cpu_seconds": 4.265625,
+        "rows": 12,
+        "digest": "ffb1af920820e9169f4e9c2555bd31cb220788fc549b7c690023c85bd14abb72"
+      }
+    ],
+    "full_label_digest": "1329a81104cebbab25941c899593ea84dd03ddb718d155690ac92704059d4eeb",
+    "runner_sha256": "38ca90d656fc11c933eb2622fe70a7ba38dc1462fc127e0574390872983b7e86",
+    "median_cpu_seconds": {
+      "phases": 4.296875,
+      "full": 7.1484375
+    }
+  },
+  "verified_tables": {
+    "phases-current-followup-open-20264301-rules.tsv": "ffb1af920820e9169f4e9c2555bd31cb220788fc549b7c690023c85bd14abb72",
+    "phases-current-followup-open-20264301-v18.tsv": "ffb1af920820e9169f4e9c2555bd31cb220788fc549b7c690023c85bd14abb72",
+    "phases-current-followup-crossing-20264302-rules.tsv": "94e66cdcb1747dc34b0728783e8482e6e719f03c080d36109bd3a32720e5a0e7",
+    "phases-current-followup-crossing-20264302-v18.tsv": "94e66cdcb1747dc34b0728783e8482e6e719f03c080d36109bd3a32720e5a0e7",
+    "phases-current-followup-ridge-20264303-rules.tsv": "516ec604cf4dc3b91977d76b5933145e4dc27023bfb70200160906795dd760ca",
+    "phases-current-followup-ridge-20264303-v18.tsv": "d235201e358c2a7c111916e4cc35dbb31cac92fac74970c0c3369528e7dd0189",
+    "phases-current-followup-shield-20264304-rules.tsv": "0f8fe4bbec7b5e8e8f26d085fbd230cb902ec5b1f5f606726befd886f44384b4",
+    "phases-current-followup-shield-20264304-v18.tsv": "af7a6fb559c8c954c4a716932f58b3601db7372ad04efef8e0c184dcf0ac3db2",
+    "phases-current-followup-spider-20264305-rules.tsv": "7d010b258644533cf2c3ab746f877156c1535affc52680371fb096b7d07903d7",
+    "phases-current-followup-spider-20264305-v18.tsv": "071e22ae0720035c62f7f485c8ef9f0f34fc4b384b3be8e24ea637d02a8abc28",
+    "phases-current-followup-open-20264306-rules.tsv": "844965ac7c926547b7eb0f611254276b8a169d4a5dacf2c9c417816626e9038b",
+    "phases-current-followup-open-20264306-v18.tsv": "7f2eacc7f92f6f376c0f94326931dcafd7de5600741a2eb5078d209dac1ddc75",
+    "phases-current-followup-crossing-20264307-rules.tsv": "d2e8fdfa370e8316a4ab1db77e33076ce439d18e5fc4460ee8bef193dd7be7c6",
+    "phases-current-followup-crossing-20264307-v18.tsv": "de55868547d39a5ae8069ee9eb7a962d5db97941b50f9c1b9825d12334d1aaa3",
+    "phases-current-followup-ridge-20264308-rules.tsv": "2d356bce7156a2feaf3c39d994f263d0ded14a2d71ce66e4be128aa322c63224",
+    "phases-current-followup-ridge-20264308-v18.tsv": "b0c4d20a173138d007e16d9082be6158affb8aa500fde9481fcbb4383c87ebb0",
+    "phases-current-followup-shield-20264309-rules.tsv": "771a45cfdd49aca37a1361828be3dfb775a63b0cc712b031365cced826c49870",
+    "phases-current-followup-shield-20264309-v18.tsv": "4aba1654a3e117dd87a04c49f8370f9e68016fd94323b6635368216bbf8dff74",
+    "phases-current-followup-spider-20264310-rules.tsv": "58d42029f94559d0159d2d4533cb77af87fe8a64796f15a63c236886b9973cde",
+    "phases-current-followup-spider-20264310-v18.tsv": "707cde9431d386c5d910280f53524b045623a706910395df9c6a0c638b1faed0",
+    "phases-current-followup-open-20264311-rules.tsv": "253a636608ec4d2bfb3883193c157f9649839095f49db65bde35df227b27110c",
+    "phases-current-followup-open-20264311-v18.tsv": "62cb56618a201643dcca0dc0e4389ea61f53cfb2b9b4d99f3d472c8ba95b6db7",
+    "phases-current-followup-crossing-20264312-rules.tsv": "13ed7c9eaa50fcd13f3dd6e1885f4045da3af9dcd10a512ae4a4e675937049fe",
+    "phases-current-followup-crossing-20264312-v18.tsv": "a7e96984d3d505969a56f1428772c323d4133edc16306434b5e8059da6254cc1",
+    "phases-current-followup-ridge-20264313-rules.tsv": "ffc72b798f32baa010b48c059421a8e7da2b5184e98cb2c985800ec31eb6093e",
+    "phases-current-followup-ridge-20264313-v18.tsv": "7965ee2fcd3173447a545cf65a105585e3759166a8ab2f38e54a20088018cdea",
+    "phases-current-followup-shield-20264314-rules.tsv": "45826ae6280e27df6240576f499557c35b882ddd4445a0c09f7e00b3b13c4daf",
+    "phases-current-followup-shield-20264314-v18.tsv": "6f17fe63411e160ee513b04cc95ec7ecd9cf9093ac2bf7f008d7598989d374e2",
+    "phases-current-followup-spider-20264315-rules.tsv": "d1ee80c065bd7a4cabed406a3898b2e7915f6077d4097db3618c2279148f2e9a",
+    "phases-current-followup-spider-20264315-v18.tsv": "883cbfe16982e477ae9a013ac361a430f7f9ebb52641576ebf40f1ea3a1dd8f4",
+    "phases-current-followup-open-20264316-rules.tsv": "944d03a07ae03f97708523baa3f921e43b89142ca5d15b33641b3367cac6fe0e",
+    "phases-current-followup-open-20264316-v18.tsv": "483a546605ae51939380c8387eb941cc14cbf29e25bd9d56692e4eb276490a65",
+    "phases-current-followup-crossing-20264317-rules.tsv": "a326a6662bbabd5474c6ac705a42b22ce46732c6888ed451d87902b048c3c8d3",
+    "phases-current-followup-crossing-20264317-v18.tsv": "7e88810c4310eae54273471a05a1459396d06c67e2bbb63e125a3346d218f3b1",
+    "phases-current-followup-ridge-20264318-rules.tsv": "5bed6f2d07a1c8e9dd0bd6d14ae044490177442f7a780cc2a39d457a63ecf60d",
+    "phases-current-followup-ridge-20264318-v18.tsv": "dab88f05229ef32c3d35767def5e965a72fc0bd75c3c2aad14536cfcd68ba5bb",
+    "phases-current-followup-shield-20264319-rules.tsv": "b17d6888fffececfe210f8f122c0216dd03c1d3d273694546579454c7a0d4099",
+    "phases-current-followup-shield-20264319-v18.tsv": "d90a6b4b96618234150d7b34ffbd6cdfeaa6da98767fdc20b75bd7053acb6b4d",
+    "phases-current-followup-spider-20264320-rules.tsv": "051004bedaf4bdeec4c81f0237e68061d5d080daee8f4ceef52215f7079c5bfb",
+    "phases-current-followup-spider-20264320-v18.tsv": "4a641a1886c649dc6d6916c8b68d848c6f3256b0f7e35e0387b9de589a0d48af",
+    "phases-recorded-followup-open-20263331-rules-forecast.tsv": "2b98da085ca0025846dbad7219b7a44f0d7a4f8d2972421df84915b8de6f3fa0",
+    "phases-recorded-followup-open-20263331-rules-varied.tsv": "3788279d2a43ff213245df9fbfea6dcb722624a00afc32095d7548464916c84d",
+    "phases-recorded-followup-open-20263331-v18-forecast.tsv": "2b98da085ca0025846dbad7219b7a44f0d7a4f8d2972421df84915b8de6f3fa0",
+    "phases-recorded-followup-open-20263331-v18-varied.tsv": "3788279d2a43ff213245df9fbfea6dcb722624a00afc32095d7548464916c84d",
+    "phases-recorded-followup-crossing-20263562-rules-forecast.tsv": "f472a048cd7f828f2c1273cf5a519505bef2a4bee944f1ee198116e247c58c71",
+    "phases-recorded-followup-crossing-20263562-rules-varied.tsv": "65cd6eba2b6df355bfbb6398f7846c862ecaceaa01a78b2e3b3c95abf511e1f8",
+    "phases-recorded-followup-crossing-20263562-v18-forecast.tsv": "2cec97a84fd75f48b32404aa3aa91b2f41cf44ad4986110dc2beda97becf1f76",
+    "phases-recorded-followup-crossing-20263562-v18-varied.tsv": "9bc2431ea44a27f958f22e175ee7665fc9f3203f555bb754ce021bfc2dbbf9af",
+    "phases-recorded-followup-ridge-20263333-rules-forecast.tsv": "416b6ccd69938cb6b2d6ac64742b79d8a4dd4d182721a260c15cb6ebcfb7b059",
+    "phases-recorded-followup-ridge-20263333-rules-varied.tsv": "8cad6eaf924f26089c4782abfbdb0547597b3a40dd9c759a921ea906e5e53006",
+    "phases-recorded-followup-ridge-20263333-v18-forecast.tsv": "343c8b1c251460dec7f67399dff530f4bd7d6c787edcb134f7fb35f24fd88f71",
+    "phases-recorded-followup-ridge-20263333-v18-varied.tsv": "2b10b886dd24772281397e35fc0e2d846330cf72f8dda8b7c25880128788a44a",
+    "phases-recorded-followup-shield-20263564-rules-forecast.tsv": "e81e806779974a4c5f3a8f0b97f39580e7a34683a2b8507ad3b7192a88507277",
+    "phases-recorded-followup-shield-20263564-rules-varied.tsv": "388b7f4e33144e6942372448536199657f190cdaaeea11a3f529c4ee11c86f5b",
+    "phases-recorded-followup-shield-20263564-v18-forecast.tsv": "5d5285a33f2655104669aea76ea170576da5a661859985ee1f81aa1ae6c7bcf0",
+    "phases-recorded-followup-shield-20263564-v18-varied.tsv": "8866e6a9da0efd470ef7f8e08c1eaed8eeded2b0fe0183b2412afdc28c4b9c82",
+    "phases-recorded-followup-spider-20263325-rules-forecast.tsv": "f21a883aaec60ef4b78a0897e7c60d51f5063a3225cbef7e37377b4254609c67",
+    "phases-recorded-followup-spider-20263325-rules-varied.tsv": "19346b370087b96cc5e197ffc4ba314baad29bdde887af6fa1de6a0fe271a658",
+    "phases-recorded-followup-spider-20263325-v18-forecast.tsv": "29a71574621b38be61abdc69e195d67fb0516dfc6ef3c22bdc4974c229e316cb",
+    "phases-recorded-followup-spider-20263325-v18-varied.tsv": "50bdc78460569404e600139fa047a405321f2d819551e921e0fe3afc0c36e705",
+    "phases-recorded-followup-open-20263566-rules-forecast.tsv": "2199fc13e00208f79ad03ccb71a86572e1d884cca4fdcfbfe48ed006aab84481",
+    "phases-recorded-followup-open-20263566-rules-varied.tsv": "0760c0e7deebe6dca99398d61d7899809ffd7cfaa12eef3b3730766af7c2aa54",
+    "phases-recorded-followup-open-20263566-v18-forecast.tsv": "180616c03b34118b38a8f9b48f298fdcc07ac0fb475b353c4ee3811cab1c539c",
+    "phases-recorded-followup-open-20263566-v18-varied.tsv": "8593a090e17b97c2b469c70ac9e22ca3df8fde3d6531f04df569a6b4c8ca83b8",
+    "phases-recorded-followup-crossing-20263337-rules-forecast.tsv": "60ed3d72005f752d862122f55eb352e0bd0a56ce42b8577c8a4c412a07c90af5",
+    "phases-recorded-followup-crossing-20263337-rules-varied.tsv": "f72983debe8f0d06c2d00f9f14a3910e04ede0101b75e6a48431c5bc66587c51",
+    "phases-recorded-followup-crossing-20263337-v18-forecast.tsv": "c6d38e3211e9d12c8982ffdbce7d25b6407a9f1596e26bcb0a30a28c62dfd63a",
+    "phases-recorded-followup-crossing-20263337-v18-varied.tsv": "f72983debe8f0d06c2d00f9f14a3910e04ede0101b75e6a48431c5bc66587c51",
+    "phases-recorded-followup-ridge-20263568-rules-forecast.tsv": "e80772b981f0e38520979f36f95ab8d20cd12a0cc5bdbc93a4d8ca6719a9b3d7",
+    "phases-recorded-followup-ridge-20263568-rules-varied.tsv": "0c1598c11b9c85416c36773a710e39c3a55f5b08ce179e9d1a3cb21ed5fc5a8f",
+    "phases-recorded-followup-ridge-20263568-v18-forecast.tsv": "4766c0727293d3974dd84411ba14388d1d73586fb12cad1933d34ef2fc55bc49",
+    "phases-recorded-followup-ridge-20263568-v18-varied.tsv": "226c30758461caaa94d3e14e86322309501f83af7bea582906949d1cac3d8625",
+    "phases-recorded-followup-shield-20263339-rules-forecast.tsv": "57689820eb4905acdccaf01a1173755df3cb16112b9260aa8fad50005889ca7a",
+    "phases-recorded-followup-shield-20263339-rules-varied.tsv": "a9e281e2ae2c6ef40feec3de432d22791cc70fd65f8acdb1a3f96bf59fd175c5",
+    "phases-recorded-followup-shield-20263339-v18-forecast.tsv": "948a5dcfba82d63f707691b80593182fb521e540c4a9a7b35f1f28714faedee3",
+    "phases-recorded-followup-shield-20263339-v18-varied.tsv": "d1e4397f2dbdd461d691a4588ed2da19c1dbdb23dff13622d31389d9abc116e9",
+    "phases-recorded-followup-spider-20263570-rules-forecast.tsv": "d436d427dd65cfdfe65e6fda9c93f59fd7f498869063313b5d06fdb71ff805ea",
+    "phases-recorded-followup-spider-20263570-rules-varied.tsv": "10865a7df718d6fa126850303cfdaa8a048f3c2fa8629c6baa2183fa658db679",
+    "phases-recorded-followup-spider-20263570-v18-forecast.tsv": "f76f1ba3cd7a93c8290269f12914ec7f31bcff0ae9b9abbece6d86365b3450af",
+    "phases-recorded-followup-spider-20263570-v18-varied.tsv": "67e05e68f3d3ba235228771c9e941b752272858d8285261b4af53c52c753cf36"
+  }
+}

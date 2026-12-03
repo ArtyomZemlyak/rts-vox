@@ -1217,6 +1217,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(followup::recorded_orders);
     let followup_after_continue = flags.clone().any(|arg| arg == "--followup-after-continue");
     let followup_features = flags.clone().any(|arg| arg == "--followup-features-only");
+    let followup_phases = flags.clone().any(|arg| arg == "--followup-phases-only");
     let followup_checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--followup-checkpoints="))
         .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned follow-up checkpoint")).collect());
     let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
@@ -1370,6 +1371,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!followup_after_continue || followup_first.is_some(), "follow-up after continuing needs recorded first orders");
     assert!(!followup_features || (followup_first.is_some() && label_orders.is_none()),
             "follow-up features need recorded first orders and no selected label orders");
+    assert!(!followup_phases || (followup_first.is_some() && !followup_features && followup_checkpoints.is_empty()),
+            "follow-up phases need recorded first orders and use their own 40/80-tick observations");
     assert!(followup_checkpoints.is_empty() || (followup_first.is_some() && !followup_features
         && followup_checkpoints[0] > followup::LABEL_HORIZON
         && followup_checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
@@ -1411,7 +1414,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         !matches!(arg.as_str(), "--self-play" | "--after-first-shot" | "--contact-context" | "--expanded-menu"
             | "--forecast-stats" | "--forecast-batch" | "--forecast-stop-armed-lead" | "--preview-exchange"
             | "--preview-maneuver" | "--label-paired-moves"
-            | "--forecast-fixed-swap" | "--followup-after-continue" | "--followup-features-only")
+            | "--forecast-fixed-swap" | "--followup-after-continue" | "--followup-features-only" | "--followup-phases-only")
             && !arg.starts_with("--weights=") && !arg.starts_with("--preview-ticks=")
             && !arg.starts_with("--preview-checkpoints=")
             && !arg.starts_with("--forecast-ticks=") && !arg.starts_with("--contact-delay=")
@@ -1450,12 +1453,14 @@ pub(super) fn probe_adaptive(args: &[String]) {
             };
             let selected_labels = label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]);
             let options = followup::Options { first, delay, after_continue: followup_after_continue,
-                                               features_only: followup_features, selected_labels,
+                                               features_only: followup_features, phases_only: followup_phases, selected_labels,
                                                checkpoints: &followup_checkpoints };
             followup::trials(arena, &model, &opponent, allied, options)
         }).collect();
         let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
-        let mut output = if followup_checkpoints.is_empty() {
+        let mut output = if followup_phases {
+            String::from(followup::PHASE_HEADER)
+        } else if followup_checkpoints.is_empty() {
             String::from(if followup_features { followup::FEATURE_HEADER } else { followup::HEADER })
         } else {
             format!("{}\tpreview_trace\n", followup::HEADER.trim_end())

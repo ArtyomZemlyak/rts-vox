@@ -5,6 +5,10 @@ pub(super) const HEADER: &str = concat!(
     "\tpreview_ticks\tpreview_score\twin\tscore\n",
 );
 pub(super) const FEATURE_HEADER: &str = "arena\tside\tfirst_tick\tfirst_action\ttick\taction\tfeatures\tcontext\n";
+pub(super) const PHASE_HEADER: &str = concat!(
+    "arena\tside\tfirst_tick\tfirst_action\ttick\taction\tfeatures\tcontext",
+    "\tpreview_trace\texchange\tmaneuver\n",
+);
 const CONTINUE: [usize; 3] = [3, 0, 0];
 pub(super) const LABEL_HORIZON: u32 = 80;
 
@@ -19,6 +23,7 @@ pub(super) struct Options<'a> {
     pub(super) delay: u32,
     pub(super) after_continue: bool,
     pub(super) features_only: bool,
+    pub(super) phases_only: bool,
     pub(super) selected_labels: Option<&'a BTreeSet<[usize; 3]>>,
     pub(super) checkpoints: &'a [u32],
 }
@@ -27,6 +32,27 @@ fn write_checkpoint(output: &mut String, elapsed: u32, outcome: MatchOutcome) {
     write!(output, "[{elapsed},{},{},{},{},{},{:.6},{:.6},{:.6}]", outcome.win,
            outcome.own_alive, outcome.opp_alive, outcome.own_armed, outcome.opp_armed,
            outcome.own_dmg_pct, outcome.opp_dmg_pct, outcome.score).unwrap();
+}
+
+fn write_phases(output: &mut String, world: &mut BlastRange, start: u32, end: Option<u32>, allied: bool) {
+    let Some(end) = end else {
+        output.push_str("\t[]\t[]\t[]\n");
+        return;
+    };
+    world.battle.trace_fire(true);
+    let mut trace = String::new();
+    let mut exchange = [[0; 12]; 2];
+    let mut maneuver = [[0; 16]; 2];
+    for (index, deadline) in [start.saturating_add(LABEL_HORIZON / 2).min(end), end].into_iter().enumerate() {
+        let outcome = advance_contact_preview(world, deadline, allied);
+        if index != 0 {
+            trace.push(',');
+        }
+        write_checkpoint(&mut trace, world.tick - start, outcome);
+        exchange[index] = exchange_inputs(world, allied);
+        maneuver[index] = maneuver_inputs(world, allied);
+    }
+    writeln!(output, "\t[{trace}]\t{exchange:?}\t{maneuver:?}").unwrap();
 }
 
 pub(super) fn recorded_orders(specification: &str) -> [[usize; 3]; 2] {
@@ -97,8 +123,14 @@ pub(super) fn trials(
         selected.iter().any(|&[kind, left, right]| kind == 4 && (left == id || right == id))));
     let mut write_row = |tick, action, features: [i64; FEATURE_COUNT], inputs: context::Inputs,
                          mut world: BlastRange, forecast_end: Option<u32>| {
-        if options.features_only {
-            writeln!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}", arena.name).unwrap();
+        if options.features_only || options.phases_only {
+            write!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}", arena.name).unwrap();
+            if options.phases_only {
+                let start = world.tick;
+                write_phases(&mut output, &mut world, start, forecast_end, allied);
+            } else {
+                output.push('\n');
+            }
         } else {
             let start = world.tick;
             let early = forecast_end.map(|deadline| advance_contact_preview(&mut world, deadline, allied));

@@ -1,0 +1,4667 @@
+{
+  "assets": {
+    "scorer": "ce47466006ad25d00a4999a223253eeb5db8e043966cb4e972241e78d20e02da",
+    "phases": "75585bd5dd5466b56281bb21daf759f6824b1014e52a0755fa82245f4402cb08",
+    "source": "448a1a89b32b1fc09a433d961346a40000a4c79d43c3848f6f295620b79db137",
+    "observation": "6a93ddf19203cf011bba8d8dc1656c5a59b754b71b2a49b1b098b4a9b245c625",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f"
+  },
+  "rows": 160,
+  "margin": 0.035,
+  "harm_cost": 1.5,
+  "modes": [
+    "continue",
+    "fixed-80",
+    "prior-80",
+    "learned-80",
+    "state-80",
+    "phase-80",
+    "learned-phase-80"
+  ],
+  "weights": [
+    [
+      50,
+      17,
+      142,
+      74,
+      216,
+      17,
+      315,
+      188,
+      -367,
+      229,
+      -157,
+      -234,
+      90,
+      -66,
+      126,
+      -10,
+      41,
+      41,
+      -244,
+      188,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      69,
+      287,
+      309,
+      102,
+      12,
+      -21,
+      92,
+      199,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      228,
+      -17,
+      46,
+      31,
+      67,
+      12,
+      72,
+      56,
+      -74,
+      -4,
+      -2,
+      0,
+      -93,
+      2,
+      59,
+      217,
+      35,
+      -17,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      47,
+      35
+    ],
+    [
+      626,
+      209,
+      -210,
+      284,
+      390,
+      209,
+      726,
+      -15,
+      -178,
+      -551,
+      -370,
+      417,
+      -582,
+      310,
+      83,
+      -442,
+      -928,
+      1380,
+      323,
+      -123,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -168,
+      197,
+      -253,
+      -89,
+      -35,
+      -49,
+      590,
+      424,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -273,
+      10,
+      -131,
+      304,
+      431,
+      147,
+      426,
+      -496,
+      52,
+      -4,
+      1,
+      0,
+      56,
+      3,
+      282,
+      203,
+      -13,
+      10,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      46,
+      -228
+    ],
+    [
+      216,
+      72,
+      225,
+      -25,
+      186,
+      72,
+      284,
+      152,
+      -410,
+      189,
+      -216,
+      -255,
+      64,
+      -150,
+      123,
+      -39,
+      105,
+      107,
+      -277,
+      176,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      221,
+      209,
+      286,
+      119,
+      14,
+      -6,
+      -8,
+      339,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      198,
+      -17,
+      103,
+      1,
+      41,
+      31,
+      154,
+      71,
+      -70,
+      0,
+      -1,
+      0,
+      -92,
+      2,
+      56,
+      238,
+      27,
+      -16,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      28,
+      62,
+      -88,
+      46,
+      8,
+      -384,
+      158,
+      112,
+      -56,
+      49,
+      -55,
+      13,
+      -48,
+      231
+    ],
+    [
+      1109,
+      370,
+      139,
+      -241,
+      353,
+      370,
+      682,
+      -244,
+      -307,
+      -553,
+      -603,
+      150,
+      -731,
+      112,
+      65,
+      -371,
+      -798,
+      1249,
+      378,
+      -88,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      356,
+      -289,
+      -266,
+      -73,
+      -30,
+      -28,
+      474,
+      526,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -223,
+      -35,
+      -16,
+      208,
+      289,
+      192,
+      473,
+      -535,
+      70,
+      -2,
+      2,
+      0,
+      60,
+      1,
+      267,
+      182,
+      -58,
+      11,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      33,
+      -76,
+      -405,
+      -233,
+      -196,
+      -674,
+      -814,
+      -266,
+      -12,
+      -365,
+      96,
+      -390,
+      -433,
+      -564
+    ],
+    [
+      201,
+      50,
+      123,
+      12,
+      130,
+      50,
+      180,
+      126,
+      -386,
+      137,
+      -109,
+      -212,
+      41,
+      -110,
+      124,
+      29,
+      74,
+      120,
+      -298,
+      125,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      150,
+      187,
+      212,
+      107,
+      6,
+      -5,
+      14,
+      314,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      134,
+      23,
+      94,
+      49,
+      47,
+      39,
+      126,
+      69,
+      -69,
+      0,
+      0,
+      0,
+      -81,
+      2,
+      48,
+      195,
+      22,
+      -12,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      7,
+      62,
+      -140,
+      34,
+      -7,
+      -228,
+      128,
+      71,
+      -33,
+      27,
+      -29,
+      12,
+      -49,
+      210,
+      110,
+      144,
+      110,
+      -75,
+      13,
+      31,
+      -40,
+      46,
+      -28,
+      -5,
+      171,
+      -2,
+      109,
+      293,
+      -12,
+      -95,
+      -66,
+      -94,
+      -267,
+      -160,
+      -235,
+      339,
+      0,
+      -22,
+      -99,
+      1,
+      10,
+      114,
+      98,
+      -288,
+      -77,
+      -113,
+      -93,
+      -2,
+      58,
+      116,
+      65,
+      73,
+      162,
+      50,
+      61,
+      52,
+      -46,
+      -44,
+      88,
+      181,
+      78,
+      61,
+      6,
+      18,
+      -1,
+      -62,
+      211,
+      74,
+      -97,
+      86,
+      89,
+      15,
+      17,
+      210,
+      167,
+      35,
+      -223,
+      36,
+      71,
+      -137,
+      79,
+      7,
+      61,
+      45,
+      21,
+      -68,
+      30,
+      71,
+      6,
+      79,
+      -247,
+      67,
+      -1,
+      -62,
+      115,
+      -31,
+      49,
+      34,
+      -261,
+      59,
+      -155,
+      28,
+      50,
+      -21,
+      -100,
+      70,
+      -23,
+      -93,
+      44,
+      -110
+    ],
+    [
+      941,
+      235,
+      -93,
+      -395,
+      360,
+      235,
+      620,
+      -161,
+      -250,
+      -488,
+      -524,
+      88,
+      -556,
+      239,
+      73,
+      -442,
+      -436,
+      984,
+      277,
+      -147,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      142,
+      -258,
+      -233,
+      -121,
+      -18,
+      -17,
+      558,
+      321,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -227,
+      -102,
+      -51,
+      137,
+      192,
+      198,
+      472,
+      -562,
+      100,
+      -1,
+      1,
+      0,
+      43,
+      0,
+      199,
+      119,
+      -40,
+      10,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      44,
+      -107,
+      -255,
+      -113,
+      -136,
+      -491,
+      -661,
+      -150,
+      -61,
+      -222,
+      13,
+      -308,
+      -400,
+      -488,
+      -360,
+      29,
+      44,
+      -317,
+      -239,
+      -16,
+      -7,
+      -17,
+      2,
+      -68,
+      -379,
+      -163,
+      246,
+      81,
+      -291,
+      99,
+      207,
+      197,
+      142,
+      -5,
+      -84,
+      35,
+      0,
+      -96,
+      269,
+      -22,
+      -254,
+      85,
+      151,
+      -84,
+      320,
+      265,
+      569,
+      5,
+      -680,
+      156,
+      183,
+      113,
+      -343,
+      25,
+      -217,
+      -31,
+      -71,
+      -43,
+      -245,
+      -200,
+      -108,
+      43,
+      222,
+      104,
+      -4,
+      298,
+      -445,
+      24,
+      280,
+      -261,
+      -783,
+      157,
+      -76,
+      -262,
+      174,
+      33,
+      333,
+      27,
+      -205,
+      241,
+      -124,
+      -91,
+      97,
+      -169,
+      -25,
+      30,
+      -76,
+      72,
+      -142,
+      81,
+      276,
+      22,
+      -4,
+      298,
+      -21,
+      29,
+      -54,
+      -275,
+      51,
+      28,
+      128,
+      -160,
+      -74,
+      180,
+      -300,
+      158,
+      398,
+      193,
+      176,
+      -23
+    ]
+  ],
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 30.15264999703504,
+      "cuda": 10.057000006781891
+    },
+    "coefficient_parity": true,
+    "routes": 749,
+    "improved": 61,
+    "harmed": 165,
+    "uncertain": 708,
+    "uncertain_improved": 61
+  },
+  "reports": {
+    "seed": {
+      "summary": {
+        "games": 80,
+        "oracle": 0.8625,
+        "points": {
+          "continue": 0.79375,
+          "fixed-80": 0.79375,
+          "prior-80": 0.76875,
+          "learned-80": 0.79375,
+          "state-80": 0.79375,
+          "phase-80": 0.79375,
+          "learned-phase-80": 0.79375
+        },
+        "offered_oracle": {
+          "continue": 0.79375,
+          "fixed-80": 0.80625,
+          "prior-80": 0.80625,
+          "learned-80": 0.81875,
+          "state-80": 0.80625,
+          "phase-80": 0.80625,
+          "learned-phase-80": 0.81875
+        },
+        "comparisons": {
+          "continue": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "continue": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "continue": 0,
+              "prior-80": 11893
+            }
+          },
+          "fixed-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "fixed-80": 11897,
+              "prior-80": 11893
+            }
+          },
+          "learned-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "learned-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "learned-80": 11981,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "state-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "state-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "state-80": 11893,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "phase-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "phase-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "phase-80": 11893,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "learned-phase-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "learned-phase-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "learned-phase-80": 11981,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          }
+        },
+        "applied": {
+          "continue": 0,
+          "fixed-80": 3,
+          "prior-80": 4,
+          "learned-80": 6,
+          "state-80": 1,
+          "phase-80": 2,
+          "learned-phase-80": 5
+        },
+        "forecast_ticks": {
+          "continue": 0,
+          "fixed-80": 11897,
+          "prior-80": 11893,
+          "learned-80": 11981,
+          "state-80": 11893,
+          "phase-80": 11893,
+          "learned-phase-80": 11981
+        },
+        "vs_continue": {
+          "continue": {
+            "better": 0,
+            "worse": 0
+          },
+          "fixed-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "prior-80": {
+            "better": 0,
+            "worse": 2
+          },
+          "learned-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "state-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "phase-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "learned-phase-80": {
+            "better": 0,
+            "worse": 0
+          }
+        }
+      },
+      "family": {
+        "crossing": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.78125,
+            "fixed-80": 0.78125,
+            "prior-80": 0.78125,
+            "learned-80": 0.78125,
+            "state-80": 0.78125,
+            "phase-80": 0.78125,
+            "learned-phase-80": 0.78125
+          },
+          "offered_oracle": {
+            "continue": 0.78125,
+            "fixed-80": 0.78125,
+            "prior-80": 0.84375,
+            "learned-80": 0.8125,
+            "state-80": 0.84375,
+            "phase-80": 0.84375,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2544
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "fixed-80": 2544,
+                "prior-80": 2544
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "learned-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "state-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "open": {
+          "games": 16,
+          "oracle": 0.96875,
+          "points": {
+            "continue": 0.9375,
+            "fixed-80": 0.9375,
+            "prior-80": 0.9375,
+            "learned-80": 0.9375,
+            "state-80": 0.9375,
+            "phase-80": 0.9375,
+            "learned-phase-80": 0.9375
+          },
+          "offered_oracle": {
+            "continue": 0.9375,
+            "fixed-80": 0.9375,
+            "prior-80": 0.9375,
+            "learned-80": 0.9375,
+            "state-80": 0.9375,
+            "phase-80": 0.9375,
+            "learned-phase-80": 0.9375
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2544
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "fixed-80": 2544,
+                "prior-80": 2544
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "learned-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "state-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "ridge": {
+          "games": 16,
+          "oracle": 0.71875,
+          "points": {
+            "continue": 0.625,
+            "fixed-80": 0.625,
+            "prior-80": 0.625,
+            "learned-80": 0.625,
+            "state-80": 0.625,
+            "phase-80": 0.625,
+            "learned-phase-80": 0.625
+          },
+          "offered_oracle": {
+            "continue": 0.625,
+            "fixed-80": 0.625,
+            "prior-80": 0.625,
+            "learned-80": 0.65625,
+            "state-80": 0.625,
+            "phase-80": 0.625,
+            "learned-phase-80": 0.65625
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2388
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "fixed-80": 2388,
+                "prior-80": 2388
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "learned-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "state-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "phase-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "shield": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "offered_oracle": {
+            "continue": 0.8125,
+            "fixed-80": 0.875,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2109
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "fixed-80": 2111,
+                "prior-80": 2109
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "learned-80": 2185,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "state-80": 2109,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "phase-80": 2109,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2185,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "spider": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.6875,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "offered_oracle": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.8125,
+            "learned-80": 0.875,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.875
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2308
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "fixed-80": 2310,
+                "prior-80": 2308
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "learned-80": 2320,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "state-80": 2308,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "phase-80": 2308,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2320,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            }
+          }
+        }
+      },
+      "changed_cases": [
+        {
+          "seed": 20264305,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "seed": 20264305,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    "family": {
+      "summary": {
+        "games": 80,
+        "oracle": 0.8625,
+        "points": {
+          "continue": 0.79375,
+          "fixed-80": 0.79375,
+          "prior-80": 0.76875,
+          "learned-80": 0.79375,
+          "state-80": 0.79375,
+          "phase-80": 0.79375,
+          "learned-phase-80": 0.79375
+        },
+        "offered_oracle": {
+          "continue": 0.79375,
+          "fixed-80": 0.80625,
+          "prior-80": 0.80625,
+          "learned-80": 0.8125,
+          "state-80": 0.80625,
+          "phase-80": 0.80625,
+          "learned-phase-80": 0.8125
+        },
+        "comparisons": {
+          "continue": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "continue": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "continue": 0,
+              "prior-80": 11893
+            }
+          },
+          "fixed-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "fixed-80": 11897,
+              "prior-80": 11893
+            }
+          },
+          "learned-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "learned-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "learned-80": 11906,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "state-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "state-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "state-80": 11893,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "phase-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "phase-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "phase-80": 11893,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "learned-phase-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "learned-phase-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "learned-phase-80": 11906,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          }
+        },
+        "applied": {
+          "continue": 0,
+          "fixed-80": 3,
+          "prior-80": 4,
+          "learned-80": 2,
+          "state-80": 0,
+          "phase-80": 0,
+          "learned-phase-80": 2
+        },
+        "forecast_ticks": {
+          "continue": 0,
+          "fixed-80": 11897,
+          "prior-80": 11893,
+          "learned-80": 11906,
+          "state-80": 11893,
+          "phase-80": 11893,
+          "learned-phase-80": 11906
+        },
+        "vs_continue": {
+          "continue": {
+            "better": 0,
+            "worse": 0
+          },
+          "fixed-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "prior-80": {
+            "better": 0,
+            "worse": 2
+          },
+          "learned-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "state-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "phase-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "learned-phase-80": {
+            "better": 0,
+            "worse": 0
+          }
+        }
+      },
+      "family": {
+        "crossing": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.78125,
+            "fixed-80": 0.78125,
+            "prior-80": 0.78125,
+            "learned-80": 0.78125,
+            "state-80": 0.78125,
+            "phase-80": 0.78125,
+            "learned-phase-80": 0.78125
+          },
+          "offered_oracle": {
+            "continue": 0.78125,
+            "fixed-80": 0.78125,
+            "prior-80": 0.84375,
+            "learned-80": 0.8125,
+            "state-80": 0.84375,
+            "phase-80": 0.84375,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2544
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "fixed-80": 2544,
+                "prior-80": 2544
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "learned-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "state-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "open": {
+          "games": 16,
+          "oracle": 0.96875,
+          "points": {
+            "continue": 0.9375,
+            "fixed-80": 0.9375,
+            "prior-80": 0.9375,
+            "learned-80": 0.9375,
+            "state-80": 0.9375,
+            "phase-80": 0.9375,
+            "learned-phase-80": 0.9375
+          },
+          "offered_oracle": {
+            "continue": 0.9375,
+            "fixed-80": 0.9375,
+            "prior-80": 0.9375,
+            "learned-80": 0.9375,
+            "state-80": 0.9375,
+            "phase-80": 0.9375,
+            "learned-phase-80": 0.9375
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2544
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "fixed-80": 2544,
+                "prior-80": 2544
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "learned-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "state-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "ridge": {
+          "games": 16,
+          "oracle": 0.71875,
+          "points": {
+            "continue": 0.625,
+            "fixed-80": 0.625,
+            "prior-80": 0.625,
+            "learned-80": 0.625,
+            "state-80": 0.625,
+            "phase-80": 0.625,
+            "learned-phase-80": 0.625
+          },
+          "offered_oracle": {
+            "continue": 0.625,
+            "fixed-80": 0.625,
+            "prior-80": 0.625,
+            "learned-80": 0.625,
+            "state-80": 0.625,
+            "phase-80": 0.625,
+            "learned-phase-80": 0.625
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2388
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "fixed-80": 2388,
+                "prior-80": 2388
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "learned-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "state-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "phase-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "shield": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "offered_oracle": {
+            "continue": 0.8125,
+            "fixed-80": 0.875,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2109
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "fixed-80": 2111,
+                "prior-80": 2109
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "learned-80": 2116,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "state-80": 2109,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "phase-80": 2109,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2116,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "spider": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.6875,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "offered_oracle": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.8125,
+            "learned-80": 0.875,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.875
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2308
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "fixed-80": 2310,
+                "prior-80": 2308
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "learned-80": 2314,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "state-80": 2308,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "phase-80": 2308,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2314,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            }
+          }
+        }
+      },
+      "changed_cases": [
+        {
+          "seed": 20264305,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              12
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              12
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "seed": 20264305,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              12
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              12
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      ]
+    },
+    "cohort": {
+      "summary": {
+        "games": 80,
+        "oracle": 0.8625,
+        "points": {
+          "continue": 0.79375,
+          "fixed-80": 0.79375,
+          "prior-80": 0.76875,
+          "learned-80": 0.79375,
+          "state-80": 0.79375,
+          "phase-80": 0.79375,
+          "learned-phase-80": 0.775
+        },
+        "offered_oracle": {
+          "continue": 0.79375,
+          "fixed-80": 0.80625,
+          "prior-80": 0.80625,
+          "learned-80": 0.80625,
+          "state-80": 0.80625,
+          "phase-80": 0.80625,
+          "learned-phase-80": 0.80625
+        },
+        "comparisons": {
+          "continue": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "continue": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "continue": 0,
+              "prior-80": 11893
+            }
+          },
+          "fixed-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "fixed-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "fixed-80": 11897,
+              "prior-80": 11893
+            }
+          },
+          "learned-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "learned-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "learned-80": 11912,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "state-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "state-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "state-80": 11893,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "phase-80": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "phase-80": 0.79375,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "phase-80": 11893,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          },
+          "learned-phase-80": {
+            "delta_points": 0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 2,
+            "points": {
+              "learned-phase-80": 0.775,
+              "prior-80": 0.76875
+            },
+            "forecast_ticks": {
+              "learned-phase-80": 11912,
+              "prior-80": 11893
+            },
+            "p_holm": 1.0
+          }
+        },
+        "applied": {
+          "continue": 0,
+          "fixed-80": 3,
+          "prior-80": 4,
+          "learned-80": 3,
+          "state-80": 4,
+          "phase-80": 7,
+          "learned-phase-80": 8
+        },
+        "forecast_ticks": {
+          "continue": 0,
+          "fixed-80": 11897,
+          "prior-80": 11893,
+          "learned-80": 11912,
+          "state-80": 11893,
+          "phase-80": 11893,
+          "learned-phase-80": 11912
+        },
+        "vs_continue": {
+          "continue": {
+            "better": 0,
+            "worse": 0
+          },
+          "fixed-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "prior-80": {
+            "better": 0,
+            "worse": 2
+          },
+          "learned-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "state-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "phase-80": {
+            "better": 0,
+            "worse": 0
+          },
+          "learned-phase-80": {
+            "better": 0,
+            "worse": 2
+          }
+        }
+      },
+      "family": {
+        "crossing": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.78125,
+            "fixed-80": 0.78125,
+            "prior-80": 0.78125,
+            "learned-80": 0.78125,
+            "state-80": 0.78125,
+            "phase-80": 0.78125,
+            "learned-phase-80": 0.71875
+          },
+          "offered_oracle": {
+            "continue": 0.78125,
+            "fixed-80": 0.78125,
+            "prior-80": 0.84375,
+            "learned-80": 0.8125,
+            "state-80": 0.84375,
+            "phase-80": 0.84375,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2544
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "fixed-80": 2544,
+                "prior-80": 2544
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "learned-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "state-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.78125,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": -0.0625,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 0,
+              "regressed_games": 1,
+              "points": {
+                "learned-phase-80": 0.71875,
+                "prior-80": 0.78125
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "open": {
+          "games": 16,
+          "oracle": 0.96875,
+          "points": {
+            "continue": 0.9375,
+            "fixed-80": 0.9375,
+            "prior-80": 0.9375,
+            "learned-80": 0.9375,
+            "state-80": 0.9375,
+            "phase-80": 0.9375,
+            "learned-phase-80": 0.9375
+          },
+          "offered_oracle": {
+            "continue": 0.9375,
+            "fixed-80": 0.9375,
+            "prior-80": 0.9375,
+            "learned-80": 0.9375,
+            "state-80": 0.9375,
+            "phase-80": 0.9375,
+            "learned-phase-80": 0.9375
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2544
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "fixed-80": 2544,
+                "prior-80": 2544
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "learned-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "state-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.9375,
+                "prior-80": 0.9375
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2544,
+                "prior-80": 2544
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "ridge": {
+          "games": 16,
+          "oracle": 0.71875,
+          "points": {
+            "continue": 0.625,
+            "fixed-80": 0.625,
+            "prior-80": 0.625,
+            "learned-80": 0.625,
+            "state-80": 0.625,
+            "phase-80": 0.625,
+            "learned-phase-80": 0.59375
+          },
+          "offered_oracle": {
+            "continue": 0.625,
+            "fixed-80": 0.625,
+            "prior-80": 0.625,
+            "learned-80": 0.65625,
+            "state-80": 0.625,
+            "phase-80": 0.625,
+            "learned-phase-80": 0.65625
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2388
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "fixed-80": 2388,
+                "prior-80": 2388
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "learned-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "state-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.625,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "phase-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": -0.03125,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 0,
+              "regressed_games": 1,
+              "points": {
+                "learned-phase-80": 0.59375,
+                "prior-80": 0.625
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2388,
+                "prior-80": 2388
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "shield": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "offered_oracle": {
+            "continue": 0.8125,
+            "fixed-80": 0.875,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2109
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "fixed-80": 2111,
+                "prior-80": 2109
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "learned-80": 2116,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "state-80": 2109,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "phase-80": 2109,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.0,
+              "seeds": 4,
+              "exact_one_sided_p": 1.0,
+              "games": 16,
+              "decisive_seeds": 0,
+              "minimum_attainable_p": 1.0,
+              "improved_games": 0,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.8125,
+                "prior-80": 0.8125
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2116,
+                "prior-80": 2109
+              },
+              "p_holm": 1.0
+            }
+          }
+        },
+        "spider": {
+          "games": 16,
+          "oracle": 0.875,
+          "points": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.6875,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "offered_oracle": {
+            "continue": 0.8125,
+            "fixed-80": 0.8125,
+            "prior-80": 0.8125,
+            "learned-80": 0.8125,
+            "state-80": 0.8125,
+            "phase-80": 0.8125,
+            "learned-phase-80": 0.8125
+          },
+          "comparisons": {
+            "continue": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "continue": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "continue": 0,
+                "prior-80": 2308
+              }
+            },
+            "fixed-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "fixed-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "fixed-80": 2310,
+                "prior-80": 2308
+              }
+            },
+            "learned-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "learned-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "learned-80": 2320,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "state-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "state-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "state-80": 2308,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "phase-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "phase-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "phase-80": 2308,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            },
+            "learned-phase-80": {
+              "delta_points": 0.125,
+              "seeds": 4,
+              "exact_one_sided_p": 0.5,
+              "games": 16,
+              "decisive_seeds": 1,
+              "minimum_attainable_p": 0.5,
+              "improved_games": 2,
+              "regressed_games": 0,
+              "points": {
+                "learned-phase-80": 0.8125,
+                "prior-80": 0.6875
+              },
+              "forecast_ticks": {
+                "learned-phase-80": 2320,
+                "prior-80": 2308
+              },
+              "p_holm": 1.0
+            }
+          }
+        }
+      },
+      "changed_cases": [
+        {
+          "seed": 20264303,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            0
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              7
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              7
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "seed": 20264305,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "seed": 20264305,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              11
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        },
+        {
+          "seed": 20264307,
+          "family": "crossing",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": false,
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            -1
+          ],
+          "work": [
+            [
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ],
+            [
+              80,
+              0,
+              79,
+              0,
+              1
+            ]
+          ],
+          "nominated": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ]
+          ],
+          "oracle": 1,
+          "offered": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ]
+        }
+      ]
+    }
+  },
+  "run": "rts-vox-followup-phase-fit-v1",
+  "report_version": 31,
+  "index_sha256": "bf0be797842e3ec09742ac145d81d054dfd7a9608957804fa24d861f07fa2cbb"
+}
