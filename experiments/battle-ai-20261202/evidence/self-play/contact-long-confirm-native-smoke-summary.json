@@ -1,0 +1,105 @@
+{
+  "worker": "17aaabf400e2d12e00deb19d7aea087834ddac717be45900db98bf3490685615",
+  "cases": [
+    {
+      "scope": [
+        "ridge",
+        20264462,
+        "approach",
+        false,
+        "rules"
+      ],
+      "old": {
+        "tick": 60,
+        "action": [
+          1,
+          0,
+          3
+        ],
+        "outcome": 1,
+        "menu": "expanded",
+        "work": [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "confirmed": {
+        "tick": 60,
+        "action": [
+          1,
+          0,
+          3
+        ],
+        "outcome": 1,
+        "menu": "expanded",
+        "work": [
+          338,
+          0,
+          1094,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "confirmation_ticks": 155,
+      "table": "forecast-confirm-smoke-ridge-20264462-rules.tsv",
+      "sha256": "535d8092abdc8de93bfeab4795629983cf7f306806c45f5dffd47a6c7667afbd",
+      "shared_cpu_seconds": 65.609375,
+      "standalone_verified": false
+    },
+    {
+      "scope": [
+        "ridge",
+        20264466,
+        "approach",
+        false,
+        "v18"
+      ],
+      "old": {
+        "tick": 60,
+        "action": [
+          1,
+          0,
+          1
+        ],
+        "outcome": -1,
+        "menu": "standard",
+        "work": [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "confirmed": {
+        "tick": 60,
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          480,
+          0,
+          1117,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "confirmation_ticks": 320,
+      "table": "forecast-confirm-smoke-ridge-20264466-v18.tsv",
+      "sha256": "304d77758adddb6a287e1085e21f0adb5c21b37e068c6110f380179a1cc7a797",
+      "shared_cpu_seconds": 82.421875,
+      "standalone_verified": true
+    }
+  ]
+}

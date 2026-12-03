@@ -1,0 +1,4932 @@
+{
+  "assets": {
+    "scorer": "a4dd40384fda1f97da53b5466fd133ec7b008ec4c2cd243c3bae9bb1ed9bb99a",
+    "study": "75a0bec6a007e6f08dc4e24f15e94546fa3ee7c44986bf8276ccef994f5e9609",
+    "label_report": "c9c02586a7d8b90cb9797a6a1601573646314ac422f867a198d0721ad6b861de",
+    "paired_reader": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "selection": "14229f48271583853e7470e0b6c09792b1087950c25615b7c494b930b2cdaafd",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "ridge-enriched": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263"
+  },
+  "policies": [
+    "fixed-three",
+    "ordinary-three",
+    "fixed-pair",
+    "additive-pair",
+    "interaction-pair"
+  ],
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 12.368200012133457,
+      "cuda": 5.394899999373592
+    },
+    "coefficient_parity": true
+  },
+  "margin_points": 0.035,
+  "full_model": [
+    [
+      699,
+      -507,
+      -252,
+      -219,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -82,
+      0,
+      612,
+      0,
+      130,
+      0,
+      116,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -189,
+      -83,
+      0,
+      0,
+      0,
+      -29,
+      0,
+      0,
+      -1164,
+      5,
+      142,
+      1220,
+      699,
+      0,
+      0,
+      0,
+      25,
+      79,
+      -62,
+      -1016,
+      0,
+      0,
+      213,
+      -1157,
+      84,
+      75,
+      -917,
+      -792,
+      -429,
+      151,
+      31,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      141,
+      0,
+      0,
+      -21,
+      0,
+      0,
+      0
+    ],
+    [
+      181,
+      206,
+      -120,
+      -256,
+      181,
+      -640,
+      -347,
+      -229,
+      6,
+      310,
+      589,
+      544,
+      -1189,
+      -4,
+      240,
+      763,
+      -223,
+      -846,
+      247,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      405,
+      160,
+      804,
+      132,
+      0,
+      0,
+      -676,
+      746,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -326,
+      -439,
+      -724,
+      -167,
+      -377,
+      -2,
+      -24,
+      217,
+      176,
+      0,
+      0,
+      0,
+      -15,
+      0,
+      -376,
+      510,
+      -59,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -264,
+      -855
+    ],
+    [
+      91,
+      135,
+      -331,
+      -528,
+      91,
+      -1320,
+      -538,
+      -564,
+      -1177,
+      -560,
+      -139,
+      79,
+      -183,
+      174,
+      -225,
+      1113,
+      26,
+      -1992,
+      1170,
+      -22,
+      0,
+      857,
+      0,
+      207,
+      0,
+      232,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -768,
+      292,
+      0,
+      0,
+      0,
+      -53,
+      0,
+      0,
+      -1489,
+      16,
+      158,
+      841,
+      91,
+      91,
+      336,
+      -617,
+      523,
+      -382,
+      -183,
+      133,
+      0,
+      0,
+      -63,
+      -423,
+      -34,
+      -37,
+      560,
+      183,
+      1327,
+      -58,
+      775,
+      -376,
+      -551,
+      -1586,
+      236,
+      -480,
+      476,
+      530,
+      868,
+      1029,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -158,
+      1262,
+      -86,
+      0,
+      0,
+      4,
+      0,
+      0,
+      8,
+      136,
+      -404,
+      -57
+    ],
+    [
+      9,
+      -320,
+      -111,
+      136,
+      9,
+      339,
+      -121,
+      294,
+      -77,
+      200,
+      -1009,
+      189,
+      567,
+      -147,
+      423,
+      -395,
+      4,
+      253,
+      -277,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -157,
+      -133,
+      -262,
+      60,
+      0,
+      0,
+      584,
+      -123,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      153,
+      126,
+      -290,
+      340,
+      335,
+      -28,
+      -184,
+      3,
+      -21,
+      0,
+      0,
+      0,
+      4,
+      0,
+      271,
+      -207,
+      -20,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      37,
+      270,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -117,
+      -213,
+      158,
+      83,
+      -409,
+      -243,
+      19,
+      -27,
+      611,
+      -395,
+      -170,
+      62,
+      546,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      153,
+      184,
+      -164,
+      103,
+      171,
+      11,
+      -257,
+      -237,
+      18,
+      0,
+      0,
+      0,
+      -4,
+      0,
+      124,
+      -189,
+      -19,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      86
+    ]
+  ],
+  "reports": {
+    "cohort": {
+      "summary": {
+        "games": 192,
+        "slot_oracle": 0.7578125,
+        "points": {
+          "fixed-three": 0.6666666666666666,
+          "ordinary-three": 0.6875,
+          "fixed-pair": 0.6692708333333334,
+          "additive-pair": 0.6953125,
+          "interaction-pair": 0.6901041666666666
+        },
+        "pairs_offered": {
+          "fixed-pair": 174,
+          "additive-pair": 106,
+          "interaction-pair": 121
+        },
+        "pairs_applied": {
+          "fixed-pair": 43,
+          "additive-pair": 21,
+          "interaction-pair": 34
+        },
+        "comparisons": {
+          "fixed-pair": {
+            "delta_points": -0.018229166666666668,
+            "seeds": 48,
+            "exact_one_sided_p": 0.86328125,
+            "games": 192,
+            "decisive_seeds": 10,
+            "minimum_attainable_p": 0.0009765625,
+            "improved_games": 4,
+            "regressed_games": 9,
+            "points": {
+              "fixed-pair": 0.6692708333333334,
+              "ordinary-three": 0.6875
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "fixed-pair": 121280,
+              "ordinary-three": 121280
+            }
+          },
+          "additive-pair": {
+            "delta_points": 0.0078125,
+            "seeds": 48,
+            "exact_one_sided_p": 0.375,
+            "games": 192,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 4,
+            "regressed_games": 3,
+            "points": {
+              "additive-pair": 0.6953125,
+              "ordinary-three": 0.6875
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "additive-pair": 121280,
+              "ordinary-three": 121280
+            }
+          },
+          "interaction-pair": {
+            "delta_points": 0.0026041666666666665,
+            "seeds": 48,
+            "exact_one_sided_p": 0.5,
+            "games": 192,
+            "decisive_seeds": 7,
+            "minimum_attainable_p": 0.0078125,
+            "improved_games": 4,
+            "regressed_games": 4,
+            "points": {
+              "interaction-pair": 0.6901041666666666,
+              "ordinary-three": 0.6875
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "interaction-pair": 121280,
+              "ordinary-three": 121280
+            }
+          },
+          "additive-pair/fixed-three": {
+            "delta_points": 0.028645833333333332,
+            "seeds": 48,
+            "exact_one_sided_p": 0.1725311279296875,
+            "games": 192,
+            "decisive_seeds": 17,
+            "minimum_attainable_p": 7.62939453125e-06,
+            "improved_games": 15,
+            "regressed_games": 9,
+            "points": {
+              "additive-pair": 0.6953125,
+              "fixed-three": 0.6666666666666666
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "additive-pair": 121280,
+              "fixed-three": 121280
+            }
+          },
+          "interaction-pair/fixed-three": {
+            "delta_points": 0.0234375,
+            "seeds": 48,
+            "exact_one_sided_p": 0.2171630859375,
+            "games": 192,
+            "decisive_seeds": 16,
+            "minimum_attainable_p": 1.52587890625e-05,
+            "improved_games": 14,
+            "regressed_games": 9,
+            "points": {
+              "interaction-pair": 0.6901041666666666,
+              "fixed-three": 0.6666666666666666
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "interaction-pair": 121280,
+              "fixed-three": 121280
+            }
+          },
+          "interaction-pair/additive-pair": {
+            "delta_points": -0.005208333333333333,
+            "seeds": 48,
+            "exact_one_sided_p": 1.0,
+            "games": 192,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 0,
+            "regressed_games": 2,
+            "points": {
+              "interaction-pair": 0.6901041666666666,
+              "additive-pair": 0.6953125
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "interaction-pair": 121280,
+              "additive-pair": 121280
+            }
+          }
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 32,
+            "slot_oracle": 0.8125,
+            "points": {
+              "fixed-three": 0.78125,
+              "ordinary-three": 0.71875,
+              "fixed-pair": 0.65625,
+              "additive-pair": 0.71875,
+              "interaction-pair": 0.71875
+            },
+            "pairs_offered": {
+              "fixed-pair": 26,
+              "additive-pair": 17,
+              "interaction-pair": 16
+            },
+            "pairs_applied": {
+              "fixed-pair": 6,
+              "additive-pair": 3,
+              "interaction-pair": 7
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "fixed-pair": 0.65625,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 19840,
+                  "ordinary-three": 19840
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.71875,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 19840,
+                  "ordinary-three": 19840
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 19840,
+                  "ordinary-three": 19840
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": -0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.875,
+                "games": 32,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 1,
+                "regressed_games": 3,
+                "points": {
+                  "additive-pair": 0.71875,
+                  "fixed-three": 0.78125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 19840,
+                  "fixed-three": 19840
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": -0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.875,
+                "games": 32,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 1,
+                "regressed_games": 3,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "fixed-three": 0.78125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 19840,
+                  "fixed-three": 19840
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "additive-pair": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 19840,
+                  "additive-pair": 19840
+                }
+              }
+            }
+          },
+          "open": {
+            "games": 36,
+            "slot_oracle": 0.6666666666666666,
+            "points": {
+              "fixed-three": 0.5833333333333334,
+              "ordinary-three": 0.6388888888888888,
+              "fixed-pair": 0.6666666666666666,
+              "additive-pair": 0.6388888888888888,
+              "interaction-pair": 0.6388888888888888
+            },
+            "pairs_offered": {
+              "fixed-pair": 36,
+              "additive-pair": 24,
+              "interaction-pair": 32
+            },
+            "pairs_applied": {
+              "fixed-pair": 6,
+              "additive-pair": 4,
+              "interaction-pair": 8
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.027777777777777776,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 0,
+                "points": {
+                  "fixed-pair": 0.6666666666666666,
+                  "ordinary-three": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 23040,
+                  "ordinary-three": 23040
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.6388888888888888,
+                  "ordinary-three": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 23040,
+                  "ordinary-three": 23040
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6388888888888888,
+                  "ordinary-three": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 23040,
+                  "ordinary-three": 23040
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.05555555555555555,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6388888888888888,
+                  "fixed-three": 0.5833333333333334
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 23040,
+                  "fixed-three": 23040
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.05555555555555555,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6388888888888888,
+                  "fixed-three": 0.5833333333333334
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 23040,
+                  "fixed-three": 23040
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6388888888888888,
+                  "additive-pair": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 23040,
+                  "additive-pair": 23040
+                }
+              }
+            }
+          },
+          "ridge": {
+            "games": 56,
+            "slot_oracle": 0.75,
+            "points": {
+              "fixed-three": 0.6696428571428571,
+              "ordinary-three": 0.7053571428571429,
+              "fixed-pair": 0.6428571428571429,
+              "additive-pair": 0.6785714285714286,
+              "interaction-pair": 0.6785714285714286
+            },
+            "pairs_offered": {
+              "fixed-pair": 54,
+              "additive-pair": 29,
+              "interaction-pair": 33
+            },
+            "pairs_applied": {
+              "fixed-pair": 16,
+              "additive-pair": 7,
+              "interaction-pair": 10
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.0625,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 0,
+                "regressed_games": 5,
+                "points": {
+                  "fixed-pair": 0.6428571428571429,
+                  "ordinary-three": 0.7053571428571429
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 35840,
+                  "ordinary-three": 35840
+                }
+              },
+              "additive-pair": {
+                "delta_points": -0.026785714285714284,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "additive-pair": 0.6785714285714286,
+                  "ordinary-three": 0.7053571428571429
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 35840,
+                  "ordinary-three": 35840
+                }
+              },
+              "interaction-pair": {
+                "delta_points": -0.026785714285714284,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.6785714285714286,
+                  "ordinary-three": 0.7053571428571429
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 35840,
+                  "ordinary-three": 35840
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.008928571428571428,
+                "seeds": 14,
+                "exact_one_sided_p": 0.5,
+                "games": 56,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 3,
+                "regressed_games": 3,
+                "points": {
+                  "additive-pair": 0.6785714285714286,
+                  "fixed-three": 0.6696428571428571
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 35840,
+                  "fixed-three": 35840
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.008928571428571428,
+                "seeds": 14,
+                "exact_one_sided_p": 0.5,
+                "games": 56,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 3,
+                "regressed_games": 3,
+                "points": {
+                  "interaction-pair": 0.6785714285714286,
+                  "fixed-three": 0.6696428571428571
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 35840,
+                  "fixed-three": 35840
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6785714285714286,
+                  "additive-pair": 0.6785714285714286
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 35840,
+                  "additive-pair": 35840
+                }
+              }
+            }
+          },
+          "shield": {
+            "games": 36,
+            "slot_oracle": 0.7361111111111112,
+            "points": {
+              "fixed-three": 0.625,
+              "ordinary-three": 0.6527777777777778,
+              "fixed-pair": 0.6527777777777778,
+              "additive-pair": 0.6805555555555556,
+              "interaction-pair": 0.6527777777777778
+            },
+            "pairs_offered": {
+              "fixed-pair": 28,
+              "additive-pair": 22,
+              "interaction-pair": 26
+            },
+            "pairs_applied": {
+              "fixed-pair": 10,
+              "additive-pair": 4,
+              "interaction-pair": 5
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 0.625,
+                "games": 36,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 2,
+                "regressed_games": 2,
+                "points": {
+                  "fixed-pair": 0.6527777777777778,
+                  "ordinary-three": 0.6527777777777778
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 22080,
+                  "ordinary-three": 22080
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.027777777777777776,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 2,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6805555555555556,
+                  "ordinary-three": 0.6527777777777778
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 22080,
+                  "ordinary-three": 22080
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 0.625,
+                "games": 36,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 2,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.6527777777777778,
+                  "ordinary-three": 0.6527777777777778
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 22080,
+                  "ordinary-three": 22080
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.05555555555555555,
+                "seeds": 9,
+                "exact_one_sided_p": 0.3125,
+                "games": 36,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 4,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6805555555555556,
+                  "fixed-three": 0.625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 22080,
+                  "fixed-three": 22080
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.027777777777777776,
+                "seeds": 9,
+                "exact_one_sided_p": 0.375,
+                "games": 36,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6527777777777778,
+                  "fixed-three": 0.625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 22080,
+                  "fixed-three": 22080
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": -0.027777777777777776,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.6527777777777778,
+                  "additive-pair": 0.6805555555555556
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 22080,
+                  "additive-pair": 22080
+                }
+              }
+            }
+          },
+          "spider": {
+            "games": 32,
+            "slot_oracle": 0.84375,
+            "points": {
+              "fixed-three": 0.6875,
+              "ordinary-three": 0.71875,
+              "fixed-pair": 0.75,
+              "additive-pair": 0.78125,
+              "interaction-pair": 0.78125
+            },
+            "pairs_offered": {
+              "fixed-pair": 30,
+              "additive-pair": 14,
+              "interaction-pair": 14
+            },
+            "pairs_applied": {
+              "fixed-pair": 5,
+              "additive-pair": 3,
+              "interaction-pair": 4
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.03125,
+                "seeds": 8,
+                "exact_one_sided_p": 0.5,
+                "games": 32,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 0,
+                "points": {
+                  "fixed-pair": 0.75,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 20480,
+                  "ordinary-three": 20480
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.25,
+                "games": 32,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 2,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.78125,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 20480,
+                  "ordinary-three": 20480
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.25,
+                "games": 32,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 2,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.78125,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 20480,
+                  "ordinary-three": 20480
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.09375,
+                "seeds": 8,
+                "exact_one_sided_p": 0.09375,
+                "games": 32,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 4,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.78125,
+                  "fixed-three": 0.6875
+                },
+                "p_holm": 0.5625,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 20480,
+                  "fixed-three": 20480
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.09375,
+                "seeds": 8,
+                "exact_one_sided_p": 0.09375,
+                "games": 32,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 4,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.78125,
+                  "fixed-three": 0.6875
+                },
+                "p_holm": 0.5625,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 20480,
+                  "fixed-three": 20480
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.78125,
+                  "additive-pair": 0.78125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 20480,
+                  "additive-pair": 20480
+                }
+              }
+            }
+          }
+        },
+        "cohort": {
+          "difficult": {
+            "games": 48,
+            "slot_oracle": 0.6666666666666666,
+            "points": {
+              "fixed-three": 0.5625,
+              "ordinary-three": 0.59375,
+              "fixed-pair": 0.5625,
+              "additive-pair": 0.59375,
+              "interaction-pair": 0.5833333333333334
+            },
+            "pairs_offered": {
+              "fixed-pair": 44,
+              "additive-pair": 28,
+              "interaction-pair": 37
+            },
+            "pairs_applied": {
+              "fixed-pair": 13,
+              "additive-pair": 6,
+              "interaction-pair": 14
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.03125,
+                "seeds": 12,
+                "exact_one_sided_p": 1.0,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "fixed-pair": 0.5625,
+                  "ordinary-three": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 30080,
+                  "ordinary-three": 30080
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 12,
+                "exact_one_sided_p": 0.75,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.59375,
+                  "ordinary-three": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 30080,
+                  "ordinary-three": 30080
+                }
+              },
+              "interaction-pair": {
+                "delta_points": -0.010416666666666666,
+                "seeds": 12,
+                "exact_one_sided_p": 0.75,
+                "games": 48,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 1,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.5833333333333334,
+                  "ordinary-three": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 30080,
+                  "ordinary-three": 30080
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.03125,
+                "seeds": 12,
+                "exact_one_sided_p": 0.25,
+                "games": 48,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.59375,
+                  "fixed-three": 0.5625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 30080,
+                  "fixed-three": 30080
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.020833333333333332,
+                "seeds": 12,
+                "exact_one_sided_p": 0.375,
+                "games": 48,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 2,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.5833333333333334,
+                  "fixed-three": 0.5625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 30080,
+                  "fixed-three": 30080
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": -0.010416666666666666,
+                "seeds": 12,
+                "exact_one_sided_p": 1.0,
+                "games": 48,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.5833333333333334,
+                  "additive-pair": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 30080,
+                  "additive-pair": 30080
+                }
+              }
+            }
+          },
+          "ordinary": {
+            "games": 80,
+            "slot_oracle": 0.80625,
+            "points": {
+              "fixed-three": 0.7,
+              "ordinary-three": 0.73125,
+              "fixed-pair": 0.7,
+              "additive-pair": 0.75625,
+              "interaction-pair": 0.75
+            },
+            "pairs_offered": {
+              "fixed-pair": 70,
+              "additive-pair": 38,
+              "interaction-pair": 49
+            },
+            "pairs_applied": {
+              "fixed-pair": 22,
+              "additive-pair": 9,
+              "interaction-pair": 14
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.03125,
+                "seeds": 20,
+                "exact_one_sided_p": 0.796875,
+                "games": 80,
+                "decisive_seeds": 6,
+                "minimum_attainable_p": 0.015625,
+                "improved_games": 3,
+                "regressed_games": 6,
+                "points": {
+                  "fixed-pair": 0.7,
+                  "ordinary-three": 0.73125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 50560,
+                  "ordinary-three": 50560
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.025,
+                "seeds": 20,
+                "exact_one_sided_p": 0.375,
+                "games": 80,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.75625,
+                  "ordinary-three": 0.73125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 50560,
+                  "ordinary-three": 50560
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.01875,
+                "seeds": 20,
+                "exact_one_sided_p": 0.375,
+                "games": 80,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.75,
+                  "ordinary-three": 0.73125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 50560,
+                  "ordinary-three": 50560
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.05625,
+                "seeds": 20,
+                "exact_one_sided_p": 0.140625,
+                "games": 80,
+                "decisive_seeds": 8,
+                "minimum_attainable_p": 0.00390625,
+                "improved_games": 7,
+                "regressed_games": 3,
+                "points": {
+                  "additive-pair": 0.75625,
+                  "fixed-three": 0.7
+                },
+                "p_holm": 0.84375,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 50560,
+                  "fixed-three": 50560
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.05,
+                "seeds": 20,
+                "exact_one_sided_p": 0.16015625,
+                "games": 80,
+                "decisive_seeds": 8,
+                "minimum_attainable_p": 0.00390625,
+                "improved_games": 7,
+                "regressed_games": 3,
+                "points": {
+                  "interaction-pair": 0.75,
+                  "fixed-three": 0.7
+                },
+                "p_holm": 0.84375,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 50560,
+                  "fixed-three": 50560
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": -0.00625,
+                "seeds": 20,
+                "exact_one_sided_p": 1.0,
+                "games": 80,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.75,
+                  "additive-pair": 0.75625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 50560,
+                  "additive-pair": 50560
+                }
+              }
+            }
+          },
+          "ridge-enriched": {
+            "games": 64,
+            "slot_oracle": 0.765625,
+            "points": {
+              "fixed-three": 0.703125,
+              "ordinary-three": 0.703125,
+              "fixed-pair": 0.7109375,
+              "additive-pair": 0.6953125,
+              "interaction-pair": 0.6953125
+            },
+            "pairs_offered": {
+              "fixed-pair": 60,
+              "additive-pair": 40,
+              "interaction-pair": 35
+            },
+            "pairs_applied": {
+              "fixed-pair": 8,
+              "additive-pair": 6,
+              "interaction-pair": 6
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 0.5,
+                "games": 64,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "fixed-pair": 0.7109375,
+                  "ordinary-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 40640,
+                  "ordinary-three": 40640
+                }
+              },
+              "additive-pair": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 1.0,
+                "games": 64,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6953125,
+                  "ordinary-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 40640,
+                  "ordinary-three": 40640
+                }
+              },
+              "interaction-pair": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 1.0,
+                "games": 64,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6953125,
+                  "ordinary-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 40640,
+                  "ordinary-three": 40640
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 0.625,
+                "games": 64,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 5,
+                "regressed_games": 5,
+                "points": {
+                  "additive-pair": 0.6953125,
+                  "fixed-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 40640,
+                  "fixed-three": 40640
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 0.625,
+                "games": 64,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 5,
+                "regressed_games": 5,
+                "points": {
+                  "interaction-pair": 0.6953125,
+                  "fixed-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 40640,
+                  "fixed-three": 40640
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 16,
+                "exact_one_sided_p": 1.0,
+                "games": 64,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6953125,
+                  "additive-pair": 0.6953125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 40640,
+                  "additive-pair": 40640
+                }
+              }
+            }
+          }
+        }
+      },
+      "changed_cases": [
+        {
+          "seed": 20263333,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": true,
+          "cohort": "difficult",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            1,
+            -1,
+            -1,
+            -1
+          ],
+          "actions": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              4,
+              2,
+              8
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                4,
+                2,
+                8
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263339,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "cohort": "difficult",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            0,
+            -1,
+            0,
+            -1
+          ],
+          "actions": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                7
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                3
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                7
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                1,
+                3
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263325,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "difficult",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              8
+            ],
+            [
+              2,
+              0,
+              8
+            ],
+            [
+              4,
+              1,
+              8
+            ],
+            [
+              4,
+              1,
+              8
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                4,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                8
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                8
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263564,
+          "family": "shield",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            -1,
+            0,
+            1,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              12
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                4,
+                12
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263564,
+          "family": "shield",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            -1,
+            1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              4,
+              12
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                4,
+                12
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263575,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Enemy",
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            1,
+            1
+          ],
+          "actions": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              4,
+              2,
+              12
+            ],
+            [
+              4,
+              2,
+              12
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                2,
+                12
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                2,
+                12
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263579,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            -1,
+            -1
+          ],
+          "actions": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              1,
+              0,
+              5
+            ],
+            [
+              1,
+              0,
+              5
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                5
+              ],
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                5
+              ],
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                5
+              ],
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                5
+              ],
+              [
+                1,
+                0,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20264064,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "ridge-enriched",
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                2
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    "family": {
+      "summary": {
+        "games": 192,
+        "slot_oracle": 0.7578125,
+        "points": {
+          "fixed-three": 0.6666666666666666,
+          "ordinary-three": 0.6875,
+          "fixed-pair": 0.6692708333333334,
+          "additive-pair": 0.6927083333333334,
+          "interaction-pair": 0.6822916666666666
+        },
+        "pairs_offered": {
+          "fixed-pair": 174,
+          "additive-pair": 114,
+          "interaction-pair": 137
+        },
+        "pairs_applied": {
+          "fixed-pair": 43,
+          "additive-pair": 17,
+          "interaction-pair": 35
+        },
+        "comparisons": {
+          "fixed-pair": {
+            "delta_points": -0.018229166666666668,
+            "seeds": 48,
+            "exact_one_sided_p": 0.86328125,
+            "games": 192,
+            "decisive_seeds": 10,
+            "minimum_attainable_p": 0.0009765625,
+            "improved_games": 4,
+            "regressed_games": 9,
+            "points": {
+              "fixed-pair": 0.6692708333333334,
+              "ordinary-three": 0.6875
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "fixed-pair": 121280,
+              "ordinary-three": 121280
+            }
+          },
+          "additive-pair": {
+            "delta_points": 0.005208333333333333,
+            "seeds": 48,
+            "exact_one_sided_p": 0.375,
+            "games": 192,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 2,
+            "regressed_games": 2,
+            "points": {
+              "additive-pair": 0.6927083333333334,
+              "ordinary-three": 0.6875
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "additive-pair": 121280,
+              "ordinary-three": 121280
+            }
+          },
+          "interaction-pair": {
+            "delta_points": -0.005208333333333333,
+            "seeds": 48,
+            "exact_one_sided_p": 0.75,
+            "games": 192,
+            "decisive_seeds": 5,
+            "minimum_attainable_p": 0.03125,
+            "improved_games": 2,
+            "regressed_games": 4,
+            "points": {
+              "interaction-pair": 0.6822916666666666,
+              "ordinary-three": 0.6875
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "interaction-pair": 121280,
+              "ordinary-three": 121280
+            }
+          },
+          "additive-pair/fixed-three": {
+            "delta_points": 0.026041666666666668,
+            "seeds": 48,
+            "exact_one_sided_p": 0.17828369140625,
+            "games": 192,
+            "decisive_seeds": 15,
+            "minimum_attainable_p": 3.0517578125e-05,
+            "improved_games": 13,
+            "regressed_games": 8,
+            "points": {
+              "additive-pair": 0.6927083333333334,
+              "fixed-three": 0.6666666666666666
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "additive-pair": 121280,
+              "fixed-three": 121280
+            }
+          },
+          "interaction-pair/fixed-three": {
+            "delta_points": 0.015625,
+            "seeds": 48,
+            "exact_one_sided_p": 0.30426025390625,
+            "games": 192,
+            "decisive_seeds": 14,
+            "minimum_attainable_p": 6.103515625e-05,
+            "improved_games": 12,
+            "regressed_games": 9,
+            "points": {
+              "interaction-pair": 0.6822916666666666,
+              "fixed-three": 0.6666666666666666
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "interaction-pair": 121280,
+              "fixed-three": 121280
+            }
+          },
+          "interaction-pair/additive-pair": {
+            "delta_points": -0.010416666666666666,
+            "seeds": 48,
+            "exact_one_sided_p": 0.9375,
+            "games": 192,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 1,
+            "regressed_games": 4,
+            "points": {
+              "interaction-pair": 0.6822916666666666,
+              "additive-pair": 0.6927083333333334
+            },
+            "p_holm": 1.0,
+            "nominal_first_window_ticks": {
+              "interaction-pair": 121280,
+              "additive-pair": 121280
+            }
+          }
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 32,
+            "slot_oracle": 0.8125,
+            "points": {
+              "fixed-three": 0.78125,
+              "ordinary-three": 0.71875,
+              "fixed-pair": 0.65625,
+              "additive-pair": 0.71875,
+              "interaction-pair": 0.71875
+            },
+            "pairs_offered": {
+              "fixed-pair": 26,
+              "additive-pair": 18,
+              "interaction-pair": 12
+            },
+            "pairs_applied": {
+              "fixed-pair": 6,
+              "additive-pair": 2,
+              "interaction-pair": 2
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "fixed-pair": 0.65625,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 19840,
+                  "ordinary-three": 19840
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.71875,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 19840,
+                  "ordinary-three": 19840
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 19840,
+                  "ordinary-three": 19840
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": -0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.875,
+                "games": 32,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 1,
+                "regressed_games": 3,
+                "points": {
+                  "additive-pair": 0.71875,
+                  "fixed-three": 0.78125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 19840,
+                  "fixed-three": 19840
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": -0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.875,
+                "games": 32,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 1,
+                "regressed_games": 3,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "fixed-three": 0.78125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 19840,
+                  "fixed-three": 19840
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "additive-pair": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 19840,
+                  "additive-pair": 19840
+                }
+              }
+            }
+          },
+          "open": {
+            "games": 36,
+            "slot_oracle": 0.6666666666666666,
+            "points": {
+              "fixed-three": 0.5833333333333334,
+              "ordinary-three": 0.6388888888888888,
+              "fixed-pair": 0.6666666666666666,
+              "additive-pair": 0.6388888888888888,
+              "interaction-pair": 0.6388888888888888
+            },
+            "pairs_offered": {
+              "fixed-pair": 36,
+              "additive-pair": 22,
+              "interaction-pair": 30
+            },
+            "pairs_applied": {
+              "fixed-pair": 6,
+              "additive-pair": 6,
+              "interaction-pair": 9
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.027777777777777776,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 0,
+                "points": {
+                  "fixed-pair": 0.6666666666666666,
+                  "ordinary-three": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 23040,
+                  "ordinary-three": 23040
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.6388888888888888,
+                  "ordinary-three": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 23040,
+                  "ordinary-three": 23040
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6388888888888888,
+                  "ordinary-three": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 23040,
+                  "ordinary-three": 23040
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.05555555555555555,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6388888888888888,
+                  "fixed-three": 0.5833333333333334
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 23040,
+                  "fixed-three": 23040
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.05555555555555555,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6388888888888888,
+                  "fixed-three": 0.5833333333333334
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 23040,
+                  "fixed-three": 23040
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 1.0,
+                "games": 36,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6388888888888888,
+                  "additive-pair": 0.6388888888888888
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 23040,
+                  "additive-pair": 23040
+                }
+              }
+            }
+          },
+          "ridge": {
+            "games": 56,
+            "slot_oracle": 0.75,
+            "points": {
+              "fixed-three": 0.6696428571428571,
+              "ordinary-three": 0.7053571428571429,
+              "fixed-pair": 0.6428571428571429,
+              "additive-pair": 0.6964285714285714,
+              "interaction-pair": 0.6696428571428571
+            },
+            "pairs_offered": {
+              "fixed-pair": 54,
+              "additive-pair": 26,
+              "interaction-pair": 47
+            },
+            "pairs_applied": {
+              "fixed-pair": 16,
+              "additive-pair": 3,
+              "interaction-pair": 16
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.0625,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 0,
+                "regressed_games": 5,
+                "points": {
+                  "fixed-pair": 0.6428571428571429,
+                  "ordinary-three": 0.7053571428571429
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 35840,
+                  "ordinary-three": 35840
+                }
+              },
+              "additive-pair": {
+                "delta_points": -0.008928571428571428,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6964285714285714,
+                  "ordinary-three": 0.7053571428571429
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 35840,
+                  "ordinary-three": 35840
+                }
+              },
+              "interaction-pair": {
+                "delta_points": -0.03571428571428571,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 0,
+                "regressed_games": 3,
+                "points": {
+                  "interaction-pair": 0.6696428571428571,
+                  "ordinary-three": 0.7053571428571429
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 35840,
+                  "ordinary-three": 35840
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.026785714285714284,
+                "seeds": 14,
+                "exact_one_sided_p": 0.40625,
+                "games": 56,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 4,
+                "regressed_games": 3,
+                "points": {
+                  "additive-pair": 0.6964285714285714,
+                  "fixed-three": 0.6696428571428571
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 35840,
+                  "fixed-three": 35840
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.0,
+                "seeds": 14,
+                "exact_one_sided_p": 0.53125,
+                "games": 56,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 3,
+                "regressed_games": 4,
+                "points": {
+                  "interaction-pair": 0.6696428571428571,
+                  "fixed-three": 0.6696428571428571
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 35840,
+                  "fixed-three": 35840
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": -0.026785714285714284,
+                "seeds": 14,
+                "exact_one_sided_p": 1.0,
+                "games": 56,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.6696428571428571,
+                  "additive-pair": 0.6964285714285714
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 35840,
+                  "additive-pair": 35840
+                }
+              }
+            }
+          },
+          "shield": {
+            "games": 36,
+            "slot_oracle": 0.7361111111111112,
+            "points": {
+              "fixed-three": 0.625,
+              "ordinary-three": 0.6527777777777778,
+              "fixed-pair": 0.6527777777777778,
+              "additive-pair": 0.6666666666666666,
+              "interaction-pair": 0.6805555555555556
+            },
+            "pairs_offered": {
+              "fixed-pair": 28,
+              "additive-pair": 26,
+              "interaction-pair": 26
+            },
+            "pairs_applied": {
+              "fixed-pair": 10,
+              "additive-pair": 3,
+              "interaction-pair": 6
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.0,
+                "seeds": 9,
+                "exact_one_sided_p": 0.625,
+                "games": 36,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 2,
+                "regressed_games": 2,
+                "points": {
+                  "fixed-pair": 0.6527777777777778,
+                  "ordinary-three": 0.6527777777777778
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 22080,
+                  "ordinary-three": 22080
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.013888888888888888,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6666666666666666,
+                  "ordinary-three": 0.6527777777777778
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 22080,
+                  "ordinary-three": 22080
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.027777777777777776,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 2,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6805555555555556,
+                  "ordinary-three": 0.6527777777777778
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 22080,
+                  "ordinary-three": 22080
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.041666666666666664,
+                "seeds": 9,
+                "exact_one_sided_p": 0.25,
+                "games": 36,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 2,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.6666666666666666,
+                  "fixed-three": 0.625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 22080,
+                  "fixed-three": 22080
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.05555555555555555,
+                "seeds": 9,
+                "exact_one_sided_p": 0.25,
+                "games": 36,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 3,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6805555555555556,
+                  "fixed-three": 0.625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 22080,
+                  "fixed-three": 22080
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.013888888888888888,
+                "seeds": 9,
+                "exact_one_sided_p": 0.5,
+                "games": 36,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6805555555555556,
+                  "additive-pair": 0.6666666666666666
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 22080,
+                  "additive-pair": 22080
+                }
+              }
+            }
+          },
+          "spider": {
+            "games": 32,
+            "slot_oracle": 0.84375,
+            "points": {
+              "fixed-three": 0.6875,
+              "ordinary-three": 0.71875,
+              "fixed-pair": 0.75,
+              "additive-pair": 0.75,
+              "interaction-pair": 0.71875
+            },
+            "pairs_offered": {
+              "fixed-pair": 30,
+              "additive-pair": 22,
+              "interaction-pair": 22
+            },
+            "pairs_applied": {
+              "fixed-pair": 5,
+              "additive-pair": 3,
+              "interaction-pair": 2
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.03125,
+                "seeds": 8,
+                "exact_one_sided_p": 0.5,
+                "games": 32,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 0,
+                "points": {
+                  "fixed-pair": 0.75,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 20480,
+                  "ordinary-three": 20480
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.03125,
+                "seeds": 8,
+                "exact_one_sided_p": 0.5,
+                "games": 32,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.75,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 20480,
+                  "ordinary-three": 20480
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "ordinary-three": 0.71875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 20480,
+                  "ordinary-three": 20480
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.0625,
+                "seeds": 8,
+                "exact_one_sided_p": 0.1875,
+                "games": 32,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.75,
+                  "fixed-three": 0.6875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 20480,
+                  "fixed-three": 20480
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.03125,
+                "seeds": 8,
+                "exact_one_sided_p": 0.375,
+                "games": 32,
+                "decisive_seeds": 3,
+                "minimum_attainable_p": 0.125,
+                "improved_games": 2,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "fixed-three": 0.6875
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 20480,
+                  "fixed-three": 20480
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": -0.03125,
+                "seeds": 8,
+                "exact_one_sided_p": 1.0,
+                "games": 32,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.71875,
+                  "additive-pair": 0.75
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 20480,
+                  "additive-pair": 20480
+                }
+              }
+            }
+          }
+        },
+        "cohort": {
+          "difficult": {
+            "games": 48,
+            "slot_oracle": 0.6666666666666666,
+            "points": {
+              "fixed-three": 0.5625,
+              "ordinary-three": 0.59375,
+              "fixed-pair": 0.5625,
+              "additive-pair": 0.6041666666666666,
+              "interaction-pair": 0.5625
+            },
+            "pairs_offered": {
+              "fixed-pair": 44,
+              "additive-pair": 27,
+              "interaction-pair": 35
+            },
+            "pairs_applied": {
+              "fixed-pair": 13,
+              "additive-pair": 7,
+              "interaction-pair": 11
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.03125,
+                "seeds": 12,
+                "exact_one_sided_p": 1.0,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "fixed-pair": 0.5625,
+                  "ordinary-three": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 30080,
+                  "ordinary-three": 30080
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.010416666666666666,
+                "seeds": 12,
+                "exact_one_sided_p": 0.5,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6041666666666666,
+                  "ordinary-three": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 30080,
+                  "ordinary-three": 30080
+                }
+              },
+              "interaction-pair": {
+                "delta_points": -0.03125,
+                "seeds": 12,
+                "exact_one_sided_p": 1.0,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.5625,
+                  "ordinary-three": 0.59375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 30080,
+                  "ordinary-three": 30080
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.041666666666666664,
+                "seeds": 12,
+                "exact_one_sided_p": 0.1875,
+                "games": 48,
+                "decisive_seeds": 4,
+                "minimum_attainable_p": 0.0625,
+                "improved_games": 3,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6041666666666666,
+                  "fixed-three": 0.5625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 30080,
+                  "fixed-three": 30080
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.0,
+                "seeds": 12,
+                "exact_one_sided_p": 0.75,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.5625,
+                  "fixed-three": 0.5625
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 30080,
+                  "fixed-three": 30080
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": -0.041666666666666664,
+                "seeds": 12,
+                "exact_one_sided_p": 1.0,
+                "games": 48,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 0,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.5625,
+                  "additive-pair": 0.6041666666666666
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 30080,
+                  "additive-pair": 30080
+                }
+              }
+            }
+          },
+          "ordinary": {
+            "games": 80,
+            "slot_oracle": 0.80625,
+            "points": {
+              "fixed-three": 0.7,
+              "ordinary-three": 0.73125,
+              "fixed-pair": 0.7,
+              "additive-pair": 0.74375,
+              "interaction-pair": 0.74375
+            },
+            "pairs_offered": {
+              "fixed-pair": 70,
+              "additive-pair": 48,
+              "interaction-pair": 60
+            },
+            "pairs_applied": {
+              "fixed-pair": 22,
+              "additive-pair": 8,
+              "interaction-pair": 19
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": -0.03125,
+                "seeds": 20,
+                "exact_one_sided_p": 0.796875,
+                "games": 80,
+                "decisive_seeds": 6,
+                "minimum_attainable_p": 0.015625,
+                "improved_games": 3,
+                "regressed_games": 6,
+                "points": {
+                  "fixed-pair": 0.7,
+                  "ordinary-three": 0.73125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 50560,
+                  "ordinary-three": 50560
+                }
+              },
+              "additive-pair": {
+                "delta_points": 0.0125,
+                "seeds": 20,
+                "exact_one_sided_p": 0.5,
+                "games": 80,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 1,
+                "regressed_games": 0,
+                "points": {
+                  "additive-pair": 0.74375,
+                  "ordinary-three": 0.73125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 50560,
+                  "ordinary-three": 50560
+                }
+              },
+              "interaction-pair": {
+                "delta_points": 0.0125,
+                "seeds": 20,
+                "exact_one_sided_p": 0.5,
+                "games": 80,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 2,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.74375,
+                  "ordinary-three": 0.73125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 50560,
+                  "ordinary-three": 50560
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": 0.04375,
+                "seeds": 20,
+                "exact_one_sided_p": 0.15625,
+                "games": 80,
+                "decisive_seeds": 6,
+                "minimum_attainable_p": 0.015625,
+                "improved_games": 5,
+                "regressed_games": 2,
+                "points": {
+                  "additive-pair": 0.74375,
+                  "fixed-three": 0.7
+                },
+                "p_holm": 0.9375,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 50560,
+                  "fixed-three": 50560
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": 0.04375,
+                "seeds": 20,
+                "exact_one_sided_p": 0.1796875,
+                "games": 80,
+                "decisive_seeds": 7,
+                "minimum_attainable_p": 0.0078125,
+                "improved_games": 6,
+                "regressed_games": 3,
+                "points": {
+                  "interaction-pair": 0.74375,
+                  "fixed-three": 0.7
+                },
+                "p_holm": 0.9375,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 50560,
+                  "fixed-three": 50560
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 20,
+                "exact_one_sided_p": 0.75,
+                "games": 80,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 2,
+                "points": {
+                  "interaction-pair": 0.74375,
+                  "additive-pair": 0.74375
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 50560,
+                  "additive-pair": 50560
+                }
+              }
+            }
+          },
+          "ridge-enriched": {
+            "games": 64,
+            "slot_oracle": 0.765625,
+            "points": {
+              "fixed-three": 0.703125,
+              "ordinary-three": 0.703125,
+              "fixed-pair": 0.7109375,
+              "additive-pair": 0.6953125,
+              "interaction-pair": 0.6953125
+            },
+            "pairs_offered": {
+              "fixed-pair": 60,
+              "additive-pair": 39,
+              "interaction-pair": 42
+            },
+            "pairs_applied": {
+              "fixed-pair": 8,
+              "additive-pair": 2,
+              "interaction-pair": 5
+            },
+            "comparisons": {
+              "fixed-pair": {
+                "delta_points": 0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 0.5,
+                "games": 64,
+                "decisive_seeds": 2,
+                "minimum_attainable_p": 0.25,
+                "improved_games": 1,
+                "regressed_games": 1,
+                "points": {
+                  "fixed-pair": 0.7109375,
+                  "ordinary-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "fixed-pair": 40640,
+                  "ordinary-three": 40640
+                }
+              },
+              "additive-pair": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 1.0,
+                "games": 64,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "additive-pair": 0.6953125,
+                  "ordinary-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 40640,
+                  "ordinary-three": 40640
+                }
+              },
+              "interaction-pair": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 1.0,
+                "games": 64,
+                "decisive_seeds": 1,
+                "minimum_attainable_p": 0.5,
+                "improved_games": 0,
+                "regressed_games": 1,
+                "points": {
+                  "interaction-pair": 0.6953125,
+                  "ordinary-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 40640,
+                  "ordinary-three": 40640
+                }
+              },
+              "additive-pair/fixed-three": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 0.625,
+                "games": 64,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 5,
+                "regressed_games": 5,
+                "points": {
+                  "additive-pair": 0.6953125,
+                  "fixed-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "additive-pair": 40640,
+                  "fixed-three": 40640
+                }
+              },
+              "interaction-pair/fixed-three": {
+                "delta_points": -0.0078125,
+                "seeds": 16,
+                "exact_one_sided_p": 0.625,
+                "games": 64,
+                "decisive_seeds": 5,
+                "minimum_attainable_p": 0.03125,
+                "improved_games": 5,
+                "regressed_games": 5,
+                "points": {
+                  "interaction-pair": 0.6953125,
+                  "fixed-three": 0.703125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 40640,
+                  "fixed-three": 40640
+                }
+              },
+              "interaction-pair/additive-pair": {
+                "delta_points": 0.0,
+                "seeds": 16,
+                "exact_one_sided_p": 1.0,
+                "games": 64,
+                "decisive_seeds": 0,
+                "minimum_attainable_p": 1.0,
+                "improved_games": 0,
+                "regressed_games": 0,
+                "points": {
+                  "interaction-pair": 0.6953125,
+                  "additive-pair": 0.6953125
+                },
+                "p_holm": 1.0,
+                "nominal_first_window_ticks": {
+                  "interaction-pair": 40640,
+                  "additive-pair": 40640
+                }
+              }
+            }
+          }
+        }
+      },
+      "changed_cases": [
+        {
+          "seed": 20263568,
+          "family": "ridge",
+          "deployment": "approach",
+          "opponent": "rules",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Allied",
+          "outcomes": [
+            1,
+            1,
+            -1,
+            1,
+            0
+          ],
+          "actions": [
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              2
+            ],
+            [
+              4,
+              0,
+              8
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                9
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                9
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                9
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                9
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                8
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263333,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": true,
+          "cohort": "difficult",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            1,
+            -1,
+            1,
+            -1
+          ],
+          "actions": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              1
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                2
+              ],
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20264064,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "ridge-enriched",
+          "side": "Enemy",
+          "outcomes": [
+            1,
+            1,
+            0,
+            0,
+            0
+          ],
+          "actions": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              3,
+              0,
+              0
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                1,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                4,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                2
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263564,
+          "family": "shield",
+          "deployment": "close",
+          "opponent": "rules",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            -1,
+            0,
+            1,
+            0
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              4,
+              12,
+              16
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                12,
+                16
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                1,
+                4
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263564,
+          "family": "shield",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "ordinary",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            -1,
+            1,
+            -1,
+            1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              0,
+              4
+            ],
+            [
+              2,
+              1,
+              4
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                1,
+                0,
+                1
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                0,
+                4
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                12,
+                16
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                1,
+                4
+              ],
+              [
+                4,
+                1,
+                4
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263339,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "mixed": true,
+          "cohort": "difficult",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            0,
+            -1,
+            -1,
+            -1
+          ],
+          "actions": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              7
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                1,
+                0,
+                7
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                3
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                2,
+                3
+              ]
+            ],
+            [
+              [
+                1,
+                0,
+                1
+              ],
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                4,
+                0,
+                3
+              ]
+            ]
+          ]
+        },
+        {
+          "seed": 20263325,
+          "family": "spider",
+          "deployment": "close",
+          "opponent": "v18",
+          "mixed": false,
+          "cohort": "difficult",
+          "side": "Allied",
+          "outcomes": [
+            -1,
+            -1,
+            -1,
+            1,
+            -1
+          ],
+          "actions": [
+            [
+              3,
+              0,
+              0
+            ],
+            [
+              2,
+              0,
+              8
+            ],
+            [
+              2,
+              0,
+              8
+            ],
+            [
+              4,
+              1,
+              8
+            ],
+            [
+              2,
+              0,
+              8
+            ]
+          ],
+          "slates": [
+            [
+              [
+                1,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                0
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                1,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                4,
+                0,
+                2
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                4,
+                1,
+                8
+              ]
+            ],
+            [
+              [
+                2,
+                0,
+                0
+              ],
+              [
+                2,
+                0,
+                8
+              ],
+              [
+                4,
+                2,
+                8
+              ]
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "run": "rts-vox-order-interaction-fit-v1",
+  "report_version": 31,
+  "index_sha256": "300f08816ff65ab679be6d42cf90f1537fea7c3e0b5ac60728a6533516d5521c"
+}

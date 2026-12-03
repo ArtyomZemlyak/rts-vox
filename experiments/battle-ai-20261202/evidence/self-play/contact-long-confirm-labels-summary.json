@@ -1,0 +1,282 @@
+{
+  "assets": {
+    "scorer": "f93d983765a25fe40024d783e0240ccb3e7829765cb3bf8327c8f8aec9fba097",
+    "worker": "ebac72193fbef29f1300cb32f4c3883f68f693da1b3963a521c151f9f677e91f",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "replication": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+    "near-tie": "3a7cc1549cf9423a2fc272baa081961772005fa72a1dd61012ced1ff04b3ff66",
+    "repair": "03b2f6c6835218f7e1cc3ff010f84a0f1fc1125ff6e85e21ec0b5f7d99b9092a"
+  },
+  "checkpoints": [
+    160,
+    320,
+    400,
+    480,
+    4294967295
+  ],
+  "overall": {
+    "nominated": 67,
+    "eligible": 42,
+    "vetoed": 7,
+    "improved": 3,
+    "harmed": 0,
+    "points": {
+      "old": 0.7611940298507462,
+      "confirmed": 0.7985074626865671
+    }
+  },
+  "cohorts": {
+    "replication": {
+      "nominated": 15,
+      "eligible": 9,
+      "vetoed": 2,
+      "improved": 2,
+      "harmed": 0,
+      "points": {
+        "old": 0.5666666666666667,
+        "confirmed": 0.6666666666666666
+      }
+    },
+    "near-tie": {
+      "nominated": 28,
+      "eligible": 16,
+      "vetoed": 2,
+      "improved": 0,
+      "harmed": 0,
+      "points": {
+        "old": 0.875,
+        "confirmed": 0.875
+      }
+    },
+    "repair": {
+      "nominated": 24,
+      "eligible": 17,
+      "vetoed": 3,
+      "improved": 1,
+      "harmed": 0,
+      "points": {
+        "old": 0.75,
+        "confirmed": 0.7916666666666666
+      }
+    }
+  },
+  "cpu_seconds": 516.8125,
+  "verified_tables": {
+    "long-confirm-ridge-20263883-rules.tsv": "9b4d1e6e86ef40a12e229fe0834e7c2808e2ed023b3b81c84baa7b51e05b23a3",
+    "long-confirm-ridge-20263883-v18.tsv": "c902739508acb75abdb84f125a4d127bcecf72c9ca365355a2540ba70a2c7007",
+    "long-confirm-ridge-20263888-v18.tsv": "f55b451bc8c37d8d97cc479f0cafcfb902f958185718ba1bf6bb76a3b46fbfea",
+    "long-confirm-shield-20263889-v18.tsv": "92d5c9cc71a57b4fc2b19236f51b611873faaf929f1a59202403405adb22350b",
+    "long-confirm-ridge-20263893-rules.tsv": "f4dd14d3be2fbb22ec860d76a49b3097f9b044c19a1a3567d871ae85fdd66dba",
+    "long-confirm-open-20263896-rules.tsv": "c1699bc4490a06cdfdb4a45d97233b117424439321df5a7454a161ae44bd1b6d",
+    "long-confirm-open-20263896-v18.tsv": "55667681fd4306acd1e6163a97b3038787c05a156f30ea0afa07a1ef249ef074",
+    "long-confirm-crossing-20263897-rules.tsv": "80cd119e67e47ec36a512d8fc1f17848213855dc80bcdd2ef0a8d7d8ae64625a",
+    "long-confirm-ridge-20263898-rules.tsv": "5a24653e027b7a15805c25fec14e5b525573dfc5aea6bf93adf30a09196af781",
+    "long-confirm-ridge-20263898-v18.tsv": "a151751c755425b67788b7f5b00abe1240dd92a9661c58013e02568c686d7bf2",
+    "long-confirm-shield-20263899-rules.tsv": "0494947809a5f80cbb53e43c4c78fc77afed75fba1c93f0f03b740c659e13036",
+    "long-confirm-shield-20263899-v18.tsv": "48c1f1d9dfa81c6455da3473c1ba61b2843ce3d773df68541cc21275cfc22003",
+    "long-confirm-open-20264301-rules.tsv": "e558a85cce16bd98c6803ee0bb2ccfaf68d004c21093bdf21e7ad2362930991c",
+    "long-confirm-open-20264301-v18.tsv": "e558a85cce16bd98c6803ee0bb2ccfaf68d004c21093bdf21e7ad2362930991c",
+    "long-confirm-ridge-20264303-rules.tsv": "5e31cefef2ab20a3d133aea7971fe5c9231374d3f8f5039363bf665a02877186",
+    "long-confirm-ridge-20264303-v18.tsv": "5e31cefef2ab20a3d133aea7971fe5c9231374d3f8f5039363bf665a02877186",
+    "long-confirm-open-20264306-rules.tsv": "6806a42beeed73c3248bd8ae3e9f82a771a5b82ecc2986468979586750917dbe",
+    "long-confirm-open-20264306-v18.tsv": "ed52b87b2ec7d48c1ddd9eb10222e71ddab9a95480b7852c8de667331b75b2a5",
+    "long-confirm-shield-20264309-rules.tsv": "9209dea73792d31aef02f92b7c2f8d9c98c88ac2a42e803099f0e42e86797dfd",
+    "long-confirm-shield-20264309-v18.tsv": "181503404b79a9ab5451c7051a8aa11fe9f340dd27930ae6eb4961eff6b17e2b",
+    "long-confirm-spider-20264310-rules.tsv": "b86f4f5c6def14668681ad7c665f80c0f13a02c278b8869c4cf47bb1c55e6414",
+    "long-confirm-open-20264311-rules.tsv": "c1401c4ea7fabd42c3de175caf18518379240f20d629d238cf74865f101f31ea",
+    "long-confirm-open-20264311-v18.tsv": "c1401c4ea7fabd42c3de175caf18518379240f20d629d238cf74865f101f31ea",
+    "long-confirm-crossing-20264312-rules.tsv": "3e2becee341eff22fa07e30a2d71597cafd52e6c1d0e3d85e93591a3456112cb",
+    "long-confirm-crossing-20264312-v18.tsv": "168bb2720522193e4d88767e3a7a8132412102fa143aff8353681ee9906eacfa",
+    "long-confirm-open-20264316-rules.tsv": "b8265c4b2b6eb4009b9a2c315eb19af5f09de1a24d6f400b72a233bccbcbd068",
+    "long-confirm-open-20264316-v18.tsv": "d3e95665d798023c90c3bf8d645ddfe742be2c9ff80182efefb1d0832c0e8cfa",
+    "long-confirm-crossing-20264317-rules.tsv": "b0540d34b07a0f236e9bb72954c7767b6295965c1bf4436afb3299069c28d61c",
+    "long-confirm-crossing-20264317-v18.tsv": "6b5fd63f952e59456d86bfb34f358bb3be8c0b5b6ef4b9b159c95df7150f5a02",
+    "long-confirm-shield-20264319-rules.tsv": "74579d7d09c0e9d6fd0781cb48a08bd2c6afbda58c533d81037ad7d22bba7cde",
+    "long-confirm-shield-20264319-v18.tsv": "921f401fd6ebecccd858fdb339590305cb2f7162b588a5f9e10038675a8ca729",
+    "long-confirm-crossing-20264442-rules.tsv": "ece655b4e3e2cae9fa9a8059d790cff897adede3c2f9b5027a482286ee141d02",
+    "long-confirm-crossing-20264442-v18.tsv": "ece655b4e3e2cae9fa9a8059d790cff897adede3c2f9b5027a482286ee141d02",
+    "long-confirm-shield-20264444-rules.tsv": "5c104d02958bedf402de4b103e5453b667c0d17b6d403454098d60eab3b978b7",
+    "long-confirm-shield-20264444-v18.tsv": "c1c97e56572963463b5174b379f10583808e3718236c07a5aaaf747e1c81fb48",
+    "long-confirm-open-20264446-rules.tsv": "d31026a5911ea77a21f40672d599e591c2344a1454e69f7d896e44c4c3bbba5c",
+    "long-confirm-open-20264446-v18.tsv": "5a4fd9593ab76c518a6c0adf1a85a44572ecaa7253848dae43260efb59df6a44",
+    "long-confirm-crossing-20264447-v18.tsv": "3a1f5b476757ef092402028dfb8a5ba1b0a77d8ac45b458c5a4b7a787f5393fa",
+    "long-confirm-ridge-20264448-rules.tsv": "6b58212ce86f7ef51efd94abaf4d00c39282808f123c6e791693955ff9a5ed6d",
+    "long-confirm-shield-20264449-rules.tsv": "ca0d3a41bf5f958d6bf3c76d67bc7cdd9493c2081ed93ed17693bd32ed9e543e",
+    "long-confirm-shield-20264449-v18.tsv": "9cb64219fe90dbb0c052b9103b803a74574cc970579c0ca38ce0bd769e253c14",
+    "long-confirm-spider-20264450-rules.tsv": "179052f48c2dcbd88e91f82b6dc18b725ff90e822d25cfde1a9f37482a4ddce5",
+    "long-confirm-open-20264456-rules.tsv": "5e1f000ca7ae4aaedb59696cc0d0b7578d65dbbe211238c56ba5196aab66ea37",
+    "long-confirm-ridge-20264458-v18.tsv": "0d13f84681f1994b2793f146676385b7f468028dd15a5a3af218510b31d99556",
+    "long-confirm-shield-20264459-rules.tsv": "1b63d845371a8534d88ef895c86017c7f75f5ca316aa26fb07ed634e2514a464",
+    "long-confirm-ridge-20264462-rules.tsv": "f452d8cc3fb59e0604f59dad53ac86dadd354592ef885ff7d06518d633f858b7",
+    "long-confirm-ridge-20264462-v18.tsv": "657b80f51b1dab11cb06369a875a0fc6a314c1658c1b5463035b560df58ceb76",
+    "long-confirm-ridge-20264465-rules.tsv": "b57a9019b06ecf011109cf87aabbf947083ffe20bc0b893b8c3709b829828656",
+    "long-confirm-ridge-20264466-v18.tsv": "473cab28b30b78cdeafd0f6cd4dd154a2f62a0c7ec803d1dbe6b0c7386fa1b5a"
+  },
+  "changed_cases": [
+    {
+      "cohort": "replication",
+      "family": "open",
+      "seed": 20263896,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "action": [
+        2,
+        0,
+        4
+      ],
+      "slots": [
+        3
+      ],
+      "eligible": true,
+      "base": 1,
+      "old": -1,
+      "confirmed": 1,
+      "guarded": true
+    },
+    {
+      "cohort": "replication",
+      "family": "shield",
+      "seed": 20263899,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "action": [
+        1,
+        0,
+        0
+      ],
+      "slots": [
+        3
+      ],
+      "eligible": true,
+      "base": 0,
+      "old": -1,
+      "confirmed": 0,
+      "guarded": true
+    },
+    {
+      "cohort": "near-tie",
+      "family": "shield",
+      "seed": 20264309,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "action": [
+        4,
+        0,
+        4
+      ],
+      "slots": [
+        5
+      ],
+      "eligible": true,
+      "base": 1,
+      "old": 1,
+      "confirmed": 1,
+      "guarded": true
+    },
+    {
+      "cohort": "near-tie",
+      "family": "shield",
+      "seed": 20264319,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "action": [
+        1,
+        0,
+        1
+      ],
+      "slots": [
+        5
+      ],
+      "eligible": true,
+      "base": -1,
+      "old": -1,
+      "confirmed": -1,
+      "guarded": true
+    },
+    {
+      "cohort": "repair",
+      "family": "ridge",
+      "seed": 20264448,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "action": [
+        1,
+        0,
+        9
+      ],
+      "slots": [
+        3,
+        4
+      ],
+      "eligible": true,
+      "base": 0,
+      "old": 0,
+      "confirmed": 0,
+      "guarded": true
+    },
+    {
+      "cohort": "repair",
+      "family": "shield",
+      "seed": 20264449,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "action": [
+        1,
+        0,
+        0
+      ],
+      "slots": [
+        3,
+        4
+      ],
+      "eligible": true,
+      "base": -1,
+      "old": -1,
+      "confirmed": -1,
+      "guarded": true
+    },
+    {
+      "cohort": "repair",
+      "family": "ridge",
+      "seed": 20264466,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Allied",
+      "action": [
+        1,
+        0,
+        1
+      ],
+      "slots": [
+        4
+      ],
+      "eligible": true,
+      "base": 1,
+      "old": -1,
+      "confirmed": 1,
+      "guarded": true
+    }
+  ],
+  "terminal_before_400": {
+    "root_alone": 9,
+    "candidate_done": 4,
+    "unresolved": 29,
+    "changed_wdl": 0
+  },
+  "run": "rts-vox-long-confirm-labels-v1",
+  "report_version": 30,
+  "index_sha256": "a9191e3d658a5c9fa11dc810ffab85ddf95a7392d152aaa50997d0da5c63b6e9"
+}

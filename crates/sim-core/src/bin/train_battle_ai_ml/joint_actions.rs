@@ -1285,11 +1285,22 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
     let near_tie: Vec<usize> = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-near-tie="))
         .map_or_else(Vec::new, |value| value.split(',').map(|index| index.parse().expect("zero-based forecast policy index")).collect());
+    let mut long_confirms = BTreeMap::new();
+    for spec in flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-long-confirm=")) {
+        let (index, weights) = spec.split_once(',').map_or((spec, Vec::new()), |(index, path)| {
+            (index, parse_vec(fs::read_to_string(path).expect("read long confirmation weights").trim()))
+        });
+        let index = index.parse::<usize>().expect("zero-based long confirmation policy index");
+        assert!(long_confirms.insert(index, weights).is_none(), "duplicate long confirmation policy");
+    }
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
     assert!(near_tie.is_empty() || (forecast_ticks.is_some()
         && near_tie.iter().all(|&index| if forecast_batch { index < policies.len() } else { index == 0 })),
         "near-tie rechecks need a configured forecast policy index");
+    assert!(long_confirms.iter().all(|(&index, w)| (if forecast_batch { index < policies.len() } else { index == 0 })
+        && (w.is_empty() || w.len() == 2 * forecast::CONFIRM_WIDTH && w.iter().all(|v| (-1_000_000..=1_000_000).contains(v))))
+        && (long_confirms.is_empty() || forecast_ticks.is_some()), "long confirmations need a configured forecast and two bounded model heads");
     assert!(pair_specs.is_empty() || (forecast_ticks.is_some() && pair_specs.len() == if forecast_batch { policies.len() } else { 1 }),
             "paired slots need one entry per forecast policy");
     let pair_weights: Vec<_> = pair_specs.iter().map(|&spec| match spec {
@@ -1350,6 +1361,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|settings| settings.with_fixed_swap(fixed_swap)
             .with_slate_prior(slate_prior.as_deref(), anchored_slate, fill_slate_pair)
             .with_slate_repairs(&slate_repairs)
+            .with_long_confirms(&long_confirms)
             .with_near_tie(&near_tie));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
@@ -1410,6 +1422,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
             && !arg.starts_with("--forecast-near-tie=")
+            && !arg.starts_with("--forecast-long-confirm=")
             && !arg.starts_with("--forecast-paired-slot=")
             && !arg.starts_with("--forecast-slate-prior=")
             && !arg.starts_with("--forecast-slate-anchor=")
@@ -1503,6 +1516,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         }
         if forecast.is_some_and(|settings| settings.reports_near_tie()) {
             text.push_str("\tforecast_recheck_ticks");
+        }
+        if forecast.is_some_and(|settings| settings.reports_long_confirm()) {
+            text.push_str("\tforecast_confirm_ticks");
         }
         if pair_slots.iter().any(Option::is_some) {
             text.push_str("\tforecast_paired_slot");

@@ -14,6 +14,9 @@ pub(super) const SLATE_WIDTH: usize = 2 + SWAP_KINDS.len() + 2 * INTERACTION_FEA
 pub(super) const REPAIR_WIDTH: usize = 14 + 2 * INTERACTION_FEATURE_COUNT + 11;
 const REPAIR_WEIGHT_SCALE: i64 = 10_000;
 const REPAIR_MARGIN: i64 = 350;
+pub(super) const CONFIRM_WIDTH: usize = 1 + SWAP_KINDS.len() + 2 * 14;
+const CONFIRM_HORIZON: u32 = 480;
+const CONFIRM_MARGIN: i64 = 400;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -66,10 +69,31 @@ pub(super) struct Settings<'a> {
     anchored_slate: Option<usize>,
     fill_slate_pair: Option<usize>,
     slate_repairs: Option<&'a BTreeMap<usize, Vec<i32>>>,
+    long_confirms: Option<&'a BTreeMap<usize, Vec<i32>>>,
     near_tie: &'a [usize],
 }
 
 impl<'a> Settings<'a> {
+    pub(super) fn with_long_confirms(self, confirms: &'a BTreeMap<usize, Vec<i32>>) -> Self {
+        assert!(confirms.is_empty() || (self.horizon == 160 && self.limit == 3 && self.extension == Some(320)
+                && self.early_stop.is_none() && self.calibration.is_none()
+                && matches!(self.ranker, Ranker::Fixed | Ranker::Static(_))),
+                "long confirmations need three unscreened 160/320-tick forecasts without early stops or calibration");
+        Self { long_confirms: (!confirms.is_empty()).then_some(confirms), ..self }
+    }
+
+    pub(super) fn reports_long_confirm(self) -> bool {
+        self.long_confirms.is_some()
+    }
+
+    fn long_confirm_model(self, index: usize) -> Option<&'a [i32]> {
+        self.long_confirms.and_then(|confirms| confirms.get(&index)).map(Vec::as_slice)
+    }
+
+    fn observes_long_confirm(self) -> bool {
+        self.long_confirms.is_some_and(|confirms| confirms.values().any(|weights| !weights.is_empty()))
+    }
+
     pub(super) fn with_slate_repairs(self, repairs: &'a BTreeMap<usize, Vec<i32>>) -> Self {
         Self { slate_repairs: (!repairs.is_empty()).then_some(repairs), ..self }
     }
@@ -161,6 +185,7 @@ pub(super) struct Work {
     finalists: u32,
     extended: u32,
     recheck_ticks: u32,
+    confirm_ticks: u32,
     paired_slot: Option<[usize; 3]>,
     fixed_swap: Option<(usize, [usize; 3])>,
     slate: Vec<[usize; 3]>,
@@ -178,6 +203,9 @@ impl Work {
         }
         if settings.reports_near_tie() {
             write!(output, "\t{}", self.recheck_ticks).unwrap();
+        }
+        if settings.reports_long_confirm() {
+            write!(output, "\t{}", self.confirm_ticks).unwrap();
         }
         if show_paired_slot {
             write!(output, "\t{:?}", self.paired_slot.unwrap_or([3, 0, 0])).unwrap();
@@ -250,7 +278,7 @@ pub(super) fn settings<'a>(
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
     Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration,
                     pair_slot: None, fixed_swap: false, slate_prior: None, anchored_slate: None, fill_slate_pair: None,
-                    slate_repairs: None, near_tie: &[] }
+                    slate_repairs: None, long_confirms: None, near_tie: &[] }
         .with_paired_slot(pair_slot))
 }
 
@@ -338,10 +366,65 @@ fn near_tie(best: f64, runner_up: f64) -> bool {
     runner_up >= MIN_GAIN && best - runner_up < MIN_GAIN
 }
 
-fn extend_branch(world: &mut BlastRange, end: u32, allied: bool, score: impl Fn(f64) -> f64) -> (f64, u32) {
+#[derive(Clone, Copy)]
+struct LatePreview {
+    outcome: MatchOutcome,
+    ticks: u32,
+    exchange: [u32; 12],
+}
+
+impl LatePreview {
+    fn active(self) -> bool {
+        self.outcome.own_armed > 0 && self.outcome.opp_armed > 0
+    }
+
+    fn observed(self) -> impl Iterator<Item = i64> {
+        const LIMITS: [u32; 14] = [4, 4, 4, 4, 80, 80, 8, 8, 8, 8, 1024, 1024, 8, 8];
+        [self.outcome.own_armed as u32, self.outcome.opp_armed as u32].into_iter().chain(self.exchange)
+            .zip(LIMITS).map(|(value, limit)| i64::from(value.min(limit)) * CONTACT_FEATURE_SCALE / i64::from(limit))
+    }
+}
+
+fn extend_branch(world: &mut BlastRange, end: u32, allied: bool, observe: bool) -> LatePreview {
     let start = world.tick;
     let outcome = advance_contact_preview(world, end, allied);
-    (score(outcome.score), world.tick - start)
+    let exchange = if observe && outcome.own_armed > 0 && outcome.opp_armed > 0 { exchange_inputs(world, allied) } else { [0; 12] };
+    LatePreview { outcome, ticks: world.tick - start, exchange }
+}
+
+fn needs_confirmation(weights: Option<&[i32]>, plan: Plan, root: LatePreview, branch: LatePreview) -> bool {
+    let Some(weights) = weights else { return false; };
+    if !root.active() || !branch.active() {
+        return false;
+    }
+    if weights.is_empty() {
+        return true;
+    }
+    let kind = contact_key(plan)[0];
+    let input = std::iter::once(CONTACT_FEATURE_SCALE)
+        .chain(SWAP_KINDS.map(|k| CONTACT_FEATURE_SCALE * i64::from(k == kind)))
+        .chain(root.observed()).chain(branch.observed());
+    let (gain, harm) = weights.split_at(CONFIRM_WIDTH);
+    let (gain, harm) = input.zip(gain.iter().zip(harm)).fold((0, 0), |(gain, harm), (value, (&g, &h))| {
+        (gain + value * i64::from(g), harm + value * i64::from(h))
+    });
+    2 * gain.max(0) - 3 * harm.max(0) >= 2 * CONFIRM_MARGIN * CONTACT_FEATURE_SCALE
+}
+
+fn keeps_confirmed_choice(root: LatePreview, branch: LatePreview) -> bool {
+    match (root.active(), branch.active()) {
+        (false, false) => branch.outcome.win >= root.outcome.win,
+        (false, true) if root.outcome.win != 0 => root.outcome.win == -1,
+        (true, false) if branch.outcome.win != 0 => branch.outcome.win == 1,
+        _ => round_metric(round_metric(branch.outcome.score) - round_metric(root.outcome.score)) >= MIN_GAIN,
+    }
+}
+
+fn finalize_confirmation(root: LatePreview, branch: LatePreview, work: &mut Work) -> bool {
+    work.baseline_ticks += root.ticks;
+    work.final_ticks += branch.ticks;
+    work.confirm_ticks = root.ticks + branch.ticks;
+    keeps_confirmed_choice(root, branch)
 }
 
 fn rank_plans(plans: &[Plan], state: &RecordedDecision, ranker: Ranker<'_>, contexts: &context::ByAction) -> Vec<Plan> {
@@ -920,27 +1003,40 @@ pub(super) fn select(
         (recheck, best.as_mut(), runner_up)
     {
         if near_tie(*gain, second_gain) && both_sides_armed(world) && both_sides_armed(&second_world) {
-            let (leader_score, leader_ticks) = extend_branch(world, long, state.allied, score);
-            let (second_score, second_ticks) = extend_branch(&mut second_world, long, state.allied, score);
-            work.recheck_ticks = leader_ticks + second_ticks;
+            let leader = extend_branch(world, long, state.allied, false);
+            let other = extend_branch(&mut second_world, long, state.allied, false);
+            work.recheck_ticks = leader.ticks + other.ticks;
             work.final_ticks += work.recheck_ticks;
             work.extended += 2;
-            if second_score - leader_score >= MIN_GAIN {
+            if score(other.outcome.score) - score(leader.outcome.score) >= MIN_GAIN {
                 best = Some((second_gain, second, second_world));
             }
         }
     }
     if let Some(long) = extension.filter(|_| best.is_none() && !uncertain.is_empty()) {
-        let start = original.tick;
-        let control = score(advance_contact_preview(original, long, state.allied).score);
-        work.baseline_ticks += original.tick - start;
+        let observe = settings.observes_long_confirm();
+        let control = extend_branch(original, long, state.allied, observe);
+        work.baseline_ticks += control.ticks;
+        let mut selected = None;
         for (plan, mut world) in uncertain {
-            let start = world.tick;
-            let gain = score(advance_contact_preview(&mut world, long, state.allied).score) - control;
-            work.final_ticks += world.tick - start;
+            let extended = extend_branch(&mut world, long, state.allied, observe);
+            let gain = score(extended.outcome.score) - score(control.outcome.score);
+            work.final_ticks += extended.ticks;
             work.extended += 1;
             if better_choice(gain, plan, best.as_ref().map(|&(gain, plan, _)| (gain, plan))) {
                 best = Some((gain, plan, world));
+                selected = Some((plan, extended));
+            }
+        }
+        if let Some((plan, extended)) = selected {
+            let horizon = at(CONFIRM_HORIZON);
+            if horizon > long && needs_confirmation(settings.long_confirm_model(0), plan, control, extended) {
+                let (_, _, world) = best.as_mut().expect("selected extended branch");
+                let root = extend_branch(original, horizon, state.allied, false);
+                let branch = extend_branch(world, horizon, state.allied, false);
+                if !finalize_confirmation(root, branch, &mut work) {
+                    best = None;
+                }
             }
         }
     }
@@ -954,16 +1050,24 @@ struct CachedBranch {
     veto: bool,
     can_extend: bool,
     short_active: bool,
-    extended: Option<(f64, u32)>,
+    extended: Option<LatePreview>,
+    confirmed: Option<LatePreview>,
     world: Option<BlastRange>,
     outcome: Option<MatchOutcome>,
 }
 
 impl CachedBranch {
-    fn extend(&mut self, end: u32, allied: bool, score: impl Fn(f64) -> f64) -> (f64, u32) {
+    fn extend(&mut self, end: u32, allied: bool, observe: bool) -> LatePreview {
         *self.extended.get_or_insert_with(|| {
             let world = self.world.as_mut().expect("forecast has not been finished");
-            extend_branch(world, end, allied, score)
+            extend_branch(world, end, allied, observe)
+        })
+    }
+
+    fn confirm(&mut self, end: u32, allied: bool) -> LatePreview {
+        *self.confirmed.get_or_insert_with(|| {
+            let world = self.world.as_mut().expect("forecast has not been finished");
+            extend_branch(world, end, allied, false)
         })
     }
 }
@@ -996,6 +1100,8 @@ pub(super) fn select_batch(
     let baseline_ticks = original.tick - start;
     let extension = settings.extension.map(at).filter(|&long| long > end && both_sides_armed(&original));
     let mut extended_control = None;
+    let mut confirmed_control = None;
+    let observe = settings.observes_long_confirm();
     let mut branches = BTreeMap::new();
     let decisions: Vec<_> = policies.iter().enumerate().map(|(index, weights)| {
         let mut work = Work::default();
@@ -1018,7 +1124,7 @@ pub(super) fn select_batch(
                     let can_extend = extension.is_some() && can_extend(gain, &world);
                     Some(CachedBranch { gain, ticks: world.tick - start, stops_search, veto, can_extend,
                                         short_active: preview.own_armed > 0 && preview.opp_armed > 0, extended: None,
-                                        world: Some(world), outcome: None })
+                                        confirmed: None, world: Some(world), outcome: None })
                 });
                 let Some(branch) = branch else { return Visit::Reject; };
                 work.final_ticks += branch.ticks;
@@ -1069,12 +1175,12 @@ pub(super) fn select_batch(
                 {
                     let [leader, other] = [plan, second].map(|key| {
                         branches.get_mut(&key).and_then(Option::as_mut).expect("near-tie forecast branch")
-                            .extend(long, state.allied, score)
+                            .extend(long, state.allied, observe)
                     });
-                    work.recheck_ticks = leader.1 + other.1;
+                    work.recheck_ticks = leader.ticks + other.ticks;
                     work.final_ticks += work.recheck_ticks;
                     work.extended += 2;
-                    if other.0 - leader.0 >= MIN_GAIN {
+                    if score(other.outcome.score) - score(leader.outcome.score) >= MIN_GAIN {
                         plan = second;
                     }
                 }
@@ -1083,20 +1189,28 @@ pub(super) fn select_batch(
             return ((!branch.veto).then_some(plan), work);
         }
         if let Some(long) = extension.filter(|_| !uncertain.is_empty()) {
-            let (long_control, control_ticks) = *extended_control.get_or_insert_with(|| {
-                let start = original.tick;
-                let outcome = advance_contact_preview(&mut original, long, state.allied);
-                (score(outcome.score), original.tick - start)
-            });
-            work.baseline_ticks += control_ticks;
+            let control = *extended_control.get_or_insert_with(|| extend_branch(&mut original, long, state.allied, observe));
+            work.baseline_ticks += control.ticks;
             for plan in uncertain {
                 let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("ambiguous forecast branch");
-                let (long_score, ticks) = branch.extend(long, state.allied, score);
-                let gain = long_score - long_control;
-                work.final_ticks += ticks;
+                let extended = branch.extend(long, state.allied, observe);
+                let gain = score(extended.outcome.score) - score(control.outcome.score);
+                work.final_ticks += extended.ticks;
                 work.extended += 1;
                 if better_choice(gain, plan, best) {
                     best = Some((gain, plan));
+                }
+            }
+            if let Some((_, plan)) = best {
+                let horizon = at(CONFIRM_HORIZON);
+                if horizon > long && settings.long_confirm_model(index).is_some() {
+                    let branch = branches.get_mut(&plan).and_then(Option::as_mut).expect("selected extended branch");
+                    if needs_confirmation(settings.long_confirm_model(index), plan, control, branch.extended.expect("extended branch")) {
+                        let confirmed = *confirmed_control.get_or_insert_with(|| extend_branch(&mut original, horizon, state.allied, false));
+                        if !finalize_confirmation(confirmed, branch.confirm(horizon, state.allied), &mut work) {
+                            best = None;
+                        }
+                    }
                 }
             }
         }

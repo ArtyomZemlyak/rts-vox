@@ -1,0 +1,1864 @@
+{
+  "assets": {
+    "scorer": "75a0bec6a007e6f08dc4e24f15e94546fa3ee7c44986bf8276ccef994f5e9609",
+    "paired_reader": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "followup_loader": "2ff557d953e2b1d491899095a001fd8a395b12b5dec75c2295d5c5cfd6c33449",
+    "followup_reader": "2470eb6fab60f2e02e1fc4050a0f18284c07f07fa1bb21a9db4b4be53c407348",
+    "followup": "c7866a85020a96008c2985d79f55c0367aafbf0854e8b942bda4b997ce99ca2f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "ridge-enriched": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263"
+  },
+  "reports": {
+    "first": {
+      "summary": {
+        "games": 192,
+        "starts": 48,
+        "points": {
+          "continue_order": 0.53125,
+          "target": 0.5989583333333334,
+          "route": 0.7708333333333334,
+          "singles": 0.7760416666666666,
+          "full": 0.8020833333333334
+        },
+        "gain_from_pairs": 0.026041666666666668,
+        "raised_games": 7,
+        "raised_starts": 6,
+        "strict_games": 28,
+        "strict_starts": 19,
+        "pairs": {
+          "target-and-route": {
+            "offered": 236,
+            "matched": 236,
+            "negative_contrast": 30,
+            "below_best_component": 49,
+            "positive_contrast": 36,
+            "strict_gain": 4
+          },
+          "two-routes": {
+            "offered": 1205,
+            "matched": 1205,
+            "positive_contrast": 225,
+            "below_best_component": 277,
+            "negative_contrast": 186,
+            "strict_gain": 50,
+            "raises_menu_ceiling": 12
+          }
+        }
+      },
+      "fit_pair_model": true,
+      "strata": {
+        "cohort": {
+          "difficult": {
+            "games": 48,
+            "starts": 12,
+            "points": {
+              "continue_order": 0.5104166666666666,
+              "target": 0.53125,
+              "route": 0.6354166666666666,
+              "singles": 0.6354166666666666,
+              "full": 0.6770833333333334
+            },
+            "gain_from_pairs": 0.041666666666666664,
+            "raised_games": 3,
+            "raised_starts": 2,
+            "strict_games": 4,
+            "strict_starts": 3,
+            "pairs": {
+              "target-and-route": {
+                "offered": 64,
+                "matched": 64,
+                "negative_contrast": 2,
+                "below_best_component": 8,
+                "positive_contrast": 3
+              },
+              "two-routes": {
+                "offered": 283,
+                "matched": 283,
+                "positive_contrast": 28,
+                "negative_contrast": 24,
+                "below_best_component": 23,
+                "strict_gain": 9,
+                "raises_menu_ceiling": 6
+              }
+            }
+          },
+          "ordinary": {
+            "games": 80,
+            "starts": 20,
+            "points": {
+              "continue_order": 0.51875,
+              "target": 0.59375,
+              "route": 0.80625,
+              "singles": 0.81875,
+              "full": 0.8375
+            },
+            "gain_from_pairs": 0.01875,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 13,
+            "strict_starts": 10,
+            "pairs": {
+              "target-and-route": {
+                "offered": 100,
+                "matched": 100,
+                "negative_contrast": 16,
+                "below_best_component": 27,
+                "positive_contrast": 20,
+                "strict_gain": 3
+              },
+              "two-routes": {
+                "offered": 494,
+                "matched": 494,
+                "positive_contrast": 82,
+                "below_best_component": 101,
+                "negative_contrast": 71,
+                "strict_gain": 23,
+                "raises_menu_ceiling": 3
+              }
+            }
+          },
+          "ridge-enriched": {
+            "games": 64,
+            "starts": 16,
+            "points": {
+              "continue_order": 0.5625,
+              "target": 0.65625,
+              "route": 0.828125,
+              "singles": 0.828125,
+              "full": 0.8515625
+            },
+            "gain_from_pairs": 0.0234375,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 11,
+            "strict_starts": 6,
+            "pairs": {
+              "target-and-route": {
+                "offered": 72,
+                "matched": 72,
+                "positive_contrast": 13,
+                "below_best_component": 14,
+                "negative_contrast": 12,
+                "strict_gain": 1
+              },
+              "two-routes": {
+                "offered": 428,
+                "matched": 428,
+                "positive_contrast": 115,
+                "negative_contrast": 91,
+                "below_best_component": 153,
+                "strict_gain": 18,
+                "raises_menu_ceiling": 3
+              }
+            }
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 32,
+            "starts": 8,
+            "points": {
+              "continue_order": 0.46875,
+              "target": 0.5625,
+              "route": 0.8125,
+              "singles": 0.8125,
+              "full": 0.8125
+            },
+            "gain_from_pairs": 0.0,
+            "raised_games": 0,
+            "raised_starts": 0,
+            "strict_games": 5,
+            "strict_starts": 3,
+            "pairs": {
+              "target-and-route": {
+                "offered": 26,
+                "matched": 26,
+                "negative_contrast": 9,
+                "below_best_component": 9,
+                "positive_contrast": 4
+              },
+              "two-routes": {
+                "offered": 180,
+                "matched": 180,
+                "negative_contrast": 37,
+                "below_best_component": 45,
+                "positive_contrast": 44,
+                "strict_gain": 9
+              }
+            }
+          },
+          "open": {
+            "games": 36,
+            "starts": 9,
+            "points": {
+              "continue_order": 0.4722222222222222,
+              "target": 0.5694444444444444,
+              "route": 0.6388888888888888,
+              "singles": 0.6666666666666666,
+              "full": 0.6666666666666666
+            },
+            "gain_from_pairs": 0.0,
+            "raised_games": 0,
+            "raised_starts": 0,
+            "strict_games": 5,
+            "strict_starts": 3,
+            "pairs": {
+              "target-and-route": {
+                "offered": 58,
+                "matched": 58,
+                "below_best_component": 6,
+                "positive_contrast": 7,
+                "strict_gain": 1,
+                "negative_contrast": 4
+              },
+              "two-routes": {
+                "offered": 256,
+                "matched": 256,
+                "positive_contrast": 38,
+                "below_best_component": 21,
+                "negative_contrast": 20,
+                "strict_gain": 14
+              }
+            }
+          },
+          "ridge": {
+            "games": 56,
+            "starts": 14,
+            "points": {
+              "continue_order": 0.5892857142857143,
+              "target": 0.6875,
+              "route": 0.8125,
+              "singles": 0.8125,
+              "full": 0.8392857142857143
+            },
+            "gain_from_pairs": 0.026785714285714284,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 6,
+            "strict_starts": 4,
+            "pairs": {
+              "target-and-route": {
+                "offered": 60,
+                "matched": 60,
+                "positive_contrast": 14,
+                "below_best_component": 11,
+                "negative_contrast": 11,
+                "strict_gain": 1
+              },
+              "two-routes": {
+                "offered": 375,
+                "matched": 375,
+                "positive_contrast": 86,
+                "negative_contrast": 79,
+                "below_best_component": 141,
+                "strict_gain": 9,
+                "raises_menu_ceiling": 3
+              }
+            }
+          },
+          "shield": {
+            "games": 36,
+            "starts": 9,
+            "points": {
+              "continue_order": 0.5138888888888888,
+              "target": 0.5277777777777778,
+              "route": 0.7222222222222222,
+              "singles": 0.7222222222222222,
+              "full": 0.7638888888888888
+            },
+            "gain_from_pairs": 0.041666666666666664,
+            "raised_games": 3,
+            "raised_starts": 2,
+            "strict_games": 6,
+            "strict_starts": 5,
+            "pairs": {
+              "target-and-route": {
+                "offered": 44,
+                "matched": 44,
+                "negative_contrast": 3,
+                "below_best_component": 11,
+                "positive_contrast": 6
+              },
+              "two-routes": {
+                "offered": 192,
+                "matched": 192,
+                "negative_contrast": 19,
+                "below_best_component": 19,
+                "positive_contrast": 31,
+                "strict_gain": 12,
+                "raises_menu_ceiling": 5
+              }
+            }
+          },
+          "spider": {
+            "games": 32,
+            "starts": 8,
+            "points": {
+              "continue_order": 0.578125,
+              "target": 0.59375,
+              "route": 0.859375,
+              "singles": 0.859375,
+              "full": 0.921875
+            },
+            "gain_from_pairs": 0.0625,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 6,
+            "strict_starts": 4,
+            "pairs": {
+              "target-and-route": {
+                "offered": 48,
+                "matched": 48,
+                "positive_contrast": 5,
+                "strict_gain": 2,
+                "below_best_component": 12,
+                "negative_contrast": 3
+              },
+              "two-routes": {
+                "offered": 202,
+                "matched": 202,
+                "positive_contrast": 26,
+                "negative_contrast": 31,
+                "strict_gain": 6,
+                "below_best_component": 51,
+                "raises_menu_ceiling": 4
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 96,
+            "starts": 48,
+            "points": {
+              "continue_order": 0.5625,
+              "target": 0.6302083333333334,
+              "route": 0.7760416666666666,
+              "singles": 0.7864583333333334,
+              "full": 0.796875
+            },
+            "gain_from_pairs": 0.010416666666666666,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 11,
+            "strict_starts": 10,
+            "pairs": {
+              "target-and-route": {
+                "offered": 118,
+                "matched": 118,
+                "negative_contrast": 13,
+                "below_best_component": 24,
+                "positive_contrast": 20,
+                "strict_gain": 2
+              },
+              "two-routes": {
+                "offered": 604,
+                "matched": 604,
+                "positive_contrast": 113,
+                "below_best_component": 149,
+                "negative_contrast": 97,
+                "strict_gain": 19,
+                "raises_menu_ceiling": 2
+              }
+            }
+          },
+          "v18": {
+            "games": 96,
+            "starts": 48,
+            "points": {
+              "continue_order": 0.5,
+              "target": 0.5677083333333334,
+              "route": 0.765625,
+              "singles": 0.765625,
+              "full": 0.8072916666666666
+            },
+            "gain_from_pairs": 0.041666666666666664,
+            "raised_games": 5,
+            "raised_starts": 5,
+            "strict_games": 17,
+            "strict_starts": 16,
+            "pairs": {
+              "target-and-route": {
+                "offered": 118,
+                "matched": 118,
+                "negative_contrast": 17,
+                "below_best_component": 25,
+                "positive_contrast": 16,
+                "strict_gain": 2
+              },
+              "two-routes": {
+                "offered": 601,
+                "matched": 601,
+                "positive_contrast": 112,
+                "below_best_component": 128,
+                "negative_contrast": 89,
+                "strict_gain": 31,
+                "raises_menu_ceiling": 10
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 92,
+            "starts": 23,
+            "points": {
+              "continue_order": 0.5434782608695652,
+              "target": 0.592391304347826,
+              "route": 0.7554347826086957,
+              "singles": 0.7663043478260869,
+              "full": 0.8097826086956522
+            },
+            "gain_from_pairs": 0.043478260869565216,
+            "raised_games": 6,
+            "raised_starts": 5,
+            "strict_games": 16,
+            "strict_starts": 12,
+            "pairs": {
+              "target-and-route": {
+                "offered": 46,
+                "matched": 46,
+                "below_best_component": 11,
+                "positive_contrast": 13,
+                "strict_gain": 3,
+                "negative_contrast": 5
+              },
+              "two-routes": {
+                "offered": 523,
+                "matched": 523,
+                "positive_contrast": 134,
+                "negative_contrast": 89,
+                "below_best_component": 171,
+                "strict_gain": 28,
+                "raises_menu_ceiling": 10
+              }
+            }
+          },
+          "close": {
+            "games": 100,
+            "starts": 25,
+            "points": {
+              "continue_order": 0.52,
+              "target": 0.605,
+              "route": 0.785,
+              "singles": 0.785,
+              "full": 0.795
+            },
+            "gain_from_pairs": 0.01,
+            "raised_games": 1,
+            "raised_starts": 1,
+            "strict_games": 12,
+            "strict_starts": 7,
+            "pairs": {
+              "target-and-route": {
+                "offered": 190,
+                "matched": 190,
+                "negative_contrast": 25,
+                "below_best_component": 38,
+                "positive_contrast": 23,
+                "strict_gain": 1
+              },
+              "two-routes": {
+                "offered": 682,
+                "matched": 682,
+                "positive_contrast": 91,
+                "below_best_component": 106,
+                "negative_contrast": 97,
+                "strict_gain": 22,
+                "raises_menu_ceiling": 2
+              }
+            }
+          }
+        },
+        "mixed": {
+          "False": {
+            "games": 80,
+            "starts": 20,
+            "points": {
+              "continue_order": 0.54375,
+              "target": 0.6625,
+              "route": 0.96875,
+              "singles": 0.98125,
+              "full": 1.0
+            },
+            "gain_from_pairs": 0.01875,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 20,
+            "strict_starts": 13,
+            "pairs": {
+              "target-and-route": {
+                "offered": 102,
+                "matched": 102,
+                "negative_contrast": 24,
+                "below_best_component": 37,
+                "positive_contrast": 23,
+                "strict_gain": 4
+              },
+              "two-routes": {
+                "offered": 544,
+                "matched": 544,
+                "negative_contrast": 125,
+                "below_best_component": 177,
+                "positive_contrast": 141,
+                "strict_gain": 37,
+                "raises_menu_ceiling": 3
+              }
+            }
+          },
+          "True": {
+            "games": 112,
+            "starts": 28,
+            "points": {
+              "continue_order": 0.5223214285714286,
+              "target": 0.5535714285714286,
+              "route": 0.6294642857142857,
+              "singles": 0.6294642857142857,
+              "full": 0.6607142857142857
+            },
+            "gain_from_pairs": 0.03125,
+            "raised_games": 5,
+            "raised_starts": 4,
+            "strict_games": 8,
+            "strict_starts": 6,
+            "pairs": {
+              "target-and-route": {
+                "offered": 134,
+                "matched": 134,
+                "positive_contrast": 13,
+                "below_best_component": 12,
+                "negative_contrast": 6
+              },
+              "two-routes": {
+                "offered": 661,
+                "matched": 661,
+                "positive_contrast": 84,
+                "below_best_component": 100,
+                "negative_contrast": 61,
+                "strict_gain": 13,
+                "raises_menu_ceiling": 9
+              }
+            }
+          }
+        }
+      },
+      "informative_cases": [
+        {
+          "cohort": "ordinary",
+          "side": "Allied",
+          "seed": 20263565,
+          "family": "spider",
+          "opponent": "v18",
+          "deployment": "close",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.0,
+            "singles": 0.0,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {
+              "offered": 2,
+              "matched": 2,
+              "positive_contrast": 0,
+              "negative_contrast": 0,
+              "strict_gain": 0,
+              "below_best_component": 0
+            },
+            "two-routes": {
+              "offered": 7,
+              "raises_menu_ceiling": 2,
+              "matched": 7,
+              "positive_contrast": 2,
+              "negative_contrast": 0,
+              "strict_gain": 2,
+              "below_best_component": 0
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                0,
+                3
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  3
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                1,
+                3
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  1,
+                  0,
+                  3
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "ordinary",
+          "side": "Allied",
+          "seed": 20263578,
+          "family": "ridge",
+          "opponent": "v18",
+          "deployment": "approach",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.5,
+            "singles": 0.5,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {},
+            "two-routes": {
+              "offered": 8,
+              "matched": 8,
+              "positive_contrast": 1,
+              "negative_contrast": 3,
+              "strict_gain": 1,
+              "below_best_component": 3,
+              "raises_menu_ceiling": 1
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                0,
+                6
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  6
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "difficult",
+          "side": "Allied",
+          "seed": 20263339,
+          "family": "shield",
+          "opponent": "rules",
+          "deployment": "approach",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.0,
+            "singles": 0.0,
+            "full": 0.5
+          },
+          "pairs": {
+            "target-and-route": {},
+            "two-routes": {
+              "offered": 7,
+              "matched": 7,
+              "positive_contrast": 1,
+              "negative_contrast": 0,
+              "strict_gain": 1,
+              "below_best_component": 0,
+              "raises_menu_ceiling": 1
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                2,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                0.5
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "difficult",
+          "side": "Allied",
+          "seed": 20263339,
+          "family": "shield",
+          "opponent": "v18",
+          "deployment": "approach",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.5,
+            "singles": 0.5,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {},
+            "two-routes": {
+              "offered": 7,
+              "matched": 7,
+              "positive_contrast": 4,
+              "negative_contrast": 0,
+              "strict_gain": 4,
+              "below_best_component": 0,
+              "raises_menu_ceiling": 3
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                0,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.5,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                2,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.5,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                3,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.5,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "difficult",
+          "side": "Allied",
+          "seed": 20263330,
+          "family": "spider",
+          "opponent": "v18",
+          "deployment": "approach",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.0,
+            "singles": 0.0,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {
+              "offered": 1,
+              "matched": 1,
+              "positive_contrast": 0,
+              "negative_contrast": 0,
+              "strict_gain": 0,
+              "below_best_component": 0
+            },
+            "two-routes": {
+              "offered": 7,
+              "matched": 7,
+              "positive_contrast": 2,
+              "negative_contrast": 0,
+              "strict_gain": 2,
+              "below_best_component": 0,
+              "raises_menu_ceiling": 2
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                1,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                4,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  4
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "ridge-enriched",
+          "side": "Allied",
+          "seed": 20264069,
+          "family": "ridge",
+          "opponent": "v18",
+          "deployment": "approach",
+          "mixed": false,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.0,
+            "singles": 0.0,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {},
+            "two-routes": {
+              "offered": 7,
+              "matched": 7,
+              "positive_contrast": 2,
+              "negative_contrast": 0,
+              "strict_gain": 2,
+              "below_best_component": 0,
+              "raises_menu_ceiling": 2
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                0,
+                3
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  3
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                3,
+                7
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  3
+                ],
+                [
+                  1,
+                  0,
+                  7
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "ridge-enriched",
+          "side": "Allied",
+          "seed": 20264075,
+          "family": "shield",
+          "opponent": "rules",
+          "deployment": "approach",
+          "mixed": false,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.5,
+            "singles": 0.5,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {},
+            "two-routes": {
+              "offered": 1,
+              "raises_menu_ceiling": 1,
+              "matched": 1,
+              "positive_contrast": 1,
+              "negative_contrast": 0,
+              "strict_gain": 1,
+              "below_best_component": 0
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  1
+                ]
+              ],
+              "points": [
+                0.0,
+                0.5,
+                0.0,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            }
+          ]
+        }
+      ]
+    },
+    "second": {
+      "summary": {
+        "games": 80,
+        "starts": 20,
+        "points": {
+          "continue_order": 0.79375,
+          "target": 0.8125,
+          "route": 0.8625,
+          "singles": 0.8625,
+          "full": 0.88125
+        },
+        "gain_from_pairs": 0.01875,
+        "raised_games": 3,
+        "raised_starts": 3,
+        "strict_games": 8,
+        "strict_starts": 6,
+        "pairs": {
+          "target-and-route": {
+            "offered": 96,
+            "matched": 96,
+            "positive_contrast": 27,
+            "below_best_component": 24,
+            "negative_contrast": 4,
+            "strict_gain": 3,
+            "raises_menu_ceiling": 1
+          },
+          "two-routes": {
+            "offered": 427,
+            "matched": 427,
+            "positive_contrast": 103,
+            "below_best_component": 133,
+            "negative_contrast": 65,
+            "strict_gain": 11,
+            "raises_menu_ceiling": 6
+          }
+        }
+      },
+      "fit_pair_model": false,
+      "strata": {
+        "cohort": {
+          "after-ridge": {
+            "games": 80,
+            "starts": 20,
+            "points": {
+              "continue_order": 0.79375,
+              "target": 0.8125,
+              "route": 0.8625,
+              "singles": 0.8625,
+              "full": 0.88125
+            },
+            "gain_from_pairs": 0.01875,
+            "raised_games": 3,
+            "raised_starts": 3,
+            "strict_games": 8,
+            "strict_starts": 6,
+            "pairs": {
+              "target-and-route": {
+                "offered": 96,
+                "matched": 96,
+                "positive_contrast": 27,
+                "below_best_component": 24,
+                "negative_contrast": 4,
+                "strict_gain": 3,
+                "raises_menu_ceiling": 1
+              },
+              "two-routes": {
+                "offered": 427,
+                "matched": 427,
+                "positive_contrast": 103,
+                "below_best_component": 133,
+                "negative_contrast": 65,
+                "strict_gain": 11,
+                "raises_menu_ceiling": 6
+              }
+            }
+          }
+        },
+        "family": {
+          "crossing": {
+            "games": 16,
+            "starts": 4,
+            "points": {
+              "continue_order": 0.78125,
+              "target": 0.78125,
+              "route": 0.875,
+              "singles": 0.875,
+              "full": 0.875
+            },
+            "gain_from_pairs": 0.0,
+            "raised_games": 0,
+            "raised_starts": 0,
+            "strict_games": 2,
+            "strict_starts": 1,
+            "pairs": {
+              "target-and-route": {
+                "offered": 12,
+                "matched": 12,
+                "below_best_component": 3,
+                "negative_contrast": 1,
+                "positive_contrast": 1
+              },
+              "two-routes": {
+                "offered": 62,
+                "matched": 62,
+                "positive_contrast": 12,
+                "negative_contrast": 8,
+                "strict_gain": 2,
+                "below_best_component": 16
+              }
+            }
+          },
+          "open": {
+            "games": 16,
+            "starts": 4,
+            "points": {
+              "continue_order": 0.9375,
+              "target": 0.96875,
+              "route": 0.96875,
+              "singles": 0.96875,
+              "full": 1.0
+            },
+            "gain_from_pairs": 0.03125,
+            "raised_games": 1,
+            "raised_starts": 1,
+            "strict_games": 2,
+            "strict_starts": 1,
+            "pairs": {
+              "target-and-route": {
+                "offered": 24,
+                "matched": 24,
+                "positive_contrast": 8,
+                "below_best_component": 9,
+                "negative_contrast": 1
+              },
+              "two-routes": {
+                "offered": 116,
+                "matched": 116,
+                "positive_contrast": 21,
+                "below_best_component": 42,
+                "negative_contrast": 23,
+                "strict_gain": 3,
+                "raises_menu_ceiling": 1
+              }
+            }
+          },
+          "ridge": {
+            "games": 16,
+            "starts": 4,
+            "points": {
+              "continue_order": 0.625,
+              "target": 0.625,
+              "route": 0.71875,
+              "singles": 0.71875,
+              "full": 0.78125
+            },
+            "gain_from_pairs": 0.0625,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 2,
+            "strict_starts": 2,
+            "pairs": {
+              "target-and-route": {
+                "offered": 23,
+                "matched": 23,
+                "positive_contrast": 6,
+                "below_best_component": 2,
+                "strict_gain": 1,
+                "raises_menu_ceiling": 1
+              },
+              "two-routes": {
+                "offered": 79,
+                "matched": 79,
+                "positive_contrast": 17,
+                "negative_contrast": 14,
+                "below_best_component": 23,
+                "strict_gain": 5,
+                "raises_menu_ceiling": 5
+              }
+            }
+          },
+          "shield": {
+            "games": 16,
+            "starts": 4,
+            "points": {
+              "continue_order": 0.8125,
+              "target": 0.8125,
+              "route": 0.875,
+              "singles": 0.875,
+              "full": 0.875
+            },
+            "gain_from_pairs": 0.0,
+            "raised_games": 0,
+            "raised_starts": 0,
+            "strict_games": 1,
+            "strict_starts": 1,
+            "pairs": {
+              "target-and-route": {
+                "offered": 18,
+                "matched": 18,
+                "positive_contrast": 6,
+                "below_best_component": 3,
+                "negative_contrast": 1,
+                "strict_gain": 1
+              },
+              "two-routes": {
+                "offered": 92,
+                "matched": 92,
+                "positive_contrast": 25,
+                "below_best_component": 23,
+                "negative_contrast": 12
+              }
+            }
+          },
+          "spider": {
+            "games": 16,
+            "starts": 4,
+            "points": {
+              "continue_order": 0.8125,
+              "target": 0.875,
+              "route": 0.875,
+              "singles": 0.875,
+              "full": 0.875
+            },
+            "gain_from_pairs": 0.0,
+            "raised_games": 0,
+            "raised_starts": 0,
+            "strict_games": 1,
+            "strict_starts": 1,
+            "pairs": {
+              "target-and-route": {
+                "offered": 19,
+                "matched": 19,
+                "positive_contrast": 6,
+                "below_best_component": 7,
+                "negative_contrast": 1,
+                "strict_gain": 1
+              },
+              "two-routes": {
+                "offered": 78,
+                "matched": 78,
+                "positive_contrast": 28,
+                "below_best_component": 29,
+                "negative_contrast": 8,
+                "strict_gain": 1
+              }
+            }
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 40,
+            "starts": 20,
+            "points": {
+              "continue_order": 0.8125,
+              "target": 0.8125,
+              "route": 0.8375,
+              "singles": 0.8375,
+              "full": 0.8625
+            },
+            "gain_from_pairs": 0.025,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 3,
+            "strict_starts": 3,
+            "pairs": {
+              "target-and-route": {
+                "offered": 45,
+                "matched": 45,
+                "positive_contrast": 16,
+                "below_best_component": 11,
+                "strict_gain": 1,
+                "raises_menu_ceiling": 1
+              },
+              "two-routes": {
+                "offered": 209,
+                "matched": 209,
+                "positive_contrast": 56,
+                "below_best_component": 62,
+                "negative_contrast": 28,
+                "strict_gain": 6,
+                "raises_menu_ceiling": 5
+              }
+            }
+          },
+          "v18": {
+            "games": 40,
+            "starts": 20,
+            "points": {
+              "continue_order": 0.775,
+              "target": 0.8125,
+              "route": 0.8875,
+              "singles": 0.8875,
+              "full": 0.9
+            },
+            "gain_from_pairs": 0.0125,
+            "raised_games": 1,
+            "raised_starts": 1,
+            "strict_games": 5,
+            "strict_starts": 5,
+            "pairs": {
+              "target-and-route": {
+                "offered": 51,
+                "matched": 51,
+                "positive_contrast": 11,
+                "below_best_component": 13,
+                "negative_contrast": 4,
+                "strict_gain": 2
+              },
+              "two-routes": {
+                "offered": 218,
+                "matched": 218,
+                "positive_contrast": 47,
+                "negative_contrast": 37,
+                "below_best_component": 71,
+                "strict_gain": 5,
+                "raises_menu_ceiling": 1
+              }
+            }
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 40,
+            "starts": 10,
+            "points": {
+              "continue_order": 0.7625,
+              "target": 0.8,
+              "route": 0.875,
+              "singles": 0.875,
+              "full": 0.9125
+            },
+            "gain_from_pairs": 0.0375,
+            "raised_games": 3,
+            "raised_starts": 3,
+            "strict_games": 6,
+            "strict_starts": 5,
+            "pairs": {
+              "target-and-route": {
+                "offered": 32,
+                "matched": 32,
+                "positive_contrast": 14,
+                "below_best_component": 8,
+                "strict_gain": 3,
+                "raises_menu_ceiling": 1,
+                "negative_contrast": 2
+              },
+              "two-routes": {
+                "offered": 188,
+                "matched": 188,
+                "positive_contrast": 53,
+                "below_best_component": 80,
+                "negative_contrast": 43,
+                "strict_gain": 9,
+                "raises_menu_ceiling": 6
+              }
+            }
+          },
+          "close": {
+            "games": 40,
+            "starts": 10,
+            "points": {
+              "continue_order": 0.825,
+              "target": 0.825,
+              "route": 0.85,
+              "singles": 0.85,
+              "full": 0.85
+            },
+            "gain_from_pairs": 0.0,
+            "raised_games": 0,
+            "raised_starts": 0,
+            "strict_games": 2,
+            "strict_starts": 1,
+            "pairs": {
+              "target-and-route": {
+                "offered": 64,
+                "matched": 64,
+                "positive_contrast": 13,
+                "below_best_component": 16,
+                "negative_contrast": 2
+              },
+              "two-routes": {
+                "offered": 239,
+                "matched": 239,
+                "positive_contrast": 50,
+                "below_best_component": 53,
+                "negative_contrast": 22,
+                "strict_gain": 2
+              }
+            }
+          }
+        },
+        "mixed": {
+          "False": {
+            "games": 40,
+            "starts": 10,
+            "points": {
+              "continue_order": 0.9375,
+              "target": 0.9375,
+              "route": 0.975,
+              "singles": 0.975,
+              "full": 0.9875
+            },
+            "gain_from_pairs": 0.0125,
+            "raised_games": 1,
+            "raised_starts": 1,
+            "strict_games": 1,
+            "strict_starts": 1,
+            "pairs": {
+              "target-and-route": {
+                "offered": 50,
+                "matched": 50,
+                "positive_contrast": 18,
+                "below_best_component": 15,
+                "negative_contrast": 2,
+                "strict_gain": 1,
+                "raises_menu_ceiling": 1
+              },
+              "two-routes": {
+                "offered": 231,
+                "matched": 231,
+                "positive_contrast": 62,
+                "below_best_component": 81,
+                "negative_contrast": 45,
+                "strict_gain": 4,
+                "raises_menu_ceiling": 4
+              }
+            }
+          },
+          "True": {
+            "games": 40,
+            "starts": 10,
+            "points": {
+              "continue_order": 0.65,
+              "target": 0.6875,
+              "route": 0.75,
+              "singles": 0.75,
+              "full": 0.775
+            },
+            "gain_from_pairs": 0.025,
+            "raised_games": 2,
+            "raised_starts": 2,
+            "strict_games": 7,
+            "strict_starts": 5,
+            "pairs": {
+              "target-and-route": {
+                "offered": 46,
+                "matched": 46,
+                "positive_contrast": 9,
+                "below_best_component": 9,
+                "negative_contrast": 2,
+                "strict_gain": 2
+              },
+              "two-routes": {
+                "offered": 196,
+                "matched": 196,
+                "positive_contrast": 41,
+                "negative_contrast": 20,
+                "below_best_component": 52,
+                "strict_gain": 7,
+                "raises_menu_ceiling": 2
+              }
+            }
+          }
+        }
+      },
+      "informative_cases": [
+        {
+          "cohort": "after-ridge",
+          "side": "Enemy",
+          "seed": 20264308,
+          "family": "ridge",
+          "opponent": "rules",
+          "deployment": "approach",
+          "mixed": false,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.5,
+            "singles": 0.5,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {
+              "offered": 2,
+              "matched": 2,
+              "positive_contrast": 1,
+              "negative_contrast": 0,
+              "strict_gain": 1,
+              "below_best_component": 0,
+              "raises_menu_ceiling": 1
+            },
+            "two-routes": {
+              "offered": 7,
+              "matched": 7,
+              "positive_contrast": 3,
+              "negative_contrast": 1,
+              "strict_gain": 4,
+              "below_best_component": 1,
+              "raises_menu_ceiling": 4
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                2,
+                1,
+                2
+              ],
+              "parts": [
+                [
+                  0,
+                  1,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  2
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.0,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                1,
+                2
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  1,
+                  0,
+                  2
+                ]
+              ],
+              "points": [
+                0.0,
+                0.5,
+                0.0,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                1,
+                14
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  1,
+                  0,
+                  14
+                ]
+              ],
+              "points": [
+                0.0,
+                0.5,
+                0.5,
+                1.0
+              ],
+              "contrast": 0.0,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                2,
+                14
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  0,
+                  14
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.5,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            },
+            {
+              "action": [
+                4,
+                12,
+                14
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  12
+                ],
+                [
+                  1,
+                  0,
+                  14
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.5,
+                1.0
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "after-ridge",
+          "side": "Enemy",
+          "seed": 20264316,
+          "family": "open",
+          "opponent": "rules",
+          "deployment": "approach",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.5,
+            "target": 0.5,
+            "route": 0.5,
+            "singles": 0.5,
+            "full": 1.0
+          },
+          "pairs": {
+            "target-and-route": {
+              "offered": 1,
+              "matched": 1,
+              "positive_contrast": 1,
+              "negative_contrast": 0,
+              "strict_gain": 0,
+              "below_best_component": 1
+            },
+            "two-routes": {
+              "offered": 9,
+              "matched": 9,
+              "positive_contrast": 4,
+              "negative_contrast": 1,
+              "strict_gain": 1,
+              "below_best_component": 7,
+              "raises_menu_ceiling": 1
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                1,
+                2
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  1
+                ],
+                [
+                  1,
+                  0,
+                  2
+                ]
+              ],
+              "points": [
+                0.5,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "contrast": 1.5,
+              "raises_menu_ceiling": true
+            }
+          ]
+        },
+        {
+          "cohort": "after-ridge",
+          "side": "Enemy",
+          "seed": 20264318,
+          "family": "ridge",
+          "opponent": "v18",
+          "deployment": "approach",
+          "mixed": true,
+          "points": {
+            "continue_order": 0.0,
+            "target": 0.0,
+            "route": 0.0,
+            "singles": 0.0,
+            "full": 0.5
+          },
+          "pairs": {
+            "target-and-route": {},
+            "two-routes": {
+              "offered": 7,
+              "matched": 7,
+              "positive_contrast": 1,
+              "negative_contrast": 0,
+              "strict_gain": 1,
+              "below_best_component": 0,
+              "raises_menu_ceiling": 1
+            }
+          },
+          "examples": [
+            {
+              "action": [
+                4,
+                2,
+                11
+              ],
+              "parts": [
+                [
+                  1,
+                  0,
+                  2
+                ],
+                [
+                  1,
+                  0,
+                  11
+                ]
+              ],
+              "points": [
+                0.0,
+                0.0,
+                0.0,
+                0.5
+              ],
+              "contrast": 0.5,
+              "raises_menu_ceiling": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "scope": "Existing, complete native menus. Points use the full battle and are diagnostic ceilings.",
+  "run": "rts-vox-order-interactions-v1",
+  "report_version": 30,
+  "index_sha256": "c9c02586a7d8b90cb9797a6a1601573646314ac422f867a198d0721ad6b861de"
+}

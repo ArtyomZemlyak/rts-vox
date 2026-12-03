@@ -1,0 +1,135 @@
+{
+  "assets": {
+    "scorer": "4a867ca9d0441630e02a8b35224e50ba914829d16bf6e32c5f47cac687dd28b1",
+    "source": "a9191e3d658a5c9fa11dc810ffab85ddf95a7392d152aaa50997d0da5c63b6e9",
+    "replay": "f93d983765a25fe40024d783e0240ccb3e7829765cb3bf8327c8f8aec9fba097",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232"
+  },
+  "margin": 0.04,
+  "harm_cost": 1.5,
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.16655000217724591,
+      "cuda": 1.1874000047100708
+    },
+    "coefficient_parity": true,
+    "examples": 42,
+    "map_starts": 21,
+    "positive": 3,
+    "negative": 0
+  },
+  "weights": [
+    [
+      297,
+      -148,
+      164,
+      486,
+      -204,
+      -160,
+      -170,
+      -31,
+      -345,
+      -173,
+      57,
+      -86,
+      12,
+      32,
+      -48,
+      274,
+      73,
+      0,
+      0,
+      -34,
+      444,
+      -268,
+      6,
+      235,
+      15,
+      -55,
+      80,
+      28,
+      21,
+      375,
+      -243,
+      0,
+      1
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "reports": {
+    "seed": {
+      "games": 42,
+      "confirmations": 27,
+      "nominal_extra_ticks": 8640,
+      "points": {
+        "original": 0.7619047619047619,
+        "every": 0.8214285714285714,
+        "learned": 0.7738095238095238
+      },
+      "improved": 1,
+      "harmed": 0
+    },
+    "cohort": {
+      "games": 42,
+      "confirmations": 20,
+      "nominal_extra_ticks": 6400,
+      "points": {
+        "original": 0.7619047619047619,
+        "every": 0.8214285714285714,
+        "learned": 0.7738095238095238
+      },
+      "improved": 1,
+      "harmed": 0
+    },
+    "family": {
+      "games": 42,
+      "confirmations": 16,
+      "nominal_extra_ticks": 5120,
+      "points": {
+        "original": 0.7619047619047619,
+        "every": 0.8214285714285714,
+        "learned": 0.7738095238095238
+      },
+      "improved": 1,
+      "harmed": 0
+    }
+  },
+  "run": "rts-vox-long-confirm-fit-v1",
+  "report_version": 31,
+  "index_sha256": "f6c21ef424353152f08edafde9bc8456e376188b0863c98a1b0185d8ad934650"
+}

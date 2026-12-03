@@ -1,0 +1,3191 @@
+{
+  "assets": {
+    "worker": "17aaabf400e2d12e00deb19d7aea087834ddac717be45900db98bf3490685615",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "scorer": "ca9af8c01c4bd51a60a7b5a0b150a5b3a3bf82906a74367eb64492c82d0c019d",
+    "fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "opening": "414e9f337463790fadafb95f06bca26cf5d7cf9a366efe50e3ee62d1bc87b8c8",
+    "budget": "eb921493f1b0d87f7eb7f66c936db1e2c709d17dadfac9b41a4a1f2ba6165f99",
+    "caps": "eaaa433e7b546f9faf1924c515fe4250126fe8038221494f1a92b5ef777d0ac0",
+    "native": "29b8cf3a427d61ce48c84341e2330151e8b470c904ccf3d85276ce41bbfcbedf",
+    "slate": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "repair": "9f8c1561ef9e4d3d722f8b39d3004907a891362469e96fb15229cd4ee71b56b0",
+    "fit_scorer": "2a80c21c988a17cecde57a131ec92e0ba91365be0a9c664341ba6de301f6ca30",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "confirmation_fit": "f6c21ef424353152f08edafde9bc8456e376188b0863c98a1b0185d8ad934650",
+    "confirmation_fit_scorer": "4a867ca9d0441630e02a8b35224e50ba914829d16bf6e32c5f47cac687dd28b1",
+    "repair_scorer": "8ed17a9e940170e79f11e4ac2af7574618b742160c736737f40deb161bb10137"
+  },
+  "modes": [
+    "control",
+    "fixed-three",
+    "ordinary-three",
+    "ridge-slate",
+    "ridge-confirm",
+    "ridge-learned",
+    "net-repair",
+    "net-confirm",
+    "net-learned"
+  ],
+  "overall": {
+    "games": 80,
+    "points": {
+      "control": 0.54375,
+      "fixed-three": 0.6375,
+      "ordinary-three": 0.73125,
+      "ridge-slate": 0.725,
+      "ridge-confirm": 0.725,
+      "ridge-learned": 0.725,
+      "net-repair": 0.725,
+      "net-confirm": 0.725,
+      "net-learned": 0.725
+    },
+    "against_parent": {
+      "ridge-confirm": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "ridge-confirm": 0.725,
+          "ridge-slate": 0.725
+        },
+        "forecast_ticks": {
+          "ridge-confirm": 65932,
+          "ridge-slate": 64303
+        },
+        "confirmed": 7,
+        "vetoed": 2,
+        "extra_confirmation_ticks": 1629,
+        "p_holm": 1.0
+      },
+      "ridge-learned": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "ridge-learned": 0.725,
+          "ridge-slate": 0.725
+        },
+        "forecast_ticks": {
+          "ridge-learned": 65675,
+          "ridge-slate": 64303
+        },
+        "confirmed": 5,
+        "vetoed": 2,
+        "extra_confirmation_ticks": 1372,
+        "p_holm": 1.0
+      },
+      "net-confirm": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "net-confirm": 0.725,
+          "net-repair": 0.725
+        },
+        "forecast_ticks": {
+          "net-confirm": 67761,
+          "net-repair": 65731
+        },
+        "confirmed": 9,
+        "vetoed": 2,
+        "extra_confirmation_ticks": 2030,
+        "p_holm": 1.0
+      },
+      "net-learned": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "net-learned": 0.725,
+          "net-repair": 0.725
+        },
+        "forecast_ticks": {
+          "net-learned": 67319,
+          "net-repair": 65731
+        },
+        "confirmed": 6,
+        "vetoed": 2,
+        "extra_confirmation_ticks": 1588,
+        "p_holm": 1.0
+      }
+    },
+    "against_fixed": {
+      "ridge-confirm": {
+        "delta_points": 0.0875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.064453125,
+        "games": 80,
+        "decisive_seeds": 12,
+        "minimum_attainable_p": 0.000244140625,
+        "improved_games": 13,
+        "regressed_games": 4,
+        "points": {
+          "ridge-confirm": 0.725,
+          "fixed-three": 0.6375
+        },
+        "forecast_ticks": {
+          "ridge-confirm": 65932,
+          "fixed-three": 67354
+        },
+        "p_holm": 0.162109375
+      },
+      "ridge-learned": {
+        "delta_points": 0.0875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.064453125,
+        "games": 80,
+        "decisive_seeds": 12,
+        "minimum_attainable_p": 0.000244140625,
+        "improved_games": 13,
+        "regressed_games": 4,
+        "points": {
+          "ridge-learned": 0.725,
+          "fixed-three": 0.6375
+        },
+        "forecast_ticks": {
+          "ridge-learned": 65675,
+          "fixed-three": 67354
+        },
+        "p_holm": 0.162109375
+      },
+      "net-confirm": {
+        "delta_points": 0.0875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.04052734375,
+        "games": 80,
+        "decisive_seeds": 11,
+        "minimum_attainable_p": 0.00048828125,
+        "improved_games": 12,
+        "regressed_games": 3,
+        "points": {
+          "net-confirm": 0.725,
+          "fixed-three": 0.6375
+        },
+        "forecast_ticks": {
+          "net-confirm": 67761,
+          "fixed-three": 67354
+        },
+        "p_holm": 0.162109375
+      },
+      "net-learned": {
+        "delta_points": 0.0875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.04052734375,
+        "games": 80,
+        "decisive_seeds": 11,
+        "minimum_attainable_p": 0.00048828125,
+        "improved_games": 12,
+        "regressed_games": 3,
+        "points": {
+          "net-learned": 0.725,
+          "fixed-three": 0.6375
+        },
+        "forecast_ticks": {
+          "net-learned": 67319,
+          "fixed-three": 67354
+        },
+        "p_holm": 0.162109375
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "points": {
+          "control": 0.5625,
+          "fixed-three": 0.71875,
+          "ordinary-three": 0.875,
+          "ridge-slate": 0.8125,
+          "ridge-confirm": 0.8125,
+          "ridge-learned": 0.8125,
+          "net-repair": 0.8125,
+          "net-confirm": 0.8125,
+          "net-learned": 0.8125
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.8125,
+              "ridge-slate": 0.8125
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 10711,
+              "ridge-slate": 10711
+            },
+            "confirmed": 0,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 0,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.8125,
+              "ridge-slate": 0.8125
+            },
+            "forecast_ticks": {
+              "ridge-learned": 10711,
+              "ridge-slate": 10711
+            },
+            "confirmed": 0,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 0,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.8125,
+              "net-repair": 0.8125
+            },
+            "forecast_ticks": {
+              "net-confirm": 10806,
+              "net-repair": 10806
+            },
+            "confirmed": 0,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 0,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.8125,
+              "net-repair": 0.8125
+            },
+            "forecast_ticks": {
+              "net-learned": 10806,
+              "net-repair": 10806
+            },
+            "confirmed": 0,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 0,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.375,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.8125,
+              "fixed-three": 0.71875
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 10711,
+              "fixed-three": 11412
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.375,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.8125,
+              "fixed-three": 0.71875
+            },
+            "forecast_ticks": {
+              "ridge-learned": 10711,
+              "fixed-three": 11412
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.375,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "net-confirm": 0.8125,
+              "fixed-three": 0.71875
+            },
+            "forecast_ticks": {
+              "net-confirm": 10806,
+              "fixed-three": 11412
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.375,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "net-learned": 0.8125,
+              "fixed-three": 0.71875
+            },
+            "forecast_ticks": {
+              "net-learned": 10806,
+              "fixed-three": 11412
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "open": {
+        "games": 16,
+        "points": {
+          "control": 0.5,
+          "fixed-three": 0.59375,
+          "ordinary-three": 0.625,
+          "ridge-slate": 0.6875,
+          "ridge-confirm": 0.6875,
+          "ridge-learned": 0.6875,
+          "net-repair": 0.6875,
+          "net-confirm": 0.6875,
+          "net-learned": 0.6875
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.6875,
+              "ridge-slate": 0.6875
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 14649,
+              "ridge-slate": 14086
+            },
+            "confirmed": 3,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 563,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.6875,
+              "ridge-slate": 0.6875
+            },
+            "forecast_ticks": {
+              "ridge-learned": 14392,
+              "ridge-slate": 14086
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 306,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.6875,
+              "net-repair": 0.6875
+            },
+            "forecast_ticks": {
+              "net-confirm": 14635,
+              "net-repair": 14072
+            },
+            "confirmed": 3,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 563,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.6875,
+              "net-repair": 0.6875
+            },
+            "forecast_ticks": {
+              "net-learned": 14378,
+              "net-repair": 14072
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 306,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.6875,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 14649,
+              "fixed-three": 13143
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.6875,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 14392,
+              "fixed-three": 13143
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "net-confirm": 0.6875,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "net-confirm": 14635,
+              "fixed-three": 13143
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "points": {
+              "net-learned": 0.6875,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "net-learned": 14378,
+              "fixed-three": 13143
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "points": {
+          "control": 0.53125,
+          "fixed-three": 0.59375,
+          "ordinary-three": 0.71875,
+          "ridge-slate": 0.65625,
+          "ridge-confirm": 0.65625,
+          "ridge-learned": 0.65625,
+          "net-repair": 0.71875,
+          "net-confirm": 0.71875,
+          "net-learned": 0.71875
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.65625,
+              "ridge-slate": 0.65625
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 14078,
+              "ridge-slate": 13919
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 159,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.65625,
+              "ridge-slate": 0.65625
+            },
+            "forecast_ticks": {
+              "ridge-learned": 14078,
+              "ridge-slate": 13919
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 159,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.71875,
+              "net-repair": 0.71875
+            },
+            "forecast_ticks": {
+              "net-confirm": 14294,
+              "net-repair": 13919
+            },
+            "confirmed": 2,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 375,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.71875,
+              "net-repair": 0.71875
+            },
+            "forecast_ticks": {
+              "net-learned": 14294,
+              "net-repair": 13919
+            },
+            "confirmed": 2,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 375,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.65625,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 14078,
+              "fixed-three": 15245
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.65625,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 14078,
+              "fixed-three": 15245
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.71875,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "net-confirm": 14294,
+              "fixed-three": 15245
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.71875,
+              "fixed-three": 0.59375
+            },
+            "forecast_ticks": {
+              "net-learned": 14294,
+              "fixed-three": 15245
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "shield": {
+        "games": 16,
+        "points": {
+          "control": 0.5,
+          "fixed-three": 0.53125,
+          "ordinary-three": 0.71875,
+          "ridge-slate": 0.6875,
+          "ridge-confirm": 0.6875,
+          "ridge-learned": 0.6875,
+          "net-repair": 0.625,
+          "net-confirm": 0.625,
+          "net-learned": 0.625
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.6875,
+              "ridge-slate": 0.6875
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 13783,
+              "ridge-slate": 13143
+            },
+            "confirmed": 2,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 640,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.6875,
+              "ridge-slate": 0.6875
+            },
+            "forecast_ticks": {
+              "ridge-learned": 13783,
+              "ridge-slate": 13143
+            },
+            "confirmed": 2,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 640,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.625,
+              "net-repair": 0.625
+            },
+            "forecast_ticks": {
+              "net-confirm": 15234,
+              "net-repair": 14409
+            },
+            "confirmed": 3,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 825,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.625,
+              "net-repair": 0.625
+            },
+            "forecast_ticks": {
+              "net-learned": 15049,
+              "net-repair": 14409
+            },
+            "confirmed": 2,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 640,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.15625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.6875,
+              "fixed-three": 0.53125
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 13783,
+              "fixed-three": 15691
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.15625,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.6875,
+              "fixed-three": 0.53125
+            },
+            "forecast_ticks": {
+              "ridge-learned": 13783,
+              "fixed-three": 15691
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.625,
+              "fixed-three": 0.53125
+            },
+            "forecast_ticks": {
+              "net-confirm": 15234,
+              "fixed-three": 15691
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 0.25,
+            "games": 16,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.625,
+              "fixed-three": 0.53125
+            },
+            "forecast_ticks": {
+              "net-learned": 15049,
+              "fixed-three": 15691
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "spider": {
+        "games": 16,
+        "points": {
+          "control": 0.625,
+          "fixed-three": 0.75,
+          "ordinary-three": 0.71875,
+          "ridge-slate": 0.78125,
+          "ridge-confirm": 0.78125,
+          "ridge-learned": 0.78125,
+          "net-repair": 0.78125,
+          "net-confirm": 0.78125,
+          "net-learned": 0.78125
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.78125,
+              "ridge-slate": 0.78125
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 12711,
+              "ridge-slate": 12444
+            },
+            "confirmed": 1,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 267,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.78125,
+              "ridge-slate": 0.78125
+            },
+            "forecast_ticks": {
+              "ridge-learned": 12711,
+              "ridge-slate": 12444
+            },
+            "confirmed": 1,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 267,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.78125,
+              "net-repair": 0.78125
+            },
+            "forecast_ticks": {
+              "net-confirm": 12792,
+              "net-repair": 12525
+            },
+            "confirmed": 1,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 267,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "games": 16,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.78125,
+              "net-repair": 0.78125
+            },
+            "forecast_ticks": {
+              "net-learned": 12792,
+              "net-repair": 12525
+            },
+            "confirmed": 1,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 267,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.03125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.78125,
+              "fixed-three": 0.75
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 12711,
+              "fixed-three": 11863
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.03125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.78125,
+              "fixed-three": 0.75
+            },
+            "forecast_ticks": {
+              "ridge-learned": 12711,
+              "fixed-three": 11863
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.03125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "net-confirm": 0.78125,
+              "fixed-three": 0.75
+            },
+            "forecast_ticks": {
+              "net-confirm": 12792,
+              "fixed-three": 11863
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.03125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "games": 16,
+            "decisive_seeds": 3,
+            "minimum_attainable_p": 0.125,
+            "improved_games": 2,
+            "regressed_games": 1,
+            "points": {
+              "net-learned": 0.78125,
+              "fixed-three": 0.75
+            },
+            "forecast_ticks": {
+              "net-learned": 12792,
+              "fixed-three": 11863
+            },
+            "p_holm": 1.0
+          }
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "points": {
+          "control": 0.5625,
+          "fixed-three": 0.7,
+          "ordinary-three": 0.725,
+          "ridge-slate": 0.7125,
+          "ridge-confirm": 0.7125,
+          "ridge-learned": 0.7125,
+          "net-repair": 0.7125,
+          "net-confirm": 0.7125,
+          "net-learned": 0.7125
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.7125,
+              "ridge-slate": 0.7125
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 37059,
+              "ridge-slate": 35589
+            },
+            "confirmed": 6,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 1470,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.7125,
+              "ridge-slate": 0.7125
+            },
+            "forecast_ticks": {
+              "ridge-learned": 36802,
+              "ridge-slate": 35589
+            },
+            "confirmed": 4,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 1213,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.7125,
+              "net-repair": 0.7125
+            },
+            "forecast_ticks": {
+              "net-confirm": 38010,
+              "net-repair": 36324
+            },
+            "confirmed": 7,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 1686,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.7125,
+              "net-repair": 0.7125
+            },
+            "forecast_ticks": {
+              "net-learned": 37753,
+              "net-repair": 36324
+            },
+            "confirmed": 5,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 1429,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 4,
+            "regressed_games": 3,
+            "points": {
+              "ridge-confirm": 0.7125,
+              "fixed-three": 0.7
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 37059,
+              "fixed-three": 35927
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 4,
+            "regressed_games": 3,
+            "points": {
+              "ridge-learned": 0.7125,
+              "fixed-three": 0.7
+            },
+            "forecast_ticks": {
+              "ridge-learned": 36802,
+              "fixed-three": 35927
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 5,
+            "minimum_attainable_p": 0.03125,
+            "improved_games": 3,
+            "regressed_games": 2,
+            "points": {
+              "net-confirm": 0.7125,
+              "fixed-three": 0.7
+            },
+            "forecast_ticks": {
+              "net-confirm": 38010,
+              "fixed-three": 35927
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "games": 40,
+            "decisive_seeds": 5,
+            "minimum_attainable_p": 0.03125,
+            "improved_games": 3,
+            "regressed_games": 2,
+            "points": {
+              "net-learned": 0.7125,
+              "fixed-three": 0.7
+            },
+            "forecast_ticks": {
+              "net-learned": 37753,
+              "fixed-three": 35927
+            },
+            "p_holm": 1.0
+          }
+        }
+      },
+      "close": {
+        "games": 40,
+        "points": {
+          "control": 0.525,
+          "fixed-three": 0.575,
+          "ordinary-three": 0.7375,
+          "ridge-slate": 0.7375,
+          "ridge-confirm": 0.7375,
+          "ridge-learned": 0.7375,
+          "net-repair": 0.7375,
+          "net-confirm": 0.7375,
+          "net-learned": 0.7375
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.7375,
+              "ridge-slate": 0.7375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 28873,
+              "ridge-slate": 28714
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 159,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.7375,
+              "ridge-slate": 0.7375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 28873,
+              "ridge-slate": 28714
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 159,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.7375,
+              "net-repair": 0.7375
+            },
+            "forecast_ticks": {
+              "net-confirm": 29751,
+              "net-repair": 29407
+            },
+            "confirmed": 2,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 344,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.7375,
+              "net-repair": 0.7375
+            },
+            "forecast_ticks": {
+              "net-learned": 29566,
+              "net-repair": 29407
+            },
+            "confirmed": 1,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 159,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.1625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.015625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 9,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.7375,
+              "fixed-three": 0.575
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 28873,
+              "fixed-three": 31427
+            },
+            "p_holm": 0.0625
+          },
+          "ridge-learned": {
+            "delta_points": 0.1625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.015625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 9,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.7375,
+              "fixed-three": 0.575
+            },
+            "forecast_ticks": {
+              "ridge-learned": 28873,
+              "fixed-three": 31427
+            },
+            "p_holm": 0.0625
+          },
+          "net-confirm": {
+            "delta_points": 0.1625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.015625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 9,
+            "regressed_games": 1,
+            "points": {
+              "net-confirm": 0.7375,
+              "fixed-three": 0.575
+            },
+            "forecast_ticks": {
+              "net-confirm": 29751,
+              "fixed-three": 31427
+            },
+            "p_holm": 0.0625
+          },
+          "net-learned": {
+            "delta_points": 0.1625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.015625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 9,
+            "regressed_games": 1,
+            "points": {
+              "net-learned": 0.7375,
+              "fixed-three": 0.575
+            },
+            "forecast_ticks": {
+              "net-learned": 29566,
+              "fixed-three": 31427
+            },
+            "p_holm": 0.0625
+          }
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "points": {
+          "control": 0.5875,
+          "fixed-three": 0.7375,
+          "ordinary-three": 0.8875,
+          "ridge-slate": 0.85,
+          "ridge-confirm": 0.85,
+          "ridge-learned": 0.85,
+          "net-repair": 0.85,
+          "net-confirm": 0.85,
+          "net-learned": 0.85
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.85,
+              "ridge-slate": 0.85
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 36527,
+              "ridge-slate": 35345
+            },
+            "confirmed": 5,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 1182,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.85,
+              "ridge-slate": 0.85
+            },
+            "forecast_ticks": {
+              "ridge-learned": 36450,
+              "ridge-slate": 35345
+            },
+            "confirmed": 4,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 1105,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.85,
+              "net-repair": 0.85
+            },
+            "forecast_ticks": {
+              "net-confirm": 37404,
+              "net-repair": 36006
+            },
+            "confirmed": 6,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 1398,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.85,
+              "net-repair": 0.85
+            },
+            "forecast_ticks": {
+              "net-learned": 37327,
+              "net-repair": 36006
+            },
+            "confirmed": 5,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 1321,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.1125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.1328125,
+            "games": 40,
+            "decisive_seeds": 8,
+            "minimum_attainable_p": 0.00390625,
+            "improved_games": 9,
+            "regressed_games": 3,
+            "points": {
+              "ridge-confirm": 0.85,
+              "fixed-three": 0.7375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 36527,
+              "fixed-three": 36391
+            },
+            "p_holm": 0.3125
+          },
+          "ridge-learned": {
+            "delta_points": 0.1125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.1328125,
+            "games": 40,
+            "decisive_seeds": 8,
+            "minimum_attainable_p": 0.00390625,
+            "improved_games": 9,
+            "regressed_games": 3,
+            "points": {
+              "ridge-learned": 0.85,
+              "fixed-three": 0.7375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 36450,
+              "fixed-three": 36391
+            },
+            "p_holm": 0.3125
+          },
+          "net-confirm": {
+            "delta_points": 0.1125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.078125,
+            "games": 40,
+            "decisive_seeds": 7,
+            "minimum_attainable_p": 0.0078125,
+            "improved_games": 8,
+            "regressed_games": 2,
+            "points": {
+              "net-confirm": 0.85,
+              "fixed-three": 0.7375
+            },
+            "forecast_ticks": {
+              "net-confirm": 37404,
+              "fixed-three": 36391
+            },
+            "p_holm": 0.3125
+          },
+          "net-learned": {
+            "delta_points": 0.1125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.078125,
+            "games": 40,
+            "decisive_seeds": 7,
+            "minimum_attainable_p": 0.0078125,
+            "improved_games": 8,
+            "regressed_games": 2,
+            "points": {
+              "net-learned": 0.85,
+              "fixed-three": 0.7375
+            },
+            "forecast_ticks": {
+              "net-learned": 37327,
+              "fixed-three": 36391
+            },
+            "p_holm": 0.3125
+          }
+        }
+      },
+      "True": {
+        "games": 40,
+        "points": {
+          "control": 0.5,
+          "fixed-three": 0.5375,
+          "ordinary-three": 0.575,
+          "ridge-slate": 0.6,
+          "ridge-confirm": 0.6,
+          "ridge-learned": 0.6,
+          "net-repair": 0.6,
+          "net-confirm": 0.6,
+          "net-learned": 0.6
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.6,
+              "ridge-slate": 0.6
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 29405,
+              "ridge-slate": 28958
+            },
+            "confirmed": 2,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 447,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.6,
+              "ridge-slate": 0.6
+            },
+            "forecast_ticks": {
+              "ridge-learned": 29225,
+              "ridge-slate": 28958
+            },
+            "confirmed": 1,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 267,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.6,
+              "net-repair": 0.6
+            },
+            "forecast_ticks": {
+              "net-confirm": 30357,
+              "net-repair": 29725
+            },
+            "confirmed": 3,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 632,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.6,
+              "net-repair": 0.6
+            },
+            "forecast_ticks": {
+              "net-learned": 29992,
+              "net-repair": 29725
+            },
+            "confirmed": 1,
+            "vetoed": 1,
+            "extra_confirmation_ticks": 267,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.0625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.6,
+              "fixed-three": 0.5375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 29405,
+              "fixed-three": 30963
+            },
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.6,
+              "fixed-three": 0.5375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 29225,
+              "fixed-three": 30963
+            },
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 1,
+            "points": {
+              "net-confirm": 0.6,
+              "fixed-three": 0.5375
+            },
+            "forecast_ticks": {
+              "net-confirm": 30357,
+              "fixed-three": 30963
+            },
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0625,
+            "seeds": 10,
+            "exact_one_sided_p": 0.25,
+            "games": 40,
+            "decisive_seeds": 4,
+            "minimum_attainable_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 1,
+            "points": {
+              "net-learned": 0.6,
+              "fixed-three": 0.5375
+            },
+            "forecast_ticks": {
+              "net-learned": 29992,
+              "fixed-three": 30963
+            },
+            "p_holm": 1.0
+          }
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "points": {
+          "control": 0.5875,
+          "fixed-three": 0.6375,
+          "ordinary-three": 0.7125,
+          "ridge-slate": 0.725,
+          "ridge-confirm": 0.725,
+          "ridge-learned": 0.725,
+          "net-repair": 0.725,
+          "net-confirm": 0.725,
+          "net-learned": 0.725
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.725,
+              "ridge-slate": 0.725
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 34344,
+              "ridge-slate": 33302
+            },
+            "confirmed": 5,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 1042,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.725,
+              "ridge-slate": 0.725
+            },
+            "forecast_ticks": {
+              "ridge-learned": 34087,
+              "ridge-slate": 33302
+            },
+            "confirmed": 3,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 785,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.725,
+              "net-repair": 0.725
+            },
+            "forecast_ticks": {
+              "net-confirm": 34388,
+              "net-repair": 33346
+            },
+            "confirmed": 5,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 1042,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.725,
+              "net-repair": 0.725
+            },
+            "forecast_ticks": {
+              "net-learned": 34131,
+              "net-repair": 33346
+            },
+            "confirmed": 3,
+            "vetoed": 0,
+            "extra_confirmation_ticks": 785,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.0625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 5,
+            "regressed_games": 1,
+            "points": {
+              "ridge-confirm": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 34344,
+              "fixed-three": 34104
+            },
+            "p_holm": 0.25
+          },
+          "ridge-learned": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.0625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 5,
+            "regressed_games": 1,
+            "points": {
+              "ridge-learned": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 34087,
+              "fixed-three": 34104
+            },
+            "p_holm": 0.25
+          },
+          "net-confirm": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.0625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 5,
+            "regressed_games": 1,
+            "points": {
+              "net-confirm": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "net-confirm": 34388,
+              "fixed-three": 34104
+            },
+            "p_holm": 0.25
+          },
+          "net-learned": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.0625,
+            "games": 40,
+            "decisive_seeds": 6,
+            "minimum_attainable_p": 0.015625,
+            "improved_games": 5,
+            "regressed_games": 1,
+            "points": {
+              "net-learned": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "net-learned": 34131,
+              "fixed-three": 34104
+            },
+            "p_holm": 0.25
+          }
+        }
+      },
+      "v18": {
+        "games": 40,
+        "points": {
+          "control": 0.5,
+          "fixed-three": 0.6375,
+          "ordinary-three": 0.75,
+          "ridge-slate": 0.725,
+          "ridge-confirm": 0.725,
+          "ridge-learned": 0.725,
+          "net-repair": 0.725,
+          "net-confirm": 0.725,
+          "net-learned": 0.725
+        },
+        "against_parent": {
+          "ridge-confirm": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-confirm": 0.725,
+              "ridge-slate": 0.725
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 31588,
+              "ridge-slate": 31001
+            },
+            "confirmed": 2,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 587,
+            "p_holm": 1.0
+          },
+          "ridge-learned": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "ridge-learned": 0.725,
+              "ridge-slate": 0.725
+            },
+            "forecast_ticks": {
+              "ridge-learned": 31588,
+              "ridge-slate": 31001
+            },
+            "confirmed": 2,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 587,
+            "p_holm": 1.0
+          },
+          "net-confirm": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-confirm": 0.725,
+              "net-repair": 0.725
+            },
+            "forecast_ticks": {
+              "net-confirm": 33373,
+              "net-repair": 32385
+            },
+            "confirmed": 4,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 988,
+            "p_holm": 1.0
+          },
+          "net-learned": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 40,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "net-learned": 0.725,
+              "net-repair": 0.725
+            },
+            "forecast_ticks": {
+              "net-learned": 33188,
+              "net-repair": 32385
+            },
+            "confirmed": 3,
+            "vetoed": 2,
+            "extra_confirmation_ticks": 803,
+            "p_holm": 1.0
+          }
+        },
+        "against_fixed": {
+          "ridge-confirm": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.158203125,
+            "games": 40,
+            "decisive_seeds": 11,
+            "minimum_attainable_p": 0.00048828125,
+            "improved_games": 8,
+            "regressed_games": 3,
+            "points": {
+              "ridge-confirm": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "ridge-confirm": 31588,
+              "fixed-three": 33250
+            },
+            "p_holm": 0.5078125
+          },
+          "ridge-learned": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.158203125,
+            "games": 40,
+            "decisive_seeds": 11,
+            "minimum_attainable_p": 0.00048828125,
+            "improved_games": 8,
+            "regressed_games": 3,
+            "points": {
+              "ridge-learned": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "ridge-learned": 31588,
+              "fixed-three": 33250
+            },
+            "p_holm": 0.5078125
+          },
+          "net-confirm": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.126953125,
+            "games": 40,
+            "decisive_seeds": 9,
+            "minimum_attainable_p": 0.001953125,
+            "improved_games": 7,
+            "regressed_games": 2,
+            "points": {
+              "net-confirm": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "net-confirm": 33373,
+              "fixed-three": 33250
+            },
+            "p_holm": 0.5078125
+          },
+          "net-learned": {
+            "delta_points": 0.0875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.126953125,
+            "games": 40,
+            "decisive_seeds": 9,
+            "minimum_attainable_p": 0.001953125,
+            "improved_games": 7,
+            "regressed_games": 2,
+            "points": {
+              "net-learned": 0.725,
+              "fixed-three": 0.6375
+            },
+            "forecast_ticks": {
+              "net-learned": 33188,
+              "fixed-three": 33250
+            },
+            "p_holm": 0.5078125
+          }
+        }
+      }
+    }
+  },
+  "ridge": {
+    "games": 32,
+    "points": {
+      "control": 0.46875,
+      "fixed-three": 0.671875,
+      "ordinary-three": 0.765625,
+      "ridge-slate": 0.765625,
+      "ridge-confirm": 0.78125,
+      "ridge-learned": 0.78125,
+      "net-repair": 0.75,
+      "net-confirm": 0.765625,
+      "net-learned": 0.765625
+    },
+    "against_parent": {
+      "ridge-confirm": {
+        "delta_points": 0.015625,
+        "seeds": 8,
+        "exact_one_sided_p": 0.5,
+        "games": 32,
+        "decisive_seeds": 1,
+        "minimum_attainable_p": 0.5,
+        "improved_games": 1,
+        "regressed_games": 0,
+        "points": {
+          "ridge-confirm": 0.78125,
+          "ridge-slate": 0.765625
+        },
+        "forecast_ticks": {
+          "ridge-confirm": 35454,
+          "ridge-slate": 32781
+        },
+        "confirmed": 10,
+        "vetoed": 1,
+        "extra_confirmation_ticks": 2673,
+        "p_holm": 1.0
+      },
+      "ridge-learned": {
+        "delta_points": 0.015625,
+        "seeds": 8,
+        "exact_one_sided_p": 0.5,
+        "games": 32,
+        "decisive_seeds": 1,
+        "minimum_attainable_p": 0.5,
+        "improved_games": 1,
+        "regressed_games": 0,
+        "points": {
+          "ridge-learned": 0.78125,
+          "ridge-slate": 0.765625
+        },
+        "forecast_ticks": {
+          "ridge-learned": 34373,
+          "ridge-slate": 32781
+        },
+        "confirmed": 6,
+        "vetoed": 1,
+        "extra_confirmation_ticks": 1592,
+        "p_holm": 1.0
+      },
+      "net-confirm": {
+        "delta_points": 0.015625,
+        "seeds": 8,
+        "exact_one_sided_p": 0.5,
+        "games": 32,
+        "decisive_seeds": 1,
+        "minimum_attainable_p": 0.5,
+        "improved_games": 1,
+        "regressed_games": 0,
+        "points": {
+          "net-confirm": 0.765625,
+          "net-repair": 0.75
+        },
+        "forecast_ticks": {
+          "net-confirm": 35272,
+          "net-repair": 32919
+        },
+        "confirmed": 9,
+        "vetoed": 1,
+        "extra_confirmation_ticks": 2353,
+        "p_holm": 1.0
+      },
+      "net-learned": {
+        "delta_points": 0.015625,
+        "seeds": 8,
+        "exact_one_sided_p": 0.5,
+        "games": 32,
+        "decisive_seeds": 1,
+        "minimum_attainable_p": 0.5,
+        "improved_games": 1,
+        "regressed_games": 0,
+        "points": {
+          "net-learned": 0.765625,
+          "net-repair": 0.75
+        },
+        "forecast_ticks": {
+          "net-learned": 34511,
+          "net-repair": 32919
+        },
+        "confirmed": 6,
+        "vetoed": 1,
+        "extra_confirmation_ticks": 1592,
+        "p_holm": 1.0
+      }
+    },
+    "against_fixed": {
+      "ridge-confirm": {
+        "delta_points": 0.109375,
+        "seeds": 8,
+        "exact_one_sided_p": 0.0625,
+        "games": 32,
+        "decisive_seeds": 6,
+        "minimum_attainable_p": 0.015625,
+        "improved_games": 6,
+        "regressed_games": 1,
+        "points": {
+          "ridge-confirm": 0.78125,
+          "fixed-three": 0.671875
+        },
+        "forecast_ticks": {
+          "ridge-confirm": 35454,
+          "fixed-three": 33111
+        },
+        "p_holm": 0.25
+      },
+      "ridge-learned": {
+        "delta_points": 0.109375,
+        "seeds": 8,
+        "exact_one_sided_p": 0.0625,
+        "games": 32,
+        "decisive_seeds": 6,
+        "minimum_attainable_p": 0.015625,
+        "improved_games": 6,
+        "regressed_games": 1,
+        "points": {
+          "ridge-learned": 0.78125,
+          "fixed-three": 0.671875
+        },
+        "forecast_ticks": {
+          "ridge-learned": 34373,
+          "fixed-three": 33111
+        },
+        "p_holm": 0.25
+      },
+      "net-confirm": {
+        "delta_points": 0.09375,
+        "seeds": 8,
+        "exact_one_sided_p": 0.0625,
+        "games": 32,
+        "decisive_seeds": 4,
+        "minimum_attainable_p": 0.0625,
+        "improved_games": 6,
+        "regressed_games": 1,
+        "points": {
+          "net-confirm": 0.765625,
+          "fixed-three": 0.671875
+        },
+        "forecast_ticks": {
+          "net-confirm": 35272,
+          "fixed-three": 33111
+        },
+        "p_holm": 0.25
+      },
+      "net-learned": {
+        "delta_points": 0.09375,
+        "seeds": 8,
+        "exact_one_sided_p": 0.0625,
+        "games": 32,
+        "decisive_seeds": 4,
+        "minimum_attainable_p": 0.0625,
+        "improved_games": 6,
+        "regressed_games": 1,
+        "points": {
+          "net-learned": 0.765625,
+          "fixed-three": 0.671875
+        },
+        "forecast_ticks": {
+          "net-learned": 34511,
+          "fixed-three": 33111
+        },
+        "p_holm": 0.25
+      }
+    }
+  },
+  "shared_cpu_seconds": 3472.890625,
+  "verified_tables": {
+    "forecast-long-confirm-native-open-20264501-rules.tsv": "1c951e713a7442b9c5f68f49c577edff312b0c4959e594427aeedc4cb1e56fe8",
+    "forecast-long-confirm-native-open-20264501-v18.tsv": "91266ec89aae741b64bc67a9f0f235c5080ba82f10934450daaf574cd81de917",
+    "forecast-long-confirm-native-crossing-20264502-rules.tsv": "491c586ba015d21a73656cb059e55605943dbda5dc2d474745c97ef9c99a0726",
+    "forecast-long-confirm-native-crossing-20264502-v18.tsv": "204b5c385cc046c5d35d1b2843e95b251a149edec36849a55e1a47cac5b9912b",
+    "forecast-long-confirm-native-ridge-20264503-rules.tsv": "dc9e3dcb0cdd6ffff149eab783898a41d08cad518f9c1fb4ca7e35594438e166",
+    "forecast-long-confirm-native-ridge-20264503-v18.tsv": "e7b569d2f82f33cd18634193aae14adef8ec566bb9deed0d11b104219590a0cb",
+    "forecast-long-confirm-native-shield-20264504-rules.tsv": "1cfc05862f95f4f29791fe4cdbcbc3bcd457610c8a746a4e5cd0c556f0afe3d3",
+    "forecast-long-confirm-native-shield-20264504-v18.tsv": "51b956bf175863a8fc51329ef5e46e610ad52c340159478a2c8a17f795c41923",
+    "forecast-long-confirm-native-spider-20264505-rules.tsv": "137fe34235299977882c5aed241e1c63792f5b51aab7f043ecae148d87fc0b09",
+    "forecast-long-confirm-native-spider-20264505-v18.tsv": "7eacb9700d96a4b845f07d5c5f6090ce131e4dad265bf94ba8ffb88c64420259",
+    "forecast-long-confirm-native-open-20264506-rules.tsv": "946abfb68114a2ddbbb81369d713b00b892db6a3673511734b929d1d520bc0ba",
+    "forecast-long-confirm-native-open-20264506-v18.tsv": "963660f756372672d89557e9e8ad1b9b2a24755cadbb970d447f326e000d473a",
+    "forecast-long-confirm-native-crossing-20264507-rules.tsv": "92e31e56bb444f9ef237a47a3a247fc7de0b3ba57db4ae9d207e274ce41979fe",
+    "forecast-long-confirm-native-crossing-20264507-v18.tsv": "659c8cd73aea256e0d1eb32da78c8c39f7ea8b957d04717dd3f8cb989a59fc5b",
+    "forecast-long-confirm-native-ridge-20264508-rules.tsv": "f308ff9043e3588baa85e0da924331f3dbd1b5dea87a83ea58cf8506df3ace11",
+    "forecast-long-confirm-native-ridge-20264508-v18.tsv": "985b296c752c5e70b14ccd36bb53a2d8fccf024bc1b1d0ef03153ac8e36bdf99",
+    "forecast-long-confirm-native-shield-20264509-rules.tsv": "9bb1386eeac94a8886f997e6b6f5f93d65f2099c6a37b19772a57b2ca83110d7",
+    "forecast-long-confirm-native-shield-20264509-v18.tsv": "6bbb90cffb4909a401053e2c4d59b8161c9ffdf84aaf3c988f3a374072130fc7",
+    "forecast-long-confirm-native-spider-20264510-rules.tsv": "cf8667d077d459bc58cbf58afa681a9b3e7313279b30bf2634ae97d696209c16",
+    "forecast-long-confirm-native-spider-20264510-v18.tsv": "db7583a384881596c11b8da389eca782e554a4520494f924bb5f9a903fe4340b",
+    "forecast-long-confirm-native-open-20264511-rules.tsv": "f0e5124474f0ac38ac1664b9b1ddd08474a77b48bf889c3f7be7143f1c1a7e64",
+    "forecast-long-confirm-native-open-20264511-v18.tsv": "f0e5124474f0ac38ac1664b9b1ddd08474a77b48bf889c3f7be7143f1c1a7e64",
+    "forecast-long-confirm-native-crossing-20264512-rules.tsv": "97a6c74182b993ae66838d90446faeee44ddc0df6daacb6a68d935a610bd9d45",
+    "forecast-long-confirm-native-crossing-20264512-v18.tsv": "97a6c74182b993ae66838d90446faeee44ddc0df6daacb6a68d935a610bd9d45",
+    "forecast-long-confirm-native-ridge-20264513-rules.tsv": "10b9855a4f721f7b8880a055782649780e4837030eb95c574e9c54a641977b55",
+    "forecast-long-confirm-native-ridge-20264513-v18.tsv": "d4df7b875110454c03ff23c16ede474b05342d6ff95d8001c77bcdb50d37d2e3",
+    "forecast-long-confirm-native-shield-20264514-rules.tsv": "f04f9635dd2ca9d751468b8bc996c2e1757bc6773f5e150fca10b4c9f4aaf875",
+    "forecast-long-confirm-native-shield-20264514-v18.tsv": "81d45a655c16602ea65838b812a233a744b0f8da084dac7a849d83b2704c28dc",
+    "forecast-long-confirm-native-spider-20264515-rules.tsv": "41a265de643553c6fb7b5f878455d1a025497541e20405b675c37e98ef90e2d2",
+    "forecast-long-confirm-native-spider-20264515-v18.tsv": "7db8de96dd750f16a70f0d99622c45418d7015fdb21010cf421eee08669c8e35",
+    "forecast-long-confirm-native-open-20264516-rules.tsv": "c41966e5d59d76f49f34df091d0c6fcef58a679076a6c5034ed0efd88feaa107",
+    "forecast-long-confirm-native-open-20264516-v18.tsv": "b38efff11a4eac326b24860a2bb6d4e15c451ccbbbc02823e038a5730b6f6def",
+    "forecast-long-confirm-native-crossing-20264517-rules.tsv": "530c31e678485404f99e163bda73ce53fd52794c347c1172a3399aecc3b609aa",
+    "forecast-long-confirm-native-crossing-20264517-v18.tsv": "ea6e5692839429193d965eb770b79dd362a4204cb4d9ab7f8e9763f48ac93f1a",
+    "forecast-long-confirm-native-ridge-20264518-rules.tsv": "7ebdb59c10527dbdf45e83e0e6dd13c64b3ec8c1e20ee8c8650bce7d46e5ef47",
+    "forecast-long-confirm-native-ridge-20264518-v18.tsv": "a6b21a3d0a8ad97249d6779a20b2974586c8a10c8475ff010a96ae0ea5bdc84e",
+    "forecast-long-confirm-native-shield-20264519-rules.tsv": "16b341d68248d20fda39fd1b8bf4ca16c4683213b5da4694cc90fa64ac563e56",
+    "forecast-long-confirm-native-shield-20264519-v18.tsv": "e9937fd94db2ae63a5a2d3b1899fddb145272a4153be92ac7282d21ebb8113f3",
+    "forecast-long-confirm-native-spider-20264520-rules.tsv": "96d5a2b658471f5502fd7cb57d4122fc32994de69c3a697edc4e78c1ba08fd0a",
+    "forecast-long-confirm-native-spider-20264520-v18.tsv": "53c77ef8680d0ad9ee465235a0a070c721b8ce84a3e4dd94ad9369769cd27f53",
+    "forecast-long-confirm-native-ridge-20264521-rules.tsv": "1e3b798939ecf7fdb4796230f15461c3de43c8c13444f8fb31f71d3b4d8628e0",
+    "forecast-long-confirm-native-ridge-20264521-v18.tsv": "f149662a33c22995efb26382c6198082b7265aefa31fbea041af34b772cf29c2",
+    "forecast-long-confirm-native-ridge-20264522-rules.tsv": "278ccc68cd6d8a366f90a1b6cdb610fd3a12ee5869f1125d89daded922d599b4",
+    "forecast-long-confirm-native-ridge-20264522-v18.tsv": "e7f7556c0bb87a746ef0949b5f64534d28f2e0b0f920deef58274ecc33f61665",
+    "forecast-long-confirm-native-ridge-20264523-rules.tsv": "7f1963370807e59b98a26b60e892ed02f73ef272295537159cfc9336cbf25b9f",
+    "forecast-long-confirm-native-ridge-20264523-v18.tsv": "7f1963370807e59b98a26b60e892ed02f73ef272295537159cfc9336cbf25b9f",
+    "forecast-long-confirm-native-ridge-20264524-rules.tsv": "18a50a081b063d1f3208d760e666f3f0035ead83ef9bb6cf0e986c236639a674",
+    "forecast-long-confirm-native-ridge-20264524-v18.tsv": "694d043143d9d378ab8cd3109834ffa4b052445f7510d1ef14099d63c2cd4310",
+    "forecast-long-confirm-native-ridge-20264525-rules.tsv": "46d46acfd7f98cab921c0d6faedbb9407a7e1a9ab17aa59db1d954d6446c0552",
+    "forecast-long-confirm-native-ridge-20264525-v18.tsv": "f8171f8be679e59681bab53b823e9a0d82688b50cd01705bab250bbdcc4c0815",
+    "forecast-long-confirm-native-ridge-20264526-rules.tsv": "4c10c3ee7da7b5f030616309dcad0c0db7d2ec88dd3cbbc8a4da4c11f87b0ef0",
+    "forecast-long-confirm-native-ridge-20264526-v18.tsv": "4089fce0f7c319d228528fd0a9459f6d696aa9251dab51c27aada88edcb1c017",
+    "forecast-long-confirm-native-ridge-20264527-rules.tsv": "f1289073b320ba7e54d79c612cc161cc466b51aea62810e69145151d7ea306cd",
+    "forecast-long-confirm-native-ridge-20264527-v18.tsv": "c396ec981dfb75fb322d3c28197a482e07a8d2f50e50a51b24c30c9b601b0ce9",
+    "forecast-long-confirm-native-ridge-20264528-rules.tsv": "36c8ca63c6f61ffce66842b855f64ad15c1d61fc88a682a7b0ca2ad2a02a958b",
+    "forecast-long-confirm-native-ridge-20264528-v18.tsv": "0a69de954dfd9ee3976ca1ec9c44b5eadb9fc71a20e5392a1017e340dd00faff"
+  },
+  "changed_cases": [
+    {
+      "family": "shield",
+      "seed": 20264509,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Allied",
+      "tick": 0,
+      "slates": [
+        [],
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          320,
+          0,
+          638,
+          0,
+          2
+        ],
+        [
+          320,
+          0,
+          638,
+          0,
+          2
+        ],
+        [
+          320,
+          0,
+          638,
+          0,
+          2
+        ],
+        [
+          480,
+          0,
+          798,
+          0,
+          2
+        ],
+        [
+          480,
+          0,
+          798,
+          0,
+          2
+        ],
+        [
+          320,
+          0,
+          638,
+          0,
+          2
+        ],
+        [
+          480,
+          0,
+          798,
+          0,
+          2
+        ],
+        [
+          480,
+          0,
+          798,
+          0,
+          2
+        ]
+      ],
+      "confirmation_ticks": [
+        0,
+        0,
+        0,
+        0,
+        320,
+        320,
+        0,
+        320,
+        320
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20264520,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "tick": 0,
+      "slates": [
+        [],
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          320,
+          0,
+          637,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          637,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          637,
+          0,
+          3
+        ],
+        [
+          427,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          427,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          637,
+          0,
+          3
+        ],
+        [
+          427,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          427,
+          0,
+          797,
+          0,
+          3
+        ]
+      ],
+      "confirmation_ticks": [
+        0,
+        0,
+        0,
+        0,
+        267,
+        267,
+        0,
+        267,
+        267
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264524,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "tick": 0,
+      "slates": [
+        [],
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        0,
+        0,
+        0,
+        1,
+        1,
+        0,
+        1,
+        1
+      ],
+      "work": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1117,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1117,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1117,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1117,
+          0,
+          3
+        ]
+      ],
+      "confirmation_ticks": [
+        0,
+        0,
+        0,
+        0,
+        320,
+        320,
+        0,
+        320,
+        320
+      ]
+    }
+  ],
+  "run": "rts-vox-long-confirm-xfer-v1",
+  "report_version": 30,
+  "index_sha256": "bd98dfe710b967f3e40055475bca990c7552db7dadfa7a5ac0ff7244ddf8bfb0"
+}

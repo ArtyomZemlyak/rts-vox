@@ -1,0 +1,36 @@
+{
+  "scope": [
+    "open",
+    20263891,
+    "close",
+    true,
+    "rules"
+  ],
+  "worker": "17aaabf400e2d12e00deb19d7aea087834ddac717be45900db98bf3490685615",
+  "runs": [
+    {
+      "enabled": false,
+      "cpu_seconds": 7.046875,
+      "sha256": "1ba71ecae1cc3a780ae557df83b4b5c00594418e06bee768127087c5e8f24a5c"
+    },
+    {
+      "enabled": true,
+      "cpu_seconds": 7.1875,
+      "sha256": "ed25e495edae4e3346d5c3427716a5ba7905e7190c157223de7a38be02af0e14"
+    },
+    {
+      "enabled": true,
+      "cpu_seconds": 7.375,
+      "sha256": "ed25e495edae4e3346d5c3427716a5ba7905e7190c157223de7a38be02af0e14"
+    },
+    {
+      "enabled": false,
+      "cpu_seconds": 7.59375,
+      "sha256": "1ba71ecae1cc3a780ae557df83b4b5c00594418e06bee768127087c5e8f24a5c"
+    }
+  ],
+  "median_cpu_seconds": {
+    "False": 7.3203125,
+    "True": 7.28125
+  }
+}
