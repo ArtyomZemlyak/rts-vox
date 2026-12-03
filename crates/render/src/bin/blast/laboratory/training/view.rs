@@ -802,10 +802,10 @@ fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             button(
                 p,
                 t,
-                "Следить за лидером",
+                "Следить за итерациями",
                 Action::SpatialFollow(!t.spatial_follow),
                 t.spatial_follow,
-                t.live_motion_run(),
+                t.spatial_follow || t.can_follow_motion(),
             );
         });
         p.spawn(row()).with_children(|p| {

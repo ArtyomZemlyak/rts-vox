@@ -57,8 +57,8 @@ pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
     if lab.replay.playing {
         if let Err(e) = lab.replay.before_tick(&mut scene.sim) {
             scene.paused = true;
-            lab.replay.playing = false;
-            lab.notice = e;
+            eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
+            lab.report_replay_error(e);
             return false;
         }
         locomotion::before_tick(lab, &mut scene.sim);
@@ -109,7 +109,7 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
             if lab.training_sample.is_some() {
                 lab.training_sample_done = Some(std::time::Instant::now());
             }
-            if lab.training_capture_play() {
+            if lab.training_capture_play() && !lab.training_sample.as_ref().is_some_and(|sample| sample.follow) {
                 lab.training_capture_ready = true;
             }
             println!("REPLAY_COMPLETE tick={} state_hash={}", scene.sim.tick, scene.sim.state_hash());
@@ -119,8 +119,7 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
         Err(e) => {
             eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
             scene.paused = true;
-            lab.replay.playing = false;
-            lab.notice = e;
+            lab.report_replay_error(e);
             true
         }
     }
@@ -499,8 +498,11 @@ impl Laboratory {
         let keep_camera = self.training_sample.as_ref().zip(sample.as_ref())
             .is_some_and(|(current, next)| current.same_run(next));
         if sample.is_some() {
+            orbit::leave(self);
             first_person::release(self);
             self.tools.live = false;
+            self.tools.flying = false;
+            self.tools.camera = None;
         }
         self.replay = replay;
         self.training_sample = sample;
@@ -522,15 +524,25 @@ impl Laboratory {
             && matches!(action, LabAction::Pause | LabAction::Frame | LabAction::ReplaySeek(_)
                 | LabAction::ReplayJump(_) | LabAction::TimeScale(_) | LabAction::TimeScaleStep(_))
     }
+    fn report_replay_error(&mut self, error: String) {
+        self.replay.playing = false;
+        if let Some(sample) = &mut self.training_sample {
+            sample.follow = false;
+            self.training_sample_done = None;
+            self.training_watch.error.clone_from(&error);
+        }
+        self.notice = error;
+    }
     fn replay_motion(&mut self, scene: &mut Scene, action: LabAction) {
         let pause = action == LabAction::Pause && !scene.paused;
         let step = action == LabAction::Step;
         if !self.replay.playing {
             if let Err(error) = self.replay.play(&scene.sim) {
-                self.notice = error;
+                self.report_replay_error(error);
                 return;
             }
         }
+        self.training_watch.error.clear();
         self.launch.clear();
         self.observing = false;
         self.tools.live_target = None;
@@ -1640,7 +1652,7 @@ pub fn actions(
         Ok(None) => {}
         Err(e) => {
             lab.replay.cancel();
-            lab.notice = e;
+            lab.report_replay_error(e);
         }
     }
     parameters::keyboard(&mut lab, &mut keys);
@@ -1975,8 +1987,9 @@ pub fn actions(
                 lab.launch.clear();
                 lab.observing = false;
                 lab.tools.live_target = None;
-                if let Err(e) = lab.replay.seek(tick) {
-                    lab.notice = e;
+                match lab.replay.seek(tick) {
+                    Ok(()) => lab.training_watch.error.clear(),
+                    Err(error) => lab.report_replay_error(error),
                 }
             }
             LabAction::ReplayJump(delta) => {
@@ -1999,8 +2012,9 @@ pub fn actions(
                     lab.launch.clear();
                     lab.observing = false;
                     lab.tools.live_target = None;
-                    if let Err(e) = lab.replay.seek(target) {
-                        lab.notice = e;
+                    match lab.replay.seek(target) {
+                        Ok(()) => lab.training_watch.error.clear(),
+                        Err(error) => lab.report_replay_error(error),
                     }
                 }
             }
@@ -2494,7 +2508,7 @@ pub fn actions(
                 edit.pitch = 0.0;
             }
             LabAction::Frame => {
-                if lab.constructor.voxel_editing() {
+                if lab.constructor.voxel_editing() && lab.training_sample.is_none() {
                     orbit::frame(&mut lab);
                     continue;
                 }

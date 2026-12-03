@@ -70,7 +70,7 @@ pub fn input(
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
 ) {
     lab.tools.device_preview = None;
-    if lab.active() && lab.constructor.voxel_editing() {
+    if lab.active() && lab.training_sample.is_none() && lab.constructor.voxel_editing() {
         lab.tools.held = [false; 6];
         lab.tools.cursor = None;
         events.clear();
@@ -164,10 +164,13 @@ pub fn input(
 }
 impl Laboratory {
     pub fn editor_camera(&self) -> bool {
-        self.active() && !self.tools.live && !self.constructor.voxel_editing() && !self.tools.flying
+        self.active() && !self.tools.live && !self.tools.flying
+            && (self.training_sample.is_some() || !self.constructor.voxel_editing())
     }
     pub fn camera_ui_blocked(&self) -> bool {
-        self.browser || self.ui.help || self.ui.editing.is_some()
+        self.training_open
+            || (self.training_sample.is_none()
+                && (self.browser || self.ui.help || self.ui.editing.is_some()))
     }
     pub fn flying(&self) -> bool {
         self.active()

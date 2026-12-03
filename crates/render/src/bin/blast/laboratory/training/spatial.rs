@@ -458,6 +458,7 @@ pub(crate) enum Control {
     View(usize),
 }
 
+#[derive(Clone)]
 pub(super) struct Input {
     pub weights: Option<PathBuf>,
     pub label: String,
@@ -586,6 +587,10 @@ impl Stage {
         }
     }
 
+    pub fn input(&self, side: usize) -> Option<&Input> {
+        self.inputs.as_ref()?.get(side)
+    }
+
     pub fn open(&mut self, repo: Option<&Path>, inputs: [Input; 2]) {
         self.open = true;
         if !self.running {
@@ -599,6 +604,7 @@ impl Stage {
             return;
         }
         let (Some(repo), Some(inputs)) = (repo, self.inputs.as_ref()) else {
+            self.completed = false;
             self.message = "Для прогона нужен проект с бинарником walking_lab".into();
             return;
         };

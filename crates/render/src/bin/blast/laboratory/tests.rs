@@ -296,11 +296,15 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
         .resource_mut::<ButtonInput<MouseButton>>()
         .press(MouseButton::Left);
     app.update();
+    assert!(app.world().resource::<Laboratory>().training_watch.scrubbing);
+    assert!(app.world().resource::<Laboratory>().replay.target.is_none());
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);
     app.update();
+    assert!(app.world().resource::<Laboratory>().training_watch.scrubbing);
     app.update();
+    assert!(!app.world().resource::<Laboratory>().training_watch.scrubbing);
     for _ in 0..10 {
         if app.world().resource::<Laboratory>().replay.target.is_none() {
             break;

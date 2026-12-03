@@ -518,7 +518,8 @@ pub fn input(
     mut fills: Query<&mut Node, With<Fill>>,
     mut drag: Local<Option<u32>>,
 ) {
-    if !lab.active() {
+    lab.training_watch.scrubbing = false;
+    if !lab.active() || lab.training_open {
         *drag = None;
         return;
     }
@@ -532,12 +533,12 @@ pub fn input(
                     }
                 }
             }
+        } else if let Some(tick) = drag.take().filter(|_| mouse.just_released(MouseButton::Left)) {
+            lab.constructor.pending.push(LabAction::ReplaySeek(tick));
+            // The action system will apply the seek on the next frame.
+            lab.training_watch.scrubbing = true;
         }
-        if mouse.just_released(MouseButton::Left) {
-            if let Some(tick) = drag.take() {
-                lab.constructor.pending.push(LabAction::ReplaySeek(tick));
-            }
-        }
+        lab.training_watch.scrubbing |= drag.is_some();
         let at = drag
             .or(lab.replay.target)
             .or(lab.replay.position)

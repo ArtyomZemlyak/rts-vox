@@ -143,6 +143,7 @@ pub(super) struct WatchControls {
     pub phase: String,
     pub loading: bool,
     pub waiting: bool,
+    pub scrubbing: bool,
     pub error: String,
 }
 
@@ -388,6 +389,7 @@ impl Training {
 
     fn reset_view(&mut self, path: PathBuf) {
         self.selected = Run { path, ..default() };
+        self.reset_motion_selection();
         self.reset_selection();
         self.comparison = comparison::Selection::default();
         self.last_poll = None;
@@ -813,6 +815,7 @@ impl Training {
                 changed = true;
                 if restarted {
                     self.child_exits.remove(&self.selected.path);
+                    self.reset_motion_selection();
                     self.reset_selection();
                     if self
                         .comparison
@@ -1105,7 +1108,8 @@ impl Training {
                 if let Some(index) = self.adjacent_motion_version(side, delta) {
                     let mut versions = self.spatial_versions;
                     versions[side] = Some(index);
-                    self.show_spatial(versions, false)?;
+                    let reference = if side == 0 { self.spatial.input(1).cloned() } else { None };
+                    self.show_spatial(versions, false, reference)?;
                 }
             }
             Action::BattleOpen(artifact) => {
@@ -1120,9 +1124,10 @@ impl Training {
             }
             Action::BattleSample(index) => self.choose_battle_sample(index, false)?,
             Action::SpatialFollow(follow) => {
-                self.spatial_follow = follow && self.live_motion_run();
-                self.spatial.autoplay = self.spatial_follow;
-                if self.spatial_follow && self.spatial.ready() && !self.spatial.playing {
+                self.set_motion_follow(follow && self.can_follow_motion());
+                if self.spatial_follow && self.spatial.ready()
+                    && !self.spatial.playing && !self.spatial.completed
+                {
                     self.spatial
                         .control(spatial::Control::Play, self.repo.as_deref());
                 }
@@ -1586,22 +1591,39 @@ impl Training {
                 .is_some_and(|(_, path)| *path == self.selected.path)
     }
 
+    fn set_motion_follow(&mut self, follow: bool) {
+        self.spatial_follow = follow;
+        self.spatial.autoplay = follow;
+    }
+
+    fn reset_motion_selection(&mut self) {
+        self.set_motion_follow(false);
+        self.spatial_versions = [None; 2];
+    }
+
+    fn can_follow_motion(&self) -> bool {
+        self.live_motion_run() || self.adjacent_motion_version(0, 1).is_some()
+    }
+
     fn refresh_spatial(&mut self) -> bool {
         if !self.spatial_follow || !self.spatial.open || self.spatial.running
             || (self.spatial.ready() && !self.spatial.completed)
         {
             return false;
         }
-        let version = self.adjacent_motion_version(0, 1);
-        let weights = version.and_then(|index| self.motion_checkpoint(&self.selected, Some(index)))
-            .and_then(|input| input.weights);
-        if weights.is_some() {
-            let baseline = self.spatial_versions[1].or_else(|| self.early_motion_reference(version));
-            return self.show_spatial([version, baseline], true).is_ok();
+        if let Some(next) = self.adjacent_motion_version(0, 1) {
+            if !self.spatial.completed {
+                return false;
+            }
+            let reference = self.spatial.input(1).cloned();
+            let versions = [Some(next), self.spatial_versions[1]];
+            if let Err(error) = self.show_spatial(versions, true, reference) {
+                self.spatial.message = error;
+            }
+            return true;
         }
-        if !self.live_motion_run() {
-            self.spatial_follow = false;
-            self.spatial.autoplay = false;
+        if self.selected.caught_up && self.selected.status.is_some() {
+            self.set_motion_follow(false);
             return true;
         }
         false
@@ -1722,34 +1744,37 @@ impl Training {
             }
         });
         let baseline = self.early_motion_reference(if follow { None } else { index });
-        self.show_spatial([index, baseline], follow)
+        self.show_spatial([index, baseline], follow, None)
     }
 
-    fn show_spatial(&mut self, versions: [Option<usize>; 2], follow: bool) -> Result<(), String> {
-        let [a, b] = versions.map(|index| {
+    fn show_spatial(
+        &mut self,
+        versions: [Option<usize>; 2],
+        follow: bool,
+        reference: Option<spatial::Input>,
+    ) -> Result<(), String> {
+        let checkpoint = |index: Option<usize>| {
             index.map(|index| self.motion_checkpoint(&self.selected, Some(index))
                 .ok_or("Файл весов для ходовой недоступен")).transpose()
-        });
-        let selected = a?;
-        let a = selected.unwrap_or_else(|| spatial::Input {
+        };
+        let a = checkpoint(versions[0])?.unwrap_or_else(|| spatial::Input {
             weights: self
                 .repo
                 .as_ref()
                 .map(|repo| repo.join("data/walking-ml.ron")),
             label: "Гибрид · пакеты игры".into(),
         });
-        let b = b?.or_else(|| self
-            .pinned
-            .as_ref()
-            .and_then(|run| self.motion_checkpoint(run, None))
-            .filter(|reference| reference.weights != a.weights))
-            .unwrap_or_else(|| spatial::Input {
-                weights: None,
-                label: "Классический контроллер".into(),
-            });
-        self.spatial_follow = follow;
+        let b = match reference {
+            Some(input) => input,
+            None => checkpoint(versions[1])?
+                .or_else(|| self.pinned.as_ref().and_then(|run| self.motion_checkpoint(run, None)))
+                .unwrap_or_else(|| spatial::Input {
+                    weights: None,
+                    label: "Классический контроллер".into(),
+                }),
+        };
+        self.set_motion_follow(follow);
         self.spatial_versions = versions;
-        self.spatial.autoplay = self.spatial_follow;
         self.spatial.open(self.repo.as_deref(), [a, b]);
         Ok(())
     }
@@ -1996,7 +2021,7 @@ impl Training {
         status.phase = self.watch_phase();
         status.waiting = false;
         let done = lab.training_sample_done.is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
-            && !lab.replay.playing && lab.replay.target.is_none();
+            && !status.scrubbing && !lab.replay.playing && lab.replay.target.is_none();
         let mut target = None;
         if let Some(command) = status.command.take() {
             if command == WatchAction::Follow {
@@ -2656,7 +2681,7 @@ mod tests {
     }
 
     #[test]
-    fn training_live_spatial_follows_only_an_active_motion_run() {
+    fn training_live_spatial_waits_through_a_stale_journal_until_terminal() {
         let mut training = Training::new(TextFont::default());
         training.reset_view("a".into());
         assert!(!training.live_motion_run());
@@ -2671,7 +2696,12 @@ mod tests {
         assert!(training.spatial_follow && training.spatial.autoplay);
 
         training.spatial.open = true;
+        training.selected.activity = data::Activity::Stale;
+        assert!(!training.refresh_spatial());
+        assert!(training.spatial_follow);
         training.selected.status = Some(("complete".into(), "done".into()));
+        assert!(!training.refresh_spatial());
+        training.selected.caught_up = true;
         assert!(training.refresh_spatial());
         assert!(!training.spatial_follow && !training.spatial.autoplay);
         training.action(Action::SpatialFollow(true)).unwrap();
@@ -2702,6 +2732,17 @@ mod tests {
         let later = training.battle_sample(next, false).unwrap();
         assert_eq!(training.adjacent_battle_sample(&later, WatchAction::Previous), Some(0));
         assert!(training.adjacent_battle_sample(&later, WatchAction::Next).is_none());
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = Some(first.clone());
+        lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
+        lab.training_watch.scrubbing = true;
+        training.advance_battle_watch(&mut lab);
+        assert!(training.replay_load.is_none());
+        lab.report_replay_error("Состояние последнего тика не совпало с записью".into());
+        assert_eq!(super::super::ui::watch_text(&lab, 47), lab.notice);
+        assert!(lab.training_sample_done.is_none());
+        assert!(!lab.training_sample.as_ref().unwrap().follow);
+
         training.action(Action::BattleSample(3)).unwrap();
         let Some(ReplaySource::Battle(single)) = training.pending_replay.take() else {
             panic!("expected the selected recorded match");
@@ -2735,9 +2776,91 @@ mod tests {
         training.action(Action::SpatialOpen(None)).unwrap();
         assert_eq!(training.spatial_versions, [Some(0), Some(0)]);
         assert!(training.spatial_follow);
+        assert!(!training.refresh_spatial());
+        training.spatial.completed = true;
         assert!(training.refresh_spatial());
         assert_eq!(training.spatial_versions, [Some(1), Some(0)]);
+
+        let pinned = path.join("pinned");
+        fs::create_dir(&pinned).unwrap();
+        fs::write(pinned.join("reference.ron"), "baseline").unwrap();
+        training.pinned = Some(Run {
+            path: pinned.clone(),
+            manifest: training.selected.manifest.clone(),
+            artifacts: vec![("reference.ron".into(), "Эталон".into(), "arena".into(), 0, "checkpoint".into())],
+            ..default()
+        });
+        training.action(Action::SpatialOpen(None)).unwrap();
+        let reference = training.spatial.input(1).unwrap().weights.clone();
+        assert_eq!(reference, Some(pinned.join("reference.ron").canonicalize().unwrap()));
+        fs::write(pinned.join("model.ron"), "new").unwrap();
+        training.pinned.as_mut().unwrap().artifacts.push(
+            ("model.ron".into(), "Итог".into(), "arena".into(), 1, "checkpoint".into())
+        );
+        training.spatial.completed = true;
+        assert!(training.refresh_spatial());
+        assert_eq!(training.spatial.input(1).unwrap().weights, reference);
+        training.action(Action::MotionVersion(0, -1)).unwrap();
+        assert_eq!(training.spatial.input(1).unwrap().weights, reference);
         fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn replay_training_watch_frames_the_arena_with_a_voxel_draft_open() {
+        use super::super::{
+            BlastRange, Definition, LabAction, Workshop, config,
+            integration_tests::{app_with_base, click, enter}, orbit, panel,
+        };
+
+        let mut layout = Definition::stock().layout;
+        layout.size = [128, 128, 128];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [127, 127];
+        layout.gun = [40, 24, 64];
+        layout.gun_point = true;
+        layout.target = [64, 16, 64];
+        let sim = BlastRange::with_layout(config(false, false), layout.clone()).unwrap();
+        let mut app = app_with_base(panel::hud::tests::app_with_scene(
+            sim, Workshop::new(Some(layout.clone()), false),
+        ));
+        app.world_mut().resource_mut::<Laboratory>().definition.layout = layout;
+        enter(&mut app);
+        {
+            let mut lab = app.world_mut().resource_mut::<Laboratory>();
+            let lab = &mut *lab;
+            lab.constructor.stand = false;
+            let element = lab.constructor.catalog.iter()
+                .find(|e| e.blocks.len() == 1 && e.units.is_empty() && e.shields.is_empty())
+                .unwrap()
+                .clone();
+            lab.constructor.placed = vec![modding::laboratory::catalog::Placed {
+                element,
+                at: [384, 16, 336],
+                turns: 0,
+            }];
+            lab.constructor.selected = Some(0);
+            lab.constructor.action(LabAction::BeginVoxelEdit, &lab.definition, &mut lab.recipe).unwrap();
+            orbit::frame(lab);
+            assert!(lab.flying());
+            lab.open_training_replay(Replay::default(), Some(BattleSample {
+                run: "training".into(),
+                path: "start.rtsr".into(),
+                index: 0,
+                label: "До обучения".into(),
+                league: false,
+                follow: true,
+            })).unwrap();
+            assert!(lab.editor_camera());
+            assert!(!lab.flying());
+        }
+
+        app.world_mut().resource_mut::<Workshop>().pan = Vec2::ONE;
+        click(&mut app, LabAction::Frame);
+        assert_eq!(app.world().resource::<Workshop>().pan, Vec2::ZERO);
+        let lab = app.world().resource::<Laboratory>();
+        assert!(lab.constructor.voxel_editing());
+        assert_eq!(lab.constructor.selected, Some(0));
+        assert!(lab.tools.orbit.is_none());
     }
 
     #[test]
