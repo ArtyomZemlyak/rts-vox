@@ -56,7 +56,7 @@ struct Retarget {
 }
 
 struct RecordedDecision {
-    before: Vec<u8>,
+    before: Option<Vec<u8>>,
     frame: AiFrame,
     moves: Vec<ContactWaypoint>,
     evasive_start: Option<usize>,
@@ -160,7 +160,7 @@ impl RecordedDecision {
                 .count()
         };
         let (own_armed, other_armed) = (count(allied), count(!allied));
-        let before = range.snapshot();
+        let before = (!adaptive).then(|| range.snapshot());
         range.enable_battle_ai_trace();
         let mut runtime = CommandRuntime::new(range, 1, CONTACT_LIMITS).expect("record joint step");
         let frame = runtime
@@ -268,7 +268,8 @@ impl RecordedDecision {
         {
             return None;
         }
-        let runtime = replay_recorded_step(&self.before, frame);
+        let before = self.before.as_deref().expect("joint trials record a replay snapshot");
+        let runtime = replay_recorded_step(before, frame);
         replacements
             .iter()
             .all(|edit| edit.accepted(runtime.world()))

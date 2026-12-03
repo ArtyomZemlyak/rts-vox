@@ -1,0 +1,64 @@
+{
+  "run": "rts-vox-battle-meta-self-play-v1",
+  "matched_rows": 40,
+  "candidate_policy_sha256": "3bf67c7832149de83aadf85deb024df8471b268009bc3110b19945c3f16d1f2a",
+  "always_rules": {
+    "csv_sha256": "b9bf82c0f2b950327ac6dca23d3a4aa80e0dc7538201c81e4d487ad32fc73aa7",
+    "games": 40,
+    "points": 0.5,
+    "deployment": {
+      "approach": {
+        "games": 20,
+        "points": 0.5,
+        "family": {
+          "open": 0.5,
+          "crossing": 0.5,
+          "ridge": 0.5,
+          "shield": 0.5,
+          "spider": 0.5
+        }
+      },
+      "close": {
+        "games": 20,
+        "points": 0.5,
+        "family": {
+          "open": 0.5,
+          "crossing": 0.5,
+          "ridge": 0.5,
+          "shield": 0.5,
+          "spider": 0.5
+        }
+      }
+    }
+  },
+  "self_play": {
+    "csv_sha256": "4c5950b970a045c4e913ca0e67f617cc29a70c8cb19e0035f851edc9333889c8",
+    "games": 40,
+    "points": 0.6125,
+    "deployment": {
+      "approach": {
+        "games": 20,
+        "points": 0.8,
+        "family": {
+          "open": 0.75,
+          "crossing": 1.0,
+          "ridge": 0.875,
+          "shield": 0.5,
+          "spider": 0.875
+        }
+      },
+      "close": {
+        "games": 20,
+        "points": 0.425,
+        "family": {
+          "open": 0.5,
+          "crossing": 0.25,
+          "ridge": 0.125,
+          "shield": 0.5,
+          "spider": 0.75
+        }
+      }
+    }
+  },
+  "scope": "Archived model versus Rules; no new native replay or comparison versus v18."
+}

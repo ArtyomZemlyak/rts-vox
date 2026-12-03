@@ -1,0 +1,165 @@
+{
+  "run": "rts-vox-followup-timing-transfer-v1",
+  "generation": "a53249b9c1d049b8eb3687b132488cad3808153436ad165df19006392de77655",
+  "report": 30,
+  "raw_sha256": "68473c8ae01155a6a581755997aa1933dbb864dc61a05913ec4cb758cbf5bed0",
+  "assets": {
+    "scorer": "1cb9e21c904fb2200e0683ac00589f7ccba54b4d5921eccf89655342026206cc",
+    "source": "310b805edb252746208a6ac9626d810ad5bec85ba4b813d3f94cb493e8153112",
+    "calibration": "73a410a6d920cfc777d9a6318f1d6996b5a1ec2f9dfa6706751a19ed3a0a4166",
+    "timing_reader": "ecaaba14b6309f988ecae2468076695bc17cc69c55d4b6be4e143bc70598aa88",
+    "extension": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "plan_reader": "a00cf27c966daf707c78cf16c7f89df0048fb04a9ff5bd5f6653609d2630869b"
+  },
+  "modes": [
+    "continue",
+    "delay-40",
+    "delay-120",
+    "timing-oracle"
+  ],
+  "summary": {
+    "games": 80,
+    "second_decisions": [
+      80,
+      69
+    ],
+    "points": {
+      "continue": 0.79375,
+      "delay-40": 0.83125,
+      "delay-120": 0.85,
+      "timing-oracle": 0.86875
+    },
+    "forecast_ticks": {
+      "continue": 0,
+      "delay-40": 60515,
+      "delay-120": 47926
+    },
+    "family": {
+      "crossing": {
+        "continue": 0.78125,
+        "delay-40": 0.84375,
+        "delay-120": 0.8125,
+        "timing-oracle": 0.875
+      },
+      "open": {
+        "continue": 0.9375,
+        "delay-40": 0.96875,
+        "delay-120": 0.9375,
+        "timing-oracle": 0.96875
+      },
+      "ridge": {
+        "continue": 0.625,
+        "delay-40": 0.625,
+        "delay-120": 0.75,
+        "timing-oracle": 0.75
+      },
+      "shield": {
+        "continue": 0.8125,
+        "delay-40": 0.875,
+        "delay-120": 0.875,
+        "timing-oracle": 0.875
+      },
+      "spider": {
+        "continue": 0.8125,
+        "delay-40": 0.84375,
+        "delay-120": 0.875,
+        "timing-oracle": 0.875
+      }
+    },
+    "comparison": {
+      "delta_points": 0.01875,
+      "seeds": 20,
+      "exact_one_sided_p": 0.375,
+      "games": 80,
+      "decisive_seeds": 5,
+      "minimum_attainable_p": 0.03125,
+      "improved_games": 4,
+      "regressed_games": 3,
+      "points": {
+        "delay-120": 0.85,
+        "delay-40": 0.83125
+      },
+      "forecast_ticks": {
+        "delay-120": 47926,
+        "delay-40": 60515
+      }
+    }
+  },
+  "cpu_seconds": 908.921875,
+  "tables_checked": 40,
+  "combined": {
+    "calibration_index_sha256": "73a410a6d920cfc777d9a6318f1d6996b5a1ec2f9dfa6706751a19ed3a0a4166",
+    "transfer_index_sha256": "68473c8ae01155a6a581755997aa1933dbb864dc61a05913ec4cb758cbf5bed0",
+    "forecast_work": "Only the second-order forecast, excluding the common first forecast.",
+    "games": 160,
+    "second_decisions": [
+      160,
+      143
+    ],
+    "points": {
+      "continue": 0.7625,
+      "delay-40": 0.821875,
+      "delay-120": 0.8375,
+      "timing-oracle": 0.859375
+    },
+    "forecast_ticks": {
+      "continue": 0,
+      "delay-40": 121479,
+      "delay-120": 92196
+    },
+    "family": {
+      "crossing": {
+        "continue": 0.859375,
+        "delay-40": 0.921875,
+        "delay-120": 0.90625,
+        "timing-oracle": 0.9375
+      },
+      "open": {
+        "continue": 0.8125,
+        "delay-40": 0.859375,
+        "delay-120": 0.84375,
+        "timing-oracle": 0.890625
+      },
+      "ridge": {
+        "continue": 0.625,
+        "delay-40": 0.6875,
+        "delay-120": 0.75,
+        "timing-oracle": 0.78125
+      },
+      "shield": {
+        "continue": 0.734375,
+        "delay-40": 0.84375,
+        "delay-120": 0.875,
+        "timing-oracle": 0.875
+      },
+      "spider": {
+        "continue": 0.78125,
+        "delay-40": 0.796875,
+        "delay-120": 0.8125,
+        "timing-oracle": 0.8125
+      }
+    },
+    "comparison": {
+      "delta_points": 0.015625,
+      "seeds": 40,
+      "exact_one_sided_p": 0.26953125,
+      "games": 160,
+      "decisive_seeds": 10,
+      "minimum_attainable_p": 0.0009765625,
+      "improved_games": 10,
+      "regressed_games": 5,
+      "points": {
+        "delay-120": 0.8375,
+        "delay-40": 0.821875
+      },
+      "forecast_ticks": {
+        "delay-120": 92196,
+        "delay-40": 121479
+      }
+    }
+  }
+}

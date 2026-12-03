@@ -1,0 +1,345 @@
+{
+  "run": "rts-vox-followup-timing-fit-v1",
+  "generation": "9df0c66e62f76291f949b14b8c549ca2dfba162db0f1d102cc6e0c42781f12e1",
+  "report": 31,
+  "raw_sha256": "7aabc6efa838894287ed7a09bcbd929d650322a32a59ced4cb989017c5a98de6",
+  "assets": {
+    "scorer": "f9df81a3dc9695e129fc19b57fb25464977dd6458af55156e9e9818a7e62401c",
+    "source": "73a410a6d920cfc777d9a6318f1d6996b5a1ec2f9dfa6706751a19ed3a0a4166",
+    "reader": "ecaaba14b6309f988ecae2468076695bc17cc69c55d4b6be4e143bc70598aa88",
+    "scout_archive": "db4b3b13b4ea6b4fa757b8b4999d02f63220521909819057223474d4d425e15c",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "modes": [
+    "delay-40",
+    "delay-120",
+    "learned-timing",
+    "learned-timing-cost",
+    "timing-oracle"
+  ],
+  "reports": {
+    "seed": {
+      "games": 80,
+      "points": {
+        "delay-40": 0.8125,
+        "delay-120": 0.825,
+        "learned-timing": 0.8,
+        "learned-timing-cost": 0.825,
+        "timing-oracle": 0.85
+      },
+      "forecast_ticks": {
+        "delay-40": 126380,
+        "delay-120": 109686,
+        "learned-timing": 110475,
+        "learned-timing-cost": 109686,
+        "timing-oracle": 126380
+      },
+      "early": {
+        "delay-40": 80,
+        "delay-120": 0,
+        "learned-timing": 7,
+        "learned-timing-cost": 0
+      },
+      "comparisons": {
+        "learned-timing/delay-40": {
+          "delta_points": -0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.875,
+          "games": 80,
+          "decisive_seeds": 3,
+          "minimum_attainable_p": 0.125,
+          "improved_games": 2,
+          "regressed_games": 2,
+          "points": {
+            "learned-timing": 0.8,
+            "delay-40": 0.8125
+          },
+          "forecast_ticks": {
+            "learned-timing": 110475,
+            "delay-40": 126380
+          },
+          "p_holm": 1.0
+        },
+        "learned-timing/delay-120": {
+          "delta_points": -0.025,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 0,
+          "regressed_games": 4,
+          "points": {
+            "learned-timing": 0.8,
+            "delay-120": 0.825
+          },
+          "forecast_ticks": {
+            "learned-timing": 110475,
+            "delay-120": 109686
+          },
+          "p_holm": 1.0
+        },
+        "learned-timing-cost/delay-40": {
+          "delta_points": 0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.40625,
+          "games": 80,
+          "decisive_seeds": 5,
+          "minimum_attainable_p": 0.03125,
+          "improved_games": 6,
+          "regressed_games": 2,
+          "points": {
+            "learned-timing-cost": 0.825,
+            "delay-40": 0.8125
+          },
+          "forecast_ticks": {
+            "learned-timing-cost": 109686,
+            "delay-40": 126380
+          },
+          "p_holm": 1.0
+        },
+        "learned-timing-cost/delay-120": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "learned-timing-cost": 0.825,
+            "delay-120": 0.825
+          },
+          "forecast_ticks": {
+            "learned-timing-cost": 109686,
+            "delay-120": 109686
+          },
+          "p_holm": 1.0
+        }
+      }
+    },
+    "family": {
+      "games": 80,
+      "points": {
+        "delay-40": 0.8125,
+        "delay-120": 0.825,
+        "learned-timing": 0.8125,
+        "learned-timing-cost": 0.825,
+        "timing-oracle": 0.85
+      },
+      "forecast_ticks": {
+        "delay-40": 126380,
+        "delay-120": 109686,
+        "learned-timing": 109686,
+        "learned-timing-cost": 109686,
+        "timing-oracle": 126380
+      },
+      "early": {
+        "delay-40": 80,
+        "delay-120": 0,
+        "learned-timing": 2,
+        "learned-timing-cost": 0
+      },
+      "comparisons": {
+        "learned-timing/delay-40": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 0.625,
+          "games": 80,
+          "decisive_seeds": 4,
+          "minimum_attainable_p": 0.0625,
+          "improved_games": 4,
+          "regressed_games": 2,
+          "points": {
+            "learned-timing": 0.8125,
+            "delay-40": 0.8125
+          },
+          "forecast_ticks": {
+            "learned-timing": 109686,
+            "delay-40": 126380
+          },
+          "p_holm": 1.0
+        },
+        "learned-timing/delay-120": {
+          "delta_points": -0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 2,
+          "points": {
+            "learned-timing": 0.8125,
+            "delay-120": 0.825
+          },
+          "forecast_ticks": {
+            "learned-timing": 109686,
+            "delay-120": 109686
+          },
+          "p_holm": 1.0
+        },
+        "learned-timing-cost/delay-40": {
+          "delta_points": 0.0125,
+          "seeds": 20,
+          "exact_one_sided_p": 0.40625,
+          "games": 80,
+          "decisive_seeds": 5,
+          "minimum_attainable_p": 0.03125,
+          "improved_games": 6,
+          "regressed_games": 2,
+          "points": {
+            "learned-timing-cost": 0.825,
+            "delay-40": 0.8125
+          },
+          "forecast_ticks": {
+            "learned-timing-cost": 109686,
+            "delay-40": 126380
+          },
+          "p_holm": 1.0
+        },
+        "learned-timing-cost/delay-120": {
+          "delta_points": 0.0,
+          "seeds": 20,
+          "exact_one_sided_p": 1.0,
+          "games": 80,
+          "decisive_seeds": 0,
+          "minimum_attainable_p": 1.0,
+          "improved_games": 0,
+          "regressed_games": 0,
+          "points": {
+            "learned-timing-cost": 0.825,
+            "delay-120": 0.825
+          },
+          "forecast_ticks": {
+            "learned-timing-cost": 109686,
+            "delay-120": 109686
+          },
+          "p_holm": 1.0
+        }
+      }
+    }
+  },
+  "timing": {
+    "timing": {
+      "device": "cpu",
+      "warmed_median_ms": {
+        "cpu": 0.2303500077687204,
+        "cuda": 1.6933000006247312
+      },
+      "coefficient_parity": true
+    },
+    "examples": 80,
+    "early_improves": 2,
+    "early_harms": 6
+  },
+  "weights": [
+    [
+      68,
+      -1,
+      23,
+      0,
+      213,
+      -95,
+      29,
+      -125,
+      235,
+      255,
+      0,
+      -23,
+      -2,
+      -1,
+      6,
+      -283,
+      0,
+      -28,
+      -15,
+      0,
+      7,
+      -22,
+      -149,
+      156,
+      0,
+      -84,
+      -45,
+      -144,
+      12,
+      -54,
+      -114,
+      9
+    ],
+    [
+      364,
+      35,
+      123,
+      0,
+      298,
+      150,
+      -106,
+      -221,
+      -13,
+      251,
+      0,
+      -37,
+      -3,
+      -2,
+      -164,
+      -18,
+      0,
+      -42,
+      -23,
+      3,
+      -55,
+      -12,
+      -196,
+      16,
+      0,
+      -127,
+      -69,
+      -199,
+      121,
+      30,
+      -184,
+      -61
+    ],
+    [
+      11033,
+      964,
+      3008,
+      0,
+      -524,
+      2234,
+      1144,
+      824,
+      -3563,
+      -4576,
+      0,
+      298,
+      -90,
+      -139,
+      988,
+      -1685,
+      0,
+      11,
+      -392,
+      680,
+      239,
+      1196,
+      612,
+      -2211,
+      0,
+      33,
+      -1176,
+      6518,
+      -245,
+      348,
+      1854,
+      -27
+    ]
+  ],
+  "cost_value": 0.025,
+  "harm_cost": 1.5,
+  "action_margin": 0.015
+}

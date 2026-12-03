@@ -1,0 +1,246 @@
+{
+  "run": "rts-vox-contact-two-order-planning-v1",
+  "generation": "f99c78029a77ac38d4726d657863f29840c8df058f51d102bf8d66df06f31ec7",
+  "report": 30,
+  "raw_sha256": "fbc27db3eb69e7644da699c7604918b2168a391a2f6c1cf70d12997f61eabe1b",
+  "assets": {
+    "scorer": "a00cf27c966daf707c78cf16c7f89df0048fb04a9ff5bd5f6653609d2630869b",
+    "first_policy": "03b2f6c6835218f7e1cc3ff010f84a0f1fc1125ff6e85e21ec0b5f7d99b9092a",
+    "second_policy": "25a8908482c8373c978f99e5b78cfac60e596a4ab40556e83f0b1d183cc08d60",
+    "recorded": "3da274aeaaed375e68cb805ced2dfed385b17717471a3cf8fa8c8a7457abf313",
+    "second_policy_reader": "c89e6667f31ff3a51abdaa427cdd161a8e92da19936b1244df215f65cba1d9f1",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "reader": "8cb750e777b00a1ee6641b190ff82d21632dc17babd525e52921243d26254263",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "modes": [
+    "fixed-first",
+    "learned-first",
+    "fixed-sequence",
+    "learned-sequence",
+    "first-oracle",
+    "sequence-oracle"
+  ],
+  "recorded": {
+    "games": 40,
+    "first_points": 0.775,
+    "second_from_initial_best": 0.9,
+    "second_from_either": 0.9,
+    "reversals": 0
+  },
+  "summary": {
+    "games": 80,
+    "changed": 34,
+    "points": {
+      "fixed-first": 0.68125,
+      "learned-first": 0.73125,
+      "fixed-sequence": 0.75625,
+      "learned-sequence": 0.8125,
+      "first-oracle": 0.75,
+      "sequence-oracle": 0.81875
+    },
+    "ticks": {
+      "fixed-first": 65520,
+      "learned-first": 65416,
+      "fixed-sequence": 127582,
+      "learned-sequence": 126380
+    },
+    "fixed_beats_after_learned_first_win": 0,
+    "learned_beats_after_fixed_first_win": 0,
+    "tied_first_distinct_second": 2,
+    "comparisons": {
+      "fixed-sequence/fixed-first": {
+        "delta_points": 0.075,
+        "seeds": 20,
+        "exact_one_sided_p": 0.03125,
+        "games": 80,
+        "decisive_seeds": 5,
+        "minimum_attainable_p": 0.03125,
+        "improved_games": 9,
+        "regressed_games": 0,
+        "points": {
+          "fixed-sequence": 0.75625,
+          "fixed-first": 0.68125
+        },
+        "forecast_ticks": {
+          "fixed-sequence": 127582,
+          "fixed-first": 65520
+        },
+        "p_holm": 0.0625
+      },
+      "learned-sequence/fixed-sequence": {
+        "delta_points": 0.05625,
+        "seeds": 20,
+        "exact_one_sided_p": 0.125,
+        "games": 80,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 6,
+        "regressed_games": 1,
+        "points": {
+          "learned-sequence": 0.8125,
+          "fixed-sequence": 0.75625
+        },
+        "forecast_ticks": {
+          "learned-sequence": 126380,
+          "fixed-sequence": 127582
+        },
+        "p_holm": 0.125
+      },
+      "learned-sequence/learned-first": {
+        "delta_points": 0.08125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.015625,
+        "games": 80,
+        "decisive_seeds": 6,
+        "minimum_attainable_p": 0.015625,
+        "improved_games": 9,
+        "regressed_games": 0,
+        "points": {
+          "learned-sequence": 0.8125,
+          "learned-first": 0.73125
+        },
+        "forecast_ticks": {
+          "learned-sequence": 126380,
+          "learned-first": 65416
+        },
+        "p_holm": 0.046875
+      }
+    }
+  },
+  "cpu_seconds": 650.84375,
+  "tables_checked": 24,
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.71875,
+          "learned-first": 0.9375,
+          "fixed-sequence": 0.875,
+          "learned-sequence": 1.0,
+          "first-oracle": 0.9375,
+          "sequence-oracle": 1.0
+        }
+      },
+      "open": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.75,
+          "learned-first": 0.6875,
+          "fixed-sequence": 0.75,
+          "learned-sequence": 0.75,
+          "first-oracle": 0.75,
+          "sequence-oracle": 0.75
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.65625,
+          "learned-first": 0.625,
+          "fixed-sequence": 0.71875,
+          "learned-sequence": 0.75,
+          "first-oracle": 0.65625,
+          "sequence-oracle": 0.78125
+        }
+      },
+      "shield": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.53125,
+          "learned-first": 0.65625,
+          "fixed-sequence": 0.6875,
+          "learned-sequence": 0.8125,
+          "first-oracle": 0.65625,
+          "sequence-oracle": 0.8125
+        }
+      },
+      "spider": {
+        "games": 16,
+        "points": {
+          "fixed-first": 0.75,
+          "learned-first": 0.75,
+          "fixed-sequence": 0.75,
+          "learned-sequence": 0.75,
+          "first-oracle": 0.75,
+          "sequence-oracle": 0.75
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.7125,
+          "learned-first": 0.675,
+          "fixed-sequence": 0.7875,
+          "learned-sequence": 0.7875,
+          "first-oracle": 0.7125,
+          "sequence-oracle": 0.8
+        }
+      },
+      "close": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.65,
+          "learned-first": 0.7875,
+          "fixed-sequence": 0.725,
+          "learned-sequence": 0.8375,
+          "first-oracle": 0.7875,
+          "sequence-oracle": 0.8375
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.65,
+          "learned-first": 0.7125,
+          "fixed-sequence": 0.75,
+          "learned-sequence": 0.8,
+          "first-oracle": 0.725,
+          "sequence-oracle": 0.8125
+        }
+      },
+      "v18": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.7125,
+          "learned-first": 0.75,
+          "fixed-sequence": 0.7625,
+          "learned-sequence": 0.825,
+          "first-oracle": 0.775,
+          "sequence-oracle": 0.825
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.85,
+          "learned-first": 0.9,
+          "fixed-sequence": 0.9375,
+          "learned-sequence": 0.9875,
+          "first-oracle": 0.9375,
+          "sequence-oracle": 1.0
+        }
+      },
+      "True": {
+        "games": 40,
+        "points": {
+          "fixed-first": 0.5125,
+          "learned-first": 0.5625,
+          "fixed-sequence": 0.575,
+          "learned-sequence": 0.6375,
+          "first-oracle": 0.5625,
+          "sequence-oracle": 0.6375
+        }
+      }
+    }
+  }
+}

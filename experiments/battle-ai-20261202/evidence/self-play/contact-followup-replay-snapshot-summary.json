@@ -1,0 +1,172 @@
+{
+  "run": "rts-vox-followup-replay-snapshot-v1",
+  "generation": "5d1c2172322a23d6118b2ffe21fc47b72e1e8dd9865a7d761d99b51c941563c0",
+  "report": 30,
+  "raw_sha256": "a19953ec4e9f0c9e0884f8bb0d638dc68e8d865915921f2fb7f1a58bb09b0dbb",
+  "assets": {
+    "scorer": "32aa429d43c52b9d4196061b894c376dd553aa6aa13470340b7c800edb9c9a30",
+    "source": "310b805edb252746208a6ac9626d810ad5bec85ba4b813d3f94cb493e8153112",
+    "worker_old": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "worker_new": "4e7ca6fafe056d16ceafb90a46b175201f90ab319226dfdc9a832a7125590902",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "reader": "6614cce371ba1a8dbf5e0511a8cd3b71c27e11a3ae3340bfd212f34fc39ebe52"
+  },
+  "summary": {
+    "tables": 6,
+    "rows": 134,
+    "features_cpu": {
+      "old": 75.5625,
+      "new": 73.484375
+    }
+  },
+  "benchmarks": [
+    {
+      "family": "open",
+      "seed": 20264301,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "probe": "features",
+      "rows": 38,
+      "sha256": "bb7d24185a37e819d8cdd26191dd2b0da8e89695a0fcb5a7b02afef3dd8c6299",
+      "elapsed": {
+        "old": [
+          10.03125,
+          9.984375,
+          9.828125
+        ],
+        "new": [
+          9.375,
+          9.15625,
+          9.09375
+        ]
+      },
+      "cpu_median": {
+        "old": 9.984375,
+        "new": 9.15625
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264308,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "probe": "features",
+      "rows": 36,
+      "sha256": "2bc29c1a0bfd3d919e0c44a387fbacf03a4f1fdfae438382f1fdd0a552948136",
+      "elapsed": {
+        "old": [
+          32.8125,
+          32.90625,
+          32.5625
+        ],
+        "new": [
+          31.4375,
+          31.984375,
+          31.765625
+        ]
+      },
+      "cpu_median": {
+        "old": 32.8125,
+        "new": 31.765625
+      }
+    },
+    {
+      "family": "crossing",
+      "seed": 20264307,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "probe": "features",
+      "rows": 10,
+      "sha256": "5f6811c20d4e60315cdf62d48e49aeaa107cbad87d36044eb1db3c86be1c501c",
+      "elapsed": {
+        "old": [
+          14.8125,
+          14.34375,
+          14.546875
+        ],
+        "new": [
+          14.265625,
+          14.28125,
+          14.578125
+        ]
+      },
+      "cpu_median": {
+        "old": 14.546875,
+        "new": 14.28125
+      }
+    },
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "probe": "features",
+      "rows": 34,
+      "sha256": "b5603048545a2e9877314ac47347a18d8fe6ebba8201dd3c73b54ddf4147d1eb",
+      "elapsed": {
+        "old": [
+          18.21875,
+          18.359375,
+          18.21875
+        ],
+        "new": [
+          18.109375,
+          18.390625,
+          18.28125
+        ]
+      },
+      "cpu_median": {
+        "old": 18.21875,
+        "new": 18.28125
+      }
+    },
+    {
+      "family": "ridge",
+      "seed": 20264308,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "probe": "phases",
+      "rows": 8,
+      "sha256": "ed436fae0eef558ce69d607ba1727aa0f60e2306befe4d784d9107922ebde4ab",
+      "elapsed": {
+        "old": [
+          17.078125
+        ],
+        "new": [
+          16.84375
+        ]
+      },
+      "cpu_median": {
+        "old": 17.078125,
+        "new": 16.84375
+      }
+    },
+    {
+      "family": "open",
+      "seed": 20264301,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "probe": "labels",
+      "rows": 8,
+      "sha256": "9c8b831f88da9510c969e3511686f6136e8dc3456bbe9027ca55876aac15fdd6",
+      "elapsed": {
+        "old": [
+          4.765625
+        ],
+        "new": [
+          4.96875
+        ]
+      },
+      "cpu_median": {
+        "old": 4.765625,
+        "new": 4.96875
+      }
+    }
+  ]
+}

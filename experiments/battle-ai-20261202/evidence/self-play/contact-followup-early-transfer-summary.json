@@ -1,0 +1,158 @@
+{
+  "run": "rts-vox-followup-early-transfer-v1",
+  "generation": "e10b14a137eb525434dcf996884b5198266f10c01257546e0923c03f88ee3276",
+  "report": 30,
+  "raw_sha256": "394cae06effe6fed661620cf6496e8b93eebc63541dd60c4a2d2c149d4c87145",
+  "assets": {
+    "scorer": "e9eac495b41d15a11ed6caf936cf1104882c1737235fe929e7d5f07c3d35d9f1",
+    "source": "9b161c34e4f738fdd7ecf5175630879fde5f7adc6999a2d94860ceeecf91964e",
+    "frozen_weights": "b3ec2a69846884ac26a6e4ae00846b01ca042e359aca6ec38dd690b73de08a26",
+    "actor_transfer_index": "d58a580f93fc3ed118d065b183dba04c6227690c726f8c261fb1396ba573f861",
+    "actor_transfer_reader": "2107c498da4d13941ca099d48df8e23301cd2b616d8fe137fa41e6d97114ff49",
+    "early_selection": "43355fe5ba9153d87e5269ddafd6336e1948bef1c6c44b2e46eebdc2d709d662",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "held_reader": "64c6574780cd98c3c8b4e3887c6445e1d1712af2ce3282b5e03113bc2d3ce045",
+    "archive": "07f5e5d7cf4ab75a11baa4bddbb2c6403a86a1a4782fd3d9eca9b67d9300fec8"
+  },
+  "modes": [
+    "fixed-160-2",
+    "early-fixed",
+    "early-margin",
+    "early-actor-margin"
+  ],
+  "summary": {
+    "games": 32,
+    "points": {
+      "fixed-160-2": 0.8125,
+      "early-fixed": 0.8125,
+      "early-margin": 0.765625,
+      "early-actor-margin": 0.75
+    },
+    "forecast_ticks": {
+      "fixed-160-2": 28689,
+      "early-fixed": 31488,
+      "early-margin": 31252,
+      "early-actor-margin": 31310
+    },
+    "distance": {
+      "approach": {
+        "fixed-160-2": 0.8125,
+        "early-fixed": 0.78125,
+        "early-margin": 0.71875,
+        "early-actor-margin": 0.6875
+      },
+      "close": {
+        "fixed-160-2": 0.8125,
+        "early-fixed": 0.84375,
+        "early-margin": 0.8125,
+        "early-actor-margin": 0.8125
+      }
+    },
+    "comparisons": {
+      "early-fixed/fixed-160-2": {
+        "delta_points": 0.0,
+        "seeds": 8,
+        "exact_one_sided_p": 0.75,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 1,
+        "regressed_games": 1,
+        "points": {
+          "early-fixed": 0.8125,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "early-fixed": 31488,
+          "fixed-160-2": 28689
+        },
+        "p_holm": 1.0
+      },
+      "early-margin/fixed-160-2": {
+        "delta_points": -0.046875,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 0,
+        "regressed_games": 2,
+        "points": {
+          "early-margin": 0.765625,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "early-margin": 31252,
+          "fixed-160-2": 28689
+        },
+        "p_holm": 1.0
+      },
+      "early-actor-margin/fixed-160-2": {
+        "delta_points": -0.0625,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 0,
+        "regressed_games": 3,
+        "points": {
+          "early-actor-margin": 0.75,
+          "fixed-160-2": 0.8125
+        },
+        "forecast_ticks": {
+          "early-actor-margin": 31310,
+          "fixed-160-2": 28689
+        },
+        "p_holm": 1.0
+      },
+      "early-margin/early-fixed": {
+        "delta_points": -0.046875,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 0,
+        "regressed_games": 2,
+        "points": {
+          "early-margin": 0.765625,
+          "early-fixed": 0.8125
+        },
+        "forecast_ticks": {
+          "early-margin": 31252,
+          "early-fixed": 31488
+        },
+        "p_holm": 1.0
+      },
+      "early-actor-margin/early-fixed": {
+        "delta_points": -0.0625,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 3,
+        "minimum_attainable_p": 0.125,
+        "improved_games": 0,
+        "regressed_games": 3,
+        "points": {
+          "early-actor-margin": 0.75,
+          "early-fixed": 0.8125
+        },
+        "forecast_ticks": {
+          "early-actor-margin": 31310,
+          "early-fixed": 31488
+        },
+        "p_holm": 1.0
+      }
+    }
+  },
+  "work": {
+    "new_previews": 13,
+    "new_labels": 2,
+    "preview_cpu": 102.34375,
+    "label_cpu": 19.125
+  },
+  "tables_checked": 10
+}
