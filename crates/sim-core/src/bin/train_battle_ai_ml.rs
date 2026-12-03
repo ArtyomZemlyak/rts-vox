@@ -99,6 +99,8 @@ mod joint_actions;
 mod formation;
 #[path = "train_battle_ai_ml/opening_checkpoints.rs"]
 mod opening_checkpoints;
+#[path = "train_battle_ai_ml/actor_telemetry.rs"]
+mod actor_telemetry;
 
 const FLOOR: i32 = 16;
 const TARGET_PAIR_HEADER: &str =
@@ -3453,10 +3455,11 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
     println!("META_ORDER_FEATURES {} {}", jobs.len(), league.action_count());
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct MetaOpeningCheckpoint {
     elapsed: u32,
     outcomes: [MatchOutcome; 2],
+    actors: Option<[Vec<actor_telemetry::ActorFrame>; 2]>,
 }
 
 fn collect_meta_opening_checkpoints(
@@ -3465,12 +3468,14 @@ fn collect_meta_opening_checkpoints(
     world: &BlastRange,
     command_tick: u32,
     terminal: bool,
+    actor_trace: bool,
 ) {
     let elapsed = world.tick - command_tick;
     let count = requested[trace.len()..].iter().take_while(|&&tick| terminal || tick <= elapsed).count();
     if count > 0 {
         trace.extend(std::iter::repeat_n(MetaOpeningCheckpoint {
             elapsed, outcomes: [assess_match(world, true), assess_match(world, false)],
+            actors: actor_trace.then(|| [true, false].map(|allied| actor_telemetry::frame(world, allied))),
         }, count));
     }
 }
@@ -3524,11 +3529,12 @@ fn write_meta_action_table(
     preview: bool,
     store: Option<&opening_checkpoints::Store>,
     hash_end: bool,
+    actor_trace: bool,
 ) {
     let actions = league.action_count();
     let all_actions: Vec<_> = (0..actions).collect();
     let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused,
-                    trace: &[MetaOpeningCheckpoint], state_hash: Option<u64>| {
+                    trace: &[MetaOpeningCheckpoint], state_hash: Option<u64>, proposals: &[Decision]| {
         let side = if allied { "Allied" } else { "Enemy" };
         let features = &sample.features[..league.learner.feature_count];
         let mut row = format!(
@@ -3554,6 +3560,22 @@ fn write_meta_action_table(
                     .unwrap();
             }
             row.push(']');
+        }
+        if actor_trace {
+            let moves: Vec<_> = proposals.iter().filter_map(|decision| match decision.order {
+                AiOrder::Move([x, z]) => Some([decision.actor as i64, i64::from(x), i64::from(z)]),
+                _ => None,
+            }).collect();
+            let attacks: Vec<_> = proposals.iter().filter_map(|decision| match decision.order {
+                AiOrder::Attack(target) => Some([decision.actor, target]),
+                _ => None,
+            }).collect();
+            let side = usize::from(!allied);
+            let frames: Vec<_> = trace.iter().map(|sample| {
+                let frames = sample.actors.as_ref().expect("opening actor checkpoint");
+                [&frames[side], &frames[1 - side]]
+            }).collect();
+            write!(row, "\t[{moves:?},{attacks:?}]\t{frames:?}").unwrap();
         }
         row.push('\n');
         row
@@ -3589,7 +3611,7 @@ fn write_meta_action_table(
                         let mut trace = Vec::with_capacity(checkpoints.len());
                         let command_tick = sample.tick;
                         let mut observe = |world: &BlastRange| {
-                            collect_meta_opening_checkpoints(&mut trace, checkpoints, world, command_tick, false);
+                            collect_meta_opening_checkpoints(&mut trace, checkpoints, world, command_tick, false, actor_trace);
                         };
                         let after_step: Option<&mut StepObserver<'_>> = if checkpoints.is_empty() {
                             None
@@ -3605,9 +3627,12 @@ fn write_meta_action_table(
                             sample.accepted = accepted;
                             finish_contact_range(saved, complete_end, None)
                         } else {
+                            if actor_trace {
+                                world.battle.trace_fire(true);
+                            }
                             finish_meta_opening_orders(world, ticks, league.order_ticks, orders.clone(), &mut sample, after_step)
                         };
-                        collect_meta_opening_checkpoints(&mut trace, checkpoints, &world, command_tick, true);
+                        collect_meta_opening_checkpoints(&mut trace, checkpoints, &world, command_tick, true, actor_trace);
                         let outcomes = [assess_match(&world, true), assess_match(&world, false)];
                         let saved = if preview && world.tick < complete_end && both_sides_armed(&world) {
                             store.and_then(|s| s.save(pair, cache.len(), &world, sample.accepted))
@@ -3622,7 +3647,8 @@ fn write_meta_action_table(
                     };
                     let trial = &cache[index];
                     sample.accepted = trial.accepted;
-                    rows.push_str(&row_text(arena, allied, trial.outcomes[side], &sample, reused, &trial.trace, trial.state_hash));
+                    rows.push_str(&row_text(arena, allied, trial.outcomes[side], &sample, reused, &trial.trace, trial.state_hash,
+                                            &trial.orders.proposals));
                     if let Some(saved) = trial.saved {
                         aliases.push_str(&saved.alias(&arena.name, allied, action));
                     }
@@ -3640,7 +3666,7 @@ fn write_meta_action_table(
                 panic!("each meta action must be selected once");
             };
             assert_eq!(sample.action, action);
-            (row_text(arena, allied, outcome, sample, false, &[], None), String::new(), 0)
+            (row_text(arena, allied, outcome, sample, false, &[], None, &[]), String::new(), 0)
         }).collect()
     };
     let mut report = String::from("arena\tside\ttick\taction\twin\tscore\tfeatures");
@@ -3652,6 +3678,9 @@ fn write_meta_action_table(
     }
     if !checkpoints.is_empty() {
         report.push_str("\tphase_trace");
+    }
+    if actor_trace {
+        report.push_str("\topening_orders\tactor_frames");
     }
     report.push('\n');
     let mut aliases = String::new();
@@ -3697,6 +3726,7 @@ fn rollout_meta(args: &[String]) {
     let mut family = None;
     let mut checkpoint_mode = None;
     let mut hash_end = false;
+    let mut actor_trace = false;
     for path in &args[9..] {
         if path == "--mixed-armies" {
             mixed_armies = true;
@@ -3763,6 +3793,10 @@ fn rollout_meta(args: &[String]) {
             hash_end = true;
             continue;
         }
+        if path == "--meta-order-actor-trace" {
+            actor_trace = true;
+            continue;
+        }
         if let Some(path) = path.strip_prefix("--meta-order-plan=") {
             assert!(action_plan.replace(path).is_none(), "opening action plan may be specified once");
             continue;
@@ -3805,6 +3839,7 @@ fn rollout_meta(args: &[String]) {
     assert!(action_plan.is_none() || (action_table && order_actions), "opening plan requires an order action table");
     assert!(!partial_plan || action_plan.is_some(), "partial opening plans require --meta-order-plan");
     assert!(!preview || !checkpoints.is_empty(), "opening preview requires checkpoints");
+    assert!(!actor_trace || preview, "opening actor traces require an opening preview");
     assert!(!(hash_end || checkpoint_mode.is_some()) || (action_table && order_actions),
             "opening state hashes and saved checkpoints require an order action table");
     match checkpoint_mode.as_ref() {
@@ -3839,7 +3874,7 @@ fn rollout_meta(args: &[String]) {
     if action_table {
         let plan = action_plan.map(|path| meta_opening_action_plan(path, &jobs, actions, partial_plan));
         let store = checkpoint_mode.map(|mode| opening_checkpoints::Store::open(mode, args));
-        write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview, store.as_ref(), hash_end);
+        write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview, store.as_ref(), hash_end, actor_trace);
         return;
     }
     let results: Vec<_> = jobs

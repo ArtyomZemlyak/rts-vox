@@ -1,0 +1,337 @@
+{
+  "scope": "Actor observation ablation on identical opening forecasts with archival terminal labels.",
+  "looplab": {
+    "run_id": "rts-vox-meta-actor-value-v1",
+    "generation": "104345c5cd905f7def6eee67c34a5d4f37330e74465da9d0575373ed4c7013cd",
+    "inject": {
+      "command_id": "cmd_21af72121656e56d1fce1c9369894c83",
+      "event_seq": 8
+    },
+    "report_event_seq": 31,
+    "report_http_status": 200,
+    "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c"
+  },
+  "raw_index": {
+    "file": "meta-opening-actor-value-index.json",
+    "sha256": "ebcb50995cf2162f7f4af7c3921f0f5f0bd52437434c75746985076e3f1825c5"
+  },
+  "archived_outcomes": "f366ba4fe8f5cd4fc1f7ba5b6217fee801d5f067bd1ddeee27d7b7474a3ee9fa",
+  "scorer_sha256": "6ad46a41d6060d653fd926ed78df4961418f2f074bb11913a0d70eebf31933c8",
+  "worker_sha256": "c38f7fa15aeeddc23a571557f44de22140d851cb42d927d565a4a6014aa84f99",
+  "smoke_sha256": "5a71cb331ef56cae7e6b15082f2a1d3eadfb2c74bcfddd4ade97ad9ee802ce69",
+  "tests_sha256": "91ba7cf241655d081d1e36090b1f23f18429b9120467acc1bcc0080ebdd7572f",
+  "release_smoke_sha256": "ccc9a3c369146313b23024184136b4a9717fe11cb0d932e19ac4b70d14125656",
+  "training": {
+    "groups": {
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.6833333333333333,
+          "aggregate": 0.65,
+          "actors": 0.675,
+          "aggregate-and-actors": 0.6416666666666667
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.6,
+          "aggregate": 0.5833333333333334,
+          "actors": 0.5916666666666667,
+          "aggregate-and-actors": 0.6083333333333333
+        },
+        "v18": {
+          "fixed-320": 0.725,
+          "aggregate": 0.7083333333333334,
+          "actors": 0.7166666666666667,
+          "aggregate-and-actors": 0.6916666666666667
+        }
+      },
+      "family": {
+        "crossing": {
+          "fixed-320": 0.7777777777777778,
+          "aggregate": 0.7222222222222222,
+          "actors": 0.7222222222222222,
+          "aggregate-and-actors": 0.6944444444444444
+        },
+        "open": {
+          "fixed-320": 0.7916666666666666,
+          "aggregate": 0.7916666666666666,
+          "actors": 0.7916666666666666,
+          "aggregate-and-actors": 0.7638888888888888
+        },
+        "ridge": {
+          "fixed-320": 0.7222222222222222,
+          "aggregate": 0.6666666666666666,
+          "actors": 0.7361111111111112,
+          "aggregate-and-actors": 0.7222222222222222
+        },
+        "shield": {
+          "fixed-320": 0.5833333333333334,
+          "aggregate": 0.5833333333333334,
+          "actors": 0.5833333333333334,
+          "aggregate-and-actors": 0.5833333333333334
+        },
+        "spider": {
+          "fixed-320": 0.4722222222222222,
+          "aggregate": 0.4722222222222222,
+          "actors": 0.4722222222222222,
+          "aggregate-and-actors": 0.4722222222222222
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "aggregate": {
+          "delta_points": -0.022222222222222223,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "actors": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "aggregate-and-actors": {
+          "delta_points": -0.022222222222222223,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "ridge": {
+        "aggregate": {
+          "delta_points": -0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "actors": {
+          "delta_points": 0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "aggregate-and-actors": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": 49044,
+    "changed_orders": {
+      "fixed-320": 0,
+      "aggregate": 8,
+      "actors": 5,
+      "aggregate-and-actors": 10
+    },
+    "changed_outcomes": {
+      "aggregate/v18/+0": 59,
+      "actors/v18/+0": 58,
+      "aggregate-and-actors/v18/+0": 57,
+      "aggregate/salvo/+0": 58,
+      "actors/salvo/+0": 58,
+      "aggregate-and-actors/salvo/+0": 57,
+      "aggregate/salvo-or-pressure/+0": 59,
+      "actors/salvo-or-pressure/+0": 59,
+      "aggregate-and-actors/salvo-or-pressure/+0": 58,
+      "aggregate-and-actors/v18/-1": 3,
+      "aggregate-and-actors/salvo/-1": 3,
+      "aggregate-and-actors/salvo-or-pressure/+1": 1,
+      "aggregate-and-actors/salvo-or-pressure/-1": 1,
+      "actors/v18/+1": 1,
+      "actors/salvo/+1": 1,
+      "actors/salvo-or-pressure/-1": 1,
+      "aggregate/v18/-1": 1,
+      "actors/v18/-1": 1,
+      "aggregate/salvo/-1": 2,
+      "actors/salvo/-1": 1,
+      "aggregate/salvo-or-pressure/-1": 1
+    }
+  },
+  "transfer": {
+    "groups": {
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.75,
+          "aggregate": 0.7416666666666667,
+          "actors": 0.75,
+          "aggregate-and-actors": 0.7416666666666667
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.7333333333333333,
+          "aggregate": 0.725,
+          "actors": 0.7416666666666667,
+          "aggregate-and-actors": 0.7166666666666667
+        },
+        "v18": {
+          "fixed-320": 0.775,
+          "aggregate": 0.7583333333333333,
+          "actors": 0.75,
+          "aggregate-and-actors": 0.7416666666666667
+        }
+      },
+      "family": {
+        "crossing": {
+          "fixed-320": 0.9027777777777778,
+          "aggregate": 0.9027777777777778,
+          "actors": 0.9027777777777778,
+          "aggregate-and-actors": 0.9027777777777778
+        },
+        "open": {
+          "fixed-320": 0.875,
+          "aggregate": 0.8194444444444444,
+          "actors": 0.8333333333333334,
+          "aggregate-and-actors": 0.7638888888888888
+        },
+        "ridge": {
+          "fixed-320": 0.6111111111111112,
+          "aggregate": 0.6111111111111112,
+          "actors": 0.6111111111111112,
+          "aggregate-and-actors": 0.6111111111111112
+        },
+        "shield": {
+          "fixed-320": 0.5416666666666666,
+          "aggregate": 0.5416666666666666,
+          "actors": 0.5555555555555556,
+          "aggregate-and-actors": 0.5555555555555556
+        },
+        "spider": {
+          "fixed-320": 0.8333333333333334,
+          "aggregate": 0.8333333333333334,
+          "actors": 0.8333333333333334,
+          "aggregate-and-actors": 0.8333333333333334
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "aggregate": {
+          "delta_points": -0.011111111111111112,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "actors": {
+          "delta_points": -0.005555555555555556,
+          "seeds": 6,
+          "exact_one_sided_p": 0.875
+        },
+        "aggregate-and-actors": {
+          "delta_points": -0.019444444444444445,
+          "seeds": 6,
+          "exact_one_sided_p": 0.875
+        }
+      },
+      "ridge": {
+        "aggregate": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "actors": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "aggregate-and-actors": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": 46844,
+    "changed_orders": {
+      "fixed-320": 0,
+      "aggregate": 7,
+      "actors": 6,
+      "aggregate-and-actors": 12
+    },
+    "changed_outcomes": {
+      "aggregate/v18/+0": 59,
+      "actors/v18/+0": 58,
+      "aggregate-and-actors/v18/+0": 58,
+      "aggregate/salvo/+0": 59,
+      "actors/salvo/+0": 60,
+      "aggregate-and-actors/salvo/+0": 57,
+      "aggregate/salvo-or-pressure/+0": 59,
+      "actors/salvo-or-pressure/+0": 59,
+      "aggregate-and-actors/salvo-or-pressure/+0": 57,
+      "aggregate/v18/-1": 1,
+      "actors/v18/-1": 2,
+      "aggregate-and-actors/v18/-1": 2,
+      "aggregate/salvo/-1": 1,
+      "aggregate-and-actors/salvo/-1": 2,
+      "aggregate/salvo-or-pressure/-1": 1,
+      "aggregate-and-actors/salvo-or-pressure/-1": 2,
+      "aggregate-and-actors/salvo/+1": 1,
+      "actors/salvo-or-pressure/+1": 1,
+      "aggregate-and-actors/salvo-or-pressure/+1": 1
+    }
+  },
+  "recoveries_by_family": {
+    "crossing": {
+      "starts": 12,
+      "recoverable": 1,
+      "aggregate/improved": 0,
+      "aggregate/regressed": 0,
+      "actors/improved": 0,
+      "actors/regressed": 0,
+      "aggregate-and-actors/improved": 0,
+      "aggregate-and-actors/regressed": 0
+    },
+    "open": {
+      "starts": 12,
+      "recoverable": 1,
+      "aggregate/improved": 0,
+      "aggregate/regressed": 1,
+      "actors/improved": 0,
+      "actors/regressed": 2,
+      "aggregate-and-actors/improved": 1,
+      "aggregate-and-actors/regressed": 2
+    },
+    "ridge": {
+      "starts": 12,
+      "recoverable": 4,
+      "aggregate/improved": 0,
+      "aggregate/regressed": 0,
+      "actors/improved": 0,
+      "actors/regressed": 0,
+      "aggregate-and-actors/improved": 0,
+      "aggregate-and-actors/regressed": 0
+    },
+    "shield": {
+      "starts": 12,
+      "recoverable": 2,
+      "aggregate/improved": 0,
+      "aggregate/regressed": 0,
+      "actors/improved": 1,
+      "actors/regressed": 0,
+      "aggregate-and-actors/improved": 1,
+      "aggregate-and-actors/regressed": 0
+    },
+    "spider": {
+      "starts": 12,
+      "recoverable": 0,
+      "aggregate/improved": 0,
+      "aggregate/regressed": 0,
+      "actors/improved": 0,
+      "actors/regressed": 0,
+      "aggregate-and-actors/improved": 0,
+      "aggregate-and-actors/regressed": 0
+    }
+  },
+  "held_observations": {
+    "branches": 180,
+    "with_initial_moves": 119,
+    "with_initial_attacks": 92,
+    "with_moving": 159,
+    "with_weapon_reload": 180,
+    "with_target": 180
+  },
+  "native_cpu_seconds": 539.359375,
+  "verified_tables": 48,
+  "preview_rows": 360,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 37.98464999999851,
+      "cuda": 24.07909999601543
+    },
+    "coefficient_parity": true
+  }
+}
