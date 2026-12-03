@@ -1,0 +1,197 @@
+{
+  "assets": {
+    "scorer": "2366f178db9f4fe104723821105d3f1c1ef12b8ff156c2c195e6269a7344a2ae",
+    "source": "db4b3b13b4ea6b4fa757b8b4999d02f63220521909819057223474d4d425e15c",
+    "reference": "25a8908482c8373c978f99e5b78cfac60e596a4ab40556e83f0b1d183cc08d60",
+    "reader": "c89e6667f31ff3a51abdaa427cdd161a8e92da19936b1244df215f65cba1d9f1",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "extension": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "worker": "d5d40248ecbdd70ede476648b5b00e29c61f0e344d2a0c7336d9c641733200f5",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07"
+  },
+  "summary": {
+    "games": 80,
+    "baseline": 0.8125,
+    "opportunities": 0,
+    "harmful": 4,
+    "same": 104,
+    "anchor_opportunities": 0,
+    "anchor_oracle": 0.8125,
+    "oracle": 0.8125
+  },
+  "new_branches": 2,
+  "cpu_seconds": 22.78125,
+  "run": "rts-vox-followup-finalist-swaps-v1",
+  "report_version": 30,
+  "index_sha256": "41e22d2ad6276e36b8e5609df64bfcaac65b9ad9ff907b4dbd781d04067607b7",
+  "verified_new_tables": {
+    "finalist-swaps-ridge-20264448-v18.tsv": "c6b901da5f6ae8029b08815f04131e0996780ba2ecca4034c0846c78131e14d3",
+    "finalist-swaps-ridge-20264453-v18.tsv": "80085000364f8f43eeb5a919fab0f994ab32b4cc39b93debe978e182ae78a447"
+  },
+  "changed_cases": [
+    {
+      "seed": 20264446,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "baseline": [
+        1,
+        0,
+        0
+      ],
+      "points": 1,
+      "alternatives": [
+        {
+          "keep": [
+            1,
+            0,
+            2
+          ],
+          "drop": [
+            1,
+            0,
+            0
+          ],
+          "add": [
+            1,
+            0,
+            1
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "delta_ticks": 0,
+          "retains_leader": true,
+          "outcome": -1
+        }
+      ]
+    },
+    {
+      "seed": 20264448,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "baseline": [
+        1,
+        0,
+        0
+      ],
+      "points": 1,
+      "alternatives": [
+        {
+          "keep": [
+            1,
+            0,
+            5
+          ],
+          "drop": [
+            1,
+            0,
+            0
+          ],
+          "add": [
+            1,
+            0,
+            1
+          ],
+          "action": [
+            1,
+            0,
+            5
+          ],
+          "delta_ticks": 0,
+          "retains_leader": false,
+          "outcome": 0
+        }
+      ]
+    },
+    {
+      "seed": 20264449,
+      "family": "shield",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "side": "Allied",
+      "baseline": [
+        1,
+        0,
+        2
+      ],
+      "points": 1,
+      "alternatives": [
+        {
+          "keep": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            2
+          ],
+          "add": [
+            1,
+            0,
+            1
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "delta_ticks": 0,
+          "retains_leader": true,
+          "outcome": -1
+        }
+      ]
+    },
+    {
+      "seed": 20264454,
+      "family": "shield",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Enemy",
+      "baseline": [
+        1,
+        0,
+        1
+      ],
+      "points": 1,
+      "alternatives": [
+        {
+          "keep": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            1
+          ],
+          "add": [
+            1,
+            0,
+            3
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "delta_ticks": 0,
+          "retains_leader": true,
+          "outcome": 0
+        }
+      ]
+    }
+  ]
+}

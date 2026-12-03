@@ -1,0 +1,1412 @@
+{
+  "assets": {
+    "scorer": "bc39ead9849364cc5167322c5e32c444544d4b394b4f18107ece2ffb81f2acd7",
+    "source": "310b805edb252746208a6ac9626d810ad5bec85ba4b813d3f94cb493e8153112",
+    "reader": "b236e0f965db59cff0d431beee9bf1f554ca3cf6febad274ccc0e50f1622f37d",
+    "scout": "6614cce371ba1a8dbf5e0511a8cd3b71c27e11a3ae3340bfd212f34fc39ebe52",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "model": "271de0ef20289ba4af5bb984ed44d6c8dfb0190df2641038182d7cc300a2e6ce",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "worker": "72cc182d67d5969f6f1df5c4f5c51edb31007befdc98d3eef54546f7c9b2eb4c",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07"
+  },
+  "overall": {
+    "games": 160,
+    "points": {
+      "fixed_max": 0.809375,
+      "all_orders_max": 0.878125,
+      "baseline": 0.775,
+      "oracle": 0.81875
+    },
+    "groups": {
+      "route": {
+        "proposed": 147,
+        "improved": 1,
+        "harmed": 4
+      },
+      "target": {
+        "proposed": 120,
+        "improved": 4,
+        "harmed": 3
+      },
+      "pair": {
+        "proposed": 136,
+        "improved": 6,
+        "harmed": 3
+      }
+    },
+    "oracle_improved": 10,
+    "cpu_seconds": 1743.828125
+  },
+  "reports": {
+    "current": {
+      "games": 80,
+      "points": {
+        "fixed_max": 0.85,
+        "all_orders_max": 0.88125,
+        "baseline": 0.83125,
+        "oracle": 0.85625
+      },
+      "groups": {
+        "route": {
+          "proposed": 74,
+          "improved": 0,
+          "harmed": 1
+        },
+        "target": {
+          "proposed": 59,
+          "improved": 1,
+          "harmed": 1
+        },
+        "pair": {
+          "proposed": 66,
+          "improved": 2,
+          "harmed": 1
+        }
+      },
+      "oracle_improved": 3,
+      "cpu_seconds": 743.890625
+    },
+    "recorded": {
+      "games": 80,
+      "points": {
+        "fixed_max": 0.76875,
+        "all_orders_max": 0.875,
+        "baseline": 0.71875,
+        "oracle": 0.78125
+      },
+      "groups": {
+        "route": {
+          "proposed": 73,
+          "improved": 1,
+          "harmed": 3
+        },
+        "target": {
+          "proposed": 61,
+          "improved": 3,
+          "harmed": 2
+        },
+        "pair": {
+          "proposed": 70,
+          "improved": 4,
+          "harmed": 2
+        }
+      },
+      "oracle_improved": 7,
+      "cpu_seconds": 999.9375
+    }
+  },
+  "run": "rts-vox-followup-menu-expansion-v1",
+  "report_version": 30,
+  "index_sha256": "9a8d099a9b18afbfe372b3ff8389755e47fbe7ea90bcc195d3df793aee75f8f9",
+  "verified_new_tables": {
+    "expanded-extended-phases-current-followup-open-20264301-rules.tsv": "6185ecc5ba52294decb275391b2b53cc9c426f7b4139a112de5ad8aaa399a7bd",
+    "expanded-extended-phases-current-followup-open-20264301-v18.tsv": "6185ecc5ba52294decb275391b2b53cc9c426f7b4139a112de5ad8aaa399a7bd",
+    "expanded-extended-phases-current-followup-crossing-20264302-rules.tsv": "a87b207c2588e08c41a9a9eb2ac40b10837d108e242bd4944251c042a2c83b79",
+    "expanded-extended-phases-current-followup-crossing-20264302-v18.tsv": "609b0cea7102c374686a14dfe654f06b13efb29d633a0f8dcf9ed4ed374dd2ee",
+    "expanded-extended-phases-current-followup-ridge-20264303-rules.tsv": "ede6d50c1d2d8c98f8980ade819eae461698db42a8bf38be6969df0a2c737627",
+    "expanded-extended-phases-current-followup-ridge-20264303-v18.tsv": "d739625d0061b3ee0ab18d136e23ba8530643c446cc29c3b067877d15428fcbb",
+    "expanded-extended-phases-current-followup-shield-20264304-rules.tsv": "eabff4d347ab0a2dc85d5604523bae9690c4b701c6f0d8b497cdaf39d857d0cd",
+    "expanded-extended-phases-current-followup-shield-20264304-v18.tsv": "f77c16dc6e6a763c37fac2a2efb08b1bfffe3c0395692a6f62412033efeb26af",
+    "expanded-extended-phases-current-followup-spider-20264305-rules.tsv": "b58d21affaa8f73f93872466d02cd96122fbab831a2ef35bdde43f4b302b701f",
+    "expanded-extended-phases-current-followup-spider-20264305-v18.tsv": "6f0e2591e7fa784ceb8668ac4c3026905b93ac69a0529f15a765b257ff1a6688",
+    "expanded-extended-phases-current-followup-open-20264306-rules.tsv": "b5e89156b0e43966d15fa08ee5258a2e12ef3b047f343a0b307f157eab392ded",
+    "expanded-extended-phases-current-followup-open-20264306-v18.tsv": "d1a6a22df5bae7075a5f2b29d61c5c82aea2cc22a2bbe71b2904a4efdb0a68e8",
+    "expanded-extended-phases-current-followup-crossing-20264307-rules.tsv": "72cd702e005ac47f9a2c9dc37ee7ea9a208715fcbfbd81bbfdf93810620cb09f",
+    "expanded-extended-phases-current-followup-crossing-20264307-v18.tsv": "c93a487c2fff5466049bc03533b24a5d804c2cfbd9c732e9364e47ef7f3f8bcb",
+    "expanded-extended-phases-current-followup-ridge-20264308-rules.tsv": "2605f169079d0b74ac7320e397dd06bdd726ed58a6a96b00e4aa7790ba2fca90",
+    "expanded-extended-phases-current-followup-ridge-20264308-v18.tsv": "c56f175a247111d16e050eea05c6da0f4acdf10f9fbbc57d37bd512ac52d89c1",
+    "expanded-extended-phases-current-followup-shield-20264309-rules.tsv": "82bf6f9ea4f88e0449bbc8cfcd2db50214fa34535cf51a56188d6d804cda34ae",
+    "expanded-extended-phases-current-followup-shield-20264309-v18.tsv": "11f31c70b91bb0889e7928cf2349ebfeca0d21255700a3c65197b309fed1ad16",
+    "expanded-extended-phases-current-followup-spider-20264310-rules.tsv": "a155c7dd01e19af868795f3ebfd96670526e9846f245ed8afd85ed77fb57a2a9",
+    "expanded-extended-phases-current-followup-spider-20264310-v18.tsv": "bda3022b46d29a01e550f3eb4065af574f2d4c631f2466122c3c5f987f0b7e01",
+    "expanded-extended-phases-current-followup-open-20264311-rules.tsv": "a6d83a27b13f8ec418fc5cb152051731c345059a5b4a0948a029eeb686d9956b",
+    "expanded-extended-phases-current-followup-open-20264311-v18.tsv": "026b7001f2e4053c798e520d5aa68a527a1597ccee0a5b8f3285e12b154cf747",
+    "expanded-extended-phases-current-followup-crossing-20264312-rules.tsv": "3c4808ca712d6fb0691eb360df9b051b744be490d6e066e0ee29fdb366dc4b8a",
+    "expanded-extended-phases-current-followup-crossing-20264312-v18.tsv": "5d777952114ac39fb070512ff14d9005b3861444f4c67d1e370b580724adf6dc",
+    "expanded-extended-phases-current-followup-ridge-20264313-rules.tsv": "cd2d8c4d3ebec5f11a0672c5657defbadc623354c82622527934d89ee5661de7",
+    "expanded-extended-phases-current-followup-ridge-20264313-v18.tsv": "313f9aa794c320f149a90888eb2c565e3f70d70f26eac7e7205b8cf6b5ccbee9",
+    "expanded-extended-phases-current-followup-shield-20264314-rules.tsv": "7d4b9f3c41b5fa4d17be523a1b46845a4e64156ab051a3839001963955439841",
+    "expanded-extended-phases-current-followup-shield-20264314-v18.tsv": "bdc97545bcc9fe220e95ead01be82d1f1d57a06b5b035bb691fd5ef7dd4edb63",
+    "expanded-extended-phases-current-followup-spider-20264315-rules.tsv": "2dd5c18eab3f7f5884736d171d375a2698ab9dbe5da9dc098dad752a0bc8e1df",
+    "expanded-extended-phases-current-followup-spider-20264315-v18.tsv": "ac77ecbc365874c4c5d00dcf397e13c2143ab81afe8546046246e862181a3517",
+    "expanded-extended-phases-current-followup-open-20264316-rules.tsv": "658207fdd1ca73b1fe5d9a173cd5f80459e4ff6faf5baa040ff7f0f7cf65df86",
+    "expanded-extended-phases-current-followup-open-20264316-v18.tsv": "2830108211acfebe160bf41e613bc9f595435beb34133df27e3001d8ee13ea7a",
+    "expanded-extended-phases-current-followup-crossing-20264317-rules.tsv": "97e4e5ae8b2ff1c8fd8b4d71368a14af155814166391332d12b3e5a7bcde81ed",
+    "expanded-extended-phases-current-followup-crossing-20264317-v18.tsv": "288e0a6fa8ed85951739633600e980868aed535ae40a3dd0773a448c06f4a8f8",
+    "expanded-extended-phases-current-followup-ridge-20264318-rules.tsv": "48ea92651bbd117f603be5d07a6be28f127b85aa6f15a2d360d0c076933d3303",
+    "expanded-extended-phases-current-followup-ridge-20264318-v18.tsv": "d924146e4d4cb1c0e6c3c7f1317a6f0c4b99850c556c3c701bc16b93cf3591b9",
+    "expanded-extended-phases-current-followup-shield-20264319-rules.tsv": "16335f72ec8d26a194494b961b17b253bb73207745ccd655be246ee15c57cc5e",
+    "expanded-extended-phases-current-followup-shield-20264319-v18.tsv": "c6c9dc24f71c65991e8059187a4af953580fe91acebbaa59e5356d26310b44bb",
+    "expanded-extended-phases-current-followup-spider-20264320-rules.tsv": "16816e0220123e2a8eafe808085bd29af8cfdafe6116f37e783fca5b64b4206e",
+    "expanded-extended-phases-current-followup-spider-20264320-v18.tsv": "56aaef1a9f33223028e794a05fe6e34e6039d860c935b2769fe3876656fd7283",
+    "expanded-extended-phases-recorded-followup-open-20263331-rules-forecast.tsv": "ad845aefa764ba5ae38f164a647cb1ec463fdbcdc0c47fe75e642f82c707f8cf",
+    "expanded-extended-phases-recorded-followup-open-20263331-rules-varied.tsv": "c7e03764e10b2dff257bfedb3018df2eb97402d3a27fb137be938b3b4f293fa5",
+    "expanded-extended-phases-recorded-followup-open-20263331-v18-forecast.tsv": "ad845aefa764ba5ae38f164a647cb1ec463fdbcdc0c47fe75e642f82c707f8cf",
+    "expanded-extended-phases-recorded-followup-open-20263331-v18-varied.tsv": "c7e03764e10b2dff257bfedb3018df2eb97402d3a27fb137be938b3b4f293fa5",
+    "expanded-extended-phases-recorded-followup-crossing-20263562-rules-forecast.tsv": "61fb20be74f5557660eec9627e4d9b9d308f5c160139d09fc8d3739ac897c3a1",
+    "expanded-extended-phases-recorded-followup-crossing-20263562-rules-varied.tsv": "2998b10ee6e8117a5cc4771834d0295e46f3070381f43e68261c3705f6da887d",
+    "expanded-extended-phases-recorded-followup-crossing-20263562-v18-forecast.tsv": "96b83edb5192826cab8591133c4a00eecae2862da8cd50bc4de7ab12c2bcc88b",
+    "expanded-extended-phases-recorded-followup-crossing-20263562-v18-varied.tsv": "c3e396f6f8b5baf3cd91e48e263f54b6acdecda2ece9a38ced808410eb36a126",
+    "expanded-extended-phases-recorded-followup-ridge-20263333-rules-forecast.tsv": "8d5e890662219e8c29799a04e567a6b48cb49f51f79f479c349c007572d49cee",
+    "expanded-extended-phases-recorded-followup-ridge-20263333-rules-varied.tsv": "5653c39fb76a2b3018e63eff7bfaa2fdca5465ddacd09ad127c360a856b5be7c",
+    "expanded-extended-phases-recorded-followup-ridge-20263333-v18-forecast.tsv": "95ca4bae2cd02379b3636620cc59082f703b546dd82fe339801da5c198b85116",
+    "expanded-extended-phases-recorded-followup-ridge-20263333-v18-varied.tsv": "05dd4997c444abb963ba503911148425260bea9ebfb0d67ea0b7158b670bb06b",
+    "expanded-extended-phases-recorded-followup-shield-20263564-rules-forecast.tsv": "7762a8632f8fad52401584cdb24cbb557f46e1b650e45606f5329f773709ab9a",
+    "expanded-extended-phases-recorded-followup-shield-20263564-rules-varied.tsv": "647efc12a68156b2a9c75f35bdf1f0eb5ee381d11c7a7016b6945529f77964ad",
+    "expanded-extended-phases-recorded-followup-shield-20263564-v18-forecast.tsv": "4177b8278221c8517d51abcf0f0b86c404e2a1ba66d4ef01245b31769562c798",
+    "expanded-extended-phases-recorded-followup-shield-20263564-v18-varied.tsv": "f1669795adfca3f576a88f82723ee32832343c304a987a4092d06ebfc856e592",
+    "expanded-extended-phases-recorded-followup-spider-20263325-rules-forecast.tsv": "dc07f7087982bcdbaa7ba655ff7aeb478187e2cd1d788193c0907c8597e217ea",
+    "expanded-extended-phases-recorded-followup-spider-20263325-rules-varied.tsv": "de643a9d48f8039656b35a7bd27224a115ffcc0c762160c2cd1524080510c83d",
+    "expanded-extended-phases-recorded-followup-spider-20263325-v18-forecast.tsv": "aa9eca91e54571db1a96e0b1fb6565a518591329cff4c887a0c57170d59cad01",
+    "expanded-extended-phases-recorded-followup-spider-20263325-v18-varied.tsv": "db6963a1c4e40ed327d8b791e2cb50ede5f3bf42a308929f91c737165b1e18e6",
+    "expanded-extended-phases-recorded-followup-open-20263566-rules-forecast.tsv": "07da1b99a31b368818b5ca387fdba621660785f387f5bb602e5143be30c5b6c2",
+    "expanded-extended-phases-recorded-followup-open-20263566-rules-varied.tsv": "3445f586f5f70c393d5f0b99f5956389d1cdb0937ff97b39b0ef2cca56776de1",
+    "expanded-extended-phases-recorded-followup-open-20263566-v18-forecast.tsv": "d380681b1176a017abf913d21ab01ecad34fda46067567e6bf2f226c30a67b13",
+    "expanded-extended-phases-recorded-followup-open-20263566-v18-varied.tsv": "27cd80c25d1f2e80d438a1c9e874f8949bc01297d322ec66313812763c4d6f41",
+    "expanded-extended-phases-recorded-followup-crossing-20263337-rules-forecast.tsv": "c6c7bd80f303d5c5f87ca3e2ba913ad084baaf16b08b274598c1c86b574ead13",
+    "expanded-extended-phases-recorded-followup-crossing-20263337-v18-forecast.tsv": "6b362ed4ff0a77f54f1b4c1ec68f40528d5b4464b3ce034c4aecae32aa71bfdc",
+    "expanded-extended-phases-recorded-followup-ridge-20263568-rules-forecast.tsv": "9a9e82ada060e045da676b51d55d6093e6ee7aece7b55814368643401374b771",
+    "expanded-extended-phases-recorded-followup-ridge-20263568-rules-varied.tsv": "c736a6edf4e4e1d91e3d844d186f8a20dfbd3301d72155c68b923c73225828d7",
+    "expanded-extended-phases-recorded-followup-ridge-20263568-v18-forecast.tsv": "3a163a1d886d1b90814d696a77804766845452a153a9b5e2147a4ea435250aaf",
+    "expanded-extended-phases-recorded-followup-ridge-20263568-v18-varied.tsv": "9a30e85e69192712aaeafd2c317e6f7259788f8d43018076e8154d8d1268ca52",
+    "expanded-extended-phases-recorded-followup-shield-20263339-rules-forecast.tsv": "72edbb728c753ba469d0458c6f02ebd5bed84ea99468075000af29ff6561327d",
+    "expanded-extended-phases-recorded-followup-shield-20263339-rules-varied.tsv": "2dc6851e6fa20468253cac31eff44449363250a83a32d946160a74a8d33d3afb",
+    "expanded-extended-phases-recorded-followup-shield-20263339-v18-forecast.tsv": "a12874e035435598f4f99173895d8cb5e29e41b34a6322875a5fbc2cb16246bc",
+    "expanded-extended-phases-recorded-followup-shield-20263339-v18-varied.tsv": "5faf200200882ed4e9d4a991c0876041c21cf1ca85d5ed452cfd91f420518058",
+    "expanded-extended-phases-recorded-followup-spider-20263570-rules-forecast.tsv": "5468a15cb36aad539d632d021e29262bdaa243019dfc0dce38605f6939ac3ee4",
+    "expanded-extended-phases-recorded-followup-spider-20263570-rules-varied.tsv": "313262d08bb81642396a2d4e265f8609b05d738438cf08132ebb0650f13f5ea5",
+    "expanded-extended-phases-recorded-followup-spider-20263570-v18-forecast.tsv": "599fcc03abfbeabb08bb08b025440133de314541dc7d3c345bd2116c20cc8dce",
+    "expanded-extended-phases-recorded-followup-spider-20263570-v18-varied.tsv": "3eb634ef2a706afa839296ef073081493bfcc40d59e0532834d4adebcbecb9ee"
+  },
+  "changed_cases": [
+    {
+      "seed": 20264308,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "cohort": "current",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "work": [
+          320,
+          0,
+          777,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "outcome": -1
+      },
+      "options": {
+        "pair": {
+          "added": [
+            4,
+            12,
+            14
+          ],
+          "action": [
+            4,
+            12,
+            14
+          ],
+          "work": [
+            320,
+            0,
+            774,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              4,
+              12,
+              14
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20264310,
+      "family": "spider",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "cohort": "current",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        "outcome": 0
+      },
+      "options": {
+        "target": {
+          "added": [
+            0,
+            0,
+            0
+          ],
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              0,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20264316,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "cohort": "current",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        "outcome": 1
+      },
+      "options": {
+        "route": {
+          "added": [
+            1,
+            0,
+            13
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              13
+            ]
+          ],
+          "outcome": 0
+        },
+        "target": {
+          "added": [
+            0,
+            1,
+            0
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              0,
+              1,
+              0
+            ]
+          ],
+          "outcome": 0
+        },
+        "pair": {
+          "added": [
+            4,
+            7,
+            13
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              0
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcome": 0
+        }
+      }
+    },
+    {
+      "seed": 20264318,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": true,
+      "cohort": "current",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "work": [
+          320,
+          0,
+          623,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "outcome": -1
+      },
+      "options": {
+        "pair": {
+          "added": [
+            4,
+            2,
+            11
+          ],
+          "action": [
+            4,
+            2,
+            11
+          ],
+          "work": [
+            320,
+            0,
+            773,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              4,
+              2,
+              11
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": 0
+        }
+      }
+    },
+    {
+      "seed": 20263564,
+      "family": "shield",
+      "deployment": "close",
+      "opponent": "rules",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Allied",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          4
+        ],
+        "work": [
+          195,
+          0,
+          769,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            4
+          ]
+        ],
+        "outcome": 0
+      },
+      "options": {
+        "pair": {
+          "added": [
+            4,
+            1,
+            4
+          ],
+          "action": [
+            4,
+            1,
+            4
+          ],
+          "work": [
+            195,
+            0,
+            769,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20263564,
+      "family": "shield",
+      "deployment": "close",
+      "opponent": "v18",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Allied",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          0
+        ],
+        "work": [
+          207,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "outcome": 0
+      },
+      "options": {
+        "pair": {
+          "added": [
+            4,
+            1,
+            4
+          ],
+          "action": [
+            4,
+            1,
+            4
+          ],
+          "work": [
+            207,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              4,
+              1,
+              4
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20263566,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Allied",
+      "baseline": {
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "work": [
+          244,
+          0,
+          648,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "outcome": -1
+      },
+      "options": {
+        "pair": {
+          "added": [
+            4,
+            6,
+            7
+          ],
+          "action": [
+            4,
+            6,
+            7
+          ],
+          "work": [
+            244,
+            0,
+            725,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              4,
+              6,
+              7
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20263566,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Allied",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          4
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "outcome": 1
+      },
+      "options": {
+        "target": {
+          "added": [
+            0,
+            1,
+            0
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              0,
+              1,
+              0
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": -1
+        }
+      }
+    },
+    {
+      "seed": 20263566,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Allied",
+      "baseline": {
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "outcome": -1
+      },
+      "options": {
+        "pair": {
+          "added": [
+            4,
+            6,
+            7
+          ],
+          "action": [
+            4,
+            6,
+            7
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              4,
+              6,
+              7
+            ],
+            [
+              1,
+              0,
+              0
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20263570,
+      "family": "spider",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "outcome": 0
+      },
+      "options": {
+        "route": {
+          "added": [
+            1,
+            0,
+            4
+          ],
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "outcome": -1
+        },
+        "target": {
+          "added": [
+            2,
+            0,
+            3
+          ],
+          "action": [
+            2,
+            0,
+            3
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              3
+            ]
+          ],
+          "outcome": 1
+        },
+        "pair": {
+          "added": [
+            4,
+            1,
+            4
+          ],
+          "action": [
+            1,
+            0,
+            1
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              1,
+              4
+            ]
+          ],
+          "outcome": -1
+        }
+      }
+    },
+    {
+      "seed": 20263570,
+      "family": "spider",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "outcome": -1
+      },
+      "options": {
+        "route": {
+          "added": [
+            1,
+            0,
+            3
+          ],
+          "action": [
+            1,
+            0,
+            3
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              3
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcome": 1
+        },
+        "target": {
+          "added": [
+            0,
+            0,
+            0
+          ],
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              0,
+              0,
+              0
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    },
+    {
+      "seed": 20263570,
+      "family": "spider",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Allied",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            2
+          ]
+        ],
+        "outcome": 1
+      },
+      "options": {
+        "route": {
+          "added": [
+            1,
+            0,
+            4
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              4
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcome": -1
+        },
+        "target": {
+          "added": [
+            2,
+            0,
+            3
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              2,
+              0,
+              3
+            ],
+            [
+              1,
+              0,
+              1
+            ]
+          ],
+          "outcome": -1
+        },
+        "pair": {
+          "added": [
+            4,
+            0,
+            4
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              4,
+              0,
+              4
+            ]
+          ],
+          "outcome": -1
+        }
+      }
+    },
+    {
+      "seed": 20263570,
+      "family": "spider",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "cohort": "recorded",
+      "side": "Enemy",
+      "baseline": {
+        "action": [
+          1,
+          0,
+          2
+        ],
+        "work": [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        "finalists": [
+          [
+            1,
+            0,
+            2
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        "outcome": 0
+      },
+      "options": {
+        "route": {
+          "added": [
+            1,
+            0,
+            4
+          ],
+          "action": [
+            1,
+            0,
+            4
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              1,
+              0,
+              4
+            ]
+          ],
+          "outcome": -1
+        },
+        "target": {
+          "added": [
+            2,
+            0,
+            3
+          ],
+          "action": [
+            2,
+            0,
+            3
+          ],
+          "work": [
+            320,
+            0,
+            797,
+            0,
+            3
+          ],
+          "finalists": [
+            [
+              1,
+              0,
+              1
+            ],
+            [
+              2,
+              0,
+              3
+            ]
+          ],
+          "outcome": 1
+        }
+      }
+    }
+  ],
+  "current_families": {
+    "crossing": {
+      "games": 16,
+      "start": 0.84375,
+      "all_orders_bound": 0.875,
+      "new_slot_bound": 0.84375,
+      "best_aligned": {
+        "retarget": 0.78125,
+        "route": 0.875,
+        "joint": 0.78125,
+        "pair_moves": 0.84375
+      }
+    },
+    "open": {
+      "games": 16,
+      "start": 0.96875,
+      "all_orders_bound": 1.0,
+      "new_slot_bound": 0.96875,
+      "best_aligned": {
+        "retarget": 0.96875,
+        "route": 0.96875,
+        "joint": 0.96875,
+        "pair_moves": 1.0
+      }
+    },
+    "ridge": {
+      "games": 16,
+      "start": 0.625,
+      "all_orders_bound": 0.78125,
+      "new_slot_bound": 0.71875,
+      "best_aligned": {
+        "retarget": 0.625,
+        "route": 0.71875,
+        "joint": 0.6875,
+        "pair_moves": 0.71875
+      }
+    },
+    "shield": {
+      "games": 16,
+      "start": 0.875,
+      "all_orders_bound": 0.875,
+      "new_slot_bound": 0.875,
+      "best_aligned": {
+        "retarget": 0.8125,
+        "route": 0.875,
+        "joint": 0.875,
+        "pair_moves": 0.8125
+      }
+    },
+    "spider": {
+      "games": 16,
+      "start": 0.84375,
+      "all_orders_bound": 0.875,
+      "new_slot_bound": 0.875,
+      "best_aligned": {
+        "retarget": 0.875,
+        "route": 0.875,
+        "joint": 0.875,
+        "pair_moves": 0.875
+      }
+    }
+  }
+}
