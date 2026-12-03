@@ -18,6 +18,7 @@ SOURCE = direction.HELD_ARCHIVE
 ASSETS = {**release.ASSETS, "scorer": Path(__file__).resolve(), "resume_worker": WORKER, "scope": SOURCE,
           "sparse_reader": sparse.ASSETS["scorer"]}
 OUTPUT = "meta-opening-resume-index.json"
+DENSE_OUTPUT = "meta-opening-resume-dense-index.json"
 SEED = 20264772
 FAMILIES = ("open", "spider")
 
@@ -34,13 +35,18 @@ def requests(rows):
     return result
 
 
-def measure(job, family, paths, *, verify_hash=False, repetitions=2):
+def measure(job, family, paths, *, verify_hash=False, repetitions=2, dense=False):
     seed, mixed = job["seed"], job["mixed"]
     scope = f"{seed}-{absolute.ROSTERS[mixed]}-{family}"
     if verify_hash:
         scope += "-hash"
     archived = {mode: archive(job, name, family) for mode, name in (("preview", "preview"), ("terminal", "v18"))}
-    plans = {mode: sparse.plan(Path(f"resume-{scope}-{mode}.tsv"), requests(rows)) for mode, rows in archived.items()}
+    keys = {mode: set(rows) for mode, rows in archived.items()}
+    if dense:
+        keys["terminal"] = {key for key, row in archived["preview"].items()
+                            if min(json.loads(row["phase_trace"])[-1][4:6]) > 0}
+        assert archived["terminal"].keys() <= keys["terminal"]
+    plans = {mode: sparse.plan(Path(f"resume-{scope}-{mode}.tsv"), requests(rows)) for mode, rows in keys.items()}
     artifacts = {f"{mode}_plan": dict(table=p.name, sha256=transfer.digest(p)) for mode, p in plans.items()}
     hashes = ("--meta-order-end-hash",) if verify_hash else ()
     order = ([False, True, True, False] if mixed else [True, False, False, True])[:2 * repetitions]
@@ -67,11 +73,11 @@ def measure(job, family, paths, *, verify_hash=False, repetitions=2):
                 name = f"resume-{scope}-{i}-{phase}"
                 rows, metadata = sparse.execute(seed, mixed, paths, name, flags, family=family,
                                                 worker=WORKER, action_count=release.STUDY.action_count)
-                assert rows.keys() == archived[phase].keys()
-                for key, row in rows.items():
-                    assert all(v == row[k] for k, v in archived[phase][key].items() if k != "reused")
-                    if verify_hash:
-                        assert len(row["end_hash"]) == 16
+                assert rows.keys() == keys[phase]
+                for key, row in archived[phase].items():
+                    assert all(v == rows[key][k] for k, v in row.items() if k != "reused")
+                if verify_hash:
+                    assert all(len(row["end_hash"]) == 16 for row in rows.values())
                 assert observed.setdefault(phase, rows) == rows
                 artifacts[name] = metadata
                 summary[phase] = metadata
@@ -100,6 +106,9 @@ def measure(job, family, paths, *, verify_hash=False, repetitions=2):
 
 
 def main():
+    if sys.argv[2:] not in ([], ["--dense"]):
+        raise ValueError("Expected a frozen input file and optional --dense")
+    dense = sys.argv[2:] == ["--dense"]
     frozen = json.loads(Path(sys.argv[1]).read_bytes())
     if frozen != {key: transfer.digest(path) for key, path in ASSETS.items()}:
         raise ValueError("Frozen opening continuation inputs differ from the request")
@@ -107,15 +116,20 @@ def main():
     scopes = [(job, family) for job in source["jobs"] if job["seed"] == SEED for family in FAMILIES]
     paths = paired.create_controls(release.STUDY.action_count)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = list(pool.map(lambda scope: measure(*scope, paths), scopes))
-        proofs = list(pool.map(lambda scope: measure(*scope, paths, verify_hash=True, repetitions=1), scopes))
-    assert len(jobs) == 4
+        if dense:
+            scopes = [(j, f) for j, f in scopes if (j["mixed"], f) in ((True, "open"), (False, "spider"))]
+            jobs = list(pool.map(lambda scope: measure(*scope, paths, verify_hash=True, dense=True), scopes))
+            proofs = []
+        else:
+            jobs = list(pool.map(lambda scope: measure(*scope, paths), scopes))
+            proofs = list(pool.map(lambda scope: measure(*scope, paths, verify_hash=True, repetitions=1), scopes))
+    assert len(jobs) == (2 if dense else 4)
     cpu = {mode: {phase: sum(job["median_cpu_seconds"][mode][phase] for job in jobs) for phase in ("preview", "terminal")}
            for mode in ("plain", "resumed")}
     totals = {mode: sum(values.values()) for mode, values in cpu.items()}
     gain = 1 - totals["resumed"] / totals["plain"]
     report = dict(assets=frozen, jobs=[*jobs, *proofs], summary=dict(cpu_seconds=cpu, total_cpu_seconds=totals, saving=gain))
-    Path(OUTPUT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    Path(DENSE_OUTPUT if dense else OUTPUT).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(dict(objective=gain, **report["summary"])), flush=True)
 
 

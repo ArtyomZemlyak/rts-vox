@@ -1,0 +1,137 @@
+{
+  "scope": "Counterbalanced full labeling of every unfinished v18 forecast in two development scopes.",
+  "looplab": {
+    "run_id": "rts-vox-meta-resume-dense-v1",
+    "generation": "9e748808dcf661a9e551926001e2f5fdc805c5f8bf2004c47cccc5355e47ab44",
+    "inject": {
+      "command_id": "cmd_0ee8df332b5ebb2f03c9be2c53aca71b",
+      "event_seq": 8
+    },
+    "report_event_seq": 30,
+    "report_http_status": 200,
+    "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c"
+  },
+  "raw_index": {
+    "file": "meta-opening-resume-dense-index.json",
+    "sha256": "2ae7948a97fb767f9a2588297d29d73f28cc5fee2805682621f64e84a5556776"
+  },
+  "scorer_sha256": "6b4319efaa92ba4c2dcdc0b90a2db06c1963183ad48dff3078e614015aee4aaa",
+  "worker_sha256": "88aa0c94a768bfdd6aa69e10bf93a22c2ccd033d4942098ff789e2fd59d37ebe",
+  "results": {
+    "cpu_seconds": {
+      "plain": {
+        "preview": 84.6796875,
+        "terminal": 71.859375
+      },
+      "resumed": {
+        "preview": 84.1953125,
+        "terminal": 35.3046875
+      }
+    },
+    "total_cpu_seconds": {
+      "plain": 156.5390625,
+      "resumed": 119.5
+    },
+    "saving": 0.2366122673054849
+  },
+  "matched_end_hashes": 78,
+  "verified_tables": 20,
+  "scopes": [
+    {
+      "seed": 20264772,
+      "roster": "standard",
+      "family": "spider",
+      "medians": {
+        "plain": {
+          "preview": 72.8828125,
+          "terminal": 61.453125
+        },
+        "resumed": {
+          "preview": 72.4609375,
+          "terminal": 27.0703125
+        }
+      },
+      "preview_rows": 25,
+      "terminal_rows": 12,
+      "matched_end_hashes": 37,
+      "trials": [
+        {
+          "resumed": true,
+          "preview_cpu_seconds": 72.09375,
+          "terminal_cpu_seconds": 27.0,
+          "reused_ticks": 3520,
+          "snapshot_bytes": 36381926
+        },
+        {
+          "resumed": false,
+          "preview_cpu_seconds": 72.578125,
+          "terminal_cpu_seconds": 61.875,
+          "reused_ticks": 0,
+          "snapshot_bytes": 0
+        },
+        {
+          "resumed": false,
+          "preview_cpu_seconds": 73.1875,
+          "terminal_cpu_seconds": 61.03125,
+          "reused_ticks": 0,
+          "snapshot_bytes": 0
+        },
+        {
+          "resumed": true,
+          "preview_cpu_seconds": 72.828125,
+          "terminal_cpu_seconds": 27.140625,
+          "reused_ticks": 3520,
+          "snapshot_bytes": 36381926
+        }
+      ]
+    },
+    {
+      "seed": 20264772,
+      "roster": "mixed",
+      "family": "open",
+      "medians": {
+        "plain": {
+          "preview": 11.796875,
+          "terminal": 10.40625
+        },
+        "resumed": {
+          "preview": 11.734375,
+          "terminal": 8.234375
+        }
+      },
+      "preview_rows": 26,
+      "terminal_rows": 15,
+      "matched_end_hashes": 41,
+      "trials": [
+        {
+          "resumed": false,
+          "preview_cpu_seconds": 12.0625,
+          "terminal_cpu_seconds": 10.421875,
+          "reused_ticks": 0,
+          "snapshot_bytes": 0
+        },
+        {
+          "resumed": true,
+          "preview_cpu_seconds": 11.3125,
+          "terminal_cpu_seconds": 8.40625,
+          "reused_ticks": 4480,
+          "snapshot_bytes": 4815867
+        },
+        {
+          "resumed": true,
+          "preview_cpu_seconds": 12.15625,
+          "terminal_cpu_seconds": 8.0625,
+          "reused_ticks": 4480,
+          "snapshot_bytes": 4815867
+        },
+        {
+          "resumed": false,
+          "preview_cpu_seconds": 11.53125,
+          "terminal_cpu_seconds": 10.390625,
+          "reused_ticks": 0,
+          "snapshot_bytes": 0
+        }
+      ]
+    }
+  ]
+}
