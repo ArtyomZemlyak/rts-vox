@@ -1,0 +1,592 @@
+{
+  "scope": "Balanced decision diagnostic with matched forecasts on five game families, both deployment distances and both rosters.",
+  "looplab": {
+    "run_id": "rts-vox-meta-decision-bottlenecks-v1",
+    "generation": "6f1646cfcb115ab2a0161e01231a352d8c2c92df4bb4d67cdd6c4ac2cf23dd85",
+    "inject": {
+      "command_id": "cmd_164d0b0ff674da0f12a711c0dcbfcb59",
+      "event_seq": 8
+    },
+    "report_event_seq": 31,
+    "report_http_status": 200,
+    "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c"
+  },
+  "raw_index": {
+    "file": "meta-opening-decision-bottlenecks-index.json",
+    "sha256": "f366ba4fe8f5cd4fc1f7ba5b6217fee801d5f067bd1ddeee27d7b7474a3ee9fa"
+  },
+  "frozen_assets": {
+    "scorer": "cf6c86605f292665b990ad58d40878822a3cc2a167e5566fb214f36e99d2612c",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "opening_schema": "262b488ad0f9e6ee659fc3b815fdbbc22d2717e1fc426e7e3b012076bf385e0f",
+    "quantization": "5e12cdbb96df33d008b86d1042865afe4858ebdc26e7e8aba325b0d93dade753",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "horizon": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "coverage": "8b4335d0e603e4ee7cbe79023ed4cf5793993fbdbffae5decd86d3e96f1434cd",
+    "fresh_reader": "8abb5e9391a26b886a1d2ee0e6d8d01659d0b0e8240e9f7c940e1284842812c6",
+    "fresh": "7ba8350721d9879eeef98cdb49ada67818a7254a1e4c98ceb81ad51d0eae427f",
+    "frozen_fit": "641b2c1527fa2c7f284790cc7eb4b2f7c9b808925c96c285b845702d37f962ae",
+    "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+    "pair_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "sparse_reader": "7ef7c50920a418581c57eb581ab55c3729d2235483ee0e04a9f5001dc6413439",
+    "recorded": "6ad835df47c7756e366c8021c8c48587c313752ed303905038c2072e56194073",
+    "label_reader": "8f2122ca3c77713efebc9fb5910d3e929a38ccbbb8b924d7ab3f352e6614f70d",
+    "completed_labels": "db9129932d116ddc1c981efeea1ad3c8cc96a53d244f2d765cccf62fa0f82c6d",
+    "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+    "value_reader": "3f596463978706b959e0122f3a3e11224a86d88cec786844b31d7a1911b6d23d",
+    "combined_reader": "b372b8e0e1d20dabc1abfe519264921ac561360688954b639a6fafd03cb155b6",
+    "combined_labels": "56f559b2485e34f20dccaca7dce3e5326a09bc67faf64d8501118b7f854e92a2",
+    "fit_reader": "8b7eac42b675b8fdf0ce584802244e110876eec91c0217df242e315a8a6fe889",
+    "frozen_model": "7649eff446b00ae982ef7bcae5e605d2ed6ca915bfe08c16caeb6bd386570dc4",
+    "held_reader": "1179af4c931acdce5d1cee84f94acae2ce37b13eb2cf694ebeeaa0aa205c5dfa",
+    "fixed_reader": "4efb5f5523464d522c48e38d8217dd28b2fb9742c384e89adedc9d2c2c687537",
+    "paired_reader": "378d3c657137ce94ea1d2711e565ad46d536bbd1b5bb6c2ef1872ae18e069283",
+    "fresh_results": "94e84da174a428374dcdee6e2630ed3e88153facadc778cd4e6a77deaf29c069",
+    "reactive_worker": "69fca96886f1f14e1c90f97b4860c4ac79d9160031922a1cdb63cd6fef64605f",
+    "release_reader": "ee8be820c162a1b7d29d6518b0992d341fc6aa070c209398926adf6a71cdaf92",
+    "train_base": "94e84da174a428374dcdee6e2630ed3e88153facadc778cd4e6a77deaf29c069",
+    "held_base": "801dde619ca1a9c41eea34396ecf083c7e9977ada40ac5f59e9df9e619b99b76",
+    "train_flank_labels": "999c2afd9c05978ae5c5e6d27de3f87213d3b69aab4df73e45df3607c7b03441",
+    "held_flank_labels": "ddf937002cf0af5f350928fc84febd4edb8a4e0a696372792af87437f9b3db74",
+    "direction_labels": "83eba70c2a90995b2233c91ecb93e4d2628cd8f4d667df6024caa485ed2fa955",
+    "directions": "b6d1ada59d31369c5e819aa177381949b4dd0986a739c3d2db000d00b88a537d",
+    "held_directions": "ca8a63d608b504cd6839ea7353454e67414ffb899b96b6d0fbc9d2c18aa8dd90",
+    "stage_features": "6a93ddf19203cf011bba8d8dc1656c5a59b754b71b2a49b1b098b4a9b245c625",
+    "staged_reader": "0af488f4bbbfaf7ce2bb1f331d24cb2f1316bbf250eff92c7ea45eeaf7bf531a"
+  },
+  "training": {
+    "groups": {
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.6833333333333333,
+          "mean-value": 0.65,
+          "multi-opponent-value": 0.65
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.6,
+          "mean-value": 0.5833333333333334,
+          "multi-opponent-value": 0.5833333333333334
+        },
+        "v18": {
+          "fixed-320": 0.725,
+          "mean-value": 0.7083333333333334,
+          "multi-opponent-value": 0.7083333333333334
+        }
+      },
+      "family": {
+        "crossing": {
+          "fixed-320": 0.7777777777777778,
+          "mean-value": 0.7222222222222222,
+          "multi-opponent-value": 0.7222222222222222
+        },
+        "open": {
+          "fixed-320": 0.7916666666666666,
+          "mean-value": 0.7916666666666666,
+          "multi-opponent-value": 0.7916666666666666
+        },
+        "ridge": {
+          "fixed-320": 0.7222222222222222,
+          "mean-value": 0.6666666666666666,
+          "multi-opponent-value": 0.6666666666666666
+        },
+        "shield": {
+          "fixed-320": 0.5833333333333334,
+          "mean-value": 0.5833333333333334,
+          "multi-opponent-value": 0.5833333333333334
+        },
+        "spider": {
+          "fixed-320": 0.4722222222222222,
+          "mean-value": 0.4722222222222222,
+          "multi-opponent-value": 0.4722222222222222
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.6888888888888889,
+          "mean-value": 0.6666666666666666,
+          "multi-opponent-value": 0.6666666666666666
+        },
+        "generated": {
+          "fixed-320": 0.65,
+          "mean-value": 0.6277777777777778,
+          "multi-opponent-value": 0.6277777777777778
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.6,
+          "mean-value": 0.6,
+          "multi-opponent-value": 0.6
+        },
+        "standard": {
+          "fixed-320": 0.7388888888888889,
+          "mean-value": 0.6944444444444444,
+          "multi-opponent-value": 0.6944444444444444
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "mean-value": {
+          "delta_points": -0.022222222222222223,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.022222222222222223,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "salvo": {
+        "mean-value": {
+          "delta_points": -0.03333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.03333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "salvo-or-pressure": {
+        "mean-value": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "v18": {
+        "mean-value": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": 49044,
+    "changed_orders": {
+      "fixed-320": 0,
+      "mean-value": 8,
+      "multi-opponent-value": 5
+    },
+    "ceilings": {
+      "pooled": {
+        "starts": 60,
+        "incumbent": 0.6694444444444446,
+        "fixed_oracle": 0.7166666666666667,
+        "expanded_oracle": 0.7833333333333332,
+        "per_opponent_oracle": 0.8249999999999998,
+        "conflicting_starts": 11,
+        "improved_fixed_starts": 9,
+        "improved_outside_fixed_starts": 9
+      },
+      "family": {
+        "crossing": {
+          "starts": 12,
+          "incumbent": 0.7777777777777778,
+          "fixed_oracle": 0.875,
+          "expanded_oracle": 0.875,
+          "per_opponent_oracle": 0.9166666666666666,
+          "conflicting_starts": 2,
+          "improved_fixed_starts": 3,
+          "improved_outside_fixed_starts": 0
+        },
+        "open": {
+          "starts": 12,
+          "incumbent": 0.7916666666666666,
+          "fixed_oracle": 0.8194444444444443,
+          "expanded_oracle": 0.9166666666666665,
+          "per_opponent_oracle": 0.9444444444444443,
+          "conflicting_starts": 2,
+          "improved_fixed_starts": 1,
+          "improved_outside_fixed_starts": 3
+        },
+        "ridge": {
+          "starts": 12,
+          "incumbent": 0.7222222222222223,
+          "fixed_oracle": 0.7916666666666666,
+          "expanded_oracle": 0.8055555555555555,
+          "per_opponent_oracle": 0.888888888888889,
+          "conflicting_starts": 4,
+          "improved_fixed_starts": 3,
+          "improved_outside_fixed_starts": 1
+        },
+        "shield": {
+          "starts": 12,
+          "incumbent": 0.5833333333333334,
+          "fixed_oracle": 0.5833333333333334,
+          "expanded_oracle": 0.638888888888889,
+          "per_opponent_oracle": 0.638888888888889,
+          "conflicting_starts": 1,
+          "improved_fixed_starts": 0,
+          "improved_outside_fixed_starts": 3
+        },
+        "spider": {
+          "starts": 12,
+          "incumbent": 0.47222222222222227,
+          "fixed_oracle": 0.5138888888888888,
+          "expanded_oracle": 0.6805555555555557,
+          "per_opponent_oracle": 0.7361111111111112,
+          "conflicting_starts": 2,
+          "improved_fixed_starts": 2,
+          "improved_outside_fixed_starts": 2
+        }
+      },
+      "deployment": {
+        "approach": {
+          "starts": 30,
+          "incumbent": 0.6888888888888889,
+          "fixed_oracle": 0.7333333333333335,
+          "expanded_oracle": 0.7833333333333335,
+          "per_opponent_oracle": 0.8277777777777778,
+          "conflicting_starts": 7,
+          "improved_fixed_starts": 5,
+          "improved_outside_fixed_starts": 6
+        },
+        "generated": {
+          "starts": 30,
+          "incumbent": 0.65,
+          "fixed_oracle": 0.6999999999999998,
+          "expanded_oracle": 0.7833333333333332,
+          "per_opponent_oracle": 0.8222222222222223,
+          "conflicting_starts": 4,
+          "improved_fixed_starts": 4,
+          "improved_outside_fixed_starts": 3
+        }
+      },
+      "roster": {
+        "mixed": {
+          "starts": 30,
+          "incumbent": 0.6,
+          "fixed_oracle": 0.6222222222222221,
+          "expanded_oracle": 0.6666666666666665,
+          "per_opponent_oracle": 0.6888888888888888,
+          "conflicting_starts": 4,
+          "improved_fixed_starts": 2,
+          "improved_outside_fixed_starts": 5
+        },
+        "standard": {
+          "starts": 30,
+          "incumbent": 0.7388888888888887,
+          "fixed_oracle": 0.8111111111111112,
+          "expanded_oracle": 0.9000000000000001,
+          "per_opponent_oracle": 0.9611111111111111,
+          "conflicting_starts": 7,
+          "improved_fixed_starts": 7,
+          "improved_outside_fixed_starts": 4
+        }
+      }
+    }
+  },
+  "transfer": {
+    "groups": {
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.75,
+          "mean-value": 0.7416666666666667,
+          "multi-opponent-value": 0.7416666666666667
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.7333333333333333,
+          "mean-value": 0.725,
+          "multi-opponent-value": 0.725
+        },
+        "v18": {
+          "fixed-320": 0.775,
+          "mean-value": 0.7583333333333333,
+          "multi-opponent-value": 0.7583333333333333
+        }
+      },
+      "family": {
+        "crossing": {
+          "fixed-320": 0.9027777777777778,
+          "mean-value": 0.9027777777777778,
+          "multi-opponent-value": 0.9027777777777778
+        },
+        "open": {
+          "fixed-320": 0.875,
+          "mean-value": 0.8194444444444444,
+          "multi-opponent-value": 0.8194444444444444
+        },
+        "ridge": {
+          "fixed-320": 0.6111111111111112,
+          "mean-value": 0.6111111111111112,
+          "multi-opponent-value": 0.6111111111111112
+        },
+        "shield": {
+          "fixed-320": 0.5416666666666666,
+          "mean-value": 0.5416666666666666,
+          "multi-opponent-value": 0.5416666666666666
+        },
+        "spider": {
+          "fixed-320": 0.8333333333333334,
+          "mean-value": 0.8333333333333334,
+          "multi-opponent-value": 0.8333333333333334
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.75,
+          "mean-value": 0.75,
+          "multi-opponent-value": 0.75
+        },
+        "generated": {
+          "fixed-320": 0.7555555555555555,
+          "mean-value": 0.7333333333333333,
+          "multi-opponent-value": 0.7333333333333333
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.7222222222222222,
+          "mean-value": 0.7222222222222222,
+          "multi-opponent-value": 0.7222222222222222
+        },
+        "standard": {
+          "fixed-320": 0.7833333333333333,
+          "mean-value": 0.7611111111111111,
+          "multi-opponent-value": 0.7611111111111111
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "mean-value": {
+          "delta_points": -0.011111111111111112,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.011111111111111112,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "salvo": {
+        "mean-value": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "salvo-or-pressure": {
+        "mean-value": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "v18": {
+        "mean-value": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "multi-opponent-value": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": 46844,
+    "changed_orders": {
+      "fixed-320": 0,
+      "mean-value": 7,
+      "multi-opponent-value": 3
+    },
+    "ceilings": {
+      "pooled": {
+        "starts": 60,
+        "incumbent": 0.7527777777777779,
+        "fixed_oracle": 0.8055555555555556,
+        "expanded_oracle": 0.8222222222222223,
+        "per_opponent_oracle": 0.8416666666666668,
+        "conflicting_starts": 7,
+        "improved_fixed_starts": 8,
+        "improved_outside_fixed_starts": 3
+      },
+      "family": {
+        "crossing": {
+          "starts": 12,
+          "incumbent": 0.9027777777777778,
+          "fixed_oracle": 0.9305555555555555,
+          "expanded_oracle": 0.9583333333333334,
+          "per_opponent_oracle": 0.9861111111111112,
+          "conflicting_starts": 2,
+          "improved_fixed_starts": 1,
+          "improved_outside_fixed_starts": 1
+        },
+        "open": {
+          "starts": 12,
+          "incumbent": 0.875,
+          "fixed_oracle": 0.9027777777777778,
+          "expanded_oracle": 0.9027777777777778,
+          "per_opponent_oracle": 0.9166666666666666,
+          "conflicting_starts": 2,
+          "improved_fixed_starts": 1,
+          "improved_outside_fixed_starts": 0
+        },
+        "ridge": {
+          "starts": 12,
+          "incumbent": 0.6111111111111112,
+          "fixed_oracle": 0.7916666666666666,
+          "expanded_oracle": 0.8194444444444445,
+          "per_opponent_oracle": 0.8472222222222223,
+          "conflicting_starts": 1,
+          "improved_fixed_starts": 4,
+          "improved_outside_fixed_starts": 1
+        },
+        "shield": {
+          "starts": 12,
+          "incumbent": 0.5416666666666667,
+          "fixed_oracle": 0.5694444444444445,
+          "expanded_oracle": 0.5972222222222222,
+          "per_opponent_oracle": 0.625,
+          "conflicting_starts": 2,
+          "improved_fixed_starts": 2,
+          "improved_outside_fixed_starts": 1
+        },
+        "spider": {
+          "starts": 12,
+          "incumbent": 0.8333333333333334,
+          "fixed_oracle": 0.8333333333333334,
+          "expanded_oracle": 0.8333333333333334,
+          "per_opponent_oracle": 0.8333333333333334,
+          "conflicting_starts": 0,
+          "improved_fixed_starts": 0,
+          "improved_outside_fixed_starts": 0
+        }
+      },
+      "deployment": {
+        "approach": {
+          "starts": 30,
+          "incumbent": 0.75,
+          "fixed_oracle": 0.8166666666666667,
+          "expanded_oracle": 0.8388888888888889,
+          "per_opponent_oracle": 0.85,
+          "conflicting_starts": 3,
+          "improved_fixed_starts": 5,
+          "improved_outside_fixed_starts": 2
+        },
+        "generated": {
+          "starts": 30,
+          "incumbent": 0.7555555555555554,
+          "fixed_oracle": 0.7944444444444444,
+          "expanded_oracle": 0.8055555555555555,
+          "per_opponent_oracle": 0.8333333333333333,
+          "conflicting_starts": 4,
+          "improved_fixed_starts": 3,
+          "improved_outside_fixed_starts": 1
+        }
+      },
+      "roster": {
+        "mixed": {
+          "starts": 30,
+          "incumbent": 0.7222222222222221,
+          "fixed_oracle": 0.7444444444444444,
+          "expanded_oracle": 0.7444444444444444,
+          "per_opponent_oracle": 0.7444444444444444,
+          "conflicting_starts": 0,
+          "improved_fixed_starts": 2,
+          "improved_outside_fixed_starts": 0
+        },
+        "standard": {
+          "starts": 30,
+          "incumbent": 0.7833333333333332,
+          "fixed_oracle": 0.8666666666666666,
+          "expanded_oracle": 0.9,
+          "per_opponent_oracle": 0.9388888888888888,
+          "conflicting_starts": 7,
+          "improved_fixed_starts": 6,
+          "improved_outside_fixed_starts": 3
+        }
+      }
+    }
+  },
+  "changed_outcomes": {
+    "mean-value": {
+      "v18": {
+        "tied": 59,
+        "point_delta_twice": -2,
+        "regressed": 1
+      },
+      "salvo": {
+        "tied": 59,
+        "point_delta_twice": -1,
+        "regressed": 1
+      },
+      "salvo-or-pressure": {
+        "tied": 59,
+        "point_delta_twice": -1,
+        "regressed": 1
+      }
+    },
+    "multi-opponent-value": {
+      "v18": {
+        "tied": 59,
+        "point_delta_twice": -2,
+        "regressed": 1
+      },
+      "salvo": {
+        "tied": 59,
+        "point_delta_twice": -1,
+        "regressed": 1
+      },
+      "salvo-or-pressure": {
+        "tied": 59,
+        "point_delta_twice": -1,
+        "regressed": 1
+      }
+    }
+  },
+  "coverage": {
+    "v18/archived": 214,
+    "v18/simulated": 198,
+    "v18/resolved": 188,
+    "salvo/archived": 214,
+    "salvo/simulated": 386,
+    "salvo-or-pressure/archived": 214,
+    "salvo-or-pressure/simulated": 195,
+    "salvo-or-pressure/same-policy": 191
+  },
+  "cpu_seconds": 1691.90625,
+  "verified_tables": 144,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 5.66640000033658,
+      "cuda": 5.2655500039691105
+    },
+    "coefficient_parity": true,
+    "examples": 120
+  }
+}
