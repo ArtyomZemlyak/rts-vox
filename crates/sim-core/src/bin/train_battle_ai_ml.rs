@@ -2695,12 +2695,12 @@ fn contact_world(runtime: CommandRuntime) -> BlastRange {
 }
 
 fn finish_contact_world(range: BlastRange, end: u32, allied: bool) -> MatchOutcome {
-    assess_match(&finish_contact_range(range, end), allied)
+    assess_match(&finish_contact_range(range, end, None), allied)
 }
 
-fn finish_contact_range(range: BlastRange, end: u32) -> BlastRange {
+fn finish_contact_range(range: BlastRange, end: u32, after_step: Option<&mut StepObserver<'_>>) -> BlastRange {
     let remaining = if both_sides_armed(&range) { end - range.tick } else { 0 };
-    simulate_controlled_world(range, remaining, None, None, None)
+    simulate_controlled_world(range, remaining, None, None, after_step)
 }
 
 fn target_alternatives<'a>(
@@ -3241,7 +3241,7 @@ impl MetaLeague {
         forced_action: Option<usize>,
     ) -> (MatchOutcome, Vec<MetaSample>) {
         let (orders, mut sample) = self.prepare_opening_orders(&mut range, ticks, allied, rng, forced_action);
-        let world = finish_meta_opening_orders(range, ticks, self.order_ticks, orders, &mut sample);
+        let world = finish_meta_opening_orders(range, ticks, self.order_ticks, orders, &mut sample, None);
         let outcome = assess_match(&world, allied);
         let samples = if self.save_trace { vec![sample] } else { Vec::new() };
         (outcome, samples)
@@ -3303,12 +3303,16 @@ fn finish_meta_opening_orders(
     order_ticks: u32,
     orders: MetaOpeningOrders,
     sample: &mut MetaSample,
+    mut observe: Option<&mut StepObserver<'_>>,
 ) -> BlastRange {
     let end = sample.tick.saturating_add(ticks);
     if !orders.proposals.is_empty() {
         range = apply_meta_orders(range, orders.proposals, sample);
     } else if orders.continuation.is_some() && both_sides_armed(&range) {
         range.step();
+    }
+    if let Some(after_step) = observe.as_deref_mut() {
+        after_step(&range);
     }
     if let Some(mut policies) = orders.continuation {
         let cutoff = end.min(sample.tick.saturating_add(order_ticks));
@@ -3317,6 +3321,9 @@ fn finish_meta_opening_orders(
         while deadline < cutoff {
             while range.tick < deadline && both_sides_armed(&range) {
                 range.step();
+                if let Some(after_step) = observe.as_deref_mut() {
+                    after_step(&range);
+                }
             }
             if !both_sides_armed(&range) {
                 break;
@@ -3333,10 +3340,13 @@ fn finish_meta_opening_orders(
             } else {
                 range = apply_meta_orders(range, proposals, sample);
             }
+            if let Some(after_step) = observe.as_deref_mut() {
+                after_step(&range);
+            }
             deadline = deadline.saturating_add(interval);
         }
     }
-    finish_contact_range(range, end)
+    finish_contact_range(range, end, observe)
 }
 
 fn apply_meta_orders(
@@ -3383,16 +3393,40 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
     println!("META_ORDER_FEATURES {} {}", jobs.len(), league.action_count());
 }
 
+#[derive(Clone, Copy)]
+struct MetaOpeningCheckpoint {
+    elapsed: u32,
+    outcomes: [MatchOutcome; 2],
+}
+
+fn collect_meta_opening_checkpoints(
+    trace: &mut Vec<MetaOpeningCheckpoint>,
+    requested: &[u32],
+    world: &BlastRange,
+    command_tick: u32,
+    terminal: bool,
+) {
+    let elapsed = world.tick - command_tick;
+    let count = requested[trace.len()..].iter().take_while(|&&tick| terminal || tick <= elapsed).count();
+    if count > 0 {
+        trace.extend(std::iter::repeat_n(MetaOpeningCheckpoint {
+            elapsed, outcomes: [assess_match(world, true), assess_match(world, false)],
+        }, count));
+    }
+}
+
 struct MetaOpeningTrial {
     orders: MetaOpeningOrders,
     outcomes: [MatchOutcome; 2],
     accepted: [MetaOrderCounts; 2],
     reported: [bool; 2],
+    trace: Vec<MetaOpeningCheckpoint>,
 }
 
-fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
+fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str, checkpoints: &[u32]) {
     let actions = league.action_count();
-    let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused| {
+    let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused,
+                    trace: &[MetaOpeningCheckpoint]| {
         let side = if allied { "Allied" } else { "Enemy" };
         let features = &sample.features[..league.learner.feature_count];
         let mut row = format!(
@@ -3402,6 +3436,19 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
         if league.order_actions {
             let counts = sample.accepted[usize::from(!allied)];
             write!(row, "\t{}\t{}\t{}", counts.moves, counts.attacks, u8::from(reused)).unwrap();
+        }
+        if !checkpoints.is_empty() {
+            row.push_str("\t[");
+            for (i, sample) in trace.iter().enumerate() {
+                if i > 0 {
+                    row.push(',');
+                }
+                let o = sample.outcomes[usize::from(!allied)];
+                write!(row, "[{},{},{},{},{},{},{:.6},{:.6},{:.6}]", sample.elapsed, o.win,
+                       o.own_alive, o.opp_alive, o.own_armed, o.opp_armed, o.own_dmg_pct, o.opp_dmg_pct, o.score)
+                    .unwrap();
+            }
+            row.push(']');
         }
         row.push('\n');
         row
@@ -3422,22 +3469,31 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
                     let (orders, mut sample) = league.prepare_opening_orders(
                         &mut world, arena.ticks, allied, &mut rng, Some(action),
                     );
-                    let (outcome, reused) = if let Some(previous) =
-                        cache.iter_mut().find(|previous| previous.orders == orders)
+                    if let Some(previous) = cache.iter_mut().find(|previous| previous.orders == orders)
                     {
                         sample.accepted = previous.accepted;
                         let reused = std::mem::replace(&mut previous.reported[side], true);
-                        (previous.outcomes[side], reused)
+                        rows.push_str(&row_text(arena, allied, previous.outcomes[side], &sample, reused, &previous.trace));
                     } else {
+                        let mut trace = Vec::with_capacity(checkpoints.len());
+                        let command_tick = sample.tick;
+                        let mut observe = |world: &BlastRange| {
+                            collect_meta_opening_checkpoints(&mut trace, checkpoints, world, command_tick, false);
+                        };
+                        let after_step: Option<&mut StepObserver<'_>> = if checkpoints.is_empty() {
+                            None
+                        } else {
+                            Some(&mut observe)
+                        };
                         let world = finish_meta_opening_orders(
-                            world, arena.ticks, league.order_ticks, orders.clone(), &mut sample,
+                            world, arena.ticks, league.order_ticks, orders.clone(), &mut sample, after_step,
                         );
+                        collect_meta_opening_checkpoints(&mut trace, checkpoints, &world, command_tick, true);
                         let outcomes = [assess_match(&world, true), assess_match(&world, false)];
+                        rows.push_str(&row_text(arena, allied, outcomes[side], &sample, false, &trace));
                         cache.push(MetaOpeningTrial { orders, outcomes, accepted: sample.accepted,
-                                                      reported: [allied, !allied] });
-                        (outcomes[side], false)
-                    };
-                    rows.push_str(&row_text(arena, allied, outcome, &sample, reused));
+                                                      reported: [allied, !allied], trace });
+                    }
                 }
             }
             rows
@@ -3452,12 +3508,15 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
                 panic!("each meta action must be selected once");
             };
             assert_eq!(sample.action, action);
-            row_text(arena, allied, outcome, sample, false)
+            row_text(arena, allied, outcome, sample, false, &[])
         }).collect()
     };
     let mut report = String::from("arena\tside\ttick\taction\twin\tscore\tfeatures");
     if league.order_actions {
         report.push_str("\tmoves\tattacks\treused");
+    }
+    if !checkpoints.is_empty() {
+        report.push_str("\tphase_trace");
     }
     report.push('\n');
     for row in results {
@@ -3484,6 +3543,7 @@ fn rollout_meta(args: &[String]) {
     let mut order_actions = false;
     let mut order_ticks = None;
     let mut order_features = false;
+    let mut checkpoints: Vec<u32> = Vec::new();
     let mut family = None;
     for path in &args[9..] {
         if path == "--mixed-armies" {
@@ -3506,6 +3566,13 @@ fn rollout_meta(args: &[String]) {
         }
         if let Some(ticks) = path.strip_prefix("--meta-order-ticks=") {
             order_ticks = Some(ticks.parse::<u32>().expect("unsigned order tick count"));
+            continue;
+        }
+        if let Some(offsets) = path.strip_prefix("--meta-order-checkpoints=") {
+            assert!(checkpoints.is_empty(), "opening checkpoints may be specified once");
+            checkpoints = offsets.split(',').map(|tick| tick.parse().expect("unsigned opening checkpoint")).collect();
+            assert!(checkpoints[0] > 0 && checkpoints.windows(2).all(|pair| pair[0] < pair[1]),
+                    "opening checkpoints must be positive and increasing");
             continue;
         }
         if path == "--meta-order-features" {
@@ -3537,6 +3604,8 @@ fn rollout_meta(args: &[String]) {
         "order features require --meta-order-actions and a dedicated TSV output path");
     assert!(!opening_only || rules_opening_ticks == 0, "a committed opening cannot use a timed Rules opening");
     assert!(!action_table || trace_path != "-", "the action table needs a TSV output path");
+    assert!(checkpoints.is_empty() || (action_table && order_actions),
+            "opening checkpoints require --meta-action-table and --meta-order-actions");
     let actions = packs.len() + usize::from(order_actions) * formation::META_ORDER_ACTIONS.len();
     let learner = MetaPolicy::read(learner_path, actions);
     let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, actions));
@@ -3559,7 +3628,7 @@ fn rollout_meta(args: &[String]) {
         return;
     }
     if action_table {
-        write_meta_action_table(&league, &jobs, trace_path);
+        write_meta_action_table(&league, &jobs, trace_path, &checkpoints);
         return;
     }
     let results: Vec<_> = jobs

@@ -1,0 +1,96 @@
+{
+  "run": "rts-vox-meta-opening-counterfactuals-v1",
+  "generation": "ffd98d98974b283ae3d826888278cbec16a3a8a3d0dface07fe4c73e374bc082",
+  "report": 30,
+  "raw_sha256": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+  "tables_checked": 18,
+  "assets": {
+    "scorer": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "worker": "4e7ca6fafe056d16ceafb90a46b175201f90ab319226dfdc9a832a7125590902",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "runner": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b",
+    "reader": "d2cc2af16ff0856243123a665134acc41853355a2c994a8c4dfdce6003f09a54"
+  },
+  "seeds": [
+    20264731,
+    20264732,
+    20264733
+  ],
+  "order_ticks": 100,
+  "actions": [
+    "rules",
+    "v18",
+    "focus",
+    "left",
+    "right",
+    "pressure",
+    "cover",
+    "joint-salvo-live"
+  ],
+  "summary": {
+    "games_per_opponent": 120,
+    "reference": {
+      "rules": 0.5375,
+      "v18": 0.5
+    },
+    "oracle": {
+      "rules": 0.8083333333333333,
+      "v18": 0.7916666666666666
+    },
+    "shared_oracle": 0.7479166666666667,
+    "gains_against_v18": {
+      "focus": 8,
+      "left": 19,
+      "right": 13,
+      "pressure": 6,
+      "cover": 12,
+      "joint-salvo-live": 8
+    },
+    "repeated": 228
+  },
+  "strata": {
+    "approach": {
+      "games_per_opponent": 60,
+      "reference": {
+        "rules": 0.5,
+        "v18": 0.5
+      },
+      "oracle": {
+        "rules": 0.8416666666666667,
+        "v18": 0.8583333333333333
+      },
+      "shared_oracle": 0.7833333333333333,
+      "gains_against_v18": {
+        "focus": 3,
+        "left": 13,
+        "right": 6,
+        "pressure": 6,
+        "cover": 12,
+        "joint-salvo-live": 2
+      },
+      "repeated": 8
+    },
+    "close": {
+      "games_per_opponent": 60,
+      "reference": {
+        "rules": 0.575,
+        "v18": 0.5
+      },
+      "oracle": {
+        "rules": 0.775,
+        "v18": 0.725
+      },
+      "shared_oracle": 0.7125,
+      "gains_against_v18": {
+        "focus": 5,
+        "left": 6,
+        "right": 7,
+        "pressure": 0,
+        "cover": 0,
+        "joint-salvo-live": 6
+      },
+      "repeated": 220
+    }
+  },
+  "cpu_seconds": 5707.578125
+}

@@ -96,8 +96,7 @@ def fitting_inputs(states, keys, descriptors, manifest):
     return base, geometry, delta, target, available
 
 
-def train(states, keys, descriptors, manifest):
-    base, geometry, delta, target, available = fitting_inputs(states, keys, descriptors, manifest)
+def validation_folds(keys, manifest):
     folds = {"full": [True] * len(keys)}
     for seed in sorted({k[0] for k in keys}):
         folds[f"seed/{seed}"] = [k[0] != seed for k in keys]
@@ -106,6 +105,28 @@ def train(states, keys, descriptors, manifest):
     if {k[1] for k in keys} == {False, True}:
         for mixed, label in enumerate(ROSTERS):
             folds[f"roster/{label}"] = [k[1] != mixed for k in keys]
+    return folds
+
+
+def static_policies(folds, delta, available, far):
+    static = {}
+    for name, choices in folds.items():
+        fixed = []
+        for value in (False, True):
+            use = np.asarray(choices) & (far == value)
+            if not any(use):
+                fixed.append(BASELINE)
+                continue
+            # An ineligible action would continue with the same v18 pack.
+            expected = (delta[use].mean(axis=1) * available[use]).mean(axis=0)
+            fixed.append(int(np.argmax(expected)) if expected.max() > 0 else BASELINE)
+        static[name] = fixed
+    return static
+
+
+def train(states, keys, descriptors, manifest):
+    base, geometry, delta, target, available = fitting_inputs(states, keys, descriptors, manifest)
+    folds = validation_folds(keys, manifest)
     selected = np.asarray(list(folds.values()))
     mass = available / available.sum(axis=1, keepdims=True)
     w = (selected[:, :, None] * mass).reshape(len(folds), -1)
@@ -124,18 +145,7 @@ def train(states, keys, descriptors, manifest):
     weights, timing = actor.fit.model.forecast.shortlist.fit(batches, True)
     banks = {key: tuple(np.asarray(head[i]) for head in weights) for i, key in enumerate(folds)}
     far = np.asarray([states[k][0][10] >= 64 for k in keys])
-    static = {}
-    for name, choices in folds.items():
-        fixed = []
-        for value in (False, True):
-            use = np.asarray(choices) & (far == value)
-            if not any(use):
-                fixed.append(BASELINE)
-                continue
-            # An ineligible action would continue with the same v18 pack.
-            expected = (delta[use].mean(axis=1) * available[use]).mean(axis=0)
-            fixed.append(int(np.argmax(expected)) if expected.max() > 0 else BASELINE)
-        static[name] = fixed
+    static = static_policies(folds, delta, available, far)
     return banks, static, (base, geometry, delta, available, far), timing
 
 
@@ -197,30 +207,30 @@ def evaluate(keys, manifest, matrices, banks, static, fold):
     return list(states_by_case.values())
 
 
-def points(cases):
+def points(cases, modes=MODES):
     rows = [s for c in cases for s in c["states"]]
-    return {k: mean((s["outcomes"][i] + 1) / 2 for s in rows) for i, k in enumerate(MODES)}
+    return {k: mean((s["outcomes"][i] + 1) / 2 for s in rows) for i, k in enumerate(modes)}
 
 
-def summarize(cases):
+def summarize(cases, modes=MODES, models=MODELS):
     comparisons = {}
     for opponent in corpus.OPPONENTS:
         selected_cases = [c for c in cases if c["opponent"] == opponent]
-        for arm in MODELS:
-            for baseline in MODES[:2]:
+        for arm in models:
+            for baseline in modes[:2]:
                 states = [s for c in selected_cases for s in c["states"]]
-                a, b = MODES.index(arm), MODES.index(baseline)
-                comparisons[f"{opponent}/{arm}/{baseline}"] = dict(**audit.paired(selected_cases, arm, baseline, MODES),
+                a, b = modes.index(arm), modes.index(baseline)
+                comparisons[f"{opponent}/{arm}/{baseline}"] = dict(**audit.paired(selected_cases, arm, baseline, modes),
                     improved_games=sum(s["outcomes"][a] > s["outcomes"][b] for s in states),
                     regressed_games=sum(s["outcomes"][a] < s["outcomes"][b] for s in states))
     audit.adjust_holm(comparisons)
-    groups = {name: {k: points(v) for k, v in audit.grouped(cases, fields).items()}
+    groups = {name: {k: points(v, modes) for k, v in audit.grouped(cases, fields).items()}
               for name, fields in (("opponent", ("opponent",)), ("opponent_deployment", ("opponent", "deployment")),
                                    ("opponent_family", ("opponent", "family")), ("opponent_roster", ("opponent", "roster")))}
     states = [s for c in cases for s in c["states"]]
-    return dict(points=points(cases), groups=groups, comparisons=comparisons,
+    return dict(points=points(cases, modes), groups=groups, comparisons=comparisons,
                 actions={k: {name: sum(s["actions"][i] == a for s in states) for a, name in enumerate(corpus.ACTIONS)}
-                         for i, k in enumerate(MODES)}, cases=cases)
+                         for i, k in enumerate(modes)}, cases=cases)
 
 
 def main():

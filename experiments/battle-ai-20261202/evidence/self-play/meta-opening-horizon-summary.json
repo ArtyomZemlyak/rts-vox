@@ -1,0 +1,1654 @@
+{
+  "run": "rts-vox-meta-opening-horizon-v1",
+  "generation": "fd2ff3400e93abc0321cf269e255241875f23a800e69b8c8c9dd9b566c3bf482",
+  "report": 30,
+  "raw_sha256": "eafcb76f991af7ab0d44bbd4337650a07f429febf19aa1bcb950e6d950888ad4",
+  "tables_checked": 5,
+  "assets": {
+    "scorer": "5bb45418c9356df5cc4211afb275ae317e5b1a596bd1d67d514543c643ee66c1",
+    "worker": "e88d8130fd07e49a3a3c9cabf0b62db600b4a23ea4aa2b108a1fb4b39273a50e",
+    "pairwise": "b9ed1711479accebd46db6119ec64f420c0e81f3af6d7971c6acaf6dbb79cd66",
+    "source": "3753ba8296572f8412a6bcbcaf4ff662a31dac8d790f22a40edd62adf26886fd",
+    "reader": "1a840a740816158e5a1b4cec6d31f845da1a1b4598b91c99237e8adfeeeb7d72",
+    "absolute": "510a436517c0d1adee1474a514871297666828cf948acd877d05c57120fc801e",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "features": "03ef60116ac5767392e76eb8b0ba72f706199005b51668597d868c8c4cca7108",
+    "confirmation": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07"
+  },
+  "horizons": [
+    40,
+    80,
+    160,
+    320
+  ],
+  "states": [
+    {
+      "arena": "approach_open_20264731_00",
+      "side": "Allied",
+      "mixed": false,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 960,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 0,
+            "work": 960,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1280,
+            "outcome": -1
+          },
+          {
+            "action": 5,
+            "work": 2560,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_open_20264731_00",
+      "side": "Enemy",
+      "mixed": false,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 960,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 960,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1280,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 2560,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_open_20264731_00",
+      "side": "Allied",
+      "mixed": false,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 675,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 675,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 960,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1540,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_open_20264731_00",
+      "side": "Enemy",
+      "mixed": false,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 4,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 686,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 4,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 686,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 4,
+            "work": 960,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 1343,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_ridge_20264731_00",
+      "side": "Allied",
+      "mixed": true,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 960,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 960,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1280,
+            "outcome": 1
+          },
+          {
+            "action": 3,
+            "work": 2560,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_ridge_20264731_00",
+      "side": "Enemy",
+      "mixed": true,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 960,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 960,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1280,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 2560,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_ridge_20264731_00",
+      "side": "Allied",
+      "mixed": true,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 595,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 726,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 1280,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1840,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_ridge_20264731_00",
+      "side": "Enemy",
+      "mixed": true,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 777,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 777,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 3,
+            "work": 960,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1556,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_crossing_20264732_00",
+      "side": "Allied",
+      "mixed": false,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 681,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 804,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 1280,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 2164,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_crossing_20264732_00",
+      "side": "Enemy",
+      "mixed": false,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 6,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 730,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 6,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 840,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": -1
+          },
+          {
+            "action": 6,
+            "work": 1280,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 2179,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_crossing_20264732_00",
+      "side": "Allied",
+      "mixed": false,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 930,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 930,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 960,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1732,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_crossing_20264732_00",
+      "side": "Enemy",
+      "mixed": false,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 458,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 746,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 458,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 746,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 4,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 894,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1258,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_shield_20264732_00",
+      "side": "Allied",
+      "mixed": true,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 421,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 421,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 401,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 401,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": -1
+          },
+          {
+            "action": 2,
+            "work": 640,
+            "outcome": -1
+          },
+          {
+            "action": 0,
+            "work": 1130,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1207,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_shield_20264732_00",
+      "side": "Enemy",
+      "mixed": true,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 460,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 569,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 427,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 427,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1207,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1428,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_shield_20264732_00",
+      "side": "Allied",
+      "mixed": true,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 326,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 326,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 345,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 345,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 712,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 712,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_shield_20264732_00",
+      "side": "Enemy",
+      "mixed": true,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 258,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 258,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 258,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 258,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 712,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 733,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_spider_20264733_00",
+      "side": "Allied",
+      "mixed": true,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 774,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 730,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 1280,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 2158,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "approach_spider_20264733_00",
+      "side": "Enemy",
+      "mixed": true,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 6,
+            "work": 829,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 3,
+            "work": 885,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 320,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 640,
+            "outcome": 1
+          },
+          {
+            "action": 5,
+            "work": 1280,
+            "outcome": 1
+          },
+          {
+            "action": 5,
+            "work": 2346,
+            "outcome": 1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_spider_20264733_00",
+      "side": "Allied",
+      "mixed": true,
+      "baseline": -1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 741,
+            "outcome": -1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 3,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 748,
+            "outcome": -1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": -1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": -1
+          },
+          {
+            "action": 2,
+            "work": 960,
+            "outcome": -1
+          },
+          {
+            "action": 2,
+            "work": 1483,
+            "outcome": -1
+          }
+        ]
+      }
+    },
+    {
+      "arena": "generated_spider_20264733_00",
+      "side": "Enemy",
+      "mixed": true,
+      "baseline": 1,
+      "arms": {
+        "fixed": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 4,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 793,
+            "outcome": 1
+          }
+        ],
+        "learned": [
+          {
+            "action": 1,
+            "work": 120,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 7,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 762,
+            "outcome": 1
+          }
+        ],
+        "all": [
+          {
+            "action": 1,
+            "work": 240,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 480,
+            "outcome": 1
+          },
+          {
+            "action": 7,
+            "work": 960,
+            "outcome": 1
+          },
+          {
+            "action": 1,
+            "work": 1609,
+            "outcome": 1
+          }
+        ]
+      }
+    }
+  ],
+  "summary": {
+    "games": 20,
+    "v18": 0.5,
+    "schedules": {
+      "fixed": {
+        "40": {
+          "points": 0.5,
+          "work": 2400,
+          "improved": 0,
+          "regressed": 0
+        },
+        "80": {
+          "points": 0.5,
+          "work": 4800,
+          "improved": 0,
+          "regressed": 0
+        },
+        "160": {
+          "points": 0.55,
+          "work": 9123,
+          "improved": 2,
+          "regressed": 1
+        },
+        "320": {
+          "points": 0.6,
+          "work": 14371,
+          "improved": 2,
+          "regressed": 0
+        }
+      },
+      "learned": {
+        "40": {
+          "points": 0.5,
+          "work": 2400,
+          "improved": 0,
+          "regressed": 0
+        },
+        "80": {
+          "points": 0.5,
+          "work": 4800,
+          "improved": 0,
+          "regressed": 0
+        },
+        "160": {
+          "points": 0.55,
+          "work": 9089,
+          "improved": 2,
+          "regressed": 1
+        },
+        "320": {
+          "points": 0.65,
+          "work": 14580,
+          "improved": 3,
+          "regressed": 0
+        }
+      },
+      "all": {
+        "40": {
+          "points": 0.5,
+          "work": 5680,
+          "improved": 0,
+          "regressed": 0
+        },
+        "80": {
+          "points": 0.5,
+          "work": 11360,
+          "improved": 0,
+          "regressed": 0
+        },
+        "160": {
+          "points": 0.55,
+          "work": 21935,
+          "improved": 2,
+          "regressed": 1
+        },
+        "320": {
+          "points": 0.65,
+          "work": 35528,
+          "improved": 3,
+          "regressed": 0
+        }
+      }
+    }
+  },
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 97.71900001214817,
+      "cuda": 18.600750001496635
+    },
+    "coefficient_parity": true,
+    "orders": 120,
+    "pairs": 2617
+  },
+  "checked_tables": [
+    {
+      "family": "open",
+      "seed": 20264731,
+      "mixed": false,
+      "table": "meta-opening-horizons-open-20264731-standard.tsv",
+      "sha256": "c98a873037e7346873199e0482b389ee0a5629ba79a1ba76630a525926578e94",
+      "original_sha256": "92f7cb302512cc6ff8b590e5d34bf08daa9abb4ba553440d14e8ff6b9b458704",
+      "rows": 32,
+      "cpu_seconds": 35.515625
+    },
+    {
+      "family": "ridge",
+      "seed": 20264731,
+      "mixed": true,
+      "table": "meta-opening-horizons-ridge-20264731-mixed.tsv",
+      "sha256": "86198d21985107d824a4260b188e40b7c8bff378f6782dc078e08547660252f8",
+      "original_sha256": "42b07b93411fd2702121d5cd6f6fae7ab01a728aa5833ebfb730acde3e3f163a",
+      "rows": 32,
+      "cpu_seconds": 51.03125
+    },
+    {
+      "family": "crossing",
+      "seed": 20264732,
+      "mixed": false,
+      "table": "meta-opening-horizons-crossing-20264732-standard.tsv",
+      "sha256": "0a7d91f2cdfb4e61bcec2725c3bc2299242fd1282c187ed22e2e44e176979ed4",
+      "original_sha256": "54e3d3304abda037421612eea38a3c5769ab6effca656be699f7e125777ceff8",
+      "rows": 32,
+      "cpu_seconds": 70.15625
+    },
+    {
+      "family": "shield",
+      "seed": 20264732,
+      "mixed": true,
+      "table": "meta-opening-horizons-shield-20264732-mixed.tsv",
+      "sha256": "5eb99a364506b0266d5ceac8538e9ed829daf51def8d00c4f093f260ee7530b0",
+      "original_sha256": "a016f0d37184e55915045bc794446847b2c4b52f385616249fd7b9988692caf2",
+      "rows": 32,
+      "cpu_seconds": 64.890625
+    },
+    {
+      "family": "spider",
+      "seed": 20264733,
+      "mixed": true,
+      "table": "meta-opening-horizons-spider-20264733-mixed.tsv",
+      "sha256": "ca59ccee0ef18b53fa722497211b004bea9eca154138dd91db00749de8ab8f45",
+      "original_sha256": "a8a0a051487e29e0bcce17d778f1c6d7a1843534f31ae56a29398a4940b6d2c2",
+      "rows": 32,
+      "cpu_seconds": 89.84375
+    }
+  ],
+  "native_binary_tests": 28
+}
