@@ -1,0 +1,36 @@
+{
+  "scope": [
+    "ridge",
+    20264248,
+    "approach",
+    false,
+    "v18"
+  ],
+  "worker": "5a22926505cea479fadd453400299316228b75a5ebb337953d2ea15623e4fb04",
+  "runs": [
+    {
+      "recheck": false,
+      "cpu_seconds": 25.421875,
+      "sha256": "a6cf02808e421ca2d55cdbafba2f95d2fa801b71fb4cdba04b066f2172647179"
+    },
+    {
+      "recheck": true,
+      "cpu_seconds": 26.1875,
+      "sha256": "d7aad139348335903a641e698a8f29ac435dfeb7a8937e6fa9ea9eb25e4bfa56"
+    },
+    {
+      "recheck": true,
+      "cpu_seconds": 26.109375,
+      "sha256": "d7aad139348335903a641e698a8f29ac435dfeb7a8937e6fa9ea9eb25e4bfa56"
+    },
+    {
+      "recheck": false,
+      "cpu_seconds": 25.515625,
+      "sha256": "a6cf02808e421ca2d55cdbafba2f95d2fa801b71fb4cdba04b066f2172647179"
+    }
+  ],
+  "median_cpu_seconds": {
+    "False": 25.46875,
+    "True": 26.1484375
+  }
+}

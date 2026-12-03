@@ -1,0 +1,767 @@
+{
+  "run": "rts-vox-contact-near-tie-learning-v1",
+  "report_version": 31,
+  "index_sha256": "9ad0db8bfb5b103665fa771a27989acb49cbc0c4413c1a8fb48769e4c6ef5cd0",
+  "assets": {
+    "scorer": "6eef13534abcb2dcd8a6e340e5bffbf688e1d75bba35a028574b50836ccd7fbc",
+    "models": "1ddbf3b37f8cc0d6f83614233a30555baa221ba4f3ad45fdf7fa6c2084caacfe",
+    "corpus": "9d195e75b4aee1e6482c402a2be22ce6fab7a1faf91b7980f12091ede591bc52",
+    "history": "ec413ca28d51c7c6b507827d24f98dc460a38539f9d9816f414a2925f03dbc69",
+    "fresh": "8797f62278db50e6365c9ee67f668b0d90a35ae754f0df9a36931386d1db2440",
+    "conflicts": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+    "ridge": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263"
+  },
+  "training": 192,
+  "weights": [
+    [
+      -895,
+      -280,
+      -224,
+      170,
+      -412,
+      466,
+      -438,
+      -128,
+      5,
+      133,
+      249,
+      11,
+      -205,
+      296,
+      -133,
+      1,
+      75,
+      302,
+      -12,
+      -116,
+      311,
+      158,
+      12,
+      -220,
+      228,
+      342,
+      211,
+      375,
+      94,
+      54,
+      -40,
+      -67,
+      37,
+      145,
+      -733,
+      -41,
+      22,
+      122,
+      -83,
+      -66,
+      -138,
+      0,
+      0,
+      60,
+      60,
+      -27,
+      -21,
+      1
+    ],
+    [
+      123,
+      105,
+      -1,
+      196,
+      -416,
+      221,
+      -191,
+      -67,
+      25,
+      92,
+      101,
+      61,
+      -87,
+      265,
+      -8,
+      44,
+      33,
+      90,
+      90,
+      31,
+      122,
+      -41,
+      105,
+      141,
+      -23,
+      -74,
+      -27,
+      77,
+      19,
+      27,
+      8,
+      -37,
+      -8,
+      31,
+      -366,
+      -29,
+      48,
+      96,
+      -84,
+      -77,
+      -74,
+      0,
+      0,
+      55,
+      55,
+      -50,
+      -53,
+      0
+    ]
+  ],
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.5505500012077391,
+      "cuda": 1.0393499978818
+    },
+    "coefficient_parity": true,
+    "comparisons": 478,
+    "informative": 99,
+    "useful_rechecks": 32,
+    "harmful_rechecks": 4
+  },
+  "switch_margin": 0.1,
+  "recheck_margin": 0.025,
+  "reports": {
+    "seed-group": {
+      "fixed-three": {
+        "heuristic": {
+          "points": 0.6319444444444444,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "near-tie": {
+          "points": 0.6388888888888888,
+          "improved": 1,
+          "regressed": 0,
+          "rechecked": 3
+        },
+        "learned-switch": {
+          "points": 0.6319444444444444,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "learned-recheck": {
+          "points": 0.6319444444444444,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 1
+        }
+      },
+      "ridge-slate": {
+        "heuristic": {
+          "points": 0.7291666666666666,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "near-tie": {
+          "points": 0.7291666666666666,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 6
+        },
+        "learned-switch": {
+          "points": 0.7291666666666666,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "learned-recheck": {
+          "points": 0.7291666666666666,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 2
+        }
+      },
+      "expanded-refit": {
+        "heuristic": {
+          "points": 0.7361111111111112,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "near-tie": {
+          "points": 0.7361111111111112,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 6
+        },
+        "learned-switch": {
+          "points": 0.7361111111111112,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "learned-recheck": {
+          "points": 0.7361111111111112,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 4
+        }
+      }
+    },
+    "fresh": {
+      "fixed-three": {
+        "heuristic": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "near-tie": {
+          "points": 0.7375,
+          "improved": 1,
+          "regressed": 0,
+          "rechecked": 15
+        },
+        "learned-switch": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "learned-recheck": {
+          "points": 0.7375,
+          "improved": 1,
+          "regressed": 0,
+          "rechecked": 4
+        }
+      },
+      "ridge-slate": {
+        "heuristic": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "near-tie": {
+          "points": 0.775,
+          "improved": 2,
+          "regressed": 0,
+          "rechecked": 13
+        },
+        "learned-switch": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "learned-recheck": {
+          "points": 0.75,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 11
+        }
+      },
+      "expanded-refit": {
+        "heuristic": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "near-tie": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 1,
+          "rechecked": 11
+        },
+        "learned-switch": {
+          "points": 0.7375,
+          "improved": 0,
+          "regressed": 0,
+          "rechecked": 0
+        },
+        "learned-recheck": {
+          "points": 0.725,
+          "improved": 0,
+          "regressed": 1,
+          "rechecked": 10
+        }
+      }
+    }
+  },
+  "changed": [
+    {
+      "seed": 20264246,
+      "family": "open",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "slates": {
+        "fixed-three": {
+          "points": {
+            "heuristic": 1.0,
+            "near-tie": 1.0,
+            "learned-switch": 1.0,
+            "learned-recheck": 1.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": false,
+            "learned-switch": false,
+            "learned-recheck": false
+          },
+          "chosen": {
+            "heuristic": [
+              1,
+              0,
+              0
+            ],
+            "near-tie": [
+              1,
+              0,
+              0
+            ],
+            "learned-switch": [
+              1,
+              0,
+              0
+            ],
+            "learned-recheck": [
+              1,
+              0,
+              0
+            ]
+          }
+        },
+        "ridge-slate": {
+          "points": {
+            "heuristic": 1.0,
+            "near-tie": 1.0,
+            "learned-switch": 1.0,
+            "learned-recheck": 1.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": false,
+            "learned-switch": false,
+            "learned-recheck": false
+          },
+          "chosen": {
+            "heuristic": [
+              2,
+              0,
+              4
+            ],
+            "near-tie": [
+              2,
+              0,
+              4
+            ],
+            "learned-switch": [
+              2,
+              0,
+              4
+            ],
+            "learned-recheck": [
+              2,
+              0,
+              4
+            ]
+          }
+        },
+        "expanded-refit": {
+          "points": {
+            "heuristic": 1.0,
+            "near-tie": 0.0,
+            "learned-switch": 1.0,
+            "learned-recheck": 0.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": true
+          },
+          "chosen": {
+            "heuristic": [
+              2,
+              0,
+              4
+            ],
+            "near-tie": [
+              4,
+              1,
+              4
+            ],
+            "learned-switch": [
+              2,
+              0,
+              4
+            ],
+            "learned-recheck": [
+              4,
+              1,
+              4
+            ]
+          }
+        }
+      }
+    },
+    {
+      "seed": 20264247,
+      "family": "crossing",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": false,
+      "side": "Enemy",
+      "slates": {
+        "fixed-three": {
+          "points": {
+            "heuristic": 0.0,
+            "near-tie": 1.0,
+            "learned-switch": 0.0,
+            "learned-recheck": 1.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": true
+          },
+          "chosen": {
+            "heuristic": [
+              1,
+              0,
+              1
+            ],
+            "near-tie": [
+              1,
+              0,
+              3
+            ],
+            "learned-switch": [
+              1,
+              0,
+              1
+            ],
+            "learned-recheck": [
+              1,
+              0,
+              3
+            ]
+          }
+        },
+        "ridge-slate": {
+          "points": {
+            "heuristic": 1.0,
+            "near-tie": 1.0,
+            "learned-switch": 1.0,
+            "learned-recheck": 1.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": true
+          },
+          "chosen": {
+            "heuristic": [
+              4,
+              0,
+              3
+            ],
+            "near-tie": [
+              4,
+              0,
+              3
+            ],
+            "learned-switch": [
+              4,
+              0,
+              3
+            ],
+            "learned-recheck": [
+              4,
+              0,
+              3
+            ]
+          }
+        },
+        "expanded-refit": {
+          "points": {
+            "heuristic": 1.0,
+            "near-tie": 1.0,
+            "learned-switch": 1.0,
+            "learned-recheck": 1.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": true
+          },
+          "chosen": {
+            "heuristic": [
+              4,
+              0,
+              3
+            ],
+            "near-tie": [
+              4,
+              0,
+              3
+            ],
+            "learned-switch": [
+              4,
+              0,
+              3
+            ],
+            "learned-recheck": [
+              4,
+              0,
+              3
+            ]
+          }
+        }
+      }
+    },
+    {
+      "seed": 20264248,
+      "family": "ridge",
+      "deployment": "approach",
+      "opponent": "v18",
+      "mixed": false,
+      "side": "Enemy",
+      "slates": {
+        "fixed-three": {
+          "points": {
+            "heuristic": 0.0,
+            "near-tie": 0.0,
+            "learned-switch": 0.0,
+            "learned-recheck": 0.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": false,
+            "learned-switch": false,
+            "learned-recheck": false
+          },
+          "chosen": {
+            "heuristic": [
+              3,
+              0,
+              0
+            ],
+            "near-tie": [
+              3,
+              0,
+              0
+            ],
+            "learned-switch": [
+              3,
+              0,
+              0
+            ],
+            "learned-recheck": [
+              3,
+              0,
+              0
+            ]
+          }
+        },
+        "ridge-slate": {
+          "points": {
+            "heuristic": 0.0,
+            "near-tie": 1.0,
+            "learned-switch": 0.0,
+            "learned-recheck": 0.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": false
+          },
+          "chosen": {
+            "heuristic": [
+              4,
+              0,
+              2
+            ],
+            "near-tie": [
+              2,
+              0,
+              2
+            ],
+            "learned-switch": [
+              4,
+              0,
+              2
+            ],
+            "learned-recheck": [
+              4,
+              0,
+              2
+            ]
+          }
+        },
+        "expanded-refit": {
+          "points": {
+            "heuristic": 0.0,
+            "near-tie": 0.0,
+            "learned-switch": 0.0,
+            "learned-recheck": 0.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": false,
+            "learned-switch": false,
+            "learned-recheck": false
+          },
+          "chosen": {
+            "heuristic": [
+              4,
+              0,
+              2
+            ],
+            "near-tie": [
+              4,
+              0,
+              2
+            ],
+            "learned-switch": [
+              4,
+              0,
+              2
+            ],
+            "learned-recheck": [
+              4,
+              0,
+              2
+            ]
+          }
+        }
+      }
+    },
+    {
+      "seed": 20264259,
+      "family": "shield",
+      "deployment": "approach",
+      "opponent": "rules",
+      "mixed": true,
+      "side": "Enemy",
+      "slates": {
+        "fixed-three": {
+          "points": {
+            "heuristic": 0.0,
+            "near-tie": 0.0,
+            "learned-switch": 0.0,
+            "learned-recheck": 0.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": true
+          },
+          "chosen": {
+            "heuristic": [
+              0,
+              0,
+              0
+            ],
+            "near-tie": [
+              1,
+              0,
+              1
+            ],
+            "learned-switch": [
+              0,
+              0,
+              0
+            ],
+            "learned-recheck": [
+              1,
+              0,
+              1
+            ]
+          }
+        },
+        "ridge-slate": {
+          "points": {
+            "heuristic": 0.0,
+            "near-tie": 1.0,
+            "learned-switch": 0.0,
+            "learned-recheck": 0.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": false
+          },
+          "chosen": {
+            "heuristic": [
+              4,
+              4,
+              5
+            ],
+            "near-tie": [
+              2,
+              0,
+              4
+            ],
+            "learned-switch": [
+              4,
+              4,
+              5
+            ],
+            "learned-recheck": [
+              4,
+              4,
+              5
+            ]
+          }
+        },
+        "expanded-refit": {
+          "points": {
+            "heuristic": 1.0,
+            "near-tie": 1.0,
+            "learned-switch": 1.0,
+            "learned-recheck": 1.0
+          },
+          "rechecked": {
+            "heuristic": false,
+            "near-tie": true,
+            "learned-switch": false,
+            "learned-recheck": true
+          },
+          "chosen": {
+            "heuristic": [
+              2,
+              0,
+              4
+            ],
+            "near-tie": [
+              2,
+              0,
+              4
+            ],
+            "learned-switch": [
+              2,
+              0,
+              4
+            ],
+            "learned-recheck": [
+              2,
+              0,
+              4
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

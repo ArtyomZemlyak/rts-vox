@@ -1272,8 +1272,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|path| parse_vec(fs::read_to_string(path).expect("read forecast calibration weights").trim()));
     let extension = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-ambiguous-extension="))
         .map(|value| value.parse::<u32>().expect("unsigned extended forecast horizon"));
+    let near_tie: Vec<usize> = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-near-tie="))
+        .map_or_else(Vec::new, |value| value.split(',').map(|index| index.parse().expect("zero-based forecast policy index")).collect());
     let forecast_stats = flags.clone().any(|arg| arg == "--forecast-stats");
     let forecast_batch = flags.clone().any(|arg| arg == "--forecast-batch");
+    assert!(near_tie.is_empty() || (forecast_ticks.is_some()
+        && near_tie.iter().all(|&index| if forecast_batch { index < policies.len() } else { index == 0 })),
+        "near-tie rechecks need a configured forecast policy index");
     assert!(pair_specs.is_empty() || (forecast_ticks.is_some() && pair_specs.len() == if forecast_batch { policies.len() } else { 1 }),
             "paired slots need one entry per forecast policy");
     let pair_weights: Vec<_> = pair_specs.iter().map(|&spec| match spec {
@@ -1323,7 +1328,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot)
         .map(|settings| settings.with_fixed_swap(fixed_swap)
-            .with_slate_prior(slate_prior.as_deref(), anchored_slate, fill_slate_pair));
+            .with_slate_prior(slate_prior.as_deref(), anchored_slate, fill_slate_pair)
+            .with_near_tie(&near_tie));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
     }
@@ -1375,6 +1381,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-stop-min-finalists=") && !arg.starts_with("--forecast-diversity=")
             && !arg.starts_with("--forecast-calibration=")
             && !arg.starts_with("--forecast-ambiguous-extension=")
+            && !arg.starts_with("--forecast-near-tie=")
             && !arg.starts_with("--forecast-paired-slot=")
             && !arg.starts_with("--forecast-slate-prior=")
             && !arg.starts_with("--forecast-slate-anchor=")
@@ -1455,6 +1462,9 @@ pub(super) fn probe_adaptive(args: &[String]) {
         text.push_str("\tforecast_work");
         if forecast.is_some_and(|settings| settings.extends()) {
             text.push_str("\tforecast_extended");
+        }
+        if forecast.is_some_and(|settings| settings.reports_near_tie()) {
+            text.push_str("\tforecast_recheck_ticks");
         }
         if pair_slots.iter().any(Option::is_some) {
             text.push_str("\tforecast_paired_slot");

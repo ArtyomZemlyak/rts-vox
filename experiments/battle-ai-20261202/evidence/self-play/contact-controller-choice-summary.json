@@ -1,0 +1,3332 @@
+{
+  "audit": {
+    "run": "rts-vox-contact-controller-choice-audit-",
+    "report_version": 30,
+    "index_sha256": "de51d778d5958684d2d7f3ecfde429d9040a7f4753f92dc250f6a490a8801724",
+    "assets": {
+      "scorer": "60a62756977fdb6d2c9671c945a9de18945e8ddc9e9f49bb085b4323f73ccb6c",
+      "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+      "fit": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+      "solver": "30dca18fd262dadcedff5f6caec1439671069ba8618920c4ad9be1e29cb37fe1",
+      "native": "0183d065acc936b83b01620e8b2933bf8ab95ea2ccbf4c8bebc14b6f472d303e",
+      "replication": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+      "anchor": "ec31ced40e377161b3555e2fa501c3d362c32edb3aa65f44cb4cb6634da25eea",
+      "held": "3a7cc1549cf9423a2fc272baa081961772005fa72a1dd61012ced1ff04b3ff66"
+    },
+    "change_margin": 0.05,
+    "timing": null,
+    "weights": null,
+    "folds": null,
+    "reports": {
+      "all": {
+        "starts": 80,
+        "crossed_ranks": 6,
+        "worst_opponent_points": {
+          "ridge-slate": 0.69375,
+          "fixed-three": 0.621875,
+          "ordinary-three": 0.65625,
+          "common-oracle": 0.715625,
+          "per-opponent-oracle": 0.725,
+          "rules-leader-on-both": 0.709375,
+          "v18-leader-on-both": 0.7125
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 262365
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.696875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": -0.046875,
+            "bootstrap_ci95": [
+              -0.0921875,
+              -0.0078125
+            ],
+            "decisive_seeds": 25,
+            "exact_one_sided_p": 0.9873294830322266,
+            "improved_games": 15,
+            "regressed_games": 30,
+            "forecast_ticks": {
+              "fixed-three": 271333,
+              "ridge-slate": 262365
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.7171875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": -0.0265625,
+            "bootstrap_ci95": [
+              -0.0515625,
+              0.0
+            ],
+            "decisive_seeds": 17,
+            "exact_one_sided_p": 0.9839401245117188,
+            "improved_games": 13,
+            "regressed_games": 22,
+            "forecast_ticks": {
+              "ordinary-three": 265875,
+              "ridge-slate": 262365
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.771875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.028125,
+            "bootstrap_ci95": [
+              0.0125,
+              0.0484375
+            ],
+            "decisive_seeds": 11,
+            "exact_one_sided_p": 0.00048828125,
+            "improved_games": 15,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 262792,
+              "ridge-slate": 262365
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.778125,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.034375,
+            "bootstrap_ci95": [
+              0.0171875,
+              0.0546875
+            ],
+            "decisive_seeds": 14,
+            "exact_one_sided_p": 6.103515625e-05,
+            "improved_games": 18,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "per-opponent-oracle": 263481,
+              "ridge-slate": 262365
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.7671875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0234375,
+            "bootstrap_ci95": [
+              0.0078125,
+              0.0421875
+            ],
+            "decisive_seeds": 8,
+            "exact_one_sided_p": 0.00390625,
+            "improved_games": 13,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "rules-leader-on-both": 261440,
+              "ridge-slate": 262365
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.7625,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0046875,
+              0.0375
+            ],
+            "decisive_seeds": 8,
+            "exact_one_sided_p": 0.01953125,
+            "improved_games": 13,
+            "regressed_games": 3,
+            "forecast_ticks": {
+              "v18-leader-on-both": 263060,
+              "ridge-slate": 262365
+            }
+          }
+        },
+        "against_best_static": {},
+        "strata": {
+          "family": {
+            "crossing": {
+              "starts": 16,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.7578125,
+                "fixed-three": 0.6875,
+                "ordinary-three": 0.734375,
+                "common-oracle": 0.7734375,
+                "per-opponent-oracle": 0.7734375,
+                "rules-leader-on-both": 0.765625,
+                "v18-leader-on-both": 0.765625
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.734375,
+                "fixed-three": 0.640625,
+                "ordinary-three": 0.6875,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.734375
+              }
+            },
+            "open": {
+              "starts": 16,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.796875,
+                "fixed-three": 0.671875,
+                "ordinary-three": 0.765625,
+                "common-oracle": 0.796875,
+                "per-opponent-oracle": 0.8046875,
+                "rules-leader-on-both": 0.796875,
+                "v18-leader-on-both": 0.796875
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.765625,
+                "fixed-three": 0.609375,
+                "ordinary-three": 0.734375,
+                "common-oracle": 0.765625,
+                "per-opponent-oracle": 0.765625,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.765625
+              }
+            },
+            "ridge": {
+              "starts": 16,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.640625,
+                "fixed-three": 0.7109375,
+                "ordinary-three": 0.6484375,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.734375,
+                "v18-leader-on-both": 0.71875
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.5625,
+                "fixed-three": 0.59375,
+                "ordinary-three": 0.578125,
+                "common-oracle": 0.640625,
+                "per-opponent-oracle": 0.640625,
+                "rules-leader-on-both": 0.625,
+                "v18-leader-on-both": 0.640625
+              }
+            },
+            "shield": {
+              "starts": 16,
+              "crossed_ranks": 3,
+              "points": {
+                "ridge-slate": 0.7734375,
+                "fixed-three": 0.6953125,
+                "ordinary-three": 0.6953125,
+                "common-oracle": 0.7734375,
+                "per-opponent-oracle": 0.796875,
+                "rules-leader-on-both": 0.7734375,
+                "v18-leader-on-both": 0.765625
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.71875,
+                "fixed-three": 0.640625,
+                "ordinary-three": 0.609375,
+                "common-oracle": 0.71875,
+                "per-opponent-oracle": 0.765625,
+                "rules-leader-on-both": 0.71875,
+                "v18-leader-on-both": 0.71875
+              }
+            },
+            "spider": {
+              "starts": 16,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.71875,
+                "ordinary-three": 0.7421875,
+                "common-oracle": 0.765625,
+                "per-opponent-oracle": 0.765625,
+                "rules-leader-on-both": 0.765625,
+                "v18-leader-on-both": 0.765625
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.6875,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.671875,
+                "common-oracle": 0.703125,
+                "per-opponent-oracle": 0.703125,
+                "rules-leader-on-both": 0.703125,
+                "v18-leader-on-both": 0.703125
+              }
+            }
+          },
+          "mixed": {
+            "False": {
+              "starts": 40,
+              "crossed_ranks": 3,
+              "points": {
+                "ridge-slate": 0.890625,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.84375,
+                "common-oracle": 0.925,
+                "per-opponent-oracle": 0.925,
+                "rules-leader-on-both": 0.921875,
+                "v18-leader-on-both": 0.9125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.8375,
+                "fixed-three": 0.71875,
+                "ordinary-three": 0.76875,
+                "common-oracle": 0.86875,
+                "per-opponent-oracle": 0.86875,
+                "rules-leader-on-both": 0.8625,
+                "v18-leader-on-both": 0.8625
+              }
+            },
+            "True": {
+              "starts": 40,
+              "crossed_ranks": 3,
+              "points": {
+                "ridge-slate": 0.596875,
+                "fixed-three": 0.58125,
+                "ordinary-three": 0.590625,
+                "common-oracle": 0.61875,
+                "per-opponent-oracle": 0.63125,
+                "rules-leader-on-both": 0.6125,
+                "v18-leader-on-both": 0.6125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.55,
+                "fixed-three": 0.525,
+                "ordinary-three": 0.54375,
+                "common-oracle": 0.5625,
+                "per-opponent-oracle": 0.58125,
+                "rules-leader-on-both": 0.55625,
+                "v18-leader-on-both": 0.5625
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "starts": 40,
+              "crossed_ranks": 4,
+              "points": {
+                "ridge-slate": 0.71875,
+                "fixed-three": 0.70625,
+                "ordinary-three": 0.690625,
+                "common-oracle": 0.746875,
+                "per-opponent-oracle": 0.759375,
+                "rules-leader-on-both": 0.7375,
+                "v18-leader-on-both": 0.73125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.63125,
+                "fixed-three": 0.59375,
+                "ordinary-three": 0.60625,
+                "common-oracle": 0.65,
+                "per-opponent-oracle": 0.66875,
+                "rules-leader-on-both": 0.6375,
+                "v18-leader-on-both": 0.64375
+              }
+            },
+            "close": {
+              "starts": 40,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.76875,
+                "fixed-three": 0.6875,
+                "ordinary-three": 0.74375,
+                "common-oracle": 0.796875,
+                "per-opponent-oracle": 0.796875,
+                "rules-leader-on-both": 0.796875,
+                "v18-leader-on-both": 0.79375
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75625,
+                "fixed-three": 0.65,
+                "ordinary-three": 0.70625,
+                "common-oracle": 0.78125,
+                "per-opponent-oracle": 0.78125,
+                "rules-leader-on-both": 0.78125,
+                "v18-leader-on-both": 0.78125
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "ridge-slate": 0.753125,
+              "fixed-three": 0.7125,
+              "ordinary-three": 0.728125,
+              "common-oracle": 0.784375,
+              "per-opponent-oracle": 0.7875,
+              "rules-leader-on-both": 0.7875,
+              "v18-leader-on-both": 0.75625
+            },
+            "v18": {
+              "ridge-slate": 0.734375,
+              "fixed-three": 0.68125,
+              "ordinary-three": 0.70625,
+              "common-oracle": 0.759375,
+              "per-opponent-oracle": 0.76875,
+              "rules-leader-on-both": 0.746875,
+              "v18-leader-on-both": 0.76875
+            }
+          }
+        }
+      },
+      "native": {
+        "starts": 20,
+        "crossed_ranks": 1,
+        "worst_opponent_points": {
+          "ridge-slate": 0.6875,
+          "fixed-three": 0.65,
+          "ordinary-three": 0.625,
+          "common-oracle": 0.7125,
+          "per-opponent-oracle": 0.7125,
+          "rules-leader-on-both": 0.7,
+          "v18-leader-on-both": 0.7125
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 65086
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.7375,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": -0.025,
+            "bootstrap_ci95": [
+              -0.075,
+              0.025
+            ],
+            "decisive_seeds": 6,
+            "exact_one_sided_p": 0.875,
+            "improved_games": 3,
+            "regressed_games": 5,
+            "forecast_ticks": {
+              "fixed-three": 68064,
+              "ridge-slate": 65086
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.7125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": -0.05,
+            "bootstrap_ci95": [
+              -0.1,
+              -0.0125
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 1,
+            "regressed_games": 5,
+            "forecast_ticks": {
+              "ordinary-three": 66312,
+              "ridge-slate": 65086
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 65536,
+              "ridge-slate": 65086
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "per-opponent-oracle": 65216,
+              "ridge-slate": 65086
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.775,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.0375
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 65216,
+              "ridge-slate": 65086
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "v18-leader-on-both": 65536,
+              "ridge-slate": 65086
+            }
+          }
+        },
+        "against_best_static": {}
+      },
+      "replication": {
+        "starts": 20,
+        "crossed_ranks": 1,
+        "worst_opponent_points": {
+          "ridge-slate": 0.675,
+          "fixed-three": 0.5375,
+          "ordinary-three": 0.6625,
+          "common-oracle": 0.7,
+          "per-opponent-oracle": 0.7125,
+          "rules-leader-on-both": 0.7,
+          "v18-leader-on-both": 0.7
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 67315
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.61875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": -0.125,
+            "bootstrap_ci95": [
+              -0.2625,
+              0.0
+            ],
+            "decisive_seeds": 7,
+            "exact_one_sided_p": 0.9765625,
+            "improved_games": 2,
+            "regressed_games": 13,
+            "forecast_ticks": {
+              "fixed-three": 70206,
+              "ridge-slate": 67315
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.725,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": -0.01875,
+            "bootstrap_ci95": [
+              -0.08125,
+              0.05
+            ],
+            "decisive_seeds": 5,
+            "exact_one_sided_p": 0.75,
+            "improved_games": 3,
+            "regressed_games": 6,
+            "forecast_ticks": {
+              "ordinary-three": 68219,
+              "ridge-slate": 67315
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.76875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.0,
+              0.075
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 66068,
+              "ridge-slate": 67315
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.775,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.03125,
+            "bootstrap_ci95": [
+              0.0,
+              0.0875
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "per-opponent-oracle": 66708,
+              "ridge-slate": 67315
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.76875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.0,
+              0.075
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 66068,
+              "ridge-slate": 67315
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.7625,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              -0.01875,
+              0.075
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 3,
+            "regressed_games": 2,
+            "forecast_ticks": {
+              "v18-leader-on-both": 66708,
+              "ridge-slate": 67315
+            }
+          }
+        },
+        "against_best_static": {}
+      },
+      "anchor": {
+        "starts": 20,
+        "crossed_ranks": 1,
+        "worst_opponent_points": {
+          "ridge-slate": 0.65,
+          "fixed-three": 0.625,
+          "ordinary-three": 0.6125,
+          "common-oracle": 0.675,
+          "per-opponent-oracle": 0.675,
+          "rules-leader-on-both": 0.675,
+          "v18-leader-on-both": 0.675
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 61100
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.68125,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.00625,
+            "bootstrap_ci95": [
+              -0.0375,
+              0.05
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 4,
+            "regressed_games": 3,
+            "forecast_ticks": {
+              "fixed-three": 66068,
+              "ridge-slate": 61100
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.6625,
+              "ridge-slate": 0.675
+            },
+            "delta_points": -0.0125,
+            "bootstrap_ci95": [
+              -0.05625,
+              0.03125
+            ],
+            "decisive_seeds": 5,
+            "exact_one_sided_p": 0.78125,
+            "improved_games": 7,
+            "regressed_games": 7,
+            "forecast_ticks": {
+              "ordinary-three": 63499,
+              "ridge-slate": 61100
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.71875,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.00625,
+              0.0875
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 61513,
+              "ridge-slate": 61100
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.71875,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.00625,
+              0.0875
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "per-opponent-oracle": 62258,
+              "ridge-slate": 61100
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.71875,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.00625,
+              0.0875
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 61513,
+              "ridge-slate": 61100
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.7,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.0,
+              0.0625
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 4,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "v18-leader-on-both": 62200,
+              "ridge-slate": 61100
+            }
+          }
+        },
+        "against_best_static": {}
+      },
+      "held": {
+        "starts": 20,
+        "crossed_ranks": 3,
+        "worst_opponent_points": {
+          "ridge-slate": 0.7625,
+          "fixed-three": 0.675,
+          "ordinary-three": 0.725,
+          "common-oracle": 0.775,
+          "per-opponent-oracle": 0.8,
+          "rules-leader-on-both": 0.7625,
+          "v18-leader-on-both": 0.7625
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 68864
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.75,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": -0.04375,
+            "bootstrap_ci95": [
+              -0.125,
+              0.01875
+            ],
+            "decisive_seeds": 8,
+            "exact_one_sided_p": 0.8984375,
+            "improved_games": 6,
+            "regressed_games": 9,
+            "forecast_ticks": {
+              "fixed-three": 66995,
+              "ridge-slate": 68864
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.76875,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": -0.025,
+            "bootstrap_ci95": [
+              -0.075,
+              0.0125
+            ],
+            "decisive_seeds": 3,
+            "exact_one_sided_p": 0.875,
+            "improved_games": 2,
+            "regressed_games": 4,
+            "forecast_ticks": {
+              "ordinary-three": 67845,
+              "ridge-slate": 68864
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.81875,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.00625,
+              0.05
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 69675,
+              "ridge-slate": 68864
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.8375,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.01875,
+              0.075
+            ],
+            "decisive_seeds": 6,
+            "exact_one_sided_p": 0.015625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "per-opponent-oracle": 69299,
+              "ridge-slate": 68864
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.80625,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.03125
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "rules-leader-on-both": 68643,
+              "ridge-slate": 68864
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.80625,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.03125
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "v18-leader-on-both": 68616,
+              "ridge-slate": 68864
+            }
+          }
+        },
+        "against_best_static": {},
+        "strata": {
+          "family": {
+            "crossing": {
+              "starts": 4,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.78125,
+                "fixed-three": 0.84375,
+                "ordinary-three": 0.8125,
+                "common-oracle": 0.84375,
+                "per-opponent-oracle": 0.84375,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.8125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.8125,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.8125,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.75
+              }
+            },
+            "open": {
+              "starts": 4,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.9375,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.9375,
+                "common-oracle": 0.9375,
+                "per-opponent-oracle": 0.96875,
+                "rules-leader-on-both": 0.9375,
+                "v18-leader-on-both": 0.9375
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.9375,
+                "fixed-three": 0.75,
+                "ordinary-three": 0.9375,
+                "common-oracle": 0.9375,
+                "per-opponent-oracle": 0.9375,
+                "rules-leader-on-both": 0.875,
+                "v18-leader-on-both": 0.9375
+              }
+            },
+            "ridge": {
+              "starts": 4,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.625,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.6875,
+                "per-opponent-oracle": 0.6875,
+                "rules-leader-on-both": 0.65625,
+                "v18-leader-on-both": 0.65625
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.625,
+                "fixed-three": 0.5625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.625,
+                "per-opponent-oracle": 0.625,
+                "rules-leader-on-both": 0.625,
+                "v18-leader-on-both": 0.625
+              }
+            },
+            "shield": {
+              "starts": 4,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.8125,
+                "fixed-three": 0.71875,
+                "ordinary-three": 0.71875,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.875,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.8125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.875,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75
+              }
+            },
+            "spider": {
+              "starts": 4,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.8125,
+                "fixed-three": 0.75,
+                "ordinary-three": 0.75,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.8125,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.8125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75
+              }
+            }
+          },
+          "mixed": {
+            "False": {
+              "starts": 10,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.9375,
+                "fixed-three": 0.875,
+                "ordinary-three": 0.8875,
+                "common-oracle": 0.9625,
+                "per-opponent-oracle": 0.9625,
+                "rules-leader-on-both": 0.9625,
+                "v18-leader-on-both": 0.9375
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.925,
+                "fixed-three": 0.825,
+                "ordinary-three": 0.85,
+                "common-oracle": 0.95,
+                "per-opponent-oracle": 0.95,
+                "rules-leader-on-both": 0.95,
+                "v18-leader-on-both": 0.925
+              }
+            },
+            "True": {
+              "starts": 10,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.65,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.65,
+                "common-oracle": 0.675,
+                "per-opponent-oracle": 0.7125,
+                "rules-leader-on-both": 0.65,
+                "v18-leader-on-both": 0.675
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.6,
+                "fixed-three": 0.525,
+                "ordinary-three": 0.6,
+                "common-oracle": 0.6,
+                "per-opponent-oracle": 0.65,
+                "rules-leader-on-both": 0.575,
+                "v18-leader-on-both": 0.6
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "starts": 10,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.7625,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.775,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.85,
+                "rules-leader-on-both": 0.7875,
+                "v18-leader-on-both": 0.7875
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.7,
+                "fixed-three": 0.7,
+                "ordinary-three": 0.725,
+                "common-oracle": 0.725,
+                "per-opponent-oracle": 0.775,
+                "rules-leader-on-both": 0.7,
+                "v18-leader-on-both": 0.7
+              }
+            },
+            "close": {
+              "starts": 10,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.825,
+                "fixed-three": 0.6875,
+                "ordinary-three": 0.7625,
+                "common-oracle": 0.825,
+                "per-opponent-oracle": 0.825,
+                "rules-leader-on-both": 0.825,
+                "v18-leader-on-both": 0.825
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.825,
+                "fixed-three": 0.65,
+                "ordinary-three": 0.725,
+                "common-oracle": 0.825,
+                "per-opponent-oracle": 0.825,
+                "rules-leader-on-both": 0.825,
+                "v18-leader-on-both": 0.825
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "ridge-slate": 0.8125,
+              "fixed-three": 0.7625,
+              "ordinary-three": 0.7875,
+              "common-oracle": 0.8375,
+              "per-opponent-oracle": 0.85,
+              "rules-leader-on-both": 0.85,
+              "v18-leader-on-both": 0.7875
+            },
+            "v18": {
+              "ridge-slate": 0.775,
+              "fixed-three": 0.7375,
+              "ordinary-three": 0.75,
+              "common-oracle": 0.8,
+              "per-opponent-oracle": 0.825,
+              "rules-leader-on-both": 0.7625,
+              "v18-leader-on-both": 0.825
+            }
+          }
+        }
+      }
+    },
+    "selected_replacements": {}
+  },
+  "fit": {
+    "run": "rts-vox-controller-choice-fit-v1",
+    "report_version": 31,
+    "index_sha256": "e5e84385f3fcd833844df030ff7e412757c09d6e54d02758fa9c8f0a2aa2e1f6",
+    "assets": {
+      "scorer": "60a62756977fdb6d2c9671c945a9de18945e8ddc9e9f49bb085b4323f73ccb6c",
+      "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+      "fit": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+      "solver": "30dca18fd262dadcedff5f6caec1439671069ba8618920c4ad9be1e29cb37fe1",
+      "native": "0183d065acc936b83b01620e8b2933bf8ab95ea2ccbf4c8bebc14b6f472d303e",
+      "replication": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+      "anchor": "ec31ced40e377161b3555e2fa501c3d362c32edb3aa65f44cb4cb6634da25eea",
+      "held": "3a7cc1549cf9423a2fc272baa081961772005fa72a1dd61012ced1ff04b3ff66"
+    },
+    "change_margin": 0.05,
+    "timing": {
+      "device": "cpu",
+      "warmed_median_ms": {
+        "cpu": 0.048300003982149065,
+        "cuda": 1.143749977927655
+      },
+      "coefficient_parity": true
+    },
+    "weights": [
+      [
+        [
+          [
+            -737,
+            -652,
+            -574,
+            989,
+            -261,
+            129,
+            191,
+            520
+          ],
+          [
+            -888,
+            -735,
+            -630,
+            1140,
+            -318,
+            99,
+            249,
+            606
+          ],
+          [
+            -77,
+            -362,
+            -258,
+            576,
+            -49,
+            55,
+            -50,
+            39
+          ],
+          [
+            -1089,
+            -651,
+            -651,
+            912,
+            -338,
+            183,
+            279,
+            726
+          ]
+        ],
+        [
+          [
+            -256,
+            -135,
+            -135,
+            256,
+            -369,
+            256,
+            -244,
+            283
+          ],
+          [
+            -164,
+            -121,
+            88,
+            192,
+            -433,
+            192,
+            -146,
+            211
+          ],
+          [
+            -402,
+            -249,
+            -249,
+            272,
+            -249,
+            272,
+            -207,
+            507
+          ],
+          [
+            -172,
+            4,
+            -205,
+            212,
+            -309,
+            212,
+            -325,
+            32
+          ]
+        ]
+      ],
+      [
+        [
+          [
+            -899,
+            -676,
+            -637,
+            926,
+            -168,
+            105,
+            199,
+            693
+          ],
+          [
+            -1033,
+            -780,
+            -624,
+            1095,
+            -260,
+            53,
+            216,
+            752
+          ],
+          [
+            -239,
+            -409,
+            -357,
+            476,
+            59,
+            111,
+            -84,
+            228
+          ],
+          [
+            -1232,
+            -623,
+            -727,
+            887,
+            -259,
+            106,
+            358,
+            850
+          ]
+        ],
+        [
+          [
+            -369,
+            -107,
+            -263,
+            322,
+            -459,
+            322,
+            -167,
+            359
+          ],
+          [
+            -294,
+            -207,
+            106,
+            158,
+            -467,
+            262,
+            -88,
+            358
+          ],
+          [
+            -515,
+            -197,
+            -406,
+            271,
+            -302,
+            376,
+            -126,
+            499
+          ],
+          [
+            -239,
+            111,
+            -409,
+            424,
+            -461,
+            216,
+            -263,
+            95
+          ]
+        ]
+      ]
+    ],
+    "folds": {
+      "native": 1,
+      "replication": 2,
+      "anchor": 3
+    },
+    "reports": {
+      "cross-cohort": {
+        "starts": 60,
+        "crossed_ranks": 3,
+        "worst_opponent_points": {
+          "ridge-slate": 0.6708333333333333,
+          "fixed-three": 0.6041666666666666,
+          "ordinary-three": 0.6333333333333333,
+          "common-oracle": 0.6958333333333333,
+          "per-opponent-oracle": 0.7,
+          "rules-leader-on-both": 0.6916666666666667,
+          "v18-leader-on-both": 0.6958333333333333,
+          "best-static-from-fit": 0.6708333333333333,
+          "mean-selector": 0.6791666666666667,
+          "worst-opponent-selector": 0.675
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 193501
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.6791666666666667,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": -0.04791666666666667,
+            "bootstrap_ci95": [
+              -0.10208333333333333,
+              0.0020833333333333333
+            ],
+            "decisive_seeds": 17,
+            "exact_one_sided_p": 0.9708251953125,
+            "improved_games": 9,
+            "regressed_games": 21,
+            "forecast_ticks": {
+              "fixed-three": 204338,
+              "ridge-slate": 193501
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.7,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": -0.027083333333333334,
+            "bootstrap_ci95": [
+              -0.05625,
+              0.004166666666666667
+            ],
+            "decisive_seeds": 14,
+            "exact_one_sided_p": 0.967041015625,
+            "improved_games": 11,
+            "regressed_games": 18,
+            "forecast_ticks": {
+              "ordinary-three": 198030,
+              "ridge-slate": 193501
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.75625,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.029166666666666667,
+            "bootstrap_ci95": [
+              0.008333333333333333,
+              0.05416666666666667
+            ],
+            "decisive_seeds": 7,
+            "exact_one_sided_p": 0.0078125,
+            "improved_games": 11,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 193117,
+              "ridge-slate": 193501
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.7583333333333333,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.03125,
+            "bootstrap_ci95": [
+              0.010416666666666666,
+              0.05625
+            ],
+            "decisive_seeds": 8,
+            "exact_one_sided_p": 0.00390625,
+            "improved_games": 12,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "per-opponent-oracle": 194182,
+              "ridge-slate": 193501
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.7541666666666667,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.027083333333333334,
+            "bootstrap_ci95": [
+              0.008333333333333333,
+              0.052083333333333336
+            ],
+            "decisive_seeds": 6,
+            "exact_one_sided_p": 0.015625,
+            "improved_games": 10,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 192797,
+              "ridge-slate": 193501
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.7479166666666667,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.020833333333333332,
+            "bootstrap_ci95": [
+              0.0020833333333333333,
+              0.04583333333333333
+            ],
+            "decisive_seeds": 6,
+            "exact_one_sided_p": 0.046875,
+            "improved_games": 10,
+            "regressed_games": 2,
+            "forecast_ticks": {
+              "v18-leader-on-both": 194444,
+              "ridge-slate": 193501
+            }
+          },
+          "best-static-from-fit": {
+            "points": {
+              "best-static-from-fit": 0.7270833333333333,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "best-static-from-fit": 193501,
+              "ridge-slate": 193501
+            }
+          },
+          "mean-selector": {
+            "points": {
+              "mean-selector": 0.7333333333333333,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.00625,
+            "bootstrap_ci95": [
+              0.0,
+              0.016666666666666666
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "mean-selector": 194135,
+              "ridge-slate": 193501
+            }
+          },
+          "worst-opponent-selector": {
+            "points": {
+              "worst-opponent-selector": 0.73125,
+              "ridge-slate": 0.7270833333333333
+            },
+            "delta_points": 0.004166666666666667,
+            "bootstrap_ci95": [
+              0.0,
+              0.0125
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "worst-opponent-selector": 193661,
+              "ridge-slate": 193501
+            }
+          }
+        },
+        "against_best_static": {
+          "mean-selector": {
+            "delta_points": 0.00625,
+            "seeds": 60,
+            "exact_one_sided_p": 0.25,
+            "games": 240,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "mean-selector": 0.7333333333333333,
+              "best-static-from-fit": 0.7270833333333333
+            },
+            "forecast_ticks": {
+              "mean-selector": 194135,
+              "best-static-from-fit": 193501
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.016666666666666666
+            ],
+            "p_holm": 0.5
+          },
+          "worst-opponent-selector": {
+            "delta_points": 0.004166666666666667,
+            "seeds": 60,
+            "exact_one_sided_p": 0.5,
+            "games": 240,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "worst-opponent-selector": 0.73125,
+              "best-static-from-fit": 0.7270833333333333
+            },
+            "forecast_ticks": {
+              "worst-opponent-selector": 193661,
+              "best-static-from-fit": 193501
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.0125
+            ],
+            "p_holm": 0.5
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "starts": 12,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.6354166666666666,
+                "ordinary-three": 0.7083333333333334,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.75,
+                "mean-selector": 0.75,
+                "worst-opponent-selector": 0.75
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.7291666666666666,
+                "fixed-three": 0.5833333333333334,
+                "ordinary-three": 0.6458333333333334,
+                "common-oracle": 0.7291666666666666,
+                "per-opponent-oracle": 0.7291666666666666,
+                "rules-leader-on-both": 0.7291666666666666,
+                "v18-leader-on-both": 0.7291666666666666,
+                "best-static-from-fit": 0.7291666666666666,
+                "mean-selector": 0.7291666666666666,
+                "worst-opponent-selector": 0.7291666666666666
+              }
+            },
+            "open": {
+              "starts": 12,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.7083333333333334,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.75,
+                "mean-selector": 0.75,
+                "worst-opponent-selector": 0.75
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.7083333333333334,
+                "fixed-three": 0.5625,
+                "ordinary-three": 0.6666666666666666,
+                "common-oracle": 0.7083333333333334,
+                "per-opponent-oracle": 0.7083333333333334,
+                "rules-leader-on-both": 0.7083333333333334,
+                "v18-leader-on-both": 0.7083333333333334,
+                "best-static-from-fit": 0.7083333333333334,
+                "mean-selector": 0.7083333333333334,
+                "worst-opponent-selector": 0.7083333333333334
+              }
+            },
+            "ridge": {
+              "starts": 12,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.6458333333333334,
+                "fixed-three": 0.7395833333333334,
+                "ordinary-three": 0.65625,
+                "common-oracle": 0.7708333333333334,
+                "per-opponent-oracle": 0.7708333333333334,
+                "rules-leader-on-both": 0.7604166666666666,
+                "v18-leader-on-both": 0.7395833333333334,
+                "best-static-from-fit": 0.6458333333333334,
+                "mean-selector": 0.6770833333333334,
+                "worst-opponent-selector": 0.6666666666666666
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.5416666666666666,
+                "fixed-three": 0.6041666666666666,
+                "ordinary-three": 0.5625,
+                "common-oracle": 0.6458333333333334,
+                "per-opponent-oracle": 0.6458333333333334,
+                "rules-leader-on-both": 0.625,
+                "v18-leader-on-both": 0.6458333333333334,
+                "best-static-from-fit": 0.5416666666666666,
+                "mean-selector": 0.5833333333333334,
+                "worst-opponent-selector": 0.5625
+              }
+            },
+            "shield": {
+              "starts": 12,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.7604166666666666,
+                "fixed-three": 0.6875,
+                "ordinary-three": 0.6875,
+                "common-oracle": 0.7604166666666666,
+                "per-opponent-oracle": 0.7708333333333334,
+                "rules-leader-on-both": 0.7604166666666666,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.7604166666666666,
+                "mean-selector": 0.7604166666666666,
+                "worst-opponent-selector": 0.7604166666666666
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.7083333333333334,
+                "fixed-three": 0.6458333333333334,
+                "ordinary-three": 0.6041666666666666,
+                "common-oracle": 0.7083333333333334,
+                "per-opponent-oracle": 0.7291666666666666,
+                "rules-leader-on-both": 0.7083333333333334,
+                "v18-leader-on-both": 0.7083333333333334,
+                "best-static-from-fit": 0.7083333333333334,
+                "mean-selector": 0.7083333333333334,
+                "worst-opponent-selector": 0.7083333333333334
+              }
+            },
+            "spider": {
+              "starts": 12,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.7291666666666666,
+                "fixed-three": 0.7083333333333334,
+                "ordinary-three": 0.7395833333333334,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.7291666666666666,
+                "mean-selector": 0.7291666666666666,
+                "worst-opponent-selector": 0.7291666666666666
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.6666666666666666,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.6875,
+                "common-oracle": 0.6875,
+                "per-opponent-oracle": 0.6875,
+                "rules-leader-on-both": 0.6875,
+                "v18-leader-on-both": 0.6875,
+                "best-static-from-fit": 0.6666666666666666,
+                "mean-selector": 0.6666666666666666,
+                "worst-opponent-selector": 0.6666666666666666
+              }
+            }
+          },
+          "mixed": {
+            "False": {
+              "starts": 30,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.875,
+                "fixed-three": 0.7916666666666666,
+                "ordinary-three": 0.8291666666666667,
+                "common-oracle": 0.9125,
+                "per-opponent-oracle": 0.9125,
+                "rules-leader-on-both": 0.9083333333333333,
+                "v18-leader-on-both": 0.9041666666666667,
+                "best-static-from-fit": 0.875,
+                "mean-selector": 0.8791666666666667,
+                "worst-opponent-selector": 0.875
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.8083333333333333,
+                "fixed-three": 0.6833333333333333,
+                "ordinary-three": 0.7416666666666667,
+                "common-oracle": 0.8416666666666667,
+                "per-opponent-oracle": 0.8416666666666667,
+                "rules-leader-on-both": 0.8333333333333334,
+                "v18-leader-on-both": 0.8416666666666667,
+                "best-static-from-fit": 0.8083333333333333,
+                "mean-selector": 0.8166666666666667,
+                "worst-opponent-selector": 0.8083333333333333
+              }
+            },
+            "True": {
+              "starts": 30,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.5791666666666667,
+                "fixed-three": 0.5666666666666667,
+                "ordinary-three": 0.5708333333333333,
+                "common-oracle": 0.6,
+                "per-opponent-oracle": 0.6041666666666666,
+                "rules-leader-on-both": 0.6,
+                "v18-leader-on-both": 0.5916666666666667,
+                "best-static-from-fit": 0.5791666666666667,
+                "mean-selector": 0.5875,
+                "worst-opponent-selector": 0.5875
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.5333333333333333,
+                "fixed-three": 0.525,
+                "ordinary-three": 0.525,
+                "common-oracle": 0.55,
+                "per-opponent-oracle": 0.5583333333333333,
+                "rules-leader-on-both": 0.55,
+                "v18-leader-on-both": 0.55,
+                "best-static-from-fit": 0.5333333333333333,
+                "mean-selector": 0.5416666666666666,
+                "worst-opponent-selector": 0.5416666666666666
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "starts": 30,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.7041666666666667,
+                "fixed-three": 0.6708333333333333,
+                "ordinary-three": 0.6625,
+                "common-oracle": 0.725,
+                "per-opponent-oracle": 0.7291666666666666,
+                "rules-leader-on-both": 0.7208333333333333,
+                "v18-leader-on-both": 0.7125,
+                "best-static-from-fit": 0.7041666666666667,
+                "mean-selector": 0.7083333333333334,
+                "worst-opponent-selector": 0.7041666666666667
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.6083333333333333,
+                "fixed-three": 0.5583333333333333,
+                "ordinary-three": 0.5666666666666667,
+                "common-oracle": 0.625,
+                "per-opponent-oracle": 0.6333333333333333,
+                "rules-leader-on-both": 0.6166666666666667,
+                "v18-leader-on-both": 0.625,
+                "best-static-from-fit": 0.6083333333333333,
+                "mean-selector": 0.6166666666666667,
+                "worst-opponent-selector": 0.6083333333333333
+              }
+            },
+            "close": {
+              "starts": 30,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.6875,
+                "ordinary-three": 0.7375,
+                "common-oracle": 0.7875,
+                "per-opponent-oracle": 0.7875,
+                "rules-leader-on-both": 0.7875,
+                "v18-leader-on-both": 0.7833333333333333,
+                "best-static-from-fit": 0.75,
+                "mean-selector": 0.7583333333333333,
+                "worst-opponent-selector": 0.7583333333333333
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.7333333333333333,
+                "fixed-three": 0.65,
+                "ordinary-three": 0.7,
+                "common-oracle": 0.7666666666666667,
+                "per-opponent-oracle": 0.7666666666666667,
+                "rules-leader-on-both": 0.7666666666666667,
+                "v18-leader-on-both": 0.7666666666666667,
+                "best-static-from-fit": 0.7333333333333333,
+                "mean-selector": 0.7416666666666667,
+                "worst-opponent-selector": 0.7416666666666667
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "ridge-slate": 0.7333333333333333,
+              "fixed-three": 0.6958333333333333,
+              "ordinary-three": 0.7083333333333334,
+              "common-oracle": 0.7666666666666667,
+              "per-opponent-oracle": 0.7666666666666667,
+              "rules-leader-on-both": 0.7666666666666667,
+              "v18-leader-on-both": 0.7458333333333333,
+              "best-static-from-fit": 0.7333333333333333,
+              "mean-selector": 0.7375,
+              "worst-opponent-selector": 0.7375
+            },
+            "v18": {
+              "ridge-slate": 0.7208333333333333,
+              "fixed-three": 0.6625,
+              "ordinary-three": 0.6916666666666667,
+              "common-oracle": 0.7458333333333333,
+              "per-opponent-oracle": 0.75,
+              "rules-leader-on-both": 0.7416666666666667,
+              "v18-leader-on-both": 0.75,
+              "best-static-from-fit": 0.7208333333333333,
+              "mean-selector": 0.7291666666666666,
+              "worst-opponent-selector": 0.725
+            }
+          }
+        }
+      },
+      "native": {
+        "starts": 20,
+        "crossed_ranks": 1,
+        "worst_opponent_points": {
+          "ridge-slate": 0.6875,
+          "fixed-three": 0.65,
+          "ordinary-three": 0.625,
+          "common-oracle": 0.7125,
+          "per-opponent-oracle": 0.7125,
+          "rules-leader-on-both": 0.7,
+          "v18-leader-on-both": 0.7125,
+          "best-static-from-fit": 0.6875,
+          "mean-selector": 0.7125,
+          "worst-opponent-selector": 0.7
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 65086
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.7375,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": -0.025,
+            "bootstrap_ci95": [
+              -0.075,
+              0.025
+            ],
+            "decisive_seeds": 6,
+            "exact_one_sided_p": 0.875,
+            "improved_games": 3,
+            "regressed_games": 5,
+            "forecast_ticks": {
+              "fixed-three": 68064,
+              "ridge-slate": 65086
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.7125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": -0.05,
+            "bootstrap_ci95": [
+              -0.1,
+              -0.0125
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 1,
+            "regressed_games": 5,
+            "forecast_ticks": {
+              "ordinary-three": 66312,
+              "ridge-slate": 65086
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 65536,
+              "ridge-slate": 65086
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "per-opponent-oracle": 65216,
+              "ridge-slate": 65086
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.775,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.0375
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 65216,
+              "ridge-slate": 65086
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "v18-leader-on-both": 65536,
+              "ridge-slate": 65086
+            }
+          },
+          "best-static-from-fit": {
+            "points": {
+              "best-static-from-fit": 0.7625,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "best-static-from-fit": 65086,
+              "ridge-slate": 65086
+            }
+          },
+          "mean-selector": {
+            "points": {
+              "mean-selector": 0.78125,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "mean-selector": 65536,
+              "ridge-slate": 65086
+            }
+          },
+          "worst-opponent-selector": {
+            "points": {
+              "worst-opponent-selector": 0.775,
+              "ridge-slate": 0.7625
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.0375
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "worst-opponent-selector": 65216,
+              "ridge-slate": 65086
+            }
+          }
+        },
+        "against_best_static": {
+          "mean-selector": {
+            "delta_points": 0.01875,
+            "seeds": 20,
+            "exact_one_sided_p": 0.25,
+            "games": 80,
+            "decisive_seeds": 2,
+            "minimum_attainable_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 0,
+            "points": {
+              "mean-selector": 0.78125,
+              "best-static-from-fit": 0.7625
+            },
+            "forecast_ticks": {
+              "mean-selector": 65536,
+              "best-static-from-fit": 65086
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.05
+            ],
+            "p_holm": 0.5
+          },
+          "worst-opponent-selector": {
+            "delta_points": 0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "points": {
+              "worst-opponent-selector": 0.775,
+              "best-static-from-fit": 0.7625
+            },
+            "forecast_ticks": {
+              "worst-opponent-selector": 65216,
+              "best-static-from-fit": 65086
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.0375
+            ],
+            "p_holm": 0.5
+          }
+        }
+      },
+      "replication": {
+        "starts": 20,
+        "crossed_ranks": 1,
+        "worst_opponent_points": {
+          "ridge-slate": 0.675,
+          "fixed-three": 0.5375,
+          "ordinary-three": 0.6625,
+          "common-oracle": 0.7,
+          "per-opponent-oracle": 0.7125,
+          "rules-leader-on-both": 0.7,
+          "v18-leader-on-both": 0.7,
+          "best-static-from-fit": 0.675,
+          "mean-selector": 0.675,
+          "worst-opponent-selector": 0.675
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 67315
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.61875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": -0.125,
+            "bootstrap_ci95": [
+              -0.2625,
+              0.0
+            ],
+            "decisive_seeds": 7,
+            "exact_one_sided_p": 0.9765625,
+            "improved_games": 2,
+            "regressed_games": 13,
+            "forecast_ticks": {
+              "fixed-three": 70206,
+              "ridge-slate": 67315
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.725,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": -0.01875,
+            "bootstrap_ci95": [
+              -0.08125,
+              0.05
+            ],
+            "decisive_seeds": 5,
+            "exact_one_sided_p": 0.75,
+            "improved_games": 3,
+            "regressed_games": 6,
+            "forecast_ticks": {
+              "ordinary-three": 68219,
+              "ridge-slate": 67315
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.76875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.0,
+              0.075
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 66068,
+              "ridge-slate": 67315
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.775,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.03125,
+            "bootstrap_ci95": [
+              0.0,
+              0.0875
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "per-opponent-oracle": 66708,
+              "ridge-slate": 67315
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.76875,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.0,
+              0.075
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 2,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 66068,
+              "ridge-slate": 67315
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.7625,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.01875,
+            "bootstrap_ci95": [
+              -0.01875,
+              0.075
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 3,
+            "regressed_games": 2,
+            "forecast_ticks": {
+              "v18-leader-on-both": 66708,
+              "ridge-slate": 67315
+            }
+          },
+          "best-static-from-fit": {
+            "points": {
+              "best-static-from-fit": 0.74375,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "best-static-from-fit": 67315,
+              "ridge-slate": 67315
+            }
+          },
+          "mean-selector": {
+            "points": {
+              "mean-selector": 0.74375,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "mean-selector": 67469,
+              "ridge-slate": 67315
+            }
+          },
+          "worst-opponent-selector": {
+            "points": {
+              "worst-opponent-selector": 0.74375,
+              "ridge-slate": 0.74375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "worst-opponent-selector": 67315,
+              "ridge-slate": 67315
+            }
+          }
+        },
+        "against_best_static": {
+          "mean-selector": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "mean-selector": 0.74375,
+              "best-static-from-fit": 0.74375
+            },
+            "forecast_ticks": {
+              "mean-selector": 67469,
+              "best-static-from-fit": 67315
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "p_holm": 1.0
+          },
+          "worst-opponent-selector": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "worst-opponent-selector": 0.74375,
+              "best-static-from-fit": 0.74375
+            },
+            "forecast_ticks": {
+              "worst-opponent-selector": 67315,
+              "best-static-from-fit": 67315
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "p_holm": 1.0
+          }
+        }
+      },
+      "anchor": {
+        "starts": 20,
+        "crossed_ranks": 1,
+        "worst_opponent_points": {
+          "ridge-slate": 0.65,
+          "fixed-three": 0.625,
+          "ordinary-three": 0.6125,
+          "common-oracle": 0.675,
+          "per-opponent-oracle": 0.675,
+          "rules-leader-on-both": 0.675,
+          "v18-leader-on-both": 0.675,
+          "best-static-from-fit": 0.65,
+          "mean-selector": 0.65,
+          "worst-opponent-selector": 0.65
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 61100
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.68125,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.00625,
+            "bootstrap_ci95": [
+              -0.0375,
+              0.05
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 4,
+            "regressed_games": 3,
+            "forecast_ticks": {
+              "fixed-three": 66068,
+              "ridge-slate": 61100
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.6625,
+              "ridge-slate": 0.675
+            },
+            "delta_points": -0.0125,
+            "bootstrap_ci95": [
+              -0.05625,
+              0.03125
+            ],
+            "decisive_seeds": 5,
+            "exact_one_sided_p": 0.78125,
+            "improved_games": 7,
+            "regressed_games": 7,
+            "forecast_ticks": {
+              "ordinary-three": 63499,
+              "ridge-slate": 61100
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.71875,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.00625,
+              0.0875
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 61513,
+              "ridge-slate": 61100
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.71875,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.00625,
+              0.0875
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "per-opponent-oracle": 62258,
+              "ridge-slate": 61100
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.71875,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.00625,
+              0.0875
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "rules-leader-on-both": 61513,
+              "ridge-slate": 61100
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.7,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.0,
+              0.0625
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 4,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "v18-leader-on-both": 62200,
+              "ridge-slate": 61100
+            }
+          },
+          "best-static-from-fit": {
+            "points": {
+              "best-static-from-fit": 0.675,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "best-static-from-fit": 61100,
+              "ridge-slate": 61100
+            }
+          },
+          "mean-selector": {
+            "points": {
+              "mean-selector": 0.675,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "mean-selector": 61130,
+              "ridge-slate": 61100
+            }
+          },
+          "worst-opponent-selector": {
+            "points": {
+              "worst-opponent-selector": 0.675,
+              "ridge-slate": 0.675
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "worst-opponent-selector": 61130,
+              "ridge-slate": 61100
+            }
+          }
+        },
+        "against_best_static": {
+          "mean-selector": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "mean-selector": 0.675,
+              "best-static-from-fit": 0.675
+            },
+            "forecast_ticks": {
+              "mean-selector": 61130,
+              "best-static-from-fit": 61100
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "p_holm": 1.0
+          },
+          "worst-opponent-selector": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "games": 80,
+            "decisive_seeds": 0,
+            "minimum_attainable_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "points": {
+              "worst-opponent-selector": 0.675,
+              "best-static-from-fit": 0.675
+            },
+            "forecast_ticks": {
+              "worst-opponent-selector": 61130,
+              "best-static-from-fit": 61100
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "p_holm": 1.0
+          }
+        }
+      },
+      "held": {
+        "starts": 20,
+        "crossed_ranks": 3,
+        "worst_opponent_points": {
+          "ridge-slate": 0.7625,
+          "fixed-three": 0.675,
+          "ordinary-three": 0.725,
+          "common-oracle": 0.775,
+          "per-opponent-oracle": 0.8,
+          "rules-leader-on-both": 0.7625,
+          "v18-leader-on-both": 0.7625,
+          "best-static-from-fit": 0.7625,
+          "mean-selector": 0.7625,
+          "worst-opponent-selector": 0.7625
+        },
+        "overall": {
+          "ridge-slate": {
+            "points": {
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "ridge-slate": 68864
+            }
+          },
+          "fixed-three": {
+            "points": {
+              "fixed-three": 0.75,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": -0.04375,
+            "bootstrap_ci95": [
+              -0.125,
+              0.01875
+            ],
+            "decisive_seeds": 8,
+            "exact_one_sided_p": 0.8984375,
+            "improved_games": 6,
+            "regressed_games": 9,
+            "forecast_ticks": {
+              "fixed-three": 66995,
+              "ridge-slate": 68864
+            }
+          },
+          "ordinary-three": {
+            "points": {
+              "ordinary-three": 0.76875,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": -0.025,
+            "bootstrap_ci95": [
+              -0.075,
+              0.0125
+            ],
+            "decisive_seeds": 3,
+            "exact_one_sided_p": 0.875,
+            "improved_games": 2,
+            "regressed_games": 4,
+            "forecast_ticks": {
+              "ordinary-three": 67845,
+              "ridge-slate": 68864
+            }
+          },
+          "common-oracle": {
+            "points": {
+              "common-oracle": 0.81875,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.025,
+            "bootstrap_ci95": [
+              0.00625,
+              0.05
+            ],
+            "decisive_seeds": 4,
+            "exact_one_sided_p": 0.0625,
+            "improved_games": 4,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "common-oracle": 69675,
+              "ridge-slate": 68864
+            }
+          },
+          "per-opponent-oracle": {
+            "points": {
+              "per-opponent-oracle": 0.8375,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.04375,
+            "bootstrap_ci95": [
+              0.01875,
+              0.075
+            ],
+            "decisive_seeds": 6,
+            "exact_one_sided_p": 0.015625,
+            "improved_games": 6,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "per-opponent-oracle": 69299,
+              "ridge-slate": 68864
+            }
+          },
+          "rules-leader-on-both": {
+            "points": {
+              "rules-leader-on-both": 0.80625,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.03125
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "rules-leader-on-both": 68643,
+              "ridge-slate": 68864
+            }
+          },
+          "v18-leader-on-both": {
+            "points": {
+              "v18-leader-on-both": 0.80625,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0125,
+            "bootstrap_ci95": [
+              0.0,
+              0.03125
+            ],
+            "decisive_seeds": 2,
+            "exact_one_sided_p": 0.25,
+            "improved_games": 3,
+            "regressed_games": 1,
+            "forecast_ticks": {
+              "v18-leader-on-both": 68616,
+              "ridge-slate": 68864
+            }
+          },
+          "best-static-from-fit": {
+            "points": {
+              "best-static-from-fit": 0.79375,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.0,
+            "bootstrap_ci95": [
+              0.0,
+              0.0
+            ],
+            "decisive_seeds": 0,
+            "exact_one_sided_p": 1.0,
+            "improved_games": 0,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "best-static-from-fit": 68864,
+              "ridge-slate": 68864
+            }
+          },
+          "mean-selector": {
+            "points": {
+              "mean-selector": 0.8,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.00625,
+            "bootstrap_ci95": [
+              0.0,
+              0.01875
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "mean-selector": 68880,
+              "ridge-slate": 68864
+            }
+          },
+          "worst-opponent-selector": {
+            "points": {
+              "worst-opponent-selector": 0.8,
+              "ridge-slate": 0.79375
+            },
+            "delta_points": 0.00625,
+            "bootstrap_ci95": [
+              0.0,
+              0.01875
+            ],
+            "decisive_seeds": 1,
+            "exact_one_sided_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "forecast_ticks": {
+              "worst-opponent-selector": 68880,
+              "ridge-slate": 68864
+            }
+          }
+        },
+        "against_best_static": {
+          "mean-selector": {
+            "delta_points": 0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "mean-selector": 0.8,
+              "best-static-from-fit": 0.79375
+            },
+            "forecast_ticks": {
+              "mean-selector": 68880,
+              "best-static-from-fit": 68864
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.01875
+            ],
+            "p_holm": 1.0
+          },
+          "worst-opponent-selector": {
+            "delta_points": 0.00625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "games": 80,
+            "decisive_seeds": 1,
+            "minimum_attainable_p": 0.5,
+            "improved_games": 1,
+            "regressed_games": 0,
+            "points": {
+              "worst-opponent-selector": 0.8,
+              "best-static-from-fit": 0.79375
+            },
+            "forecast_ticks": {
+              "worst-opponent-selector": 68880,
+              "best-static-from-fit": 68864
+            },
+            "bootstrap_ci95": [
+              0.0,
+              0.01875
+            ],
+            "p_holm": 1.0
+          }
+        },
+        "strata": {
+          "family": {
+            "crossing": {
+              "starts": 4,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.78125,
+                "fixed-three": 0.84375,
+                "ordinary-three": 0.8125,
+                "common-oracle": 0.84375,
+                "per-opponent-oracle": 0.84375,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.8125,
+                "best-static-from-fit": 0.78125,
+                "mean-selector": 0.78125,
+                "worst-opponent-selector": 0.78125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.8125,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.8125,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.75,
+                "mean-selector": 0.75,
+                "worst-opponent-selector": 0.75
+              }
+            },
+            "open": {
+              "starts": 4,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.9375,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.9375,
+                "common-oracle": 0.9375,
+                "per-opponent-oracle": 0.96875,
+                "rules-leader-on-both": 0.9375,
+                "v18-leader-on-both": 0.9375,
+                "best-static-from-fit": 0.9375,
+                "mean-selector": 0.9375,
+                "worst-opponent-selector": 0.9375
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.9375,
+                "fixed-three": 0.75,
+                "ordinary-three": 0.9375,
+                "common-oracle": 0.9375,
+                "per-opponent-oracle": 0.9375,
+                "rules-leader-on-both": 0.875,
+                "v18-leader-on-both": 0.9375,
+                "best-static-from-fit": 0.9375,
+                "mean-selector": 0.9375,
+                "worst-opponent-selector": 0.9375
+              }
+            },
+            "ridge": {
+              "starts": 4,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.625,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.6875,
+                "per-opponent-oracle": 0.6875,
+                "rules-leader-on-both": 0.65625,
+                "v18-leader-on-both": 0.65625,
+                "best-static-from-fit": 0.625,
+                "mean-selector": 0.65625,
+                "worst-opponent-selector": 0.65625
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.625,
+                "fixed-three": 0.5625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.625,
+                "per-opponent-oracle": 0.625,
+                "rules-leader-on-both": 0.625,
+                "v18-leader-on-both": 0.625,
+                "best-static-from-fit": 0.625,
+                "mean-selector": 0.625,
+                "worst-opponent-selector": 0.625
+              }
+            },
+            "shield": {
+              "starts": 4,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.8125,
+                "fixed-three": 0.71875,
+                "ordinary-three": 0.71875,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.875,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.8125,
+                "best-static-from-fit": 0.8125,
+                "mean-selector": 0.8125,
+                "worst-opponent-selector": 0.8125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.875,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.75,
+                "mean-selector": 0.75,
+                "worst-opponent-selector": 0.75
+              }
+            },
+            "spider": {
+              "starts": 4,
+              "crossed_ranks": 0,
+              "points": {
+                "ridge-slate": 0.8125,
+                "fixed-three": 0.75,
+                "ordinary-three": 0.75,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.8125,
+                "rules-leader-on-both": 0.8125,
+                "v18-leader-on-both": 0.8125,
+                "best-static-from-fit": 0.8125,
+                "mean-selector": 0.8125,
+                "worst-opponent-selector": 0.8125
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.75,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.625,
+                "common-oracle": 0.75,
+                "per-opponent-oracle": 0.75,
+                "rules-leader-on-both": 0.75,
+                "v18-leader-on-both": 0.75,
+                "best-static-from-fit": 0.75,
+                "mean-selector": 0.75,
+                "worst-opponent-selector": 0.75
+              }
+            }
+          },
+          "mixed": {
+            "False": {
+              "starts": 10,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.9375,
+                "fixed-three": 0.875,
+                "ordinary-three": 0.8875,
+                "common-oracle": 0.9625,
+                "per-opponent-oracle": 0.9625,
+                "rules-leader-on-both": 0.9625,
+                "v18-leader-on-both": 0.9375,
+                "best-static-from-fit": 0.9375,
+                "mean-selector": 0.9375,
+                "worst-opponent-selector": 0.9375
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.925,
+                "fixed-three": 0.825,
+                "ordinary-three": 0.85,
+                "common-oracle": 0.95,
+                "per-opponent-oracle": 0.95,
+                "rules-leader-on-both": 0.95,
+                "v18-leader-on-both": 0.925,
+                "best-static-from-fit": 0.925,
+                "mean-selector": 0.925,
+                "worst-opponent-selector": 0.925
+              }
+            },
+            "True": {
+              "starts": 10,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.65,
+                "fixed-three": 0.625,
+                "ordinary-three": 0.65,
+                "common-oracle": 0.675,
+                "per-opponent-oracle": 0.7125,
+                "rules-leader-on-both": 0.65,
+                "v18-leader-on-both": 0.675,
+                "best-static-from-fit": 0.65,
+                "mean-selector": 0.6625,
+                "worst-opponent-selector": 0.6625
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.6,
+                "fixed-three": 0.525,
+                "ordinary-three": 0.6,
+                "common-oracle": 0.6,
+                "per-opponent-oracle": 0.65,
+                "rules-leader-on-both": 0.575,
+                "v18-leader-on-both": 0.6,
+                "best-static-from-fit": 0.6,
+                "mean-selector": 0.6,
+                "worst-opponent-selector": 0.6
+              }
+            }
+          },
+          "deployment": {
+            "approach": {
+              "starts": 10,
+              "crossed_ranks": 2,
+              "points": {
+                "ridge-slate": 0.7625,
+                "fixed-three": 0.8125,
+                "ordinary-three": 0.775,
+                "common-oracle": 0.8125,
+                "per-opponent-oracle": 0.85,
+                "rules-leader-on-both": 0.7875,
+                "v18-leader-on-both": 0.7875,
+                "best-static-from-fit": 0.7625,
+                "mean-selector": 0.775,
+                "worst-opponent-selector": 0.775
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.7,
+                "fixed-three": 0.7,
+                "ordinary-three": 0.725,
+                "common-oracle": 0.725,
+                "per-opponent-oracle": 0.775,
+                "rules-leader-on-both": 0.7,
+                "v18-leader-on-both": 0.7,
+                "best-static-from-fit": 0.7,
+                "mean-selector": 0.7,
+                "worst-opponent-selector": 0.7
+              }
+            },
+            "close": {
+              "starts": 10,
+              "crossed_ranks": 1,
+              "points": {
+                "ridge-slate": 0.825,
+                "fixed-three": 0.6875,
+                "ordinary-three": 0.7625,
+                "common-oracle": 0.825,
+                "per-opponent-oracle": 0.825,
+                "rules-leader-on-both": 0.825,
+                "v18-leader-on-both": 0.825,
+                "best-static-from-fit": 0.825,
+                "mean-selector": 0.825,
+                "worst-opponent-selector": 0.825
+              },
+              "worst_opponent_points": {
+                "ridge-slate": 0.825,
+                "fixed-three": 0.65,
+                "ordinary-three": 0.725,
+                "common-oracle": 0.825,
+                "per-opponent-oracle": 0.825,
+                "rules-leader-on-both": 0.825,
+                "v18-leader-on-both": 0.825,
+                "best-static-from-fit": 0.825,
+                "mean-selector": 0.825,
+                "worst-opponent-selector": 0.825
+              }
+            }
+          },
+          "opponent": {
+            "rules": {
+              "ridge-slate": 0.8125,
+              "fixed-three": 0.7625,
+              "ordinary-three": 0.7875,
+              "common-oracle": 0.8375,
+              "per-opponent-oracle": 0.85,
+              "rules-leader-on-both": 0.85,
+              "v18-leader-on-both": 0.7875,
+              "best-static-from-fit": 0.8125,
+              "mean-selector": 0.8125,
+              "worst-opponent-selector": 0.8125
+            },
+            "v18": {
+              "ridge-slate": 0.775,
+              "fixed-three": 0.7375,
+              "ordinary-three": 0.75,
+              "common-oracle": 0.8,
+              "per-opponent-oracle": 0.825,
+              "rules-leader-on-both": 0.7625,
+              "v18-leader-on-both": 0.825,
+              "best-static-from-fit": 0.775,
+              "mean-selector": 0.7875,
+              "worst-opponent-selector": 0.7875
+            }
+          }
+        }
+      }
+    },
+    "selected_replacements": {
+      "20263803": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ],
+        "worst-opponent-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20263808": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20263818": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ],
+        "worst-opponent-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20263893": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20263963": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ],
+        "worst-opponent-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20263978": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ],
+        "worst-opponent-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20264313": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ],
+        "worst-opponent-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      },
+      "20264318": {
+        "mean-selector": [
+          "fixed-three",
+          "fixed-three"
+        ],
+        "worst-opponent-selector": [
+          "fixed-three",
+          "fixed-three"
+        ]
+      }
+    }
+  }
+}
