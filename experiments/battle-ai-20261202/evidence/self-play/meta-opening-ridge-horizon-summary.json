@@ -1,0 +1,492 @@
+{
+  "scope": "Matched Ridge and Open game openings, two candidates and continuation at each start.",
+  "looplab": {
+    "run_id": "rts-vox-meta-ridge-horizon-v1",
+    "generation": "2b446b5fca01bf5d5e995e259756baf4f9fd1a99776437f3b4516a2686ad7182",
+    "inject": {
+      "command_id": "cmd_47b91424dbec0f37a32fc61233471275",
+      "event_seq": 8
+    },
+    "report_event_seq": 30,
+    "report_http_status": 200,
+    "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c"
+  },
+  "raw_index": {
+    "file": "meta-opening-ridge-horizon-index.json",
+    "sha256": "86a9cb0b9a43379ea3669a6f50aea2917a5c4be4d0ac45a093d2b00f9cb72313"
+  },
+  "archived_outcomes": "f366ba4fe8f5cd4fc1f7ba5b6217fee801d5f067bd1ddeee27d7b7474a3ee9fa",
+  "scorer_sha256": "b4eb09eaaeeaf2607af4496fbae8b424ba64e93cbc449c631db4be105bde6649",
+  "worker_sha256": "c38f7fa15aeeddc23a571557f44de22140d851cb42d927d565a4a6014aa84f99",
+  "training": {
+    "ridge": {
+      "points": {
+        "fixed-320": 0.7222222222222222,
+        "staged-160-400": 0.6944444444444444,
+        "fixed-480": 0.75,
+        "fixed-640": 0.75
+      },
+      "forecast_ticks": {
+        "fixed-320": 10170,
+        "staged-160-400": 9553,
+        "fixed-480": 13017,
+        "fixed-640": 13807
+      },
+      "counts": {
+        "recoverable": 3,
+        "better_to_keep": 2,
+        "pass/320": 1,
+        "pass/400": 1,
+        "pass/480": 1,
+        "pass/640": 1,
+        "recovered/fixed-320": 0,
+        "recovered/staged-160-400": 2,
+        "recovered/fixed-480": 2,
+        "recovered/fixed-640": 2
+      },
+      "comparisons": {
+        "staged-160-400": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.625
+        },
+        "fixed-480": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "fixed-640": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        }
+      }
+    },
+    "open": {
+      "points": {
+        "fixed-320": 0.7916666666666666,
+        "staged-160-400": 0.7777777777777778,
+        "fixed-480": 0.7916666666666666,
+        "fixed-640": 0.8194444444444444
+      },
+      "forecast_ticks": {
+        "fixed-320": 9902,
+        "staged-160-400": 8945,
+        "fixed-480": 11448,
+        "fixed-640": 12273
+      },
+      "counts": {
+        "recoverable": 1,
+        "better_to_keep": 1,
+        "pass/320": 0,
+        "pass/400": 0,
+        "pass/480": 0,
+        "pass/640": 0,
+        "recovered/fixed-320": 0,
+        "recovered/staged-160-400": 0,
+        "recovered/fixed-480": 1,
+        "recovered/fixed-640": 1
+      },
+      "comparisons": {
+        "staged-160-400": {
+          "delta_points": -0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-480": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "fixed-640": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      }
+    }
+  },
+  "transfer": {
+    "ridge": {
+      "points": {
+        "fixed-320": 0.6111111111111112,
+        "staged-160-400": 0.7361111111111112,
+        "fixed-480": 0.6944444444444444,
+        "fixed-640": 0.7638888888888888
+      },
+      "forecast_ticks": {
+        "fixed-320": 9416,
+        "staged-160-400": 9094,
+        "fixed-480": 11915,
+        "fixed-640": 13197
+      },
+      "counts": {
+        "recoverable": 4,
+        "better_to_keep": 2,
+        "pass/320": 0,
+        "pass/400": 1,
+        "pass/480": 1,
+        "pass/640": 2,
+        "recovered/fixed-320": 0,
+        "recovered/staged-160-400": 2,
+        "recovered/fixed-480": 2,
+        "recovered/fixed-640": 3
+      },
+      "comparisons": {
+        "staged-160-400": {
+          "delta_points": 0.125,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "fixed-480": {
+          "delta_points": 0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.375
+        },
+        "fixed-640": {
+          "delta_points": 0.1527777777777778,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        }
+      }
+    },
+    "open": {
+      "points": {
+        "fixed-320": 0.875,
+        "staged-160-400": 0.9027777777777778,
+        "fixed-480": 0.9027777777777778,
+        "fixed-640": 0.9027777777777778
+      },
+      "forecast_ticks": {
+        "fixed-320": 9510,
+        "staged-160-400": 8843,
+        "fixed-480": 11728,
+        "fixed-640": 12471
+      },
+      "counts": {
+        "recoverable": 1,
+        "better_to_keep": 1,
+        "pass/320": 0,
+        "pass/400": 0,
+        "pass/480": 0,
+        "pass/640": 0,
+        "recovered/fixed-320": 0,
+        "recovered/staged-160-400": 1,
+        "recovered/fixed-480": 1,
+        "recovered/fixed-640": 1
+      },
+      "comparisons": {
+        "staged-160-400": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-480": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-640": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      }
+    }
+  },
+  "recoverable_held": [
+    {
+      "seed": 20264772,
+      "family": "ridge",
+      "roster": "mixed",
+      "arena": "generated_ridge_20264772_00",
+      "side": "Allied",
+      "decisions": [
+        1,
+        3,
+        3,
+        3
+      ],
+      "work": [
+        960,
+        953,
+        1273,
+        1273
+      ],
+      "regret": 0.5,
+      "best_actual": [
+        3
+      ],
+      "better_orders_passing": {
+        "320": [],
+        "400": [
+          3
+        ],
+        "480": [
+          3
+        ],
+        "640": [
+          3
+        ]
+      },
+      "points": {
+        "v18": [
+          -1,
+          0,
+          0,
+          0
+        ],
+        "salvo": [
+          -1,
+          0,
+          0,
+          0
+        ],
+        "salvo-or-pressure": [
+          -1,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    {
+      "seed": 20264772,
+      "family": "ridge",
+      "roster": "standard",
+      "arena": "approach_ridge_20264772_00",
+      "side": "Allied",
+      "decisions": [
+        1,
+        1,
+        1,
+        6
+      ],
+      "work": [
+        960,
+        960,
+        1440,
+        1899
+      ],
+      "regret": 0.3333333333333333,
+      "best_actual": [
+        3,
+        6
+      ],
+      "better_orders_passing": {
+        "320": [],
+        "400": [],
+        "480": [],
+        "640": [
+          3,
+          6
+        ]
+      },
+      "points": {
+        "v18": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "salvo": [
+          0,
+          0,
+          0,
+          1
+        ],
+        "salvo-or-pressure": [
+          -1,
+          -1,
+          -1,
+          -1
+        ]
+      }
+    },
+    {
+      "seed": 20264773,
+      "family": "ridge",
+      "roster": "standard",
+      "arena": "approach_ridge_20264773_00",
+      "side": "Enemy",
+      "decisions": [
+        6,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        960,
+        960,
+        1440,
+        1731
+      ],
+      "regret": 1.0,
+      "best_actual": [
+        1
+      ],
+      "better_orders_passing": {
+        "320": [],
+        "400": [],
+        "480": [],
+        "640": []
+      },
+      "points": {
+        "v18": [
+          -1,
+          1,
+          1,
+          1
+        ],
+        "salvo": [
+          -1,
+          1,
+          1,
+          1
+        ],
+        "salvo-or-pressure": [
+          -1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "seed": 20264774,
+      "family": "open",
+      "roster": "standard",
+      "arena": "approach_open_20264774_00",
+      "side": "Enemy",
+      "decisions": [
+        3,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        960,
+        960,
+        1373,
+        1620
+      ],
+      "regret": 0.33333333333333337,
+      "best_actual": [
+        1
+      ],
+      "better_orders_passing": {
+        "320": [],
+        "400": [],
+        "480": [],
+        "640": []
+      },
+      "points": {
+        "v18": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "salvo": [
+          -1,
+          1,
+          1,
+          1
+        ],
+        "salvo-or-pressure": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "seed": 20264774,
+      "family": "ridge",
+      "roster": "standard",
+      "arena": "generated_ridge_20264774_00",
+      "side": "Allied",
+      "decisions": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "work": [
+        807,
+        727,
+        1034,
+        1034
+      ],
+      "regret": 0.3333333333333333,
+      "best_actual": [
+        1
+      ],
+      "better_orders_passing": {
+        "320": [],
+        "400": [],
+        "480": [],
+        "640": []
+      },
+      "points": {
+        "v18": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "salvo": [
+          -1,
+          -1,
+          -1,
+          -1
+        ],
+        "salvo-or-pressure": [
+          -1,
+          -1,
+          -1,
+          -1
+        ]
+      }
+    }
+  ],
+  "checkpoints": [
+    40,
+    80,
+    160,
+    320,
+    400,
+    480,
+    640
+  ],
+  "native_cpu_seconds": 209.9375,
+  "verified_tables": 48,
+  "replayed_branches": 144,
+  "nomination_label_opportunities": {
+    "training": {
+      "open": {
+        "starts": 12,
+        "different_orders": 7,
+        "different_points": 5
+      },
+      "ridge": {
+        "starts": 12,
+        "different_orders": 2,
+        "different_points": 1
+      }
+    },
+    "transfer": {
+      "open": {
+        "starts": 12,
+        "different_orders": 6,
+        "different_points": 5
+      },
+      "ridge": {
+        "starts": 12,
+        "different_orders": 4,
+        "different_points": 3
+      }
+    }
+  }
+}
