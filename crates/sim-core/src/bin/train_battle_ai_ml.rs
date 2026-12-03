@@ -48,6 +48,7 @@
 //!   Add `--rules-opening-ticks=N` to use Rules for the first N ticks if combat begins in reach.
 //!   Add `--baseline-out=<csv>` to record the frozen opponent playing both sides on those maps.
 //!   Opening-order tables accept `--meta-order-plan=<tsv>` to run a sparse set of actions.
+//!   Add `--meta-order-plan-partial` to omit arena sides that need no rollout.
 //!   Add `--meta-order-preview` to stop at the last requested checkpoint.
 //!   Add `--meta-order-context` to include initial policy features in the candidate descriptor table.
 //!   Add `--meta-combined-orders` with `--meta-order-actions` to append four route-and-salvo choices.
@@ -3475,6 +3476,7 @@ fn meta_opening_action_plan(
     path: &str,
     jobs: &[(&SkirmishArena, bool)],
     action_count: usize,
+    partial: bool,
 ) -> Vec<Vec<usize>> {
     let names: BTreeMap<_, _> = jobs.iter().enumerate()
         .map(|(index, (arena, allied))| ((arena.name.as_str(), *allied), index))
@@ -3496,7 +3498,7 @@ fn meta_opening_action_plan(
         let index = names.get(&(arena, allied)).expect("opening plan arena must match a generated arena");
         assert!(plan[*index].insert(action), "duplicate opening plan row {line}");
     }
-    assert!(plan.iter().all(|actions| !actions.is_empty()), "opening plan must cover every arena side");
+    assert!(partial || plan.iter().all(|actions| !actions.is_empty()), "opening plan must cover every arena side");
     plan.into_iter().map(|actions| actions.into_iter().collect()).collect()
 }
 
@@ -3637,6 +3639,7 @@ fn rollout_meta(args: &[String]) {
     let mut order_features = false;
     let mut include_context = false;
     let mut action_plan = None;
+    let mut partial_plan = false;
     let mut preview = false;
     let mut checkpoints: Vec<u32> = Vec::new();
     let mut family = None;
@@ -3690,6 +3693,10 @@ fn rollout_meta(args: &[String]) {
             assert!(action_plan.replace(path).is_none(), "opening action plan may be specified once");
             continue;
         }
+        if path == "--meta-order-plan-partial" {
+            partial_plan = true;
+            continue;
+        }
         if let Some(name) = path.strip_prefix("--meta-family=") {
             family = Some(name);
             continue;
@@ -3720,6 +3727,7 @@ fn rollout_meta(args: &[String]) {
             "opening checkpoints require --meta-action-table and --meta-order-actions");
     assert!(!include_context || order_features, "opening context requires --meta-order-features");
     assert!(action_plan.is_none() || (action_table && order_actions), "opening plan requires an order action table");
+    assert!(!partial_plan || action_plan.is_some(), "partial opening plans require --meta-order-plan");
     assert!(!preview || !checkpoints.is_empty(), "opening preview requires checkpoints");
     let actions = packs.len() + meta_order_count(order_actions, combined_orders);
     let learner = MetaPolicy::read(learner_path, actions);
@@ -3743,7 +3751,7 @@ fn rollout_meta(args: &[String]) {
         return;
     }
     if action_table {
-        let plan = action_plan.map(|path| meta_opening_action_plan(path, &jobs, actions));
+        let plan = action_plan.map(|path| meta_opening_action_plan(path, &jobs, actions, partial_plan));
         write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview);
         return;
     }

@@ -24,15 +24,17 @@ SEEDS = tuple(range(20264761, 20264767))
 OPPONENTS = (*sparse.OPPONENTS, "salvo-or-pressure")
 MODES = ("v18", "fixed-320", "combine-fixed-route", "learned-risk")
 PRESSURE = next(action for action, parent in combined.COMBINED.items() if sparse.corpus.ACTIONS[parent] == "pressure")
+PRESSURE_DISTANCE = 64
 BASELINE = combined.BASELINE
 OUTPUT = "meta-opening-combined-fresh-index.json"
+PARTIAL_WORKER = sparse.fresh.LAB / "scoring/train_battle_meta_partial_plan_v1.exe"
 
 
 def create_controls():
     paths = combined.create_controls()
     stride = sparse.corpus.INPUTS + 1
     weights = [0] * (combined.ACTION_COUNT * stride)
-    weights[(sparse.SALVO + 1) * stride - 1] = 63
+    weights[(sparse.SALVO + 1) * stride - 1] = PRESSURE_DISTANCE - 1
     weights[PRESSURE * stride + 10] = 127
     path = Path("fresh-salvo-or-pressure.tsv")
     path.write_text(",".join(map(str, weights)), encoding="ascii")
@@ -60,7 +62,7 @@ def nominees(descriptors, ranks, weights):
     return root, result
 
 
-def measure(seed, mixed, paths, ranks, weights, family=None):
+def measure(seed, mixed, paths, ranks, weights, family=None, *, partial_worker=None):
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
     desc, features = combined.execute(seed, mixed, paths, "features",
                                      ("--meta-order-features", "--meta-order-context"), family=family)
@@ -74,7 +76,12 @@ def measure(seed, mixed, paths, ranks, weights, family=None):
         if preview:
             offsets = ",".join(map(str, sparse.CHECKPOINTS))
             opts += ("--meta-order-preview", f"--meta-order-checkpoints={offsets}")
-        rows, artifact = combined.execute(seed, mixed, paths, name, opts, opponent, family)
+        if partial_worker is not None:
+            rows, artifact = sparse.execute(seed, mixed, paths, name,
+                                            ("--meta-combined-orders", "--meta-order-plan-partial", *opts),
+                                            opponent, family, worker=partial_worker, action_count=combined.ACTION_COUNT)
+        else:
+            rows, artifact = combined.execute(seed, mixed, paths, name, opts, opponent, family)
         assert rows.keys() == {(*key, a) for key, values in actions.items() for a in values}
         assert all(json.loads(row["features"]) == context[key[:2]] for key, row in rows.items())
         return rows, artifact
@@ -93,18 +100,23 @@ def measure(seed, mixed, paths, ranks, weights, family=None):
     cases = {}
     tables = dict(features=features, preview=observations)
     requested = {key: {a for a, _ in order} for key, order in decision.items()}
+    outcomes_by_opponent = {}
     for opponent in OPPONENTS:
         known = {}
         if opponent == "v18":
             known = sparse.resolved_outcomes(preview, {key: dict(actions=a) for key, a in requested.items()})
-        # A currently required plan row also provides an audit of exact preview outcomes.
-        schedule = {key: {a for a in actions if (*key, a) not in known} or {BASELINE}
+        if partial_worker is not None and opponent == "salvo-or-pressure":
+            known = {key: value for key, value in outcomes_by_opponent["salvo"].items()
+                     if context[key[0], "Enemy" if key[1] == "Allied" else "Allied"][10] < PRESSURE_DISTANCE}
+        fallback = {BASELINE} if partial_worker is None else set()
+        schedule = {key: {a for a in actions if (*key, a) not in known} or fallback
                     for key, actions in requested.items()}
         rows, tables[opponent] = run(f"fresh-{opponent}", schedule, opponent=opponent)
         outcomes = {key: int(row["win"]) for key, row in rows.items()}
         assert all(outcomes[key] == known[key] for key in outcomes.keys() & known.keys())
         outcomes.update(known)
         assert set(outcomes.values()) <= {-1, 0, 1}
+        outcomes_by_opponent[opponent] = outcomes
         for (arena, side), order in decision.items():
             deployment, layout, _ = transfer.ARENA.fullmatch(arena).groups()
             case = cases.setdefault((arena, opponent), dict(seed=seed, mixed=mixed, roster=absolute.ROSTERS[mixed],
@@ -138,14 +150,18 @@ def summary(jobs):
 
 def main():
     frozen = json.loads(Path(sys.argv[1]).read_bytes())
-    if frozen != {key: transfer.digest(path) for key, path in ASSETS.items()}:
+    flags = sys.argv[2:]
+    assert flags in ([], ["--partial-plans"]), flags
+    partial_worker = PARTIAL_WORKER if flags else None
+    assets = {**ASSETS, "partial_worker": partial_worker} if flags else ASSETS
+    if frozen != {key: transfer.digest(path) for key, path in assets.items()}:
         raise ValueError("Frozen fresh-transfer inputs differ from the request")
     assert set(SEEDS).isdisjoint((*sparse.corpus.SEEDS, *sparse.fresh.SEEDS, *sparse.SEEDS))
     _, models = held.controls()
     ranks, _ = sparse.pair.frozen_controls()
     paths = create_controls()
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = list(pool.map(lambda job: measure(*job, paths, ranks, models[-1]),
+        jobs = list(pool.map(lambda job: measure(*job, paths, ranks, models[-1], partial_worker=partial_worker),
                              [(seed, mixed) for seed in SEEDS for mixed in (False, True)]))
     result = summary(jobs)
     assert result["primary"]["bouts"] == 40 * len(SEEDS) * len(OPPONENTS)
