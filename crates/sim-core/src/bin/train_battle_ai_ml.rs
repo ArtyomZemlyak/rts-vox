@@ -50,6 +50,9 @@
 //!   Opening-order tables accept `--meta-order-plan=<tsv>` to run a sparse set of actions.
 //!   Add `--meta-order-plan-partial` to omit arena sides that need no rollout.
 //!   Add `--meta-order-preview` to stop at the last requested checkpoint.
+//!   Add `--meta-order-save=<dir>` to save unfinished previews after the opening orders end.
+//!   Add `--meta-order-resume=<dir>` to reuse those states in a terminal action table.
+//!   Add `--meta-order-end-hash` to report exact end-state hashes for action tables.
 //!   Add `--meta-order-context` to include initial policy features in the candidate descriptor table.
 //!   Add `--meta-combined-orders` with `--meta-order-actions` to append four route-and-salvo choices.
 //!   Add `--meta-paired-flanks` with `--meta-combined-orders` to append two paired flank choices.
@@ -94,6 +97,8 @@ use std::sync::Arc;
 mod joint_actions;
 #[path = "train_battle_ai_ml/formation.rs"]
 mod formation;
+#[path = "train_battle_ai_ml/opening_checkpoints.rs"]
+mod opening_checkpoints;
 
 const FLOOR: i32 = 16;
 const TARGET_PAIR_HEADER: &str =
@@ -3476,6 +3481,8 @@ struct MetaOpeningTrial {
     accepted: [MetaOrderCounts; 2],
     reported: [bool; 2],
     trace: Vec<MetaOpeningCheckpoint>,
+    saved: Option<opening_checkpoints::SavedTrial>,
+    state_hash: Option<u64>,
 }
 
 fn meta_opening_action_plan(
@@ -3515,11 +3522,13 @@ fn write_meta_action_table(
     checkpoints: &[u32],
     plan: Option<&[Vec<usize>]>,
     preview: bool,
+    store: Option<&opening_checkpoints::Store>,
+    hash_end: bool,
 ) {
     let actions = league.action_count();
     let all_actions: Vec<_> = (0..actions).collect();
     let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused,
-                    trace: &[MetaOpeningCheckpoint]| {
+                    trace: &[MetaOpeningCheckpoint], state_hash: Option<u64>| {
         let side = if allied { "Allied" } else { "Enemy" };
         let features = &sample.features[..league.learner.feature_count];
         let mut row = format!(
@@ -3529,6 +3538,9 @@ fn write_meta_action_table(
         if league.order_actions {
             let counts = sample.accepted[usize::from(!allied)];
             write!(row, "\t{}\t{}\t{}", counts.moves, counts.attacks, u8::from(reused)).unwrap();
+        }
+        if let Some(hash) = state_hash {
+            write!(row, "\t{hash:016x}").unwrap();
         }
         if !checkpoints.is_empty() {
             row.push_str("\t[");
@@ -3551,6 +3563,8 @@ fn write_meta_action_table(
             let rules = &league.packs[0];
             let mut cache: Vec<MetaOpeningTrial> = Vec::new();
             let mut rows = String::new();
+            let mut aliases = String::new();
+            let mut resumed_ticks = 0u64;
             let [(arena, true), (other, false)] = sides else {
                 panic!("opening action tables require paired sides");
             };
@@ -3568,11 +3582,9 @@ fn write_meta_action_table(
                     let (orders, mut sample) = league.prepare_opening_orders(
                         &mut world, arena.ticks, allied, &mut rng, Some(action),
                     );
-                    if let Some(previous) = cache.iter_mut().find(|previous| previous.orders == orders)
-                    {
-                        sample.accepted = previous.accepted;
-                        let reused = std::mem::replace(&mut previous.reported[side], true);
-                        rows.push_str(&row_text(arena, allied, previous.outcomes[side], &sample, reused, &previous.trace));
+                    let (index, reused) = if let Some(index) = cache.iter().position(|trial| trial.orders == orders) {
+                        let reused = std::mem::replace(&mut cache[index].reported[side], true);
+                        (index, reused)
                     } else {
                         let mut trace = Vec::with_capacity(checkpoints.len());
                         let command_tick = sample.tick;
@@ -3584,18 +3596,39 @@ fn write_meta_action_table(
                         } else {
                             Some(&mut observe)
                         };
-                        let world = finish_meta_opening_orders(
-                            world, ticks, league.order_ticks, orders.clone(), &mut sample, after_step,
-                        );
+                        let complete_end = sample.tick.saturating_add(arena.ticks);
+                        let world = if let Some((saved, accepted)) = store.and_then(|s| s.restore(&arena.name, allied, action)) {
+                            drop(world);
+                            assert!(saved.tick >= sample.tick.saturating_add(league.order_ticks) && saved.tick < complete_end,
+                                    "opening checkpoint must be after all explicit orders and before the end");
+                            resumed_ticks += u64::from(saved.tick - sample.tick);
+                            sample.accepted = accepted;
+                            finish_contact_range(saved, complete_end, None)
+                        } else {
+                            finish_meta_opening_orders(world, ticks, league.order_ticks, orders.clone(), &mut sample, after_step)
+                        };
                         collect_meta_opening_checkpoints(&mut trace, checkpoints, &world, command_tick, true);
                         let outcomes = [assess_match(&world, true), assess_match(&world, false)];
-                        rows.push_str(&row_text(arena, allied, outcomes[side], &sample, false, &trace));
+                        let saved = if preview && world.tick < complete_end && both_sides_armed(&world) {
+                            store.and_then(|s| s.save(pair, cache.len(), &world, sample.accepted))
+                        } else {
+                            None
+                        };
+                        let index = cache.len();
                         cache.push(MetaOpeningTrial { orders, outcomes, accepted: sample.accepted,
-                                                      reported: [allied, !allied], trace });
+                                                      reported: [allied, !allied], trace, saved,
+                                                      state_hash: hash_end.then(|| world.state_hash()) });
+                        (index, false)
+                    };
+                    let trial = &cache[index];
+                    sample.accepted = trial.accepted;
+                    rows.push_str(&row_text(arena, allied, trial.outcomes[side], &sample, reused, &trial.trace, trial.state_hash));
+                    if let Some(saved) = trial.saved {
+                        aliases.push_str(&saved.alias(&arena.name, allied, action));
                     }
                 }
             }
-            rows
+            (rows, aliases, resumed_ticks)
         }).collect()
     } else {
         (0..jobs.len() * actions).into_par_iter().map(|row| {
@@ -3607,21 +3640,32 @@ fn write_meta_action_table(
                 panic!("each meta action must be selected once");
             };
             assert_eq!(sample.action, action);
-            row_text(arena, allied, outcome, sample, false, &[])
+            (row_text(arena, allied, outcome, sample, false, &[], None), String::new(), 0)
         }).collect()
     };
     let mut report = String::from("arena\tside\ttick\taction\twin\tscore\tfeatures");
     if league.order_actions {
         report.push_str("\tmoves\tattacks\treused");
     }
+    if hash_end {
+        report.push_str("\tend_hash");
+    }
     if !checkpoints.is_empty() {
         report.push_str("\tphase_trace");
     }
     report.push('\n');
-    for row in results {
+    let mut aliases = String::new();
+    let mut resumed_ticks = 0u64;
+    for (row, entries, ticks) in results {
         report.push_str(&row);
+        aliases.push_str(&entries);
+        resumed_ticks += ticks;
     }
     fs::write(path, report).expect("write self-play action table");
+    if let Some(store) = store {
+        store.finish(&aliases);
+        eprintln!("META_CHECKPOINT_WORK {resumed_ticks}");
+    }
     println!("META_ACTIONS {} {}", jobs.len(), actions);
 }
 
@@ -3651,6 +3695,8 @@ fn rollout_meta(args: &[String]) {
     let mut preview = false;
     let mut checkpoints: Vec<u32> = Vec::new();
     let mut family = None;
+    let mut checkpoint_mode = None;
+    let mut hash_end = false;
     for path in &args[9..] {
         if path == "--mixed-armies" {
             mixed_armies = true;
@@ -3705,6 +3751,18 @@ fn rollout_meta(args: &[String]) {
             preview = true;
             continue;
         }
+        if let Some(path) = path.strip_prefix("--meta-order-save=") {
+            assert!(checkpoint_mode.replace(opening_checkpoints::Mode::Save(path)).is_none(), "one opening checkpoint mode");
+            continue;
+        }
+        if let Some(path) = path.strip_prefix("--meta-order-resume=") {
+            assert!(checkpoint_mode.replace(opening_checkpoints::Mode::Resume(path)).is_none(), "one opening checkpoint mode");
+            continue;
+        }
+        if path == "--meta-order-end-hash" {
+            hash_end = true;
+            continue;
+        }
         if let Some(path) = path.strip_prefix("--meta-order-plan=") {
             assert!(action_plan.replace(path).is_none(), "opening action plan may be specified once");
             continue;
@@ -3747,6 +3805,15 @@ fn rollout_meta(args: &[String]) {
     assert!(action_plan.is_none() || (action_table && order_actions), "opening plan requires an order action table");
     assert!(!partial_plan || action_plan.is_some(), "partial opening plans require --meta-order-plan");
     assert!(!preview || !checkpoints.is_empty(), "opening preview requires checkpoints");
+    assert!(!(hash_end || checkpoint_mode.is_some()) || (action_table && order_actions),
+            "opening state hashes and saved checkpoints require an order action table");
+    match checkpoint_mode.as_ref() {
+        Some(opening_checkpoints::Mode::Save(_)) => assert!(preview && checkpoints.last().copied().unwrap_or_default() >= order_ticks,
+                "save an opening preview only after all explicit orders end"),
+        Some(opening_checkpoints::Mode::Resume(_)) => assert!(checkpoints.is_empty() && !preview,
+                "resume requires a terminal action table without phase checkpoints"),
+        None => {}
+    }
     let actions = packs.len() + meta_order_count(order_actions, combined_orders, paired_flanks, reactive_flanks);
     let learner = MetaPolicy::read(learner_path, actions);
     let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, actions));
@@ -3771,7 +3838,8 @@ fn rollout_meta(args: &[String]) {
     }
     if action_table {
         let plan = action_plan.map(|path| meta_opening_action_plan(path, &jobs, actions, partial_plan));
-        write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview);
+        let store = checkpoint_mode.map(|mode| opening_checkpoints::Store::open(mode, args));
+        write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview, store.as_ref(), hash_end);
         return;
     }
     let results: Vec<_> = jobs

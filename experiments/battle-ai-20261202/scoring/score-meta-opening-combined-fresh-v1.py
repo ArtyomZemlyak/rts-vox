@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from pathlib import Path
 from statistics import mean
+from tempfile import TemporaryDirectory
 
 if __name__ == "__main__":
     os.environ["OPENBLAS_NUM_THREADS"] = "2"
@@ -28,6 +29,7 @@ PRESSURE_DISTANCE = 64
 BASELINE = combined.BASELINE
 OUTPUT = "meta-opening-combined-fresh-index.json"
 PARTIAL_WORKER = sparse.fresh.LAB / "scoring/train_battle_meta_partial_plan_v1.exe"
+CHECKPOINT_WORKER = sparse.fresh.LAB / "scoring/train_battle_meta_checkpoints_v1.exe"
 
 
 def create_controls():
@@ -63,8 +65,9 @@ def nominees(descriptors, ranks, weights):
 
 
 def measure(seed, mixed, paths, ranks, weights, family=None, *, partial_worker=None, action_flags=(),
-            action_count=combined.ACTION_COUNT, nominate=nominees):
+            action_count=combined.ACTION_COUNT, nominate=nominees, checkpoint_dir=None):
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
+    assert checkpoint_dir is None or partial_worker is not None
 
     def execute(name, options, opponent="v18"):
         if partial_worker is None:
@@ -86,6 +89,9 @@ def measure(seed, mixed, paths, ranks, weights, family=None, *, partial_worker=N
             opts += ("--meta-order-preview", f"--meta-order-checkpoints={offsets}")
         if partial_worker is not None:
             opts += ("--meta-order-plan-partial",)
+        if checkpoint_dir is not None and (preview or opponent == "v18"):
+            mode = "save" if preview else "resume"
+            opts += (f"--meta-order-{mode}={checkpoint_dir}",)
         rows, artifact = execute(name, opts, opponent)
         assert rows.keys() == {(*key, a) for key, values in actions.items() for a in values}
         assert all(json.loads(row["features"]) == context[key[:2]] for key, row in rows.items())
@@ -156,8 +162,9 @@ def summary(jobs):
 def main():
     frozen = json.loads(Path(sys.argv[1]).read_bytes())
     flags = sys.argv[2:]
-    assert flags in ([], ["--partial-plans"]), flags
-    partial_worker = PARTIAL_WORKER if flags else None
+    assert flags in ([], ["--partial-plans"], ["--checkpoint-plans"]), flags
+    use_checkpoints = flags == ["--checkpoint-plans"]
+    partial_worker = CHECKPOINT_WORKER if use_checkpoints else PARTIAL_WORKER if flags else None
     assets = {**ASSETS, "partial_worker": partial_worker} if flags else ASSETS
     if frozen != {key: transfer.digest(path) for key, path in assets.items()}:
         raise ValueError("Frozen fresh-transfer inputs differ from the request")
@@ -165,9 +172,18 @@ def main():
     _, models = held.controls()
     ranks, _ = sparse.pair.frozen_controls()
     paths = create_controls()
+
+    def run(job):
+        if not use_checkpoints:
+            return measure(*job, paths, ranks, models[-1], partial_worker=partial_worker)
+        root = sparse.fresh.LAB.resolve()
+        with TemporaryDirectory(prefix="opening-checkpoint-", dir=root) as scratch:
+            directory = Path(scratch).resolve()
+            assert directory.is_relative_to(root)
+            return measure(*job, paths, ranks, models[-1], partial_worker=partial_worker, checkpoint_dir=directory / "cache")
+
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = list(pool.map(lambda job: measure(*job, paths, ranks, models[-1], partial_worker=partial_worker),
-                             [(seed, mixed) for seed in SEEDS for mixed in (False, True)]))
+        jobs = list(pool.map(run, [(seed, mixed) for seed in SEEDS for mixed in (False, True)]))
     result = summary(jobs)
     assert result["primary"]["bouts"] == 40 * len(SEEDS) * len(OPPONENTS)
     assert result["groups"]["opponent"]["v18"]["v18"] == 0.5

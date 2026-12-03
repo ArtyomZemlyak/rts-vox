@@ -91,6 +91,9 @@ def execute(seed, mixed, paths, name, options, opponent="v18", family=None, *,
         assert side in transfer.SIDES and 0 <= action < action_count
     metadata = dict(table=table.name, sha256=transfer.digest(table), rows=len(rows), cpu_seconds=cpu,
                     wall_seconds=perf_counter() - wall)
+    for line in stderr.splitlines():
+        if line.startswith("META_CHECKPOINT_WORK "):
+            metadata["checkpoint_ticks_reused"] = int(line.split()[1])
     return rows, metadata
 
 
