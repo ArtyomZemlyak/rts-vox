@@ -42,7 +42,6 @@ class LoopLabTaskTests(unittest.TestCase):
         self.assertEqual(editable["path"], str(ROOT))
         self.assertEqual(editable["seed_mode"], "tracked")
         self.assertEqual(editable["seed_exclude"], ["target/**", "**/*.exe", "**/*.pdb", "out/**"])
-        self.assertTrue(editable["hardlink_readonly"])
         self.assertIn("looplab-experiment.json", editable["surface"])
         self.assertIn("scripts/ml_lab_looplab.py", editable["protect"])
         self.assertIn("data/walking-ml.ron", editable["protect"])
@@ -132,15 +131,12 @@ class LoopLabTaskTests(unittest.TestCase):
 
     @unittest.skipUnless(_has_looplab(), "LoopLab test environment is optional")
     def test_looplab_accepts_the_generated_repo_task(self):
-        from looplab.adapters.repo_task import EditableSpec
         from looplab.adapters.tasks import validate_task
 
         with tempfile.TemporaryDirectory() as temporary:
             host_dir = bridge.materialize_host(ROOT, Path(temporary) / "host")
             for score_only in (False, True):
                 task = bridge.build_task(self.resolved(), self.catalog, host_dir=host_dir, score_only=score_only)
-                if "hardlink_readonly" not in EditableSpec.model_fields:
-                    del task["editables"][0]["hardlink_readonly"]
                 parsed = validate_task(task)
                 self.assertTrue(parsed.eval.host_scorer)
 
@@ -151,19 +147,18 @@ class LoopLabSidecarTests(unittest.TestCase):
         task = bridge.build_task(resolved, engine.load_catalog())
         refused = {
             "ok": False, "steps": [{"step": "preflight", "ok": False}],
-            "field_errors": {"editables.0": "Unknown field: hardlink_readonly"},
+            "field_errors": {"editables.0": "Unknown field: seed_exclude"},
         }
         succeeded = {"ok": True}
         start = mock.Mock(side_effect=[refused, succeeded])
         composite = SimpleNamespace(start_run=start)
         result = bridge.start_task(composite, "api", task=task, key="key", settings={}, dry_run=False)
-        self.assertEqual(result, {"ok": True, "omitted_editable_fields": ["hardlink_readonly"]})
+        self.assertEqual(result, {"ok": True, "omitted_editable_fields": ["seed_exclude"]})
         legacy = start.call_args.kwargs
         self.assertEqual(legacy["key"], "key")
         editable, = legacy["task"]["editables"]
         self.assertEqual(editable["path"], str(ROOT))
-        self.assertEqual(editable["seed_exclude"], list(bridge.SEED_EXCLUDE))
-        self.assertNotIn("hardlink_readonly", editable)
+        self.assertNotIn("seed_exclude", editable)
 
         start.reset_mock(side_effect=True)
         start.return_value = {**refused, "steps": [{"step": "startup", "ok": False}]}

@@ -162,7 +162,6 @@ def build_task(
             "surface": surface,
             "seed_mode": "tracked",
             "seed_exclude": list(SEED_EXCLUDE),
-            "hardlink_readonly": True,
             "protect": [
                 "scripts/ml-lab.py",
                 "scripts/ml_lab_engine.py",
@@ -198,27 +197,22 @@ def build_task(
 
 def start_task(composite, api, *, task: dict, key: str, settings: dict, dry_run: bool) -> dict:
     """Retry only a schema refusal at preflight, before any run is started."""
+    result = composite.start_run(api, task=task, key=key, settings=settings, dry_run=dry_run)
+    steps = result.get("steps", [])
+    if result.get("ok") or not steps or steps[-1].get("step") != "preflight":
+        return result
     editable = task["editables"][0]
-    compatible = {k: v for k, v in editable.items() if k != "hardlink_readonly"}
-    oldest = {k: v for k, v in compatible.items() if k != "seed_exclude"}
-    for spec, optional in (
-        (editable, ("seed_exclude", "hardlink_readonly")),
-        (compatible, ("seed_exclude",)),
-        (oldest, ()),
+    errors = json.dumps([result.get("message"), result.get("field_errors")]).lower()
+    if "seed_exclude" not in editable or "seed_exclude" not in errors or not any(
+        reason in errors for reason in ("unknown", "unexpected", "extra", "unrecognized")
     ):
-        result = composite.start_run(
-            api, task={**task, "editables": [spec]}, key=key, settings=settings, dry_run=dry_run,
-        )
-        if result.get("ok") and spec is not editable:
-            return {**result, "omitted_editable_fields": sorted(editable.keys() - spec.keys())}
-        steps = result.get("steps", [])
-        if result.get("ok") or not steps or steps[-1].get("step") != "preflight":
-            return result
-        errors = json.dumps([result.get("message"), result.get("field_errors")]).lower()
-        if not any(field in errors for field in optional) or not any(
-            reason in errors for reason in ("unknown", "unexpected", "extra", "unrecognized")
-        ):
-            return result
+        return result
+    compatible = {k: v for k, v in editable.items() if k != "seed_exclude"}
+    result = composite.start_run(
+        api, task={**task, "editables": [compatible]}, key=key, settings=settings, dry_run=dry_run,
+    )
+    if result.get("ok"):
+        return {**result, "omitted_editable_fields": ["seed_exclude"]}
     return result
 
 
