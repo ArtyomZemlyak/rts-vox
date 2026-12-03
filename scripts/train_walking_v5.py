@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -21,6 +22,64 @@ import ml_lab_events as lab
 
 NAV_IN, NAV_HID, NAV_OUT = 32, 20, 4
 MOT_HID, MOT_OUT = 20, 6
+
+
+@contextmanager
+def checkpoint_staging(target: Path):
+    """Ask the Rust worker to save here, then publish the acknowledged checkpoint."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f"{target.name}.{os.getpid()}.partial")
+    try:
+        yield partial
+        for retry in range(6):
+            try:
+                partial.replace(target)
+                break
+            except PermissionError:
+                if retry == 5:
+                    raise
+                time.sleep(0.04)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def watch_interval(value: str) -> int:
+    every = int(value)
+    if every < 0:
+        raise argparse.ArgumentTypeError("watch interval must be nonnegative")
+    return every
+
+
+def watch_environment(default_directory: Path, every: int, cwd: Path):
+    env = os.environ.copy()
+    run_directory = lab.run_directory()
+    configured = env.get("RTS_ML_ATTEMPT_DIR")
+    directory = (
+        cwd / configured if configured else
+        run_directory / "attempts" if run_directory is not None else
+        default_directory
+    ).resolve()
+    env["RTS_ML_ATTEMPT_DIR"] = str(directory)
+    env["RTS_ML_ATTEMPT_EVERY"] = str(every)
+    return env, directory
+
+
+def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int) -> str:
+    for line in stdout:
+        line = line.rstrip("\r\n")
+        if not line.startswith("WATCH_SAMPLE\t"):
+            return line
+        _, ordinal, candidate, scenario, score = line.split("\t")
+        print(line, flush=True)
+        run_directory = lab.run_directory()
+        if attempt_directory is None or run_directory is None:
+            continue
+        path = (attempt_directory / f"attempt-{int(ordinal):08d}.rtsr").resolve()
+        if path.is_relative_to(run_directory.resolve()):
+            lab.artifact(
+                path, f"{scenario} · #{ordinal} · {score}", stage, step, kind="walking-attempt"
+            )
+    raise RuntimeError("Walking evaluator closed stdout before returning scores")
 
 
 def build_analytic_nav_dataset(n_samples: int = 16000, seed: int = 20261123):
@@ -214,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cma-sigma", type=float, default=1.0)
     parser.add_argument("--freeze-motor", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--rust-bin", type=Path)
+    parser.add_argument("--watch-every", type=watch_interval, default=os.environ.get("RTS_ML_ATTEMPT_EVERY", "10"),
+                        help="Record the first candidate and every Nth candidate after that (0 disables)")
     args = parser.parse_args(argv)
 
     repo = Path(__file__).resolve().parent.parent
@@ -252,10 +313,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[v5 CMA-ES] dim={dim} (NavHead 32->20->4 + weights + multi-leg MotorHead L2)", flush=True)
 
     # Spawn persistent Rust evaluator
+    out_path = repo / args.out_ron
+    env, attempt_directory = watch_environment(out_path.parent / "attempts", args.watch_every, repo)
     lab.stage("arena", "Rust проверяет базовый контроллер и NavHead после обучения", 2)
     proc = subprocess.Popen(
         [str(worker_exe), "--serve", str(base_path)],
         cwd=str(repo),
+        env=env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -266,11 +330,11 @@ def main(argv: list[str] | None = None) -> int:
     ready = proc.stdout.readline().strip()
     print(f"[worker] {ready}", flush=True)
 
-    def eval_batch(vecs: list[np.ndarray]) -> list[tuple[float, float]]:
+    def eval_batch(vecs: list[np.ndarray], stage: str = "arena", step: int = 1) -> list[tuple[float, float]]:
         payload = ";".join(",".join(str(int(round(v))) for v in vec) for vec in vecs)
         proc.stdin.write(f"EVAL_BATCH {payload}\n")
         proc.stdin.flush()
-        resp = proc.stdout.readline().strip()
+        resp = read_eval_reply(proc.stdout, attempt_directory, stage, step)
         assert resp.startswith("SCORES "), f"unexpected worker reply: {resp[:120]}"
         pairs = []
         for item in resp[len("SCORES ") :].split(";"):
@@ -330,17 +394,15 @@ def main(argv: list[str] | None = None) -> int:
         },
     )
 
-    out_path = args.out_ron if args.out_ron.is_absolute() else (repo / args.out_ron)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
     def save(path, vector):
         payload = ",".join(str(int(round(v))) for v in vector)
-        proc.stdin.write(f"SAVE {path} {payload}\n")
-        proc.stdin.flush()
-        reply = proc.stdout.readline().strip()
-        if not reply.startswith("SAVED "):
-            raise RuntimeError(f"Navigation checkpoint failed: {reply}")
-        print(f"[worker] {reply}", flush=True)
+        with checkpoint_staging(path) as partial:
+            proc.stdin.write(f"SAVE {partial} {payload}\n")
+            proc.stdin.flush()
+            reply = proc.stdout.readline().strip()
+            if not reply.startswith("SAVED "):
+                raise RuntimeError(f"Navigation checkpoint failed: {reply}")
+        print(f"[worker] SAVED {path}", flush=True)
 
     if lab.run_directory() is not None:
         warmstart = out_path.with_name("checkpoint-warmstart.ron")
@@ -353,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         xs_norm = es.ask()
         cands = [expand_vec(x * scales) for x in xs_norm]
         lab.begin_generation("nav_cma", gen, len(cands))
-        res = eval_batch(cands)
+        res = eval_batch(cands, "nav_cma", gen)
         fits = [r[0] for r in res]
         means = [r[1] for r in res]
         es.tell(xs_norm, [-f for f in fits])
@@ -399,9 +461,7 @@ def main(argv: list[str] | None = None) -> int:
             proc.wait()
             raise SystemExit(f"Refusing to overwrite data/walking-ml.ron: {gate_reply}")
         stock_path = repo / "data" / "walking-ml.ron"
-        proc.stdin.write(f"SAVE {stock_path} {payload}\n")
-        proc.stdin.flush()
-        print(f"[worker] promoted -> {proc.stdout.readline().strip()}", flush=True)
+        save(stock_path, best_vec)
 
     proc.stdin.write("QUIT\n")
     proc.stdin.flush()

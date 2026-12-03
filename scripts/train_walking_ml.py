@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import subprocess
 import sys
 import time
@@ -24,6 +25,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import ml_lab_events as lab
+from train_walking_v5 import checkpoint_staging, read_eval_reply, watch_environment, watch_interval
 
 LEG_IN, LEG_HID, LEG_EMB = 12, 16, 8
 MOTOR_IN, MOTOR_HID, MOTOR_OUT = 24, 20, 6
@@ -366,11 +368,14 @@ def load_oracle_dataset(tsv_path: Path) -> dict[str, torch.Tensor]:
 # Persistent Rust Evaluator Client (`train_walking_ml.exe --serve`)
 # ---------------------------------------------------------------------------
 class RustSimServer:
-    def __init__(self, bin_path: Path, threads: int) -> None:
+    def __init__(self, bin_path: Path, threads: int, env=None) -> None:
+        configured = (os.environ if env is None else env).get("RTS_ML_ATTEMPT_DIR")
+        self.attempt_directory = Path(configured).resolve() if configured else None
         self.proc = subprocess.Popen(
             [str(bin_path), "--serve", "--threads", str(threads)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            env=env,
             text=True,
             encoding="utf-8",
             bufsize=1,
@@ -383,12 +388,14 @@ class RustSimServer:
         vals = [float(x) for x in self.proc.stdout.readline().strip().split()]
         return vals[0], vals[1], vals[2], vals[3]
 
-    def eval_batch(self, mode: str, genomes: list[list[int]]) -> list[float]:
+    def eval_batch(
+        self, mode: str, genomes: list[list[int]], stage: str = "arena", step: int = 2,
+    ) -> list[float]:
         assert self.proc.stdin and self.proc.stdout
         flat = " ".join(" ".join(str(v) for v in g) for g in genomes)
         self.proc.stdin.write(f"EVAL_BATCH {mode} {len(genomes)} {flat}\n")
         self.proc.stdin.flush()
-        line = self.proc.stdout.readline().strip()
+        line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step)
         return [float(x) for x in line.split()]
 
     def load_ron(self, in_path: Path) -> list[int]:
@@ -400,12 +407,14 @@ class RustSimServer:
     def save_ron(self, out_path: Path, genome: list[int]) -> int:
         assert self.proc.stdin and self.proc.stdout
         flat = " ".join(str(v) for v in genome)
-        separator = "\t" if any(char.isspace() for char in str(out_path)) else " "
-        self.proc.stdin.write(f"SAVE_RON {out_path}{separator}{flat}\n")
-        self.proc.stdin.flush()
-        resp = self.proc.stdout.readline().strip().split()
-        assert resp[0] == "OK", f"SAVE_RON failed: {resp}"
-        return int(resp[1])
+        with checkpoint_staging(out_path) as partial:
+            self.proc.stdin.write(f"SAVE_RON {partial}\t{flat}\n")
+            self.proc.stdin.flush()
+            resp = self.proc.stdout.readline().split()
+            if len(resp) != 2 or resp[0] != "OK":
+                raise RuntimeError(f"SAVE_RON failed: {resp}")
+            size = int(resp[1])
+        return size
 
     def close(self) -> None:
         if self.proc.poll() is None and self.proc.stdin:
@@ -457,6 +466,8 @@ def main() -> None:
     ap.add_argument("--init-ron", type=Path, default=None)
     ap.add_argument("--report-dir", type=Path, default=Path("out/walking-ml-v4-20261121"))
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--watch-every", type=watch_interval, default=os.environ.get("RTS_ML_ATTEMPT_EVERY", "10"),
+                    help="Record the first candidate and every Nth candidate after that (0 disables)")
     ap.add_argument("--qat-epochs", type=int, default=650)
     ap.add_argument("--cma-gens-intact", type=int, default=10)
     ap.add_argument("--cma-gens-damaged", type=int, default=10)
@@ -498,7 +509,8 @@ def main() -> None:
     )
 
     print("\n=== Step 2/4: PyTorch Advantage-Weighted QAT (STE + AdamW + CosineAnnealingLR) ===", flush=True)
-    server = RustSimServer(args.rust_bin, args.threads)
+    env, _ = watch_environment(args.report_dir / "attempts", args.watch_every, Path.cwd())
+    server = RustSimServer(args.rust_bin, args.threads, env=env)
     init_genome: list[int] | None = None
     init_scalars = [580, 140, 58, 64, 13, 126, 674]
     net = WalkingMlQatNet()
@@ -713,12 +725,12 @@ def main() -> None:
 
                 incumbent_x = x_cur.copy()
                 incumbent_score = server.eval_batch(
-                    eval_mode, [quantize_vec(incumbent_x, lo, hi)]
+                    eval_mode, [quantize_vec(incumbent_x, lo, hi)], stage_name, 0,
                 )[0]
                 # Also test pure identity fallback on this subspace so incumbent >= baseline!
                 id_try = x_cur.copy()
                 id_try[active_indices] = x_id[active_indices]
-                id_score = server.eval_batch(eval_mode, [quantize_vec(id_try, lo, hi)])[0]
+                id_score = server.eval_batch(eval_mode, [quantize_vec(id_try, lo, hi)], stage_name, 0)[0]
                 if id_score > incumbent_score:
                     incumbent_score = id_score
                     incumbent_x = id_try.copy()
@@ -754,7 +766,7 @@ def main() -> None:
                         regs.append(l2_w * float(np.mean(((cand_arr - sub_x0) / denom) ** 2)))
 
                     lab.begin_generation(stage_name, g, len(batch_genomes))
-                    scores = server.eval_batch(eval_mode, batch_genomes)
+                    scores = server.eval_batch(eval_mode, batch_genomes, stage_name, g)
                     # `pycma` minimizes -> pass `-(score - proximal_l2_anchor)`!
                     es.tell(ask_list, [-(s - r) for s, r in zip(scores, regs)])
 
@@ -770,7 +782,7 @@ def main() -> None:
                     fav_v[active_indices] = np.clip(
                         np.asarray(es.result.xfavorite, dtype=np.float64), sub_lo, sub_hi
                     )
-                    fav_score = server.eval_batch(eval_mode, [quantize_vec(fav_v, lo, hi)])[0]
+                    fav_score = server.eval_batch(eval_mode, [quantize_vec(fav_v, lo, hi)], stage_name, g)[0]
                     if fav_score > incumbent_score + 0.01:
                         incumbent_score = fav_score
                         incumbent_x = fav_v.copy()
@@ -783,7 +795,7 @@ def main() -> None:
                         lab.artifact(preview, label, stage_name, g, "checkpoint")
 
                     hold = (
-                        server.eval_batch("HOLDOUT", [quantize_vec(incumbent_x, lo, hi)])[0]
+                        server.eval_batch("HOLDOUT", [quantize_vec(incumbent_x, lo, hi)], stage_name, g)[0]
                         if (g % 5 == 0 or g == n_gens)
                         else float("nan")
                     )

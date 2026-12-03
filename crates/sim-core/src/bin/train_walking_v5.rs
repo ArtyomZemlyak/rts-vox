@@ -12,10 +12,198 @@ use modding::walking_ml::{
     LocomotionMode, Tuning, MAX_BIAS, MOTOR_HID, MOTOR_IN, MOTOR_OUT, NAV_HID, NAV_IN, NAV_OUT,
 };
 use rayon::prelude::*;
-use sim_core::blast::{battle::Order, BlastRange};
+use sim_core::{
+    blast::{
+        battle::{commands::Command, Order},
+        BlastRange,
+    },
+    range_replay::Tape,
+};
 use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+    write_atomic(path, &staging, ron_text.as_bytes(), true)
+}
+
+fn write_atomic(path: &Path, staging: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    let mut file = if replace {
+        fs::File::create(staging)?
+    } else {
+        // Claim the ordinal through rename, including when another worker shares the directory.
+        fs::File::create_new(staging)?
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| {
+        if !replace && path.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "attempt already exists",
+            ));
+        }
+        for retry in 0..=5 {
+            match fs::rename(staging, path) {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && retry < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
+}
+
+const ATTEMPT_LIMIT: usize = 300;
+
+struct Attempts {
+    directory: PathBuf,
+    every: u64,
+    ordinal: u64,
+}
+
+impl Attempts {
+    fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
+        let Some(directory) = std::env::var_os("RTS_ML_ATTEMPT_DIR").filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let every = watch_every
+            .map(str::to_owned)
+            .or_else(|| std::env::var("RTS_ML_ATTEMPT_EVERY").ok())
+            .as_deref()
+            .unwrap_or("10")
+            .parse::<u64>()
+            .map_err(io::Error::other)?;
+        if every == 0 {
+            return Ok(None);
+        }
+        Self::new(PathBuf::from(directory), every).map(Some)
+    }
+
+    fn new(directory: PathBuf, every: u64) -> io::Result<Self> {
+        fs::create_dir_all(&directory)?;
+        let files = Self::files(&directory)?;
+        let ordinal = files.iter().map(|(ordinal, _)| *ordinal).max().unwrap_or(0);
+        Self::prune(files)?;
+        Ok(Self {
+            directory,
+            every,
+            ordinal,
+        })
+    }
+
+    fn files(directory: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(digits) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("attempt-"))
+                .and_then(|s| s.strip_suffix(".rtsr"))
+            {
+                if digits.len() >= 8 && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(ordinal) = digits.parse::<u64>() {
+                        if entry.file_type()?.is_file() {
+                            files.push((ordinal, entry.path()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn prune(mut files: Vec<(u64, PathBuf)>) -> io::Result<()> {
+        let mut excess = files.len().saturating_sub(ATTEMPT_LIMIT);
+        if excess == 0 {
+            return Ok(());
+        }
+        files.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        let newest = files.last().map(|(ordinal, _)| *ordinal);
+        let mut blocked = None;
+        for (ordinal, path) in files {
+            if ordinal == 1 || Some(ordinal) == newest {
+                continue;
+            }
+            match fs::remove_file(path) {
+                Ok(()) => excess -= 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => excess -= 1,
+                // A reader may hold an old attempt open with delete sharing disabled.
+                Err(e) => blocked = Some(e),
+            }
+            if excess == 0 {
+                return Ok(());
+            }
+        }
+        Err(blocked.unwrap_or_else(|| io::Error::other("could not prune walking attempts")))
+    }
+
+    fn batch(&mut self, pop: usize) -> impl Iterator<Item = (usize, u64)> {
+        let start = self.ordinal;
+        let every = self.every;
+        self.ordinal += pop as u64;
+        (0..pop).filter_map(move |candidate| {
+            let ordinal = start + candidate as u64 + 1;
+            (ordinal == 1 || ordinal % every == 0).then_some((candidate, ordinal))
+        })
+    }
+
+    fn publish(&self, ordinal: u64, bytes: &[u8]) -> io::Result<()> {
+        let path = self.directory.join(format!("attempt-{ordinal:08}.rtsr"));
+        let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+        write_atomic(&path, &staging, bytes, false)?;
+        if let Err(e) = Self::files(&self.directory).and_then(Self::prune) {
+            eprintln!("walking attempt retention: {e}");
+        }
+        Ok(())
+    }
+}
+
+fn verify_tape(tape: &Tape) -> io::Result<Vec<u8>> {
+    let bytes = tape.encode();
+    verify_tape_bytes(&bytes)?;
+    Ok(bytes)
+}
+
+fn verify_tape_bytes(bytes: &[u8]) -> io::Result<()> {
+    let tape = Tape::decode(bytes).ok_or_else(|| io::Error::other("invalid attempt tape"))?;
+    let mut replay = BlastRange::restore(tape.config, &tape.snapshot)
+        .ok_or_else(|| io::Error::other("cannot restore attempt snapshot"))?;
+    for record in &tape.records {
+        while replay.tick < record.assigned_tick {
+            replay.step();
+        }
+        if replay.execute_command(record.command) != record.outcome {
+            return Err(io::Error::other(format!(
+                "command outcome mismatch at {}",
+                replay.tick
+            )));
+        }
+    }
+    while replay.tick < tape.end {
+        replay.step();
+    }
+    let actual = replay.state_hash();
+    if actual != tape.end_hash {
+        return Err(io::Error::other(format!(
+            "attempt end hash mismatch: {actual:016x} != {:016x}",
+            tape.end_hash
+        )));
+    }
+    Ok(())
+}
 
 const FLOOR: i32 = 16;
 
@@ -196,6 +384,12 @@ fn build_snapshot(
     goals: &[[i32; 2]],
     craters: &[[i32; 3]],
 ) -> Vec<u8> {
+    let mut r = build_range(name, layout, craters);
+    order_goals(&mut r, goals);
+    r.snapshot()
+}
+
+fn build_range(name: &str, layout: RangeLayout, craters: &[[i32; 3]]) -> BlastRange {
     let mut r = BlastRange::with_layout(config(), layout)
         .unwrap_or_else(|e| panic!("build v5 arena {name}: {e}"));
     assert!(r.set_navigation_workers(1));
@@ -207,35 +401,69 @@ fn build_snapshot(
             r.step();
         }
     }
-    for (id, &g) in goals.iter().enumerate() {
-        assert!(r.battle_order(id, Order::Move, Some(g)));
-    }
-    r.snapshot()
+    r
 }
 
-fn build_arenas() -> Vec<Arena> {
-    let mut out = Vec::new();
-
-    // 1. Train Traffic: 2v2 Striders head-on across narrow bridge
-    {
-        let size = [768, 192, 768];
-        let units = vec![
-            RangeUnitDef { kind: RangeUnitKind::Strider, at: [144, FLOOR, 336], allied: true, weapon: None },
-            RangeUnitDef { kind: RangeUnitKind::Strider, at: [212, FLOOR, 432], allied: true, weapon: None },
-            RangeUnitDef { kind: RangeUnitKind::Strider, at: [556, FLOOR, 336], allied: true, weapon: None },
-            RangeUnitDef { kind: RangeUnitKind::Strider, at: [624, FLOOR, 432], allied: true, weapon: None },
-        ];
-        let goals = vec![[588, 368], [588, 402], [176, 368], [176, 402]];
-        let layout = base_layout(size, units, narrow_bridge_blocks(size, 384, 52), vec![]);
-        out.push(Arena {
-            name: "traffic_bridge_2v2_striders",
-            split: Split::TrainTraffic,
-            snapshot: build_snapshot("traffic_bridge_2v2_striders", layout, &goals, &[]),
-            goals,
-            ticks: 210,
-            sever_unit0_leg: None,
-        });
+fn order_goals(range: &mut BlastRange, goals: &[[i32; 2]]) {
+    for (actor, &goal) in goals.iter().enumerate() {
+        assert!(range
+            .execute_command(Command::Order {
+                actor,
+                order: Order::Move,
+                destination: Some(goal),
+            })
+            .accepted());
     }
+}
+
+// Train Traffic: 2v2 Striders head-on across narrow bridge.
+fn strider_bridge(watch_start: Option<&mut Vec<u8>>) -> Arena {
+    let size = [768, 192, 768];
+    let units = vec![
+        RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [144, FLOOR, 336],
+            allied: true,
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [212, FLOOR, 432],
+            allied: true,
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [556, FLOOR, 336],
+            allied: true,
+            weapon: None,
+        },
+        RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [624, FLOOR, 432],
+            allied: true,
+            weapon: None,
+        },
+    ];
+    let goals = vec![[588, 368], [588, 402], [176, 368], [176, 402]];
+    let layout = base_layout(size, units, narrow_bridge_blocks(size, 384, 52), vec![]);
+    let mut range = build_range("traffic_bridge_2v2_striders", layout, &[]);
+    if let Some(snapshot) = watch_start {
+        *snapshot = range.snapshot();
+    }
+    order_goals(&mut range, &goals);
+    Arena {
+        name: "traffic_bridge_2v2_striders",
+        split: Split::TrainTraffic,
+        snapshot: range.snapshot(),
+        goals,
+        ticks: 210,
+        sever_unit0_leg: None,
+    }
+}
+
+fn build_arenas(watch_start: Option<&mut Vec<u8>>) -> Vec<Arena> {
+    let mut out = vec![strider_bridge(watch_start)];
 
     // 2. Train Traffic: 2v2 Commanders head-on across narrow causeway
     {
@@ -488,6 +716,11 @@ fn build_arenas() -> Vec<Arena> {
 }
 
 fn eval_arena(arena: &Arena, ml: Arc<Tuning>) -> ArenaMetrics {
+    let mut r = restore_arena(arena, ml);
+    evaluate_arena(arena, &mut r)
+}
+
+fn restore_arena(arena: &Arena, ml: Arc<Tuning>) -> BlastRange {
     let mut r = BlastRange::restore(config(), &arena.snapshot).expect("restore arena");
     assert!(r.set_navigation_workers(1));
     assert!(r.set_physics_workers(1));
@@ -497,6 +730,36 @@ fn eval_arena(arena: &Arena, ml: Arc<Tuning>) -> ArenaMetrics {
     for u in &mut r.units {
         u.motion.set_walking_ml_override(Some(ml.clone()));
     }
+    r
+}
+
+fn record_arena(arena: &Arena, before_orders: &[u8], ml: Arc<Tuning>) -> (Tape, ArenaMetrics) {
+    assert!(arena.sever_unit0_leg.is_none());
+    let mut r = BlastRange::restore(config(), before_orders).expect("restore watch arena");
+    assert!(r.set_navigation_workers(1));
+    assert!(r.set_physics_workers(1));
+    r.set_walking_ml_override(Some(ml));
+    let snapshot = r.snapshot();
+    let start = r.tick;
+    r.start_command_capture(arena.goals.len())
+        .expect("capture navigation orders");
+    order_goals(&mut r, &arena.goals);
+    let metrics = evaluate_arena(arena, &mut r);
+    let trace = r.finish_command_capture().expect("navigation orders");
+    (
+        Tape {
+            snapshot,
+            config: r.config,
+            start,
+            end: r.tick,
+            records: trace.records,
+            end_hash: r.state_hash(),
+        },
+        metrics,
+    )
+}
+
+fn evaluate_arena(arena: &Arena, r: &mut BlastRange) -> ArenaMetrics {
     let n = arena.goals.len();
     let mut prev: Vec<[f64; 2]> = r.units[..n]
         .iter()
@@ -697,7 +960,7 @@ fn apply_v5_params(base: &Tuning, vals: &[i32]) -> Result<Tuning, String> {
 }
 
 fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
-    let arenas = build_arenas();
+    let arenas = build_arenas(None);
     let plain = Arc::new(Tuning::disabled_zero());
     let v4 = Arc::new(Tuning::from_ron(&fs::read_to_string(v4_path).expect("read v4")).expect("parse v4"));
     let v5 = Arc::new(Tuning::from_ron(&fs::read_to_string(v5_path).expect("read v5")).expect("parse v5"));
@@ -826,10 +1089,15 @@ fn run_benchmark(v4_path: &str, v5_path: &str, report_csv: &str) {
     fs::write(report_csv, csv).expect("write v5 report csv");
 }
 
-fn serve_loop(base_ron_path: &str) {
+fn serve_loop(base_ron_path: &str, watch_every: Option<&str>) {
     let base = Tuning::from_ron(&fs::read_to_string(base_ron_path).expect("read base v4"))
         .expect("parse base v4");
-    let arenas = build_arenas();
+    let mut attempts = Attempts::open(watch_every).unwrap_or_else(|e| {
+        eprintln!("navigation attempt setup: {e}");
+        None
+    });
+    let mut watch_start = Vec::new();
+    let arenas = build_arenas(attempts.as_ref().map(|_| &mut watch_start));
     let train_arenas: Vec<&Arena> = arenas
         .iter()
         .filter(|a| a.split != Split::Holdout)
@@ -909,7 +1177,7 @@ fn serve_loop(base_ron_path: &str) {
                 .map(|s| s.parse::<i32>().expect("int"))
                 .collect();
             let t = apply_v5_params(&base, &vals).expect("valid v5 params");
-            fs::write(path, t.to_ron_string()).expect("write ron");
+            write_atomic_ron(Path::new(path), &t.to_ron_string()).expect("write RON");
             writeln!(out, "SAVED {path}").unwrap();
             out.flush().unwrap();
             continue;
@@ -925,32 +1193,79 @@ fn serve_loop(base_ron_path: &str) {
                         .collect()
                 })
                 .collect();
-            let scores: Vec<(f64, f64)> = candidates
-                .par_iter()
-                .map(|vals| {
-                    let t = match apply_v5_params(&base, vals) {
-                        Ok(t) => Arc::new(t),
-                        Err(_) => return (-1e6, -1e6),
-                    };
-                    let mut sum = 0.0f64;
-                    let mut reg_pen = 0.0f64;
-                    for (idx, a) in train_arenas.iter().enumerate() {
-                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            eval_arena(a, t.clone())
-                        }));
-                        let m = match res {
-                            Ok(m) => m,
-                            Err(_) => return (-1e5, -1e5),
+            let evaluate = || {
+                candidates
+                    .par_iter()
+                    .map(|vals| {
+                        let t = match apply_v5_params(&base, vals) {
+                            Ok(t) => Arc::new(t),
+                            Err(_) => return (-1e6, -1e6),
                         };
-                        sum += m.score;
-                        let drop = (base_scores[idx] - m.score).max(0.0);
-                        reg_pen += drop * 1.5;
+                        let mut sum = 0.0f64;
+                        let mut reg_pen = 0.0f64;
+                        for (idx, a) in train_arenas.iter().enumerate() {
+                            let res =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    eval_arena(a, t.clone())
+                                }));
+                            let m = match res {
+                                Ok(m) => m,
+                                Err(_) => return (-1e5, -1e5),
+                            };
+                            sum += m.score;
+                            let drop = (base_scores[idx] - m.score).max(0.0);
+                            reg_pen += drop * 1.5;
+                        }
+                        let mean = sum / (train_arenas.len() as f64);
+                        let fitness = mean - reg_pen / (train_arenas.len() as f64);
+                        (fitness, mean)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let scores = if let Some(attempts) = &mut attempts {
+                let samples: Vec<_> = attempts.batch(candidates.len()).collect();
+                let arena = &arenas[0];
+                let (scores, recordings) = rayon::join(evaluate, || {
+                    samples
+                        .into_par_iter()
+                        .map(|(c, ordinal)| {
+                            let recorded = apply_v5_params(&base, &candidates[c])
+                                .map_err(io::Error::other)
+                                .and_then(|tuning| {
+                                    let (tape, metrics) =
+                                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                                            || record_arena(arena, &watch_start, Arc::new(tuning)),
+                                        ))
+                                        .map_err(
+                                            |_| io::Error::other("navigation recording panicked"),
+                                        )?;
+                                    Ok((metrics.score, verify_tape(&tape)?))
+                                });
+                            (c, ordinal, recorded)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for (candidate, ordinal, recorded) in recordings {
+                    match recorded.and_then(|(score, bytes)| {
+                        attempts.publish(ordinal, &bytes)?;
+                        Ok(score)
+                    }) {
+                        Ok(score) => {
+                            writeln!(
+                                out,
+                                "WATCH_SAMPLE\t{ordinal}\t{candidate}\t{}\t{score:.3}",
+                                arena.name
+                            )
+                            .unwrap();
+                            out.flush().unwrap();
+                        }
+                        Err(e) => eprintln!("navigation attempt {ordinal}: {e}"),
                     }
-                    let mean = sum / (train_arenas.len() as f64);
-                    let fitness = mean - reg_pen / (train_arenas.len() as f64);
-                    (fitness, mean)
-                })
-                .collect();
+                }
+                scores
+            } else {
+                evaluate()
+            };
             let line_out: Vec<String> = scores
                 .iter()
                 .map(|(f, m)| format!("{f:.4}:{m:.4}"))
@@ -968,8 +1283,16 @@ fn main() {
         .ok();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("--serve") {
-        let base_ron = args.get(2).map(|s| s.as_str()).unwrap_or("data/walking-ml.ron");
-        serve_loop(base_ron);
+        let watch_every = args
+            .windows(2)
+            .find(|w| w[0] == "--watch-every")
+            .map(|w| w[1].as_str());
+        let base_ron = args
+            .get(2)
+            .filter(|s| s.as_str() != "--watch-every")
+            .map(|s| s.as_str())
+            .unwrap_or("data/walking-ml.ron");
+        serve_loop(base_ron, watch_every);
     } else if args.get(1).map(|s| s.as_str()) == Some("--benchmark") {
         let v4 = args
             .get(2)
@@ -982,7 +1305,7 @@ fn main() {
             .unwrap_or("out/walking-ml-v5/benchmark-v5.csv");
         run_benchmark(v4, v5, csv);
     } else {
-        eprintln!("Usage:\n  train_walking_v5 --serve <base_v4.ron>\n  train_walking_v5 --benchmark <v4.ron> <v5.ron> <out.csv>");
+        eprintln!("Usage:\n  train_walking_v5 --serve <base_v4.ron> [--watch-every N]\n  train_walking_v5 --benchmark <v4.ron> <v5.ron> <out.csv>");
         std::process::exit(2);
     }
 }
@@ -990,6 +1313,26 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intact_navigation_attempt_matches_scored_arena_and_replays() {
+        let mut before_orders = Vec::new();
+        let arena = strider_bridge(Some(&mut before_orders));
+        let mut tuning = Tuning::from_ron(include_str!("../../../../data/walking-ml.ron")).unwrap();
+        tuning.nav_weight_milli = 300;
+        tuning.nav_b2[0] = 50;
+        let tuning = Arc::new(tuning);
+        let mut scored = restore_arena(&arena, tuning.clone());
+        let expected = evaluate_arena(&arena, &mut scored);
+        let (tape, recorded) = record_arena(&arena, &before_orders, tuning.clone());
+        // Both worlds need the same serialized pack for the whole-state comparison.
+        // Normal scoring applies the override per actor, so set the range-level metadata here.
+        scored.set_walking_ml_override(Some(tuning));
+        assert_eq!(tape.records.len(), arena.goals.len());
+        assert_eq!(tape.end_hash, scored.state_hash());
+        assert_eq!(recorded.score.to_bits(), expected.score.to_bits());
+        verify_tape(&tape).expect("navigation attempt replays to the recorded hash");
+    }
 
     #[test]
     fn promotion_gate_rejects_single_lost_participant_despite_higher_mean_score() {

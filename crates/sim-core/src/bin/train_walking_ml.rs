@@ -23,11 +23,202 @@ use rayon::prelude::*;
 use sim_core::walking_ml::{
     build_leg_features, encode_reason, fx_ratio_i8, hull_tilt_and_rate_local, summarize_body,
 };
-use sim_core::{blast::motion::Motion, gait::Gait, mobility::Mobility};
+use sim_core::{
+    blast::{
+        battle::{commands::Command, Order},
+        motion::Motion,
+        BlastRange,
+    },
+    gait::Gait,
+    mobility::Mobility,
+    range_replay::Tape,
+};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use voxel::{Generator, UnitBody, World};
+
+fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+    write_atomic(path, &staging, ron_text.as_bytes(), true)
+}
+
+fn write_atomic(path: &Path, staging: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    let mut file = if replace {
+        fs::File::create(staging)?
+    } else {
+        // Claim the ordinal through rename, including when another worker shares the directory.
+        fs::File::create_new(staging)?
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| {
+        if !replace && path.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "attempt already exists",
+            ));
+        }
+        for retry in 0..=5 {
+            match fs::rename(staging, path) {
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied && retry < 5 => {
+                    std::thread::sleep(std::time::Duration::from_millis(40));
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    result
+}
+
+const ATTEMPT_LIMIT: usize = 300;
+
+struct Attempts {
+    directory: PathBuf,
+    every: u64,
+    ordinal: u64,
+}
+
+impl Attempts {
+    fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
+        let Some(directory) = std::env::var_os("RTS_ML_ATTEMPT_DIR").filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let every = watch_every
+            .map(str::to_owned)
+            .or_else(|| std::env::var("RTS_ML_ATTEMPT_EVERY").ok())
+            .as_deref()
+            .unwrap_or("10")
+            .parse::<u64>()
+            .map_err(io::Error::other)?;
+        if every == 0 {
+            return Ok(None);
+        }
+        Self::new(PathBuf::from(directory), every).map(Some)
+    }
+
+    fn new(directory: PathBuf, every: u64) -> io::Result<Self> {
+        fs::create_dir_all(&directory)?;
+        let files = Self::files(&directory)?;
+        let ordinal = files.iter().map(|(ordinal, _)| *ordinal).max().unwrap_or(0);
+        Self::prune(files)?;
+        Ok(Self {
+            directory,
+            every,
+            ordinal,
+        })
+    }
+
+    fn files(directory: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(digits) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("attempt-"))
+                .and_then(|s| s.strip_suffix(".rtsr"))
+            {
+                if digits.len() >= 8 && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(ordinal) = digits.parse::<u64>() {
+                        if entry.file_type()?.is_file() {
+                            files.push((ordinal, entry.path()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn prune(mut files: Vec<(u64, PathBuf)>) -> io::Result<()> {
+        let mut excess = files.len().saturating_sub(ATTEMPT_LIMIT);
+        if excess == 0 {
+            return Ok(());
+        }
+        files.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        let newest = files.last().map(|(ordinal, _)| *ordinal);
+        let mut blocked = None;
+        for (ordinal, path) in files {
+            if ordinal == 1 || Some(ordinal) == newest {
+                continue;
+            }
+            match fs::remove_file(path) {
+                Ok(()) => excess -= 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => excess -= 1,
+                // A reader may hold an old attempt open with delete sharing disabled.
+                Err(e) => blocked = Some(e),
+            }
+            if excess == 0 {
+                return Ok(());
+            }
+        }
+        Err(blocked.unwrap_or_else(|| io::Error::other("could not prune walking attempts")))
+    }
+
+    fn batch(&mut self, pop: usize) -> impl Iterator<Item = (usize, u64)> {
+        let start = self.ordinal;
+        let every = self.every;
+        self.ordinal += pop as u64;
+        (0..pop).filter_map(move |candidate| {
+            let ordinal = start + candidate as u64 + 1;
+            (ordinal == 1 || ordinal % every == 0).then_some((candidate, ordinal))
+        })
+    }
+
+    fn publish(&self, ordinal: u64, bytes: &[u8]) -> io::Result<()> {
+        let path = self.directory.join(format!("attempt-{ordinal:08}.rtsr"));
+        let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+        write_atomic(&path, &staging, bytes, false)?;
+        if let Err(e) = Self::files(&self.directory).and_then(Self::prune) {
+            eprintln!("walking attempt retention: {e}");
+        }
+        Ok(())
+    }
+}
+
+fn verify_tape(tape: &Tape) -> io::Result<Vec<u8>> {
+    let bytes = tape.encode();
+    verify_tape_bytes(&bytes)?;
+    Ok(bytes)
+}
+
+fn verify_tape_bytes(bytes: &[u8]) -> io::Result<()> {
+    let tape = Tape::decode(bytes).ok_or_else(|| io::Error::other("invalid attempt tape"))?;
+    let mut replay = BlastRange::restore(tape.config, &tape.snapshot)
+        .ok_or_else(|| io::Error::other("cannot restore attempt snapshot"))?;
+    for record in &tape.records {
+        while replay.tick < record.assigned_tick {
+            replay.step();
+        }
+        if replay.execute_command(record.command) != record.outcome {
+            return Err(io::Error::other(format!(
+                "command outcome mismatch at {}",
+                replay.tick
+            )));
+        }
+    }
+    while replay.tick < tape.end {
+        replay.step();
+    }
+    let actual = replay.state_hash();
+    if actual != tape.end_hash {
+        return Err(io::Error::other(format!(
+            "attempt end hash mismatch: {actual:016x} != {:016x}",
+            tape.end_hash
+        )));
+    }
+    Ok(())
+}
 
 const FLOOR: i32 = 16;
 
@@ -1763,7 +1954,113 @@ fn eval_split_mean(scenarios: &[&Scenario], tuning: Arc<Tuning>) -> f64 {
     sum / (scenarios.len().max(1) as f64)
 }
 
-fn serve_loop(scenarios: &[Scenario]) {
+const WATCH_SCENARIO: &str = "intact_strider_hill_course";
+
+struct WatchCourse {
+    snapshot: Vec<u8>,
+    config: modding::explosion::ExplosionConfig,
+}
+
+impl WatchCourse {
+    const ORDERS: [(u32, [i32; 2]); 2] = [(0, [450, 410]), (95, [390, 480])];
+    const TICKS: u32 = 185;
+
+    fn new() -> Self {
+        use modding::range::{RangeLayout, RangeMound, RangeUnitDef};
+
+        // The scoring fixture uses a custom World generator and standalone Motion.
+        // Run the same candidate on a portable intact hill-and-turn course.
+        let mut layout =
+            RangeLayout::from_ron(include_str!("../../../../data/range-motion-yard.ron"))
+                .expect("motion-yard layout");
+        layout.size = [768, 192, 768];
+        layout.clear_max = [768, 768];
+        layout.gun = [704, FLOOR, 704];
+        layout.target = [672, FLOOR, 96];
+        layout.units = vec![RangeUnitDef {
+            kind: RangeUnitKind::Strider,
+            at: [260, FLOOR, 360],
+            allied: true,
+            weapon: None,
+        }];
+        layout.mounds = vec![RangeMound {
+            min: [298, FLOOR, 324],
+            max: [428, FLOOR + 8, 448],
+        }];
+        let course = layout.course.as_mut().expect("motion-yard course");
+        course.max = [728, 728];
+        course.patrols.clear();
+
+        let config = modding::explosion::ExplosionConfig::from_ron(include_str!(
+            "../../../../data/explosion.ron"
+        ))
+        .expect("explosion config");
+        let mut range =
+            BlastRange::with_layout(config, layout).expect("build walking watch course");
+        range
+            .start_free_control()
+            .expect("start walking watch course");
+        for _ in 0..10 {
+            range.step();
+        }
+        Self {
+            snapshot: range.snapshot(),
+            config,
+        }
+    }
+
+    fn record(&self, tuning: Arc<Tuning>) -> io::Result<(Tape, f64)> {
+        let mut range =
+            BlastRange::restore(self.config, &self.snapshot).expect("restore watch course");
+        range.set_walking_ml_override(Some(tuning));
+        let snapshot = range.snapshot();
+        let start = range.tick;
+        range
+            .start_command_capture(Self::ORDERS.len())
+            .expect("capture walking orders");
+        let mut progress = 0.0;
+        let mut goal = Self::ORDERS[0].1;
+        let distance = |range: &BlastRange, [x, z]: [i32; 2]| {
+            let pos = range.units[0].motion.pos;
+            (f64::from(x) - fx_to_f64(pos[0])).hypot(f64::from(z) - fx_to_f64(pos[2]))
+        };
+        for tick in 0..Self::TICKS {
+            if let Some(&(_, waypoint)) = Self::ORDERS.iter().find(|(t, _)| *t == tick) {
+                goal = waypoint;
+                let outcome = range.execute_command(Command::Order {
+                    actor: 0,
+                    order: Order::Move,
+                    destination: Some(goal),
+                });
+                if !outcome.accepted() {
+                    return Err(io::Error::other("walking watch course rejected a move"));
+                }
+            }
+            let before = distance(&range, goal);
+            range.step();
+            progress += before - distance(&range, goal);
+        }
+        let trace = range.finish_command_capture().expect("walking orders");
+        Ok((
+            Tape {
+                snapshot,
+                config: self.config,
+                start,
+                end: range.tick,
+                records: trace.records,
+                end_hash: range.state_hash(),
+            },
+            progress,
+        ))
+    }
+}
+
+fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
+    let mut attempts = Attempts::open(watch_every).unwrap_or_else(|e| {
+        eprintln!("walking attempt setup: {e}");
+        None
+    });
+    let watch = attempts.as_ref().map(|_| WatchCourse::new());
     let train_intact: Vec<&Scenario> = scenarios
         .iter()
         .filter(|s| s.split == SuiteSplit::TrainIntact)
@@ -1823,14 +2120,45 @@ fn serve_loop(scenarios: &[Scenario]) {
                 _ => &train_all,
             };
             let n_sc = active_sc.len();
-            let flat: Vec<f64> = (0..(pop * n_sc))
-                .into_par_iter()
-                .map(|job| {
-                    let c = job / n_sc;
-                    let s = job % n_sc;
-                    active_sc[s].evaluate(tunings[c].clone()).score
-                })
-                .collect();
+            let evaluate = || {
+                (0..(pop * n_sc))
+                    .into_par_iter()
+                    .map(|job| {
+                        let c = job / n_sc;
+                        let s = job % n_sc;
+                        active_sc[s].evaluate(tunings[c].clone()).score
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let flat = if let (Some(attempts), Some(watch)) = (&mut attempts, &watch) {
+                let samples: Vec<_> = attempts.batch(pop).collect();
+                let (flat, recordings) = rayon::join(evaluate, || {
+                    samples
+                        .into_par_iter()
+                        .map(|(c, ordinal)| {
+                            let recorded = watch
+                                .record(tunings[c].clone())
+                                .and_then(|(tape, score)| Ok((score, verify_tape(&tape)?)));
+                            (c, ordinal, recorded)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for (candidate, ordinal, recorded) in recordings {
+                    match recorded.and_then(|(score, bytes)| {
+                        attempts.publish(ordinal, &bytes)?;
+                        Ok(score)
+                    }) {
+                        Ok(score) => {
+                            writeln!(stdout, "WATCH_SAMPLE\t{ordinal}\t{candidate}\t{WATCH_SCENARIO}\t{score:.3}").unwrap();
+                            stdout.flush().unwrap();
+                        }
+                        Err(e) => eprintln!("walking attempt {ordinal}: {e}"),
+                    }
+                }
+                flat
+            } else {
+                evaluate()
+            };
             for c in 0..pop {
                 let mean = flat[c * n_sc..(c + 1) * n_sc].iter().sum::<f64>() / (n_sc as f64);
                 if c > 0 {
@@ -1858,7 +2186,7 @@ fn serve_loop(scenarios: &[Scenario]) {
             let ron_text = tuning.to_ron_string();
             let rt = Tuning::from_ron(&ron_text).expect("RON roundtrip check");
             assert_eq!(tuning, rt);
-            fs::write(path, &ron_text).expect("write RON");
+            write_atomic_ron(Path::new(path), &ron_text).expect("write RON");
             writeln!(stdout, "OK {}", ron_text.len()).unwrap();
             stdout.flush().unwrap();
             continue;
@@ -1974,12 +2302,119 @@ fn main() {
         }
         dump_oracle(&scenarios, oracle_path);
     } else if args.iter().any(|a| a == "--serve") {
-        serve_loop(&scenarios);
+        serve_loop(&scenarios, arg_val("--watch-every"));
     } else if let Some(ron_path) = arg_val("--benchmark") {
         let csv_path = arg_val("--csv").unwrap_or("out/walking-ml-20261121/benchmark-comparison.csv");
         run_benchmark(&scenarios, ron_path, csv_path);
     } else {
-        eprintln!("Usage: train_walking_ml [--dump-oracle <file> | --serve | --benchmark <ron> --csv <csv>] [--threads N]");
+        eprintln!("Usage: train_walking_ml [--dump-oracle <file> | --serve | --benchmark <ron> --csv <csv>] [--threads N] [--watch-every N]");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intact_walk_attempt_publishes_a_replayable_file() {
+        let tuning = Arc::new(decode_genome(&vec![1; 2185]));
+        let (tape, progress) = WatchCourse::new().record(tuning).unwrap();
+        assert!(progress > 0.0, "walker must advance on the watch course");
+        let bytes = verify_tape(&tape).expect("walking attempt replays to the recorded hash");
+        let directory = TempDir::new("replay");
+        let attempts = Attempts::new(directory.0.clone(), 10).unwrap();
+        attempts.publish(1, &bytes).unwrap();
+        let published = fs::read(directory.0.join("attempt-00000001.rtsr")).unwrap();
+        verify_tape_bytes(&published).unwrap();
+        let decoded = Tape::decode(&published).unwrap();
+        assert_eq!(decoded.end_hash, tape.end_hash);
+        assert_eq!(decoded.records.len(), WatchCourse::ORDERS.len());
+        for (record, (tick, destination)) in decoded.records.iter().zip(WatchCourse::ORDERS) {
+            assert_eq!(record.assigned_tick, decoded.start + tick);
+            assert_eq!(
+                record.command,
+                Command::Order {
+                    actor: 0,
+                    order: Order::Move,
+                    destination: Some(destination),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn sampling_ordinals_continue_across_batches() {
+        let mut attempts = Attempts {
+            directory: PathBuf::new(),
+            every: 10,
+            ordinal: 0,
+        };
+        assert_eq!(attempts.batch(6).collect::<Vec<_>>(), [(0, 1)]);
+        assert_eq!(attempts.batch(6).collect::<Vec<_>>(), [(3, 10)]);
+        assert_eq!(attempts.batch(8).collect::<Vec<_>>(), [(7, 20)]);
+    }
+
+    #[test]
+    fn restarting_seeds_from_latest_file_and_retains_attempt_one() {
+        let directory = TempDir::new("retention");
+        for ordinal in 1..=301 {
+            fs::write(directory.0.join(format!("attempt-{ordinal:08}.rtsr")), []).unwrap();
+        }
+        fs::write(directory.0.join("attempt-00000999.rtsr.partial"), []).unwrap();
+        let mut attempts = Attempts::new(directory.0.clone(), 10).unwrap();
+        assert_eq!(attempts.batch(9).collect::<Vec<_>>(), [(8, 310)]);
+        assert_eq!(
+            attempts.publish(301, b"overwrite").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(fs::read(directory.0.join("attempt-00000301.rtsr"))
+            .unwrap()
+            .is_empty());
+        attempts.publish(310, b"new").unwrap();
+        let files = Attempts::files(&directory.0).unwrap();
+        assert_eq!(files.len(), 300);
+        assert!(directory.0.join("attempt-00000001.rtsr").is_file());
+        assert!(!directory.0.join("attempt-00000002.rtsr").exists());
+        assert!(!directory.0.join("attempt-00000003.rtsr").exists());
+    }
+
+    struct TempDir(PathBuf);
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_holding_an_old_attempt_does_not_block_retention() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let directory = TempDir::new("retention-reader");
+        for ordinal in 1..=301 {
+            fs::write(directory.0.join(format!("attempt-{ordinal:08}.rtsr")), []).unwrap();
+        }
+        let held = directory.0.join("attempt-00000002.rtsr");
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&held)
+            .unwrap();
+        Attempts::new(directory.0.clone(), 10).unwrap();
+        assert_eq!(Attempts::files(&directory.0).unwrap().len(), 300);
+        assert!(!directory.0.join("attempt-00000003.rtsr").exists());
+        drop(reader);
+        assert!(held.exists());
+    }
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("rts-vox-walking-{label}-{}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 }
