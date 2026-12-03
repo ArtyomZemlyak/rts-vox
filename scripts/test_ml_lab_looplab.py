@@ -338,11 +338,36 @@ class HostScoreTests(unittest.TestCase):
             worker=worker,
             trainer=trainer,
             report=root / "score.csv",
+            publish_replays=False,
             base_ron=root / "base.ron",
             arena_seed=None,
             variants=1,
             threads=2,
         )
+
+    def test_portable_replay_manifest_binds_pairs_to_the_held_out_measurement(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            staging = workspace / "staging"
+            staging.mkdir()
+            report = workspace / "scores.csv"
+            report.write_text(
+                "split,arena,side,win,score\nTRAIN,Training,Allied,1,1.00\n"
+                "HOLDOUT,Ridge,Allied,1,100.00\nHOLDOUT,Ridge,Enemy,-1,-50.00\n",
+                encoding="utf-8",
+            )
+            for side in ("Allied", "Enemy"):
+                (staging / f"{side}.rtsr").write_bytes(side.encode())
+            producer = {"worker_sha256": "worker", "model_sha256": "model"}
+            self.assertTrue(host.publish_replays(workspace, staging, report, producer, 42))
+            payload = json.loads((workspace / "looplab-artifacts.json").read_bytes())
+            self.assertEqual(payload["producer"], producer)
+            for entry, result in zip(payload["artifacts"], (1, -1)):
+                self.assertEqual(entry["format"], "rts-vox/rtslab01")
+                self.assertEqual(entry["scope"]["arena"], "Ridge")
+                self.assertEqual(entry["scope"]["seed"], 42)
+                self.assertEqual(entry["metrics"]["win"], result)
+                self.assertEqual(host.digest(workspace / entry["path"]), entry["sha256"])
 
     def test_walking_score_uses_only_finite_holdout_rows(self):
         with tempfile.TemporaryDirectory() as temporary:

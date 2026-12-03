@@ -47,6 +47,7 @@ pub(crate) enum Action {
     CampaignSelect(usize),
     CampaignFolder,
     CampaignOpen,
+    CampaignReplay(usize),
     Stop,
     ActiveRun,
     Browse(usize),
@@ -137,6 +138,7 @@ pub struct Training {
     spatial_follow: bool,
     spatial_loaded: Option<PathBuf>,
     pending_battle: Option<BattleRequest>,
+    pending_replay: Option<PathBuf>,
     child: Option<(Child, PathBuf)>,
     child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
@@ -219,6 +221,7 @@ impl Training {
             spatial_follow: false,
             spatial_loaded: None,
             pending_battle: None,
+            pending_replay: None,
             child: None,
             child_trainer: None,
             looplab: None,
@@ -1047,6 +1050,12 @@ impl Training {
                     .ok_or("Укажите LOOPLAB_HARNESS_URL")?;
                 open_url(&url)?;
             }
+            Action::CampaignReplay(index) => {
+                let recording = self.campaign_details.as_ref()
+                    .and_then(|details| details.replays.get(index))
+                    .ok_or("Запись боя больше не доступна")?;
+                self.pending_replay = Some(recording.path.clone());
+            }
             Action::Stop => {
                 if self.child.is_some() {
                     self.stopping = true;
@@ -1757,7 +1766,7 @@ pub fn update(
         }
         training.tab = match std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() {
             Ok("ml-training-battle-live") => Tab::Curves,
-            Ok("ml-training-looplab") => {
+            Ok("ml-training-looplab" | "ml-training-looplab-replay") => {
                 training.campaigns_open = true;
                 training.campaign_id = std::env::var("RTS_ML_CAPTURE_CAMPAIGN").ok();
                 Tab::Curves
@@ -1815,6 +1824,15 @@ pub fn update(
                 training.notice = e;
             }
             dirty = true;
+        }
+    }
+    if let Some(path) = training.pending_replay.take() {
+        match lab.open_training_replay(&path) {
+            Ok(()) => return,
+            Err(error) => {
+                training.notice = error;
+                dirty = true;
+            }
         }
     }
     if let Some(request) = training.pending_battle.take() {
@@ -1876,7 +1894,14 @@ pub fn update(
     dirty |= training.poll();
     if training.fixture && !training.fixture_focus {
         if training.campaigns_open {
-            training.fixture_focus = training.campaign_details.is_some();
+            if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-looplab-replay") {
+                if training.action(Action::CampaignReplay(0)).is_ok() {
+                    training.fixture_focus = true;
+                    return;
+                }
+            } else {
+                training.fixture_focus = training.campaign_details.is_some();
+            }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
             if training.selected.caught_up && training.battle_checkpoint(None).is_some() {
                 training.action(Action::BattleOpen(None)).unwrap();

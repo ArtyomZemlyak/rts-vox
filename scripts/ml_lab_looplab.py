@@ -117,6 +117,8 @@ def build_task(
     if trainer == "navigation":
         base = (repo / resolved["parameters"].get("base_ron", "data/walking-ml.ron")).resolve()
         score.extend(["--base-ron", str(freeze_input(host, base) if freeze_inputs else base)])
+    if trainer == "battle":
+        score.append("--publish-replays")
     if validation_seed is not None:
         score.extend(["--arena-seed", str(validation_seed)])
     fit_stage = {
@@ -607,6 +609,7 @@ def main() -> int:
     score_parser.add_argument("--trainer", choices=("walking", "navigation", "battle"), required=True)
     score_parser.add_argument("--worker", type=Path, required=True)
     score_parser.add_argument("--report", type=Path)
+    score_parser.add_argument("--publish-replays", action="store_true")
     score_parser.add_argument("--base-ron", type=Path)
     score_parser.add_argument("--arena-seed", type=int)
     score_parser.add_argument("--variants", type=int, choices=range(1, 9), default=1)

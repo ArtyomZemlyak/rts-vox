@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 def digest(path: Path) -> str:
@@ -66,6 +68,48 @@ def run_checked(
     return result
 
 
+def publish_replays(
+    workspace: Path, staging: Path, report: Path, producer: dict, arena_seed: int | None
+) -> bool:
+    rows = read_rows(report)
+    holdout = next((row for row in rows if row["split"].startswith("HOLDOUT")), None)
+    if holdout is None or not all((staging / f"{side}.rtsr").is_file() for side in ("Allied", "Enemy")):
+        return False
+    arena = holdout["arena"]
+    output_dir = workspace / "replays"
+    output_dir.mkdir(exist_ok=True)
+    if output_dir.resolve() != output_dir:
+        raise OSError("Replay directory is outside the evaluation workspace")
+    artifacts = []
+    for side in ("Allied", "Enemy"):
+        row = next(row for row in rows if row["arena"] == arena and row["side"] == side)
+        recording = staging / f"{side}.rtsr"
+        sha256 = digest(recording)
+        artifact = Path("replays") / f"{sha256}.rtsr"
+        target = workspace / artifact
+        if target.is_symlink():
+            raise OSError("Replay output path is a symlink")
+        if target.is_file() and digest(target) == sha256:
+            recording.unlink()
+        else:
+            recording.replace(target)
+        artifacts.append({
+            "path": artifact.as_posix(),
+            "kind": "replay",
+            "format": "rts-vox/rtslab01",
+            "label": f"{arena} · {side}",
+            "sha256": sha256,
+            "scope": {"arena": arena, "side": side, "opponent": "Rules", "seed": arena_seed,
+                      "split": row["split"]},
+            "metrics": {"score": float(row["score"]), "win": int(row["win"])},
+        })
+    manifest = staging / "looplab-artifacts.json"
+    manifest.write_text(json.dumps({"schema": 1, "producer": producer, "artifacts": artifacts},
+                                   ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8")
+    manifest.replace(workspace / manifest.name)
+    return True
+
+
 def score(args) -> dict:
     model = args.model.resolve()
     worker = args.worker.resolve()
@@ -112,7 +156,22 @@ def score(args) -> dict:
         "RTS_ML_THREADS": str(args.threads),
         "RAYON_NUM_THREADS": str(args.threads),
     }
-    completed = run_checked(command, Path.cwd(), env=env)
+    workspace = Path.cwd()
+    capture = args.trainer == "battle" and args.publish_replays
+    if capture:
+        try:
+            (workspace / "looplab-artifacts.json").unlink(missing_ok=True)
+        except OSError as error:
+            print(f"Запись боёв недоступна: {error}", file=sys.stderr)
+            capture = False
+    with TemporaryDirectory(prefix="rts-replays-", dir=workspace) if capture else nullcontext() as staging:
+        if staging:
+            env["RTS_ML_REPLAY_DIR"] = str(Path(staging).resolve())
+        return measure(args, command, env, workspace, model, worker, report, staging)
+
+
+def measure(args, command, env, workspace, model, worker, report, staging) -> dict:
+    completed = run_checked(command, workspace, env=env)
     measured = {}
     extra = {}
     if args.trainer == "battle" and args.arena_seed is not None:
@@ -141,7 +200,7 @@ def score(args) -> dict:
             extra["gate_passed"] = float("PROMOTION_GATE: PASS" in completed.stdout)
     if not isinstance(metric, (int, float)) or not math.isfinite(metric):
         raise ValueError("Scorer не вернул конечную метрику")
-    return {
+    result = {
         "metric": float(metric),
         "metric_name": metric_name,
         "measured": True,
@@ -154,6 +213,15 @@ def score(args) -> dict:
         **extra,
     }
 
+    if staging:
+        producer = {"worker_sha256": result["worker_sha256"], "model_sha256": result["model_sha256"]}
+        try:
+            if publish_replays(workspace, Path(staging), report, producer, args.arena_seed):
+                result["artifact_manifest"] = "looplab-artifacts.json"
+        except OSError as error:
+            print(f"Записи боёв не опубликованы: {error}", file=sys.stderr)
+    return result
+
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
@@ -161,6 +229,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--trainer", choices=("walking", "navigation", "battle"), required=True)
     result.add_argument("--worker", type=Path, required=True)
     result.add_argument("--report", type=Path)
+    result.add_argument("--publish-replays", action="store_true", help="Publish evaluated battle tapes in the current node directory")
     result.add_argument("--base-ron", type=Path)
     result.add_argument("--arena-seed", type=int)
     result.add_argument("--variants", type=int, choices=range(1, 9), default=1)

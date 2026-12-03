@@ -18,6 +18,7 @@
 //! - `--benchmark-arc-extra <ml_ron> <report_csv> <seed> <variants>` : Fresh terrain and deployments around the authored wall.
 //! - `--benchmark-family <ml_ron> <report_csv> <seed> <variants> <family> <deployment>` : One family.
 //! - Append `--opening-gate` to a benchmark to choose a controller once from opening weapon reach.
+//!   `RTS_ML_REPLAY_DIR` saves both sides of the first held-out arena from that same evaluation.
 //! - `--inspect-match <ml_ron> <report_tsv> <arena> <side> [<seed> <variants> [--mixed-armies]]` : Order trace.
 //! - `--probe-fire-cadence <ml_ron> <opening_csv> <seed> <variants> <close|approach> [<matches_csv>] [--fire-ticks <ticks>] [--fire-life] [--opponent-model <ron>] [--mixed-armies] [--family <name>]` : First shots, actual firing gates, and optional full outcomes.
 //! - `--export-target-pairs <ml_ron> <report_tsv> <seed> <variants>` : Winning decisions for imitation.
@@ -74,9 +75,11 @@ use sim_core::blast::{
     placement::Validator,
     BlastRange,
 };
+use sim_core::range_replay::{Tape, MAX_FILE, MAX_SNAPSHOT};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
+use std::path::Path;
 use std::io::{self, BufRead, BufWriter, Write};
 use std::sync::Arc;
 
@@ -454,6 +457,39 @@ fn vary_formation(units: &mut Vec<RangeUnitDef>, size: [u32; 3], rng: &mut Rng) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_benchmark_replay_reproduces_the_scored_match() {
+        let units = [true, false]
+            .into_iter()
+            .map(|allied| RangeUnitDef {
+                kind: RangeUnitKind::Tank,
+                at: [if allied { 352 } else { 632 }, FLOOR, 512],
+                allied,
+                weapon: None,
+            })
+            .collect();
+        let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
+        let arena = snapshot_arena("replay-test".into(), Split::Holdout, layout, 80);
+        let model = Arc::new(Tuning::from_ron(include_str!("../../../../data/battle-ai-ml.ron")).unwrap());
+        let rules = Arc::new(Tuning::disabled_zero());
+        let path = std::env::temp_dir().join(format!("rts-benchmark-{}.rtsr", std::process::id()));
+        for allied in [true, false] {
+            let (expected, _) = benchmark_match(&arena, &model, &rules, allied, false, Some(&path));
+            let bytes = fs::read(&path).unwrap();
+            let tape = Tape::decode(&bytes).unwrap();
+            let mut range = BlastRange::restore(tape.config, &tape.snapshot).unwrap();
+            range.set_physics_workers(1);
+            range.set_navigation_workers(1);
+            while range.tick < tape.end {
+                range.step();
+            }
+            let actual = assess_match(&range, allied);
+            assert_eq!(range.state_hash(), tape.end_hash);
+            assert_eq!((actual.win, actual.score), (expected.win, expected.score));
+        }
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn live_aim_cost_prefers_an_equally_good_target_along_the_barrel() {
@@ -865,20 +901,53 @@ fn eval_match(
     simulate_match(arena, cand, opp, cand_is_allied, None)
 }
 
-fn eval_match_with_opening_gate(
+fn benchmark_match(
     arena: &SkirmishArena,
     model: &Arc<Tuning>,
     rules: &Arc<Tuning>,
     allied: bool,
+    opening_gate: bool,
+    replay: Option<&Path>,
 ) -> (MatchOutcome, bool) {
     let mut range = restore_match(arena, Arc::clone(model), Arc::clone(rules), allied);
-    let observation = range.enemy_ai_observation().expect("opening observation");
-    let close_start = opening_weapon_contact(&observation, allied);
-    if close_start {
-        range.set_battle_ai_ml_overrides(Some(Arc::clone(rules)), Some(Arc::clone(rules)));
+    let mut gated_to_rules = false;
+    if opening_gate {
+        let observation = range.enemy_ai_observation().expect("opening observation");
+        let close_start = opening_weapon_contact(&observation, allied);
+        if close_start {
+            range.set_battle_ai_ml_overrides(Some(Arc::clone(rules)), Some(Arc::clone(rules)));
+        }
+        gated_to_rules = close_start || !model.is_active();
     }
-    let outcome = simulate_restored_match(range, arena.ticks, allied, None);
-    (outcome, close_start || !model.is_active())
+    let initial = replay.map(|_| (range.snapshot(), range.config, range.tick));
+    let final_range = simulate_controlled_world(range, arena.ticks, None, None, None);
+    if let Some((path, (snapshot, config, start))) = replay.zip(initial) {
+        let tape = Tape {
+            snapshot,
+            config,
+            start,
+            end: final_range.tick,
+            records: Vec::new(),
+            end_hash: final_range.state_hash(),
+        };
+        if let Err(error) = save_benchmark_tape(path, &tape) {
+            eprintln!("benchmark replay {}: {error}", path.display());
+        }
+    }
+    (assess_match(&final_range, allied), gated_to_rules)
+}
+
+fn save_benchmark_tape(path: &Path, tape: &Tape) -> std::io::Result<()> {
+    if tape.snapshot.len() > MAX_SNAPSHOT {
+        return Err(std::io::Error::other("snapshot exceeds the replay limit"));
+    }
+    let bytes = tape.encode();
+    if bytes.len() > MAX_FILE {
+        return Err(std::io::Error::other("file exceeds the replay limit"));
+    }
+    let staging = path.with_extension("rtsr.partial");
+    fs::write(&staging, bytes)?;
+    fs::rename(staging, path)
 }
 
 fn opening_weapon_contact(observation: &Observation, allied: bool) -> bool {
@@ -944,13 +1013,24 @@ fn both_sides_armed(range: &BlastRange) -> bool {
 }
 
 fn simulate_controlled_match(
-    mut r: BlastRange,
+    r: BlastRange,
     ticks: u32,
     cand_is_allied: bool,
+    observer: Option<&mut MatchObserver<'_>>,
+    controller: Option<&mut StepController<'_>>,
+    after_step: Option<&mut StepObserver<'_>>,
+) -> MatchOutcome {
+    let world = simulate_controlled_world(r, ticks, observer, controller, after_step);
+    assess_match(&world, cand_is_allied)
+}
+
+fn simulate_controlled_world(
+    mut r: BlastRange,
+    ticks: u32,
     mut observer: Option<&mut MatchObserver<'_>>,
     mut controller: Option<&mut StepController<'_>>,
     mut after_step: Option<&mut StepObserver<'_>>,
-) -> MatchOutcome {
+) -> BlastRange {
     if observer.is_some() {
         r.enable_battle_ai_trace();
     }
@@ -977,7 +1057,7 @@ fn simulate_controlled_match(
             break;
         }
     }
-    assess_match(&r, cand_is_allied)
+    r
 }
 
 fn assess_match(r: &BlastRange, cand_is_allied: bool) -> MatchOutcome {
@@ -1136,14 +1216,17 @@ fn run_benchmark(arenas: &[SkirmishArena], ml_path: &str, csv_path: &str, openin
         .iter()
         .flat_map(|arena| [(arena, "Allied", true), (arena, "Enemy", false)])
         .collect();
+    let replay_dir = std::env::var_os("RTS_ML_REPLAY_DIR").map(std::path::PathBuf::from);
+    let replay_arena = replay_dir.as_ref().and_then(|directory| {
+        arenas.iter().find(|arena| arena.split == Split::Holdout).map(|arena| (directory, arena))
+    });
     let results: Vec<_> = jobs
         .par_iter()
-        .map(|(arena, _, allied)| {
-            if opening_gate {
-                eval_match_with_opening_gate(arena, &ml, &rules, *allied)
-            } else {
-                (eval_match(arena, Arc::clone(&ml), Arc::clone(&rules), *allied), false)
-            }
+        .map(|(arena, side, allied)| {
+            let path = replay_arena
+                .filter(|(_, selected)| std::ptr::eq(*selected, *arena))
+                .map(|(directory, _)| directory.join(format!("{side}.rtsr")));
+            benchmark_match(arena, &ml, &rules, *allied, opening_gate, path.as_deref())
         })
         .collect();
 

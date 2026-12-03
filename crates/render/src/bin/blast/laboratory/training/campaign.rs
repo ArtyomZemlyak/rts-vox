@@ -1,7 +1,8 @@
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
@@ -18,6 +19,7 @@ pub(super) struct Campaign {
 pub(super) struct Details {
     pub last_event: Option<&'static str>,
     pub report: Option<Report>,
+    pub replays: Vec<ReplayArtifact>,
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq, Eq)]
@@ -26,6 +28,82 @@ pub(super) struct Report {
     pub headline: String,
     pub verdict: String,
     pub summary: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ReplayArtifact {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct ArtifactManifest {
+    schema: u32,
+    artifacts: Vec<Artifact>,
+}
+
+#[derive(Deserialize)]
+struct Artifact {
+    kind: String,
+    format: String,
+    path: PathBuf,
+    label: String,
+}
+
+fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
+    let mut full = root.to_path_buf();
+    let mut parts = path.components().peekable();
+    while let Some(Component::Normal(component)) = parts.next() {
+        full.push(component);
+        let kind = full.symlink_metadata().ok()?.file_type();
+        if parts.peek().is_none() {
+            return (kind.is_file()
+                && full
+                    .canonicalize()
+                    .ok()?
+                    .starts_with(root.canonicalize().ok()?))
+            .then_some(full);
+        }
+        if !kind.is_dir() {
+            return None;
+        }
+    }
+    None
+}
+
+fn node_replays(run: &Path, node: u64) -> impl Iterator<Item = ReplayArtifact> {
+    let nodes = run.join("nodes");
+    let root = nodes.join(format!("node_{node}"));
+    let manifest = (|| {
+        if !nodes.symlink_metadata().ok()?.file_type().is_dir()
+            || !root.symlink_metadata().ok()?.file_type().is_dir()
+            || !root
+                .canonicalize()
+                .ok()?
+                .starts_with(run.canonicalize().ok()?)
+        {
+            return None;
+        }
+        let file = regular_file(&root.join("looplab-artifacts.json")).ok()?;
+        let manifest: ArtifactManifest =
+            serde_json::from_reader(file.take(MAX_SNAPSHOT_BYTES)).ok()?;
+        (manifest.schema == 1).then_some(manifest)
+    })();
+    manifest
+        .into_iter()
+        .flat_map(|manifest| manifest.artifacts)
+        .filter_map(move |artifact| {
+            if artifact.kind != "replay"
+                || artifact.format != "rts-vox/rtslab01"
+                || artifact.path.extension()?.to_str()? != "rtsr"
+            {
+                return None;
+            }
+            Some(ReplayArtifact {
+                label: text(&artifact.label, 100),
+                path: artifact_file(&root, &artifact.path)?,
+            })
+        })
 }
 
 #[derive(Deserialize)]
@@ -112,12 +190,13 @@ pub(super) fn list(root: &Path, repo: Option<&Path>) -> io::Result<Vec<Campaign>
 struct Event<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
-    data: Option<ReportEvent>,
+    data: Option<EventData>,
 }
 
 #[derive(Deserialize)]
-struct ReportEvent {
+struct EventData {
     content: Option<Report>,
+    node_id: Option<u64>,
 }
 
 pub(super) fn details(campaign: &Campaign) -> Details {
@@ -135,15 +214,42 @@ fn read_details(path: &Path) -> io::Result<Details> {
         lines.next(); // The first fragment can start halfway through an event.
     }
     let mut details = Details::default();
+    let mut seen_nodes = BTreeSet::new();
+    let mut current_run = true;
+    let run = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     // The writer can be appending. Only consider complete newline-terminated events.
     for line in lines.rev().skip(1) {
         let Ok(event) = serde_json::from_slice::<Event>(line) else {
             continue;
         };
+        if matches!(
+            event.kind,
+            "node_evaluated"
+                | "node_failed"
+                | "node_eval_started"
+                | "node_reset"
+                | "node_abort"
+                | "node_tombstoned"
+        ) {
+            if let Some(node) = event.data.as_ref().and_then(|data| data.node_id) {
+                if details.replays.len() < 4
+                    && seen_nodes.insert(node)
+                    && event.kind == "node_evaluated"
+                {
+                    details
+                        .replays
+                        .extend(node_replays(run, node).take(4 - details.replays.len()));
+                }
+            }
+        }
+        if !current_run {
+            continue;
+        }
         let status = match event.kind {
             "run_started" | "run_reopened" => {
                 details.last_event.get_or_insert("Кампания открыта");
-                break;
+                current_run = false;
+                None
             }
             "run_finished" => Some("Кампания завершена"),
             "node_evaluated" => Some("Есть оценённый кандидат"),
@@ -167,7 +273,7 @@ fn read_details(path: &Path) -> io::Result<Details> {
         if details.last_event.is_none() {
             details.last_event = status;
         }
-        if details.last_event.is_some() && details.report.is_some() {
+        if details.last_event.is_some() && details.report.is_some() && details.replays.len() == 4 {
             break;
         }
     }
@@ -236,6 +342,38 @@ mod tests {
         assert_eq!(state.last_event, Some("Кампания открыта"));
         assert!(state.report.is_none());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn replays_are_listed_only_for_evaluated_attempts_and_within_the_node() {
+        let run = std::env::temp_dir().join(format!("rts-artifacts-{}", std::process::id()));
+        let node = run.join("nodes/node_0");
+        fs::create_dir_all(&node).unwrap();
+        fs::write(node.join("game.rtsr"), b"fixture").unwrap();
+        fs::write(run.join("nodes/other.rtsr"), b"fixture").unwrap();
+        fs::write(
+            node.join("looplab-artifacts.json"),
+            br#"{"schema":1,"artifacts":[
+            {"format":"rts-vox/rtslab01","kind":"replay","label":"Allied","path":"game.rtsr"},
+            {"format":"rts-vox/rtslab01","kind":"replay","label":"Outside","path":"../other.rtsr"}
+        ]}"#,
+        )
+        .unwrap();
+        let events = run.join("events.jsonl");
+        let evaluated = r#"{"type":"node_evaluated","data":{"node_id":0}}"#;
+        fs::write(&events, format!("{evaluated}\n")).unwrap();
+        let state = read_details(&events).unwrap();
+        assert_eq!(
+            state.replays,
+            [ReplayArtifact {
+                label: "Allied".into(),
+                path: node.join("game.rtsr")
+            }]
+        );
+        let retry = r#"{"type":"node_eval_started","data":{"node_id":0}}"#;
+        fs::write(&events, format!("{evaluated}\n{retry}\n")).unwrap();
+        assert!(read_details(&events).unwrap().replays.is_empty());
+        fs::remove_dir_all(run).unwrap();
     }
 
     #[test]

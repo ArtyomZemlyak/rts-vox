@@ -389,6 +389,7 @@ pub struct Laboratory {
     browser: bool,
     training_open: bool,
     training_battle: Option<training::BattleRequest>,
+    training_replay_pending: bool,
     training_battle_follow: Option<training::BattleFollow>,
     training_capture: bool,
     training_capture_ready: bool,
@@ -454,6 +455,7 @@ impl Laboratory {
             ui: ui::State::default(),
             training_open: false,
             training_battle: None,
+            training_replay_pending: false,
             training_battle_follow: None,
             training_capture: false,
             training_capture_ready: false,
@@ -467,6 +469,26 @@ impl Laboratory {
     }
     pub fn play_loaded_recording(&mut self, path: &str, sim: &BlastRange) -> Result<(), String> {
         self.replay.play_loaded(std::path::Path::new(path), sim)
+    }
+    fn open_training_replay(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.replay.open_file(path)?;
+        let (start, end) = self.replay.bounds().ok_or("Запись недоступна")?;
+        let tick = if self.training_capture && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some() {
+            end
+        } else {
+            start
+        };
+        self.replay.seek(tick)?;
+        self.training_open = false;
+        self.training_replay_pending = true;
+        self.training_battle_follow = None;
+        self.launch.clear();
+        self.observing = false;
+        self.step_requested = false;
+        self.tools.live_target = None;
+        self.battle_ai.cancel_step();
+        self.ui.tab = 31;
+        Ok(())
     }
     pub fn limit_steps(&self, tick: u32, steps: u32) -> u32 {
         if !self.active() || !self.observing || !self.launch.is_empty() {
@@ -1534,6 +1556,16 @@ pub fn actions(
                 lab.notice = format!("Показан тик {}", scene.sim.tick);
                 transition = true;
                 replay_effects = Some(restored_effects);
+                if std::mem::take(&mut lab.training_replay_pending) {
+                    scene.view = 1;
+                    edit.pan = Vec2::ZERO;
+                    edit.zoom = battle_ai::CAMERA_ZOOM;
+                    edit.orbit = 0.;
+                    edit.pitch = 0.;
+                    if lab.training_capture {
+                        lab.training_capture_ready = true;
+                    }
+                }
                 replay_restored = true;
             } else {
                 lab.notice = "Исчерпан номер сцены".into();

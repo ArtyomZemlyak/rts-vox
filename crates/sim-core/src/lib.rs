@@ -60,6 +60,7 @@ pub const NAV: usize = (WORLD / NAV_CELL) as usize;
 pub const TICKS_PER_SECOND: i32 = modding::clock::HZ as i32;
 
 pub mod blast;
+pub mod range_replay;
 mod body_wave;
 pub mod burst;
 pub mod damage;

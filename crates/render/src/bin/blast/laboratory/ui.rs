@@ -808,14 +808,14 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     },
                     31=>{
                         heading(p,&f,"Реплей опыта");label(p,&f,"",Some(30));
-                        caption(p,&f,"1. Начните запись и запустите опыт. 2. Остановите запись. 3. Сохраните реплей в файл или перемотайте ползунок ниже.");
-                        controls(p,&f,&[("Начать запись","circle",LabAction::ReplayStart),("Остановить запись","square",LabAction::ReplayStop)]);
-                        controls(p,&f,&[("Сохранить реплей","save",LabAction::ReplaySave),("Открыть последний","folder-open",LabAction::ReplayOpen)]);
-                        controls(p,&f,&[("Предыдущая запись","chevron-left",LabAction::ReplayBrowse(-1)),("Следующая запись","chevron-right",LabAction::ReplayBrowse(1))]);
                         controls(p,&f,&[("Воспроизвести","play",LabAction::ReplayPlay),("Продолжить отсюда","move",LabAction::ReplayLeave)]);
                         replay::track(p,&f);
                         controls(p,&f,&[("В начало","chevron-left",LabAction::ReplayJump(i32::MIN)),("−10","chevron-left",LabAction::ReplayJump(-10)),("−1","chevron-left",LabAction::ReplayJump(-1))]);
                         controls(p,&f,&[("+1","chevron-right",LabAction::ReplayJump(1)),("+10","chevron-right",LabAction::ReplayJump(10)),("В конец","chevron-right",LabAction::ReplayJump(i32::MAX))]);
+                        caption(p,&f,"1. Начните запись и запустите опыт. 2. Остановите запись. 3. Сохраните реплей в файл или перемотайте ползунок ниже.");
+                        controls(p,&f,&[("Начать запись","circle",LabAction::ReplayStart),("Остановить запись","square",LabAction::ReplayStop)]);
+                        controls(p,&f,&[("Сохранить реплей","save",LabAction::ReplaySave),("Открыть последний","folder-open",LabAction::ReplayOpen)]);
+                        controls(p,&f,&[("Предыдущая запись","chevron-left",LabAction::ReplayBrowse(-1)),("Следующая запись","chevron-right",LabAction::ReplayBrowse(1))]);
                         caption(p,&f,"Перетащите ползунок и отпустите, затем нажмите «Воспроизвести». «Продолжить отсюда» выходит из просмотра или отменяет перемотку. Записи находятся в out/material-lab/recordings. Частицы пересчитываются с начала записи; дым последнего взрыва восстанавливается приблизительно и постепенно.");
                     },
                     30=>{
@@ -1725,7 +1725,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
     let Ok(case) = std::env::var("RTS_LAB_CAPTURE_CASE") else {
         return false;
     };
-    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-looplab") {
+    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-looplab" | "ml-training-looplab-replay") {
         lab.training_capture = true;
         lab.training_open = true;
         return true;

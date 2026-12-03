@@ -693,6 +693,14 @@ fn campaigns(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: b
             if let Some(status) = details.last_event {
                 text(p, t, status, 13., theme::LAVENDER);
             }
+            if !details.replays.is_empty() {
+                heading(p, t, "Записи боёв · 3D");
+                p.spawn(row()).with_children(|p| {
+                    for (i, replay) in details.replays.iter().enumerate() {
+                        button(p, t, replay.label.as_str(), Action::CampaignReplay(i), false, true);
+                    }
+                });
+            }
             if let Some(report) = &details.report {
                 heading(
                     p,
