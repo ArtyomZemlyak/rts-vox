@@ -2111,7 +2111,11 @@ fn advance(
         || workshop.pending.is_some()
         || keys.just_pressed(KeyCode::KeyR)
         || keys.just_pressed(KeyCode::Enter)
-        || (scene.repeat && !scene.paused && scene.sim.tick >= scene.finish && scene.out.is_none())
+        || (scene.repeat
+            && !scene.paused
+            && scene.sim.tick >= scene.finish
+            && scene.out.is_none()
+            && !laboratory.as_ref().is_some_and(|lab| laboratory::replay_playing(lab)))
     {
         if scene.generation == u64::MAX {
             scene.notice = "Scene generation exhausted".into();
@@ -2314,15 +2318,15 @@ fn advance(
         }
         moving::before(&scene.sim, &mut visual, &gas.window);
         fire_fx.before(&scene.sim);
-        if panel.demo {
-            if scene.sim.tick == 20 {
-                scene.sim.order_move([235, 365]);
-            }
-            if scene.sim.tick == 220 {
-                scene.sim.order_attack(2);
-            }
-        }
         if !replaying {
+            if panel.demo {
+                if scene.sim.tick == 20 {
+                    scene.sim.order_move([235, 365]);
+                }
+                if scene.sim.tick == 220 {
+                    scene.sim.order_attack(2);
+                }
+            }
             pilot.tick(&mut scene);
         }
         let started = std::time::Instant::now();

@@ -359,11 +359,13 @@ class HostScoreTests(unittest.TestCase):
             for side in ("Allied", "Enemy"):
                 (staging / f"{side}.rtsr").write_bytes(b"RTSLAB01" + side.encode().ljust(40, b" ") + bytes(8))
             producer = {"worker_sha256": "worker", "model_sha256": "model"}
-            publication_id = host.publish_replays(workspace, staging, report, producer, 42)
-            self.assertIsNotNone(publication_id)
-            payload = json.loads((workspace / "looplab-artifacts.json").read_bytes())
+            publication_id, manifest_sha256 = host.publish_replays(workspace, staging, report, producer, 42)
+            portable = workspace / "looplab-artifacts.json"
+            sealed = workspace / "replays" / "manifests" / f"{publication_id}.json"
+            self.assertEqual(sealed.read_bytes(), portable.read_bytes())
+            self.assertEqual(host.digest(sealed), manifest_sha256)
+            payload = json.loads(portable.read_bytes())
             self.assertEqual(payload["publication_id"], publication_id)
-            self.assertEqual(json.loads((workspace / "replays" / "manifests" / f"{publication_id}.json").read_bytes()), payload)
             self.assertEqual(payload["producer"], producer)
             for entry, result in zip(payload["artifacts"], (1, -1)):
                 self.assertEqual(entry["format"], "rts-vox/rtslab01")

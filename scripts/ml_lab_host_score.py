@@ -72,7 +72,7 @@ def run_checked(
 
 def publish_replays(
     workspace: Path, staging: Path, report: Path, producer: dict, arena_seed: int | None
-) -> str | None:
+) -> tuple[str, str] | None:
     rows = read_rows(report)
     holdout = next((row for row in rows if row["split"].startswith("HOLDOUT")), None)
     if holdout is None:
@@ -129,14 +129,14 @@ def publish_replays(
             "metrics": {"score": score, "win": win},
         })
     publication_id = uuid.uuid4().hex
-    payload = json.dumps({"schema": 1, "publication_id": publication_id,
-                          "producer": producer, "artifacts": artifacts},
-                         ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    payload = (json.dumps({"schema": 1, "publication_id": publication_id,
+                           "producer": producer, "artifacts": artifacts},
+                          ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
     for destination in (manifests / f"{publication_id}.json", workspace / "looplab-artifacts.json"):
         pending = staging / destination.name
-        pending.write_text(payload, encoding="utf-8")
+        pending.write_bytes(payload)
         pending.replace(destination)
-    return publication_id
+    return publication_id, hashlib.sha256(payload).hexdigest()
 
 
 def score(args) -> dict:
@@ -247,10 +247,10 @@ def measure(args, command, env, workspace, model, worker, report, staging) -> di
     if staging:
         producer = {"worker_sha256": result["worker_sha256"], "model_sha256": result["model_sha256"]}
         try:
-            publication_id = publish_replays(workspace, Path(staging), report, producer, args.arena_seed)
-            if publication_id:
+            publication = publish_replays(workspace, Path(staging), report, producer, args.arena_seed)
+            if publication:
                 result["artifact_manifest"] = "looplab-artifacts.json"
-                result["artifact_manifest_id"] = publication_id
+                result["artifact_manifest_id"], result["artifact_manifest_sha256"] = publication
         except OSError as error:
             print(f"Записи боёв не опубликованы: {error}", file=sys.stderr)
     return result

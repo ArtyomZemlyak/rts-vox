@@ -2240,13 +2240,8 @@ pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
         LabAction::ReplaySave => lab.replay.bounds().is_some(),
         LabAction::ReplayOpen => !lab.replay.recording,
         LabAction::ReplayBrowse(_) => !lab.replay.recording,
-        LabAction::ReplayPlay => {
-            lab.replay
-                .bounds()
-                .is_some_and(|(_, end)| lab.replay.position.is_some_and(|at| at < end))
-                && lab.replay.target.is_none()
-                && !lab.replay.playing
-        }
+        LabAction::ReplayPlay => lab.replay.can_play(),
+        LabAction::Pause | LabAction::Step if lab.replay.position.is_some() => lab.replay.can_play(),
         LabAction::ReplayLeave => lab.replay.position.is_some() || lab.replay.target.is_some(),
         LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) => lab.replay.bounds().is_some(),
         LabAction::LiveTool(_)

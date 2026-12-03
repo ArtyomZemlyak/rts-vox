@@ -11,6 +11,28 @@ const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const CACHE_COUNT: usize = 3;
 const CACHE_INTERVAL: u32 = 240;
 
+struct PreparedFile {
+    path: std::path::PathBuf,
+    tape: Tape,
+}
+
+impl PreparedFile {
+    fn load(
+        path: &std::path::Path,
+        checksum: Option<u64>,
+        expected_sha256: Option<[u8; 32]>,
+    ) -> Result<Self, String> {
+        let bytes = crate::snapshot_file::read_file(path, MAX_FILE).map_err(|e| e.to_string())?;
+        if checksum.is_some_and(|value| !bytes.ends_with(&value.to_le_bytes()))
+            || expected_sha256.is_some_and(|digest| super::replay_digest::sha256(&bytes) != digest)
+        {
+            return Err("Файл записи не совпадает с опубликованным артефактом".into());
+        }
+        let tape = Tape::decode(&bytes).ok_or("Файл записи повреждён или несовместим")?;
+        Ok(Self { path: path.to_owned(), tape })
+    }
+}
+
 struct Job {
     sim: BlastRange,
     target: u32,
@@ -112,6 +134,10 @@ impl Replay {
             .as_ref()
             .filter(|_| !self.recording)
             .map(|t| (t.start, t.end))
+    }
+    pub fn can_play(&self) -> bool {
+        self.target.is_none()
+            && self.bounds().zip(self.position).is_some_and(|((_, end), at)| at < end)
     }
     pub fn seek(&mut self, tick: u32) -> Result<(), String> {
         if self.recording {
@@ -367,26 +393,38 @@ impl Replay {
         self.open_file(&path)
     }
     fn open_file(&mut self, path: &std::path::Path) -> Result<String, String> {
-        self.open_verified_file(path, None)
-    }
-    pub(super) fn open_verified_file(&mut self, path: &std::path::Path, checksum: Option<u64>) -> Result<String, String> {
         if self.recording {
             return Err("Сначала остановите запись".into());
         }
-        let bytes = crate::snapshot_file::read_file(path, MAX_FILE).map_err(|e| e.to_string())?;
-        if checksum.is_some_and(|value| !bytes.ends_with(&value.to_le_bytes())) {
-            return Err("Файл записи не совпадает с опубликованным артефактом".into());
+        self.open_prepared(PreparedFile::load(path, None, None)?)
+    }
+    pub(super) fn prepare_training(
+        path: &std::path::Path,
+        checksum: Option<u64>,
+        sha256: Option<[u8; 32]>,
+        seek_to_end: bool,
+    ) -> Result<Self, String> {
+        let file = PreparedFile::load(path, checksum, sha256)?;
+        let tick = if seek_to_end { file.tape.end } else { file.tape.start };
+        let mut replay = Self::default();
+        replay.open_prepared(file)?;
+        replay.seek(tick)?;
+        Ok(replay)
+    }
+    fn open_prepared(&mut self, file: PreparedFile) -> Result<String, String> {
+        if self.recording {
+            return Err("Сначала остановите запись".into());
         }
-        let tape = Tape::decode(&bytes).ok_or("Файл записи повреждён или несовместим")?;
-        self.cache_enabled = tape.snapshot.len() <= CACHE_BYTES;
-        self.tape = Some(tape);
+        self.cache_enabled = file.tape.snapshot.len() <= CACHE_BYTES;
+        self.tape = Some(file.tape);
         self.job = None;
         self.cache.clear();
         self.playing = false;
         self.position = None;
         self.target = None;
-        self.opened = Some(path.to_owned());
-        Ok(path.display().to_string())
+        let label = file.path.display().to_string();
+        self.opened = Some(file.path);
+        Ok(label)
     }
     /// Play the existing tape on a matching loaded world, using the normal
     /// before_tick/after_tick command and final-hash checks.
@@ -656,9 +694,10 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let mut replay = Replay::default();
         let published = u64::from_le_bytes(bytes[bytes.len() - 8..].try_into().unwrap());
-        assert!(replay.open_verified_file(&path, Some(published ^ 1)).is_err());
-        assert!(replay.bounds().is_none());
-        replay.open_verified_file(&path, Some(published)).unwrap();
+        assert!(PreparedFile::load(&path, Some(published ^ 1), None).is_err());
+        assert!(PreparedFile::load(&path, None, Some([0; 32])).is_err());
+        let digest = super::super::replay_digest::sha256(&bytes);
+        replay.open_prepared(PreparedFile::load(&path, Some(published), Some(digest)).unwrap()).unwrap();
         assert!(replay.play_loaded(&path, &original).is_err(), "a different tick/world must be rejected");
         let mut loaded = BlastRange::restore(original.config, &initial).unwrap();
         loaded.set_navigation_workers(2);

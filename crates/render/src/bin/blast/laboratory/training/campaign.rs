@@ -1,4 +1,5 @@
-use super::data::{read_journal, JournalCursor};
+use super::super::replay_digest::{parse_hex, sha256};
+use super::data::{JournalCursor, read_journal};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -35,6 +36,7 @@ pub(super) struct Report {
 pub(super) struct ReplayArtifact {
     pub label: String,
     pub wire_checksum: Option<u64>,
+    pub sha256: Option<[u8; 32]>,
     root: PathBuf,
     relative_path: PathBuf,
 }
@@ -60,6 +62,7 @@ struct Artifact {
     path: PathBuf,
     label: String,
     wire_checksum: Option<String>,
+    sha256: Option<String>,
 }
 
 fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -104,12 +107,23 @@ fn node_replays(
             None => return None,
         };
         let file = regular_file(&artifact_file(&root, &relative)?).ok()?;
-        let manifest: ArtifactManifest =
-            serde_json::from_reader(file.take(MAX_SNAPSHOT_BYTES)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SNAPSHOT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_SNAPSHOT_BYTES
+            || evaluated
+                .manifest_sha256
+                .is_some_and(|digest| sha256(&bytes) != digest)
+        {
+            return None;
+        }
+        let manifest: ArtifactManifest = serde_json::from_slice(&bytes).ok()?;
         (manifest.schema == 1 && manifest.publication_id == evaluated.publication_id)
             .then_some(manifest)
     })();
     let sealed = evaluated.publication_id.is_some();
+    let hashed_manifest = evaluated.manifest_sha256.is_some();
     manifest
         .into_iter()
         .flat_map(|manifest| manifest.artifacts)
@@ -125,12 +139,18 @@ fn node_replays(
                 None if !sealed => None,
                 _ => return None,
             };
+            let sha256 = match artifact.sha256.as_deref() {
+                Some(hex) => Some(parse_hex(hex)?),
+                None if !hashed_manifest => None,
+                None => return None,
+            };
             artifact_file(&root, &artifact.path)?;
             Some(ReplayArtifact {
                 label: format!("№{node} · {}", text(&artifact.label, 100)),
                 root: root.canonicalize().ok()?,
                 relative_path: artifact.path,
                 wire_checksum,
+                sha256,
             })
         })
 }
@@ -234,15 +254,11 @@ struct EventData {
     stdout_tail: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Publication {
-    artifact_manifest_id: String,
-}
-
 struct Evaluated {
     attempt: u64,
     order: u64,
     publication_id: Option<String>,
+    manifest_sha256: Option<[u8; 32]>,
 }
 
 #[derive(Default)]
@@ -325,17 +341,38 @@ impl History {
                             self.last_event = Some("Ошибка оценки кандидата");
                         } else if data.metric.is_some_and(f64::is_finite) {
                             self.last_event = Some("Есть оценённый кандидат");
-                            let publication_id = data.stdout_tail.as_deref().and_then(|stdout| {
-                                let receipt: Publication =
-                                    serde_json::from_str(stdout.lines().last()?).ok()?;
-                                let id = receipt.artifact_manifest_id;
-                                (id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
-                                    .then_some(id)
+                            let receipt = data.stdout_tail.as_deref().and_then(|stdout| {
+                                serde_json::from_str::<serde_json::Value>(stdout.lines().last()?)
+                                    .ok()
                             });
+                            let mut publication_id = None;
+                            let mut manifest_sha256 = None;
+                            if let Some(receipt) = receipt.filter(|receipt| {
+                                receipt.get("artifact_manifest_id").is_some()
+                                    || receipt.get("artifact_manifest_sha256").is_some()
+                            }) {
+                                let Some(id) = receipt
+                                    .get("artifact_manifest_id")
+                                    .and_then(|id| id.as_str())
+                                else {
+                                    return;
+                                };
+                                if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                                    return;
+                                }
+                                if let Some(hex) = receipt.get("artifact_manifest_sha256") {
+                                    let Some(digest) = hex.as_str().and_then(parse_hex) else {
+                                        return;
+                                    };
+                                    manifest_sha256 = Some(digest);
+                                }
+                                publication_id = Some(id.to_owned());
+                            }
                             node.evaluated = Some(Evaluated {
                                 attempt: node.attempt,
                                 order: self.order,
                                 publication_id,
+                                manifest_sha256,
                             });
                         }
                     }
@@ -507,12 +544,19 @@ mod tests {
         let id = "0011223344556677889900aabbccddee";
         let selected = serde_json::json!({"schema":1,"publication_id":id,"artifacts":[{
             "format":"rts-vox/rtslab01", "kind":"replay", "label":"Retry", "path":"game.rtsr",
-            "wire_checksum":"0011223344556677"
+            "wire_checksum":"0011223344556677",
+            "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         }]});
-        fs::write(manifests.join(format!("{id}.json")), selected.to_string()).unwrap();
+        let published_path = manifests.join(format!("{id}.json"));
+        let published_bytes = selected.to_string();
+        let digest: String = sha256(published_bytes.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        fs::write(&published_path, &published_bytes).unwrap();
         let receipt = serde_json::json!({"type":"node_evaluated","data":{
             "node_id":0,"generation":1,"metric":1,
-            "stdout_tail":serde_json::json!({"artifact_manifest_id":id}).to_string()
+            "stdout_tail":serde_json::json!({"artifact_manifest_id":id,"artifact_manifest_sha256":digest}).to_string()
         }});
         journal.push_str(&format!("{receipt}\n{evaluated}\n"));
         fs::write(&events, &journal).unwrap();
@@ -520,6 +564,11 @@ mod tests {
         assert_eq!(state.replays.len(), 1);
         assert_eq!(state.replays[0].label, "№0 · Retry");
         assert_eq!(state.replays[0].wire_checksum, Some(0x0011223344556677));
+        assert_eq!(state.replays[0].sha256, Some(sha256(b"")));
+        fs::write(&published_path, format!("{published_bytes}\n")).unwrap();
+        assert!(history.scan(&campaign).replays.is_empty());
+        fs::write(&published_path, published_bytes).unwrap();
+        assert_eq!(history.scan(&campaign).replays.len(), 1);
 
         let tombstone = r#"{"type":"node_tombstoned","data":{"node_ids":[0]}}"#;
         journal.push_str(&format!("{tombstone}\n{receipt}\n"));

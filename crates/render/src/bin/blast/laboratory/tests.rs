@@ -318,7 +318,7 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
 }
 
 #[test]
-fn replay_controls_restore_and_play_a_recorded_laboratory_tick() {
+fn replay_controls_step_pause_and_resume_a_recorded_laboratory_battle() {
     let mut layout = Definition::stock().layout;
     layout.size = [128, 128, 128];
     layout.clear_min = [1, 1];
@@ -351,7 +351,9 @@ fn replay_controls_restore_and_play_a_recorded_laboratory_tick() {
                 erase: false
             })
             .accepted());
-        s.sim.step();
+        for _ in 0..3 {
+            s.sim.step();
+        }
     }
     let end = app.world().resource::<Scene>().sim.state_hash();
     click(&mut app, LabAction::ReplayStop);
@@ -360,14 +362,37 @@ fn replay_controls_restore_and_play_a_recorded_laboratory_tick() {
         app.update();
     }
     assert_eq!(app.world().resource::<Scene>().sim.state_hash(), before);
-    click(&mut app, LabAction::ReplayPlay);
-    app.world_mut()
-        .resource_scope(|world, mut lab: Mut<Laboratory>| {
+    let replay_tick = |app: &mut App, final_tick| {
+        app.world_mut().resource_scope(|world, mut lab: Mut<Laboratory>| {
             let mut scene = world.resource_mut::<Scene>();
             assert!(tick_live(&mut lab, &mut scene));
             scene.sim.step();
-            assert!(finish_replay_tick(&mut lab, &mut scene));
+            assert_eq!(finish_replay_tick(&mut lab, &mut scene), final_tick);
         });
+    };
+    click(&mut app, LabAction::Step);
+    assert!(app.world().resource::<Scene>().paused);
+    assert!(std::mem::take(&mut app.world_mut().resource_mut::<Laboratory>().step_requested));
+    replay_tick(&mut app, false);
+    assert_eq!(app.world().resource::<Scene>().sim.tick, 1);
+
+    let press_space = |app: &mut App| {
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Space);
+        app.update();
+    };
+    press_space(&mut app);
+    assert!(!app.world().resource::<Scene>().paused);
+    replay_tick(&mut app, false);
+    press_space(&mut app);
+    assert!(app.world().resource::<Scene>().paused);
+    assert_eq!(app.world().resource::<Scene>().sim.tick, 2);
+
+    click(&mut app, LabAction::ReplayPlay);
+    assert!(!app.world().resource::<Scene>().paused);
+    replay_tick(&mut app, true);
+    click(&mut app, LabAction::Step);
+    assert!(!app.world().resource::<Laboratory>().step_requested);
+    assert!(!app.world().resource::<Laboratory>().replay.playing);
     assert_eq!(app.world().resource::<Scene>().sim.state_hash(), end);
     assert!(app.world().resource::<Scene>().paused);
 }

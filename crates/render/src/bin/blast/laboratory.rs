@@ -106,6 +106,9 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
         Ok(true) => {
             scene.paused = true;
             lab.notice = "Воспроизведение завершено".into();
+            if lab.training_capture_play() {
+                lab.training_capture_ready = true;
+            }
             println!("REPLAY_COMPLETE tick={} state_hash={}", scene.sim.tick, scene.sim.state_hash());
             true
         }
@@ -127,6 +130,8 @@ mod metric_fragments;
 mod metrics;
 #[path = "laboratory/replay.rs"]
 mod replay;
+#[path = "laboratory/replay_digest.rs"]
+mod replay_digest;
 #[path = "laboratory/section.rs"]
 mod section;
 pub(crate) use metric_fragments::{colour as fragment_metric_colour, quantize as metric_quantize, material as fragment_metric_material};
@@ -470,15 +475,14 @@ impl Laboratory {
     pub fn play_loaded_recording(&mut self, path: &str, sim: &BlastRange) -> Result<(), String> {
         self.replay.play_loaded(std::path::Path::new(path), sim)
     }
-    fn open_training_replay(&mut self, path: &std::path::Path, checksum: Option<u64>) -> Result<(), String> {
-        self.replay.open_verified_file(path, checksum)?;
-        let (start, end) = self.replay.bounds().ok_or("Запись недоступна")?;
-        let tick = if self.training_capture && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some() {
-            end
-        } else {
-            start
-        };
-        self.replay.seek(tick)?;
+    fn training_capture_play(&self) -> bool {
+        self.training_capture && std::env::var_os("RTS_ML_CAPTURE_REPLAY_PLAY").is_some()
+    }
+    fn open_training_replay(&mut self, replay: replay::Replay) -> Result<(), String> {
+        if self.replay.recording {
+            return Err("Сначала остановите запись".into());
+        }
+        self.replay = replay;
         self.training_open = false;
         self.training_replay_pending = true;
         self.training_battle_follow = None;
@@ -489,6 +493,27 @@ impl Laboratory {
         self.battle_ai.cancel_step();
         self.ui.tab = 31;
         Ok(())
+    }
+    fn replay_motion(&mut self, scene: &mut Scene, action: LabAction) {
+        let pause = action == LabAction::Pause && !scene.paused;
+        let step = action == LabAction::Step;
+        if !self.replay.playing {
+            if let Err(error) = self.replay.play(&scene.sim) {
+                self.notice = error;
+                return;
+            }
+        }
+        self.launch.clear();
+        self.observing = false;
+        self.tools.live_target = None;
+        self.step_requested = step;
+        scene.paused = pause || step;
+        scene.acc = 0.0;
+        self.notice = if scene.paused {
+            format!("Показан тик {}", scene.sim.tick)
+        } else {
+            "Воспроизведение записи".into()
+        };
     }
     pub fn limit_steps(&self, tick: u32, steps: u32) -> u32 {
         if !self.active() || !self.observing || !self.launch.is_empty() {
@@ -1562,7 +1587,9 @@ pub fn actions(
                     edit.zoom = battle_ai::CAMERA_ZOOM;
                     edit.orbit = 0.;
                     edit.pitch = 0.;
-                    if lab.training_capture {
+                    if lab.training_capture_play() {
+                        lab.replay_motion(&mut scene, LabAction::ReplayPlay);
+                    } else if lab.training_capture {
                         lab.training_capture_ready = true;
                     }
                 }
@@ -1613,7 +1640,8 @@ pub fn actions(
         ),
         (KeyCode::NumpadDecimal, LabAction::Frame),
         (KeyCode::F5, LabAction::Repeat),
-        (KeyCode::Space, if battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS {
+        (KeyCode::Space, if lab.replay.position.is_none()
+            && battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS {
             LabAction::AiPlay
         } else {
             LabAction::Pause
@@ -1783,7 +1811,7 @@ pub fn actions(
                     | LabAction::ReplayLeave
             )
             && !replay_view_action
-            && !(lab.replay.playing && matches!(action, LabAction::Pause | LabAction::Step))
+            && !matches!(action, LabAction::Pause | LabAction::Step)
         {
             lab.notice = "Режим записи: используйте «Воспроизвести» или «Продолжить отсюда»".into();
             continue;
@@ -1793,7 +1821,8 @@ pub fn actions(
             continue;
         }
         if lab.tools.live
-            && !(lab.replay.position.is_some() && replay_view_action)
+            && !(lab.replay.position.is_some()
+                && (replay_view_action || matches!(action, LabAction::Pause | LabAction::Step)))
             && !matches!(
                 action,
                 LabAction::LiveApply(_, _)
@@ -1866,16 +1895,10 @@ pub fn actions(
                     Err(e) => lab.notice = format!("Не удалось открыть запись: {e}"),
                 }
             }
-            LabAction::ReplayPlay => match lab.replay.play(&scene.sim) {
-                Ok(()) => {
-                    scene.paused = false;
-                    lab.launch.clear();
-                    lab.observing = false;
-                    lab.tools.live_target = None;
-                    lab.notice = "Воспроизведение записи".into();
-                }
-                Err(e) => lab.notice = e,
-            },
+            LabAction::ReplayPlay => lab.replay_motion(&mut scene, action),
+            LabAction::Pause | LabAction::Step if lab.replay.position.is_some() => {
+                lab.replay_motion(&mut scene, action);
+            }
             LabAction::ReplayLeave => {
                 lab.replay.leave();
                 lab.battle_ai.cancel_step();

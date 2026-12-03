@@ -11,7 +11,7 @@ mod view;
 
 pub use spatial::{draw as spatial_draw, register as register_spatial};
 
-use super::Laboratory;
+use super::{replay::Replay, Laboratory};
 use crate::{frontend, panel};
 use bevy::prelude::*;
 use data::{Delta, Entry, Run, Trainer};
@@ -115,6 +115,11 @@ struct Scan {
     pinned: Option<Delta>,
 }
 
+struct ReplayLoad {
+    recording: Option<campaign::ReplayArtifact>,
+    receiver: Mutex<Receiver<Result<Replay, String>>>,
+}
+
 #[derive(Resource)]
 pub struct Training {
     font: TextFont,
@@ -139,6 +144,7 @@ pub struct Training {
     spatial_loaded: Option<PathBuf>,
     pending_battle: Option<BattleRequest>,
     pending_replay: Option<campaign::ReplayArtifact>,
+    replay_load: Option<ReplayLoad>,
     child: Option<(Child, PathBuf)>,
     child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
@@ -223,6 +229,7 @@ impl Training {
             spatial_loaded: None,
             pending_battle: None,
             pending_replay: None,
+            replay_load: None,
             child: None,
             child_trainer: None,
             looplab: None,
@@ -1028,6 +1035,7 @@ impl Training {
                 open_url(&url)?;
             }
             Action::Campaigns(show) => {
+                self.cancel_replay_load();
                 self.campaigns_open = show;
                 self.notice.clear();
                 self.last_poll = None;
@@ -1043,6 +1051,8 @@ impl Training {
                 if let Some(item) = self.campaigns.get(index)
                     .filter(|item| self.campaign_id.as_ref() != Some(&item.id)) {
                     self.campaign_id = Some(item.id.clone());
+                    self.cancel_replay_load();
+                    self.notice.clear();
                     self.campaign_details = None;
                     self.campaign_history = None;
                     self.last_campaign_scan = None;
@@ -1061,6 +1071,9 @@ impl Training {
                 open_url(&url)?;
             }
             Action::CampaignReplay(index) => {
+                if self.replay_load.is_some() {
+                    return Ok(());
+                }
                 let recording = self.campaign_details.as_ref()
                     .and_then(|details| details.replays.get(index))
                     .ok_or("Запись боя больше не доступна")?;
@@ -1676,6 +1689,54 @@ fn open_run_file(run: &Path, file: &Path) -> Result<(), String> {
     open(&file)
 }
 
+impl Training {
+    fn cancel_replay_load(&mut self) {
+        self.pending_replay = None;
+        if let Some(load) = &mut self.replay_load {
+            if load.recording.take().is_some() {
+                self.notice.clear();
+            }
+        }
+    }
+
+    fn start_replay_load(&mut self, seek_to_end: bool) -> Result<(), String> {
+        let Some(recording) = self.pending_replay.take() else {
+            return Ok(());
+        };
+        let (sender, receiver) = mpsc::channel();
+        let artifact = recording.clone();
+        std::thread::Builder::new()
+            .name("looplab-replay".into())
+            .spawn(move || {
+                let result = artifact.path()
+                    .ok_or_else(|| "Запись боя больше не доступна".into())
+                    .and_then(|path| Replay::prepare_training(&path, artifact.wire_checksum, artifact.sha256, seek_to_end));
+                let _ = sender.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        self.replay_load = Some(ReplayLoad {
+            recording: Some(recording),
+            receiver: Mutex::new(receiver),
+        });
+        self.notice = "Проверка и загрузка записи боя…".into();
+        Ok(())
+    }
+
+    fn poll_replay_load(&mut self) -> Option<Result<Replay, String>> {
+        let load = self.replay_load.as_mut()?;
+        let result = match load.receiver.get_mut().unwrap().try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("Не удалось загрузить запись боя".into()),
+        };
+        let recording = self.replay_load.take()?.recording?;
+        if !self.campaign_details.as_ref().is_some_and(|details| details.replays.contains(&recording)) {
+            return Some(Err("Запись боя больше не доступна".into()));
+        }
+        Some(result)
+    }
+}
+
 pub(super) fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     let mut training = Training::new(font.clone());
     training.spatial.cameras = Some(spatial::cameras(commands));
@@ -1721,6 +1782,8 @@ pub fn update(
     let mut dirty = training.tick_child() | training.tick_looplab();
     let active = lab.active() && lab.training_open && !menu.is_some_and(|menu| menu.shown());
     if !active {
+        training.cancel_replay_load();
+        training.poll_replay_load();
         if let Some(follow) = lab.training_battle_follow.take() {
             training.poll();
             let (keep, next) = training.battle_follow_step(follow);
@@ -1836,10 +1899,17 @@ pub fn update(
             dirty = true;
         }
     }
-    if let Some(recording) = training.pending_replay.take() {
-        let opened = recording.path().ok_or_else(|| "Запись боя больше не доступна".to_string())
-            .and_then(|path| lab.open_training_replay(&path, recording.wire_checksum));
-        match opened {
+    if training.pending_replay.is_some() {
+        let seek_to_end = lab.training_capture && !lab.training_capture_play()
+            && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some();
+        if let Err(error) = training.start_replay_load(seek_to_end) {
+            training.notice = error;
+        }
+        dirty = true;
+    }
+    if let Some(result) = training.poll_replay_load() {
+        training.notice.clear();
+        match result.and_then(|replay| lab.open_training_replay(replay)) {
             Ok(()) => return,
             Err(error) => {
                 training.notice = error;
@@ -2038,6 +2108,7 @@ pub fn update(
     }
     if lab.training_capture
         && training.fixture_focus
+        && training.replay_load.is_none()
         && (!training.spatial.open || !training.spatial.running)
         && (training.tab != Tab::Comparison
             || training
