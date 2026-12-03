@@ -1,0 +1,2412 @@
+{
+  "run": "rts-vox-contact-slate-conflict-v1",
+  "report_version": 30,
+  "index_sha256": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+  "assets": {
+    "worker": "bdfa0af1dac67f1ad911127d77fa49ae66aa5d0f5d48cefe1b1081357cca5d43",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "reader": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b",
+    "scorer": "b1156cbc1e47778d7cc6ebca0474b3c3f0597723350c4574457e4366baefb6b9",
+    "pairs": "1ff1fed9ac9a2b469322a9eeeaebca822f9e1bc9828d054df1716cf474003628",
+    "corpus": "f4ca160ac34d59dea53506fbdae8632e63bea272c1c9305eb2c364ec6fd779ee",
+    "coverage": "d42b704153d8d6ad410376c178fcf65aeef303817864119c9143c10a9065dbbf",
+    "slate": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "first": "0183d065acc936b83b01620e8b2933bf8ab95ea2ccbf4c8bebc14b6f472d303e",
+    "second": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+    "third": "ec31ced40e377161b3555e2fa501c3d362c32edb3aa65f44cb4cb6634da25eea",
+    "ridge-extra": "fd89efa4ac61e28b29f2b6bfcc4dfd401cd7462063c6c3c3c6b93c8b03066030"
+  },
+  "checkpoints": [
+    40,
+    80,
+    160,
+    320,
+    "terminal"
+  ],
+  "decision_stage": "first-sight",
+  "states": 80,
+  "reports": {
+    "diagnostic": {
+      "summary": {
+        "games": 40,
+        "map_starts": 10,
+        "points": {
+          "fixed-three": 0.7,
+          "ordinary-three": 0.8125,
+          "ridge-slate": 0.875,
+          "expected-slate": 0.8625,
+          "restricted": 0.9625,
+          "least_restricted": 0.975,
+          "full_menu": 0.975,
+          "terminal": 0.975
+        },
+        "excluded_outcomes": 1,
+        "recoverable_by_expansion": 1,
+        "mean_menu": 13.575,
+        "mean_pool": 6.775,
+        "improvable_by_type": {
+          "target": 0,
+          "route": 1,
+          "target-and-route": 0,
+          "two-routes": 0
+        },
+        "regrets": {
+          "menu_loss": 0.0,
+          "shortlist_loss": 0.0125,
+          "forecast_loss": 0.0875
+        }
+      },
+      "cpu_seconds": 1543.15625,
+      "family": {
+        "open": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.625,
+            "ordinary-three": 0.875,
+            "ridge-slate": 1.0,
+            "expected-slate": 0.875,
+            "restricted": 1.0,
+            "least_restricted": 1.0,
+            "full_menu": 1.0,
+            "terminal": 1.0
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 16.5,
+          "mean_pool": 8.25,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.0
+          }
+        },
+        "crossing": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.375,
+            "ordinary-three": 0.875,
+            "ridge-slate": 0.875,
+            "expected-slate": 0.875,
+            "restricted": 1.0,
+            "least_restricted": 1.0,
+            "full_menu": 1.0,
+            "terminal": 1.0
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 14.5,
+          "mean_pool": 7,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.125
+          }
+        },
+        "ridge": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.875,
+            "ordinary-three": 0.625,
+            "ridge-slate": 0.625,
+            "expected-slate": 0.75,
+            "restricted": 0.875,
+            "least_restricted": 0.875,
+            "full_menu": 0.875,
+            "terminal": 0.875
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 14.375,
+          "mean_pool": 6.875,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0625,
+            "forecast_loss": 0.1875
+          }
+        },
+        "shield": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.75,
+            "ordinary-three": 0.875,
+            "ridge-slate": 1.0,
+            "expected-slate": 1.0,
+            "restricted": 1.0,
+            "least_restricted": 1.0,
+            "full_menu": 1.0,
+            "terminal": 1.0
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 12.25,
+          "mean_pool": 5.75,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.0
+          }
+        },
+        "spider": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.875,
+            "ordinary-three": 0.8125,
+            "ridge-slate": 0.875,
+            "expected-slate": 0.8125,
+            "restricted": 0.9375,
+            "least_restricted": 1.0,
+            "full_menu": 1.0,
+            "terminal": 1.0
+          },
+          "excluded_outcomes": 1,
+          "recoverable_by_expansion": 1,
+          "mean_menu": 10.25,
+          "mean_pool": 6,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 1,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.125
+          }
+        }
+      }
+    },
+    "fresh": {
+      "summary": {
+        "games": 40,
+        "map_starts": 10,
+        "points": {
+          "fixed-three": 0.6125,
+          "ordinary-three": 0.6375,
+          "ridge-slate": 0.7,
+          "expected-slate": 0.675,
+          "restricted": 0.7625,
+          "least_restricted": 0.7875,
+          "full_menu": 0.8125,
+          "terminal": 0.8125
+        },
+        "excluded_outcomes": 3,
+        "recoverable_by_expansion": 1,
+        "mean_menu": 14,
+        "mean_pool": 7.15,
+        "improvable_by_type": {
+          "target": 0,
+          "route": 0,
+          "target-and-route": 0,
+          "two-routes": 3
+        },
+        "regrets": {
+          "menu_loss": 0.025,
+          "shortlist_loss": 0.025,
+          "forecast_loss": 0.0625
+        }
+      },
+      "cpu_seconds": 1566.515625,
+      "family": {
+        "open": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.625,
+            "ordinary-three": 0.5625,
+            "ridge-slate": 0.5625,
+            "expected-slate": 0.5625,
+            "restricted": 0.75,
+            "least_restricted": 0.75,
+            "full_menu": 0.75,
+            "terminal": 0.75
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 17.25,
+          "mean_pool": 8.5,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.1875
+          }
+        },
+        "crossing": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.5,
+            "ordinary-three": 0.5,
+            "ridge-slate": 0.75,
+            "expected-slate": 0.75,
+            "restricted": 0.75,
+            "least_restricted": 0.75,
+            "full_menu": 0.75,
+            "terminal": 0.75
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 12,
+          "mean_pool": 7,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.0
+          }
+        },
+        "ridge": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.625,
+            "ordinary-three": 0.625,
+            "ridge-slate": 0.5625,
+            "expected-slate": 0.5625,
+            "restricted": 0.625,
+            "least_restricted": 0.75,
+            "full_menu": 0.875,
+            "terminal": 0.875
+          },
+          "excluded_outcomes": 3,
+          "recoverable_by_expansion": 1,
+          "mean_menu": 15.5,
+          "mean_pool": 7.25,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 3
+          },
+          "regrets": {
+            "menu_loss": 0.125,
+            "shortlist_loss": 0.125,
+            "forecast_loss": 0.0625
+          }
+        },
+        "shield": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.6875,
+            "ordinary-three": 0.875,
+            "ridge-slate": 0.875,
+            "expected-slate": 0.875,
+            "restricted": 0.9375,
+            "least_restricted": 0.9375,
+            "full_menu": 0.9375,
+            "terminal": 0.9375
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 10.75,
+          "mean_pool": 5.25,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.0625
+          }
+        },
+        "spider": {
+          "games": 8,
+          "map_starts": 2,
+          "points": {
+            "fixed-three": 0.625,
+            "ordinary-three": 0.625,
+            "ridge-slate": 0.75,
+            "expected-slate": 0.625,
+            "restricted": 0.75,
+            "least_restricted": 0.75,
+            "full_menu": 0.75,
+            "terminal": 0.75
+          },
+          "excluded_outcomes": 0,
+          "recoverable_by_expansion": 0,
+          "mean_menu": 14.5,
+          "mean_pool": 7.75,
+          "improvable_by_type": {
+            "target": 0,
+            "route": 0,
+            "target-and-route": 0,
+            "two-routes": 0
+          },
+          "regrets": {
+            "menu_loss": 0.0,
+            "shortlist_loss": 0.0,
+            "forecast_loss": 0.0
+          }
+        }
+      }
+    }
+  },
+  "selection": [
+    {
+      "family": "crossing",
+      "seed": 20263977,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 94.859375,
+      "table": "paired-move-crossing-20263977-rules.tsv",
+      "sha256": "2c41958488cd5fa20b05e9a5a371101c6d520f343a6a7f97738abe20abb9bd33",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263977,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 84.15625,
+      "table": "paired-move-crossing-20263977-v18.tsv",
+      "sha256": "5afbdee3ec4a0bc12019d4bc7f56aa1bbf00de9e714ae29492b1fde0ae642b19",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 80,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263892,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 77.109375,
+      "table": "paired-move-crossing-20263892-rules.tsv",
+      "sha256": "e7f82af2b7309350ae94b6f1d2fee11e5af9b96e4ba85c378ab120e6189dbb3f",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "second"
+    },
+    {
+      "family": "crossing",
+      "seed": 20263892,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 77.640625,
+      "table": "paired-move-crossing-20263892-v18.tsv",
+      "sha256": "37f3fc65b1d34098b8c4a1c18b8f8089c598cb0031988274ef1f00c0772680d7",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "second"
+    },
+    {
+      "family": "open",
+      "seed": 20263966,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 43.21875,
+      "table": "paired-move-open-20263966-rules.tsv",
+      "sha256": "e7febba8ed3fb2fad86fd0a1076d3ebc140b4acad82587faa4a2540fc3fbb458",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "open",
+      "seed": 20263966,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 38.625,
+      "table": "paired-move-open-20263966-v18.tsv",
+      "sha256": "5f794a1c328d0659729a0bf665b1d410daf10ccc4e49f648760568cc844e40cb",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "open",
+      "seed": 20263881,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 20.671875,
+      "table": "paired-move-open-20263881-rules.tsv",
+      "sha256": "756cb1b1c713d0903d801b91484eab4a2d1daa6ca1905425070a2b01ade49263",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "second"
+    },
+    {
+      "family": "open",
+      "seed": 20263881,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 21.796875,
+      "table": "paired-move-open-20263881-v18.tsv",
+      "sha256": "94b75532cf7c11f48bfc43035f33155a4e476f56702030a3c96585300acff373",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "second"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263968,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 86.828125,
+      "table": "paired-move-ridge-20263968-rules.tsv",
+      "sha256": "538c6179f2d969db4bd3f6bef7aaf320884b322c8be78cb278539fb4253ccb31",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263968,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 80.890625,
+      "table": "paired-move-ridge-20263968-v18.tsv",
+      "sha256": "c73e716330ecf69494f3eba0613bc3e80ee0bb0b2a62bca1c70cd1d9f5e220ff",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 8,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263973,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 66.359375,
+      "table": "paired-move-ridge-20263973-rules.tsv",
+      "sha256": "4b5063611c93ee43e1d4c5fc1cfd9b0afd93fc20bf020fcf197be81bf1057c92",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "ridge",
+      "seed": 20263973,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 62.734375,
+      "table": "paired-move-ridge-20263973-v18.tsv",
+      "sha256": "576a559c48ea814b55a684e0bdb1510282751369e8b6928c643d619f9e1d0dd4",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "shield",
+      "seed": 20263979,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 75.46875,
+      "table": "paired-move-shield-20263979-rules.tsv",
+      "sha256": "1fe4438d300524cdfa633dedd75eda5865a02d43aea3a8eaf09727c213e01a5d",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 1,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "shield",
+      "seed": 20263979,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 79.96875,
+      "table": "paired-move-shield-20263979-v18.tsv",
+      "sha256": "871d48c665dc8a55f440ffa23f0c3f9675d4c27a5cfc3e75149488c1e1619fe8",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 1,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "shield",
+      "seed": 20263894,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 64.25,
+      "table": "paired-move-shield-20263894-rules.tsv",
+      "sha256": "212f20cbc22f62f2efadbd808c645e2024ce2d78be55110cfacfd16f46c0d1c0",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "second"
+    },
+    {
+      "family": "shield",
+      "seed": 20263894,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 68.96875,
+      "table": "paired-move-shield-20263894-v18.tsv",
+      "sha256": "5e658319f998f3ad2bbd84816fc1d30f42d4679319675980440fad5cccffa0e2",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "second"
+    },
+    {
+      "family": "spider",
+      "seed": 20263970,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 126.8125,
+      "table": "paired-move-spider-20263970-rules.tsv",
+      "sha256": "6a1f59cb41c457bab25153c3606c044c092cd0a00f30ad16ba66789bbf883749",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 0,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 0,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "spider",
+      "seed": 20263970,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 120.90625,
+      "table": "paired-move-spider-20263970-v18.tsv",
+      "sha256": "969235313426a8c58df0d6b142f1b3899a736eadad83f2c2fd986faf7e7ff97b",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 0,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 0,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "spider",
+      "seed": 20263975,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 119.640625,
+      "table": "paired-move-spider-20263975-rules.tsv",
+      "sha256": "a972ff6fe7729d61e0919d35bd640be6950d80c5f0b00b8db4ecbd929f8d3057",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 4,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "spider",
+      "seed": 20263975,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 132.25,
+      "table": "paired-move-spider-20263975-v18.tsv",
+      "sha256": "eea96629adf68bd40885d9052710502e1cc42e1fb27f81839e085bdb0b32de8f",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 4,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "diagnostic",
+      "comparison_source": "third"
+    },
+    {
+      "family": "open",
+      "seed": 20264021,
+      "mixed": true,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 21.578125,
+      "table": "paired-move-open-20264021-rules.tsv",
+      "sha256": "b7494c5793f0bf9b59c7738f83b990054bf86d6b525e721b910063a6eb00fd33",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 9,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 8,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "open",
+      "seed": 20264021,
+      "mixed": true,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 22.03125,
+      "table": "paired-move-open-20264021-v18.tsv",
+      "sha256": "a3ba86e3dc022ec33a006937c9f0ce7e2f1306fa80c48a24c330562edaf5475c",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 9,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 8,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "crossing",
+      "seed": 20264022,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 78.34375,
+      "table": "paired-move-crossing-20264022-rules.tsv",
+      "sha256": "a61efba864ff6a2ec9e5485d805da1c500f01f3550997370f6db6970b77e2a47",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "win": 0,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                0,
+                2
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                2
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                7
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                8
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            }
+          ]
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "crossing",
+      "seed": 20264022,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 77.578125,
+      "table": "paired-move-crossing-20264022-v18.tsv",
+      "sha256": "6b32c830a26458de5bdca3484709271040e57caea4ce2fe3065456dcbddf3766",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                0,
+                2
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                2
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                7
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                8
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            }
+          ]
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "ridge",
+      "seed": 20264023,
+      "mixed": true,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 151.59375,
+      "table": "paired-move-ridge-20264023-rules.tsv",
+      "sha256": "c6094fd88eaa224d6c762d294685f7da5cff40685c341d56dae7fd35ea18bd08",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 0,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                8
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                0
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                8
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 9,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "ridge",
+      "seed": 20264023,
+      "mixed": true,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 152.828125,
+      "table": "paired-move-ridge-20264023-v18.tsv",
+      "sha256": "f2e7b0cfbe4de8447f98f7d3812f3418722d96da6dd240885c7b55152785a794",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 0,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                8
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                0
+              ]
+            }
+          ]
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 9,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "shield",
+      "seed": 20264024,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 63.609375,
+      "table": "paired-move-shield-20264024-rules.tsv",
+      "sha256": "c7d7bc36d2280672c9ef4bb7257856a2e0b53235f1ec50c1e883107408b04e56",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 0,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": [
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                0
+              ]
+            },
+            {
+              "action": [
+                4,
+                1,
+                13
+              ],
+              "win": 1,
+              "individual": [
+                0,
+                -1
+              ]
+            }
+          ]
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "shield",
+      "seed": 20264024,
+      "mixed": false,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 67.28125,
+      "table": "paired-move-shield-20264024-v18.tsv",
+      "sha256": "22e0f6240d15825e88cd8e31e653be5e3e108af9d6e75a2fb19b03932a3f748b",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "spider",
+      "seed": 20264025,
+      "mixed": true,
+      "deployment": "close",
+      "opponent": "rules",
+      "cpu_seconds": 51.625,
+      "table": "paired-move-spider-20264025-rules.tsv",
+      "sha256": "84fc7f85a4d15bcce0be24f52b08ec86311f72af4c0e583b85ab93bd1a82d1a7",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "spider",
+      "seed": 20264025,
+      "mixed": true,
+      "deployment": "close",
+      "opponent": "v18",
+      "cpu_seconds": 36.859375,
+      "table": "paired-move-spider-20264025-v18.tsv",
+      "sha256": "8cd7e701fccd80d21362582c95762f3de600b3f5437fb666cb9472a1c99c74db",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "open",
+      "seed": 20264026,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 41.890625,
+      "table": "paired-move-open-20264026-rules.tsv",
+      "sha256": "b0b005fc85b4abc95d98b998fa33e61d396345796b97eed1234169b46aecbfc0",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "open",
+      "seed": 20264026,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 44.96875,
+      "table": "paired-move-open-20264026-v18.tsv",
+      "sha256": "31db8672b6508c50c1687b37f4cb7d57910f53f9fe120aec2d47d8990dd99158",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "crossing",
+      "seed": 20264027,
+      "mixed": true,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 45.21875,
+      "table": "paired-move-crossing-20264027-rules.tsv",
+      "sha256": "21e95669101de56cf9816db52eff1786d0b3dafc794bb0a520f694725ab325ce",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 40,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 0,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "crossing",
+      "seed": 20264027,
+      "mixed": true,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 36.4375,
+      "table": "paired-move-crossing-20264027-v18.tsv",
+      "sha256": "ef0935f46693d9b483fe29b57f21f514462f220dc35c75097d8c4e8159f73aca",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 40,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 8,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 0,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "ridge",
+      "seed": 20264028,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 81.265625,
+      "table": "paired-move-ridge-20264028-rules.tsv",
+      "sha256": "ca9e96d426c5816cb0ada4edd8f578f0232cda8f25c33d6f8491adf58c13a928",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": -1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "ridge",
+      "seed": 20264028,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 88.828125,
+      "table": "paired-move-ridge-20264028-v18.tsv",
+      "sha256": "021da8fc7ad359786c5b9ed4e0b0904ea6a4ef1eda866d1cb69e86a91ba144d4",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 60,
+          "baseline": -1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 60,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 7,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "shield",
+      "seed": 20264029,
+      "mixed": true,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 40.765625,
+      "table": "paired-move-shield-20264029-rules.tsv",
+      "sha256": "6a5d24cd7dd2ea156cd2f8ab669bd48a6e8a72506d851809c9efdc88a6c182bf",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 100,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 0,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "shield",
+      "seed": 20264029,
+      "mixed": true,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 40.859375,
+      "table": "paired-move-shield-20264029-v18.tsv",
+      "sha256": "f9de82b06cb2f7f458788908418711fe553fbb6d75984e4cc7e3783abff92c3c",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 100,
+          "baseline": 0,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 0,
+          "ordinary": 0,
+          "combined": 0,
+          "pairs": 0,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "spider",
+      "seed": 20264030,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "rules",
+      "cpu_seconds": 223.6875,
+      "table": "paired-move-spider-20264030-rules.tsv",
+      "sha256": "3695c26d361f2b36a1a5068a2461c0fe8aab3e7d32d071be2eb003d7488ca7f8",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    },
+    {
+      "family": "spider",
+      "seed": 20264030,
+      "mixed": false,
+      "deployment": "approach",
+      "opponent": "v18",
+      "cpu_seconds": 199.265625,
+      "table": "paired-move-spider-20264030-v18.tsv",
+      "sha256": "0f03371b4f3d364b29a7b3654079d9e78d1471e16b216c9033c757728bcc5940",
+      "states": [
+        {
+          "side": "Allied",
+          "tick": 0,
+          "baseline": 1,
+          "ordinary": 1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": []
+        },
+        {
+          "side": "Enemy",
+          "tick": 0,
+          "baseline": -1,
+          "ordinary": -1,
+          "combined": 1,
+          "pairs": 6,
+          "improvements": [
+            {
+              "action": [
+                4,
+                1,
+                5
+              ],
+              "win": 1,
+              "individual": [
+                -1,
+                -1
+              ]
+            }
+          ]
+        }
+      ],
+      "cohort": "fresh",
+      "comparison_source": null
+    }
+  ],
+  "forecast_loss_cases": {
+    "diagnostic": {
+      "lost": [
+        {
+          "seed": 20263977,
+          "family": "crossing",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "actual": -1,
+          "best": 1,
+          "chosen": [
+            4,
+            1,
+            13
+          ],
+          "reason": "continuing_was_better",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": 1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "outcome": -1,
+              "gain_160": 0.025,
+              "gain_320": -316.8788
+            },
+            {
+              "action": [
+                2,
+                0,
+                0
+              ],
+              "outcome": -1,
+              "gain_160": -316.6417,
+              "gain_320": -532.9549
+            },
+            {
+              "action": [
+                4,
+                1,
+                13
+              ],
+              "outcome": -1,
+              "gain_160": 316.2425,
+              "gain_320": -168.4931
+            }
+          ]
+        },
+        {
+          "seed": 20263968,
+          "family": "ridge",
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "actual": -1,
+          "best": 0,
+          "chosen": [
+            1,
+            0,
+            8
+          ],
+          "reason": "picked_worse_order",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": -1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                8
+              ],
+              "outcome": -1,
+              "gain_160": -0.0479,
+              "gain_320": 216.323
+            },
+            {
+              "action": [
+                1,
+                0,
+                9
+              ],
+              "outcome": 0,
+              "gain_160": -0.0124,
+              "gain_320": 216.2451
+            },
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "outcome": -1,
+              "gain_160": -316.672,
+              "gain_320": -0.0571
+            }
+          ]
+        },
+        {
+          "seed": 20263973,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "rules",
+          "side": "Enemy",
+          "actual": 0,
+          "best": 1,
+          "chosen": [
+            1,
+            0,
+            0
+          ],
+          "reason": "picked_worse_order",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": 0,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                0
+              ],
+              "outcome": 0,
+              "gain_160": 0.1739,
+              "gain_320": 316.6667
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "outcome": 1,
+              "gain_160": 0.4758,
+              "gain_320": 316.6507
+            },
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "outcome": 1,
+              "gain_160": 0.2861,
+              "gain_320": 0.9476
+            }
+          ]
+        },
+        {
+          "seed": 20263973,
+          "family": "ridge",
+          "deployment": "close",
+          "opponent": "v18",
+          "side": "Allied",
+          "actual": 0,
+          "best": 1,
+          "chosen": [
+            4,
+            0,
+            1
+          ],
+          "reason": "continuing_was_better",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": 1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                2,
+                0,
+                0
+              ],
+              "outcome": 0,
+              "gain_160": -0.2866,
+              "gain_320": -316.4306
+            },
+            {
+              "action": [
+                2,
+                0,
+                2
+              ],
+              "outcome": -1,
+              "gain_160": -0.0316,
+              "gain_320": -633.0139
+            },
+            {
+              "action": [
+                4,
+                0,
+                1
+              ],
+              "outcome": 0,
+              "gain_160": 316.3933,
+              "gain_320": 0.083
+            }
+          ]
+        },
+        {
+          "seed": 20263970,
+          "family": "spider",
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "actual": -1,
+          "best": 1,
+          "chosen": [
+            1,
+            0,
+            1
+          ],
+          "reason": "continuing_was_better",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": 1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                1
+              ],
+              "outcome": -1,
+              "gain_160": 317.919,
+              "gain_320": -1062.7009
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "outcome": 1,
+              "gain_160": -0.7809,
+              "gain_320": -431.7
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "outcome": 0,
+              "gain_160": 2.9907,
+              "gain_320": -220.888
+            }
+          ]
+        }
+      ],
+      "decision_counts": {
+        "continuing_was_better": 3,
+        "picked_worse_order": 2
+      },
+      "families": {
+        "crossing": 1,
+        "ridge": 3,
+        "spider": 1
+      }
+    },
+    "fresh": {
+      "lost": [
+        {
+          "seed": 20264026,
+          "family": "open",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "actual": -1,
+          "best": 1,
+          "chosen": [
+            3,
+            0,
+            0
+          ],
+          "reason": "declined_better_order",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": -1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "outcome": 1,
+              "gain_160": -50.0035,
+              "gain_320": 317.3606
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "outcome": -1,
+              "gain_160": 0.0089,
+              "gain_320": -318.2494
+            },
+            {
+              "action": [
+                4,
+                4,
+                5
+              ],
+              "outcome": -1,
+              "gain_160": 0.0,
+              "gain_320": -1.2637
+            }
+          ]
+        },
+        {
+          "seed": 20264026,
+          "family": "open",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "actual": 0,
+          "best": 1,
+          "chosen": [
+            1,
+            0,
+            4
+          ],
+          "reason": "continuing_was_better",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": 1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                4
+              ],
+              "outcome": 0,
+              "gain_160": 50.0035,
+              "gain_320": -1.2035
+            },
+            {
+              "action": [
+                2,
+                0,
+                4
+              ],
+              "outcome": 1,
+              "gain_160": 1.088,
+              "gain_320": 265.1667
+            },
+            {
+              "action": [
+                4,
+                4,
+                5
+              ],
+              "outcome": 1,
+              "gain_160": -0.0018,
+              "gain_320": 481.7501
+            }
+          ]
+        },
+        {
+          "seed": 20264028,
+          "family": "ridge",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "actual": 0,
+          "best": 1,
+          "chosen": [
+            1,
+            0,
+            11
+          ],
+          "reason": "picked_worse_order",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": -1,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                11
+              ],
+              "outcome": 0,
+              "gain_160": 0.1171,
+              "gain_320": 633.0704
+            },
+            {
+              "action": [
+                4,
+                0,
+                2
+              ],
+              "outcome": 1,
+              "gain_160": -316.3135,
+              "gain_320": 632.1858
+            },
+            {
+              "action": [
+                4,
+                1,
+                15
+              ],
+              "outcome": -1,
+              "gain_160": 0.0373,
+              "gain_320": 316.0763
+            }
+          ]
+        },
+        {
+          "seed": 20264029,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "actual": 0,
+          "best": 1,
+          "chosen": [
+            3,
+            0,
+            0
+          ],
+          "reason": "declined_better_order",
+          "alternatives": [
+            {
+              "action": [
+                3,
+                0,
+                0
+              ],
+              "outcome": 0,
+              "gain_160": 0.0,
+              "gain_320": 0.0
+            },
+            {
+              "action": [
+                1,
+                0,
+                2
+              ],
+              "outcome": 1,
+              "gain_160": -0.0952,
+              "gain_320": -0.0826
+            },
+            {
+              "action": [
+                4,
+                0,
+                2
+              ],
+              "outcome": -1,
+              "gain_160": -542.3914,
+              "gain_320": -542.3124
+            },
+            {
+              "action": [
+                4,
+                1,
+                3
+              ],
+              "outcome": 1,
+              "gain_160": -32.6862,
+              "gain_320": 307.4604
+            }
+          ]
+        }
+      ],
+      "decision_counts": {
+        "declined_better_order": 2,
+        "continuing_was_better": 1,
+        "picked_worse_order": 1
+      },
+      "families": {
+        "open": 2,
+        "ridge": 1,
+        "shield": 1
+      }
+    }
+  }
+}
