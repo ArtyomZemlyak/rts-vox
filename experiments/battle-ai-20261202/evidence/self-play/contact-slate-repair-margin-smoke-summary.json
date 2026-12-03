@@ -1,0 +1,133 @@
+{
+  "worker": "acd3d65004f0843955ff1ae76bb0d3fdfc7c52bc187280771271dc152036594a",
+  "cases": [
+    {
+      "scope": [
+        "ridge",
+        20263883,
+        "close",
+        false,
+        "rules"
+      ],
+      "cpu_seconds": 34.75,
+      "orig": {
+        "tick": 0,
+        "action": [
+          1,
+          0,
+          9
+        ],
+        "outcome": -1,
+        "menu": "expanded",
+        "work": [
+          312,
+          0,
+          957,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "net": {
+        "tick": 0,
+        "action": [
+          2,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        "extended": 0
+      },
+      "strict": {
+        "tick": 0,
+        "action": [
+          2,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        "extended": 0
+      }
+    },
+    {
+      "scope": [
+        "shield",
+        20263899,
+        "approach",
+        true,
+        "rules"
+      ],
+      "cpu_seconds": 49.734375,
+      "orig": {
+        "tick": 0,
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "net": {
+        "tick": 0,
+        "action": [
+          3,
+          0,
+          0
+        ],
+        "outcome": -1,
+        "menu": "standard",
+        "work": [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        "extended": 3
+      },
+      "strict": {
+        "tick": 0,
+        "action": [
+          0,
+          0,
+          0
+        ],
+        "outcome": 1,
+        "menu": "standard",
+        "work": [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        "extended": 3
+      }
+    }
+  ]
+}

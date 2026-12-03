@@ -11,6 +11,9 @@ const PAIR_SLOT_WIDTH: usize = 1 + 2 * INTERACTION_FEATURE_COUNT;
 const SWAP_KINDS: [usize; 4] = [0, 1, 2, 4];
 pub(super) const FIXED_SWAP_WIDTH: usize = 13 + 2 * INTERACTION_FEATURE_COUNT;
 pub(super) const SLATE_WIDTH: usize = 2 + SWAP_KINDS.len() + 2 * INTERACTION_FEATURE_COUNT;
+pub(super) const REPAIR_WIDTH: usize = 14 + 2 * INTERACTION_FEATURE_COUNT + 11;
+const REPAIR_WEIGHT_SCALE: i64 = 10_000;
+const REPAIR_MARGIN: i64 = 350;
 
 #[derive(Clone, Copy)]
 enum Ranker<'a> {
@@ -62,10 +65,15 @@ pub(super) struct Settings<'a> {
     slate_prior: Option<&'a [i32]>,
     anchored_slate: Option<usize>,
     fill_slate_pair: Option<usize>,
+    slate_repairs: Option<&'a BTreeMap<usize, Vec<i32>>>,
     near_tie: &'a [usize],
 }
 
 impl<'a> Settings<'a> {
+    pub(super) fn with_slate_repairs(self, repairs: &'a BTreeMap<usize, Vec<i32>>) -> Self {
+        Self { slate_repairs: (!repairs.is_empty()).then_some(repairs), ..self }
+    }
+
     pub(super) fn extends(self) -> bool {
         self.extension.is_some()
     }
@@ -242,7 +250,7 @@ pub(super) fn settings<'a>(
         "forecast calibration needs 22 bounded coefficients and an unscreened 160-tick forecast");
     Some(Settings { horizon, limit, ranker, rounded_scores, early_stop, extension, diversity, calibration,
                     pair_slot: None, fixed_swap: false, slate_prior: None, anchored_slate: None, fill_slate_pair: None,
-                    near_tie: &[] }
+                    slate_repairs: None, near_tie: &[] }
         .with_paired_slot(pair_slot))
 }
 
@@ -442,6 +450,75 @@ fn fixed_swap_shortlist(
     (fixed, None)
 }
 
+fn repair_components(plan: Plan) -> [Option<(usize, usize)>; 2] {
+    let [kind, a, b] = contact_key(plan);
+    match kind {
+        0 => [Some((0, a)), None],
+        1 => [Some((1, b)), None],
+        2 => [Some((0, a)), Some((1, b))],
+        _ => [Some((1, a)), Some((1, b))],
+    }
+}
+
+fn repair_slate(
+    chosen: [Plan; 3],
+    fixed: &[Plan],
+    prior: &[i32],
+    weights: &[i32],
+    features: impl Fn(Plan) -> [i64; INTERACTION_FEATURE_COUNT],
+) -> [Plan; 3] {
+    let scale = CONTACT_FEATURE_SCALE;
+    let support = |vector: &[i64; INTERACTION_FEATURE_COUNT]| -> i64 {
+        vector.iter().zip(prior).map(|(&a, &b)| a * i64::from(b)).sum()
+    };
+    let mut best = None;
+    for (slot, &add) in fixed.iter().take(3).enumerate() {
+        if chosen.contains(&add) {
+            continue;
+        }
+        let add_features = features(add);
+        let add_support = support(&add_features);
+        for (index, drop) in chosen.into_iter().enumerate() {
+            let left = chosen[(index + 1) % 3];
+            let right = chosen[(index + 2) % 3];
+            let covered = [repair_components(left), repair_components(right)];
+            let novelty = |plan| repair_components(plan).into_iter().flatten()
+                .filter(|part| !covered.iter().flatten().any(|entry| *entry == Some(*part))).count() as i64 * (scale / 2);
+            let drop_features = features(drop);
+            let drop_support = support(&drop_features);
+            let left_features = features(left);
+            let right_features = features(right);
+            let relative = ((add_support - drop_support) / REPAIR_WEIGHT_SCALE).clamp(-2 * scale, 2 * scale);
+            let previous = (drop_support / REPAIR_WEIGHT_SCALE).clamp(-2 * scale, 2 * scale);
+            let flags = std::iter::once(scale)
+                .chain(SWAP_KINDS.map(|kind| scale * i64::from(contact_key(add)[0] == kind)))
+                .chain(SWAP_KINDS.map(|kind| scale * i64::from(contact_key(drop)[0] == kind)))
+                .chain([scale * (2 - slot as i64) / 2, novelty(add), novelty(drop), relative, previous]);
+            let shift = add_features.iter().zip(drop_features).map(|(&a, d)| a - d);
+            let relation = add_features.iter().zip(left_features).zip(right_features).map(|((&a, l), r)| a - (l + r) / 2);
+            let context = [1, 2, 3].into_iter().chain(FEATURE_COUNT..FEATURE_COUNT + 8).map(|i| add_features[i]);
+            let encoded = flags.chain(shift).chain(relation).chain(context);
+            let score: i64 = if weights.len() == REPAIR_WIDTH {
+                2 * encoded.zip(weights).map(|(input, &weight)| input * i64::from(weight)).sum::<i64>()
+            } else {
+                let (benefit, harm) = weights.split_at(REPAIR_WIDTH);
+                let (gain, loss) = encoded.zip(benefit.iter().zip(harm)).fold((0, 0), |(gain, loss), (x, (&b, &h))| {
+                    (gain + x * i64::from(b), loss + x * i64::from(h))
+                });
+                2 * gain.max(0) - 3 * loss.max(0)
+            };
+            let candidate = (Reverse(score), add, drop);
+            if score >= 2 * REPAIR_MARGIN * scale && best.is_none_or(|old| candidate < old) {
+                best = Some(candidate);
+            }
+        }
+    }
+    let Some((_, add, drop)) = best else { return chosen; };
+    let mut repaired = chosen.map(|plan| if plan == drop { add } else { plan });
+    repaired.sort_unstable();
+    repaired
+}
+
 fn learned_slate(
     plans: &[Plan],
     state: &RecordedDecision,
@@ -549,7 +626,10 @@ fn learned_slate(
             }
         }
     }
-    best.1.into()
+    let chosen = best.1;
+    settings.slate_repairs.and_then(|repairs| repairs.get(&policy_index)).map_or(chosen, |repair| {
+        repair_slate(chosen, &fixed, prior, repair, |plan| *pair_inputs.get(&plan).unwrap_or_else(|| &features[&plan]))
+    }).into()
 }
 
 type GeometryByPair = BTreeMap<Plan, [i64; PAIR_GEOMETRY_FEATURE_COUNT]>;

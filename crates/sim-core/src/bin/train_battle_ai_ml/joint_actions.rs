@@ -1229,6 +1229,13 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(|value| value.parse::<usize>().expect("zero-based anchored slate policy index"));
     let fill_slate_pair = flags.clone().find_map(|arg| arg.strip_prefix("--forecast-slate-fill-pair="))
         .map(|value| value.parse::<usize>().expect("zero-based pair fill policy index"));
+    let mut slate_repairs = BTreeMap::new();
+    for spec in flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-slate-repair=")) {
+        let (index, path) = spec.split_once(',').expect("separate repair policy index and weights with ','");
+        let index = index.parse::<usize>().expect("zero-based slate repair policy index");
+        let weights = parse_vec(fs::read_to_string(path).expect("read slate repair weights").trim());
+        assert!(slate_repairs.insert(index, weights).is_none(), "duplicate slate repair policy");
+    }
     let pair_specs: Vec<_> = flags.clone().filter_map(|arg| arg.strip_prefix("--forecast-paired-slot=")).collect();
     let mode = if flags.clone().any(|arg| arg == "--label-paired-moves") {
         DecisionMode::PairedMoveLabels
@@ -1329,10 +1336,20 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && policies.get(index).is_some_and(|weights| weights.len() == forecast::SLATE_WIDTH),
             "slate overrides need the index of a configured slate policy");
     }
+    for (&index, weights) in &slate_repairs {
+        assert!(slate_prior.is_some() && (forecast_batch || index == 0)
+            && anchored_slate != Some(index) && fill_slate_pair != Some(index)
+            && policies.get(index).is_some_and(|slate| slate.len() == forecast::SLATE_WIDTH
+                && slate.iter().any(|&value| value != 0))
+            && [forecast::REPAIR_WIDTH, 2 * forecast::REPAIR_WIDTH].contains(&weights.len())
+            && weights.iter().all(|w| (-1_000_000..=1_000_000).contains(w)),
+            "slate repairs need one trained slate and one or two bounded repair heads");
+    }
     let forecast = forecast::settings(forecast_ticks, forecast_limit, screen, first_policy, screen_weights.as_deref(),
                                       early_stop, extension, diversity, calibration.as_deref(), pair_slot)
         .map(|settings| settings.with_fixed_swap(fixed_swap)
             .with_slate_prior(slate_prior.as_deref(), anchored_slate, fill_slate_pair)
+            .with_slate_repairs(&slate_repairs)
             .with_near_tie(&near_tie));
     if let (Some(settings), Some(slots)) = (forecast, batch_slots) {
         settings.validate_batch_slots(&policies, slots);
@@ -1397,6 +1414,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--forecast-slate-prior=")
             && !arg.starts_with("--forecast-slate-anchor=")
             && !arg.starts_with("--forecast-slate-fill-pair=")
+            && !arg.starts_with("--forecast-slate-repair=")
             && !arg.starts_with("--label-contact-orders=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")

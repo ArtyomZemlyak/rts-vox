@@ -1,0 +1,867 @@
+{
+  "assets": {
+    "scorer": "50ef6ff60a112ee841278e82973a01e71978c81ee088b8c2d0e3fd40f311c981",
+    "worker": "ebac72193fbef29f1300cb32f4c3883f68f693da1b3963a521c151f9f677e91f",
+    "source": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "reader": "9d195e75b4aee1e6482c402a2be22ce6fab7a1faf91b7980f12091ede591bc52",
+    "selection": "14229f48271583853e7470e0b6c09792b1087950c25615b7c494b930b2cdaafd"
+  },
+  "checkpoints": [
+    40,
+    80,
+    160,
+    320,
+    4294967295
+  ],
+  "overall": {
+    "games": 80,
+    "points": {
+      "control": 0.5125,
+      "fixed-three": 0.61875,
+      "ordinary-three": 0.725,
+      "ridge-slate": 0.74375
+    },
+    "missing_winning_fixed": 2,
+    "replaceable": 74,
+    "available_swaps": 462,
+    "improving_swaps": 14,
+    "harmful_swaps": 33,
+    "oracle_games": 3,
+    "oracle": 0.78125
+  },
+  "family": {
+    "open": {
+      "games": 16,
+      "points": {
+        "control": 0.5,
+        "fixed-three": 0.4375,
+        "ordinary-three": 0.6875,
+        "ridge-slate": 0.6875
+      },
+      "missing_winning_fixed": 0,
+      "replaceable": 16,
+      "available_swaps": 96,
+      "improving_swaps": 2,
+      "harmful_swaps": 7,
+      "oracle_games": 1,
+      "oracle": 0.75
+    },
+    "crossing": {
+      "games": 16,
+      "points": {
+        "control": 0.4375,
+        "fixed-three": 0.5,
+        "ordinary-three": 0.75,
+        "ridge-slate": 0.75
+      },
+      "missing_winning_fixed": 0,
+      "replaceable": 16,
+      "available_swaps": 108,
+      "improving_swaps": 0,
+      "harmful_swaps": 10,
+      "oracle_games": 0,
+      "oracle": 0.75
+    },
+    "ridge": {
+      "games": 16,
+      "points": {
+        "control": 0.53125,
+        "fixed-three": 0.78125,
+        "ordinary-three": 0.65625,
+        "ridge-slate": 0.65625
+      },
+      "missing_winning_fixed": 2,
+      "replaceable": 14,
+      "available_swaps": 96,
+      "improving_swaps": 12,
+      "harmful_swaps": 5,
+      "oracle_games": 2,
+      "oracle": 0.78125
+    },
+    "shield": {
+      "games": 16,
+      "points": {
+        "control": 0.53125,
+        "fixed-three": 0.625,
+        "ordinary-three": 0.71875,
+        "ridge-slate": 0.8125
+      },
+      "missing_winning_fixed": 0,
+      "replaceable": 14,
+      "available_swaps": 90,
+      "improving_swaps": 0,
+      "harmful_swaps": 9,
+      "oracle_games": 0,
+      "oracle": 0.8125
+    },
+    "spider": {
+      "games": 16,
+      "points": {
+        "control": 0.5625,
+        "fixed-three": 0.75,
+        "ordinary-three": 0.8125,
+        "ridge-slate": 0.8125
+      },
+      "missing_winning_fixed": 0,
+      "replaceable": 14,
+      "available_swaps": 72,
+      "improving_swaps": 0,
+      "harmful_swaps": 2,
+      "oracle_games": 0,
+      "oracle": 0.8125
+    }
+  },
+  "cpu_seconds": {
+    "scout": 282.375,
+    "label": 1489.734375
+  },
+  "changed_cases": [
+    {
+      "family": "ridge",
+      "seed": 20263883,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "tick": 0,
+      "slates": [
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            2,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            2,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            9
+          ],
+          [
+            1,
+            0,
+            8
+          ]
+        ],
+        [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            9
+          ],
+          [
+            4,
+            8,
+            9
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          9
+        ]
+      ],
+      "points": [
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "better_fixed_absent": true,
+      "alternatives": [
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            0,
+            0,
+            0
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            9
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            4,
+            8,
+            9
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            2,
+            0,
+            0
+          ],
+          "drop": [
+            0,
+            0,
+            0
+          ],
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            2,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            9
+          ],
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            2,
+            0,
+            0
+          ],
+          "drop": [
+            4,
+            8,
+            9
+          ],
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "points": 1.0
+        }
+      ],
+      "oracle": 1.0
+    },
+    {
+      "family": "ridge",
+      "seed": 20263883,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "tick": 0,
+      "slates": [
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            2,
+            0,
+            0
+          ]
+        ],
+        [
+          [
+            2,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            9
+          ],
+          [
+            1,
+            0,
+            8
+          ]
+        ],
+        [
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            9
+          ],
+          [
+            4,
+            8,
+            9
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "points": [
+        0.0,
+        1.0,
+        1.0,
+        0.0
+      ],
+      "better_fixed_absent": true,
+      "alternatives": [
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            0,
+            0,
+            0
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            9
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            4,
+            8,
+            9
+          ],
+          "action": [
+            1,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            2,
+            0,
+            0
+          ],
+          "drop": [
+            0,
+            0,
+            0
+          ],
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            2,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            9
+          ],
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            2,
+            0,
+            0
+          ],
+          "drop": [
+            4,
+            8,
+            9
+          ],
+          "action": [
+            2,
+            0,
+            0
+          ],
+          "points": 1.0
+        }
+      ],
+      "oracle": 1.0
+    },
+    {
+      "family": "open",
+      "seed": 20263896,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "tick": 0,
+      "slates": [
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        [
+          [
+            2,
+            0,
+            4
+          ],
+          [
+            1,
+            0,
+            5
+          ],
+          [
+            1,
+            0,
+            4
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            2,
+            0,
+            4
+          ],
+          [
+            4,
+            4,
+            5
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          4
+        ],
+        [
+          2,
+          0,
+          4
+        ]
+      ],
+      "points": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "better_fixed_absent": false,
+      "alternatives": [
+        {
+          "add": [
+            0,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            4
+          ],
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "points": 0.0
+        },
+        {
+          "add": [
+            0,
+            0,
+            0
+          ],
+          "drop": [
+            2,
+            0,
+            4
+          ],
+          "action": [
+            0,
+            0,
+            0
+          ],
+          "points": 0.0
+        },
+        {
+          "add": [
+            0,
+            0,
+            0
+          ],
+          "drop": [
+            4,
+            4,
+            5
+          ],
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "points": 0.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            1,
+            0,
+            4
+          ],
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "points": 0.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            2,
+            0,
+            4
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            0
+          ],
+          "drop": [
+            4,
+            4,
+            5
+          ],
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "points": 0.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            1
+          ],
+          "drop": [
+            1,
+            0,
+            4
+          ],
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "points": 0.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            1
+          ],
+          "drop": [
+            2,
+            0,
+            4
+          ],
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "points": 1.0
+        },
+        {
+          "add": [
+            1,
+            0,
+            1
+          ],
+          "drop": [
+            4,
+            4,
+            5
+          ],
+          "action": [
+            2,
+            0,
+            4
+          ],
+          "points": 0.0
+        }
+      ],
+      "oracle": 1.0
+    }
+  ],
+  "verified_tables": {
+    "slate-repair-open-20263881-rules-scout.tsv": "661477ae968918873e7608ef5704306319635f9c93933c1be2daa2f3fa81a2ef",
+    "slate-repair-open-20263881-rules-label.tsv": "68e051e4579c109e85a806378ed1245a91e2f0a32af2317f2a1469a13f0e392a",
+    "slate-repair-open-20263881-v18-scout.tsv": "661477ae968918873e7608ef5704306319635f9c93933c1be2daa2f3fa81a2ef",
+    "slate-repair-open-20263881-v18-label.tsv": "1d366416ba92bcd4c95cd9e02fd0a6da90dde7f5a5f755cdabbe219f19914992",
+    "slate-repair-crossing-20263882-rules-scout.tsv": "36116d30e8a2296da99c2d86003b43577fb90653d753819ffa669e209d5ea4f2",
+    "slate-repair-crossing-20263882-rules-label.tsv": "cbc494967282f87520bcaa5fc1e580cd740117f6f57fc45ff1412c71f067c87a",
+    "slate-repair-crossing-20263882-v18-scout.tsv": "36116d30e8a2296da99c2d86003b43577fb90653d753819ffa669e209d5ea4f2",
+    "slate-repair-crossing-20263882-v18-label.tsv": "6f48ec6b57e9e0430230f98376a1d2d871af3e681990fbc9b52146fab3dd9a13",
+    "slate-repair-ridge-20263883-rules-scout.tsv": "8766585490802cbe1fb071609c870676a91dc187fcd9636a57e15c1ca55010c7",
+    "slate-repair-ridge-20263883-rules-label.tsv": "90fedf1f1c29e8e65290324befaf3e3f5c5f75811b5c2f6fddd3ab231ecabfb2",
+    "slate-repair-ridge-20263883-v18-scout.tsv": "8766585490802cbe1fb071609c870676a91dc187fcd9636a57e15c1ca55010c7",
+    "slate-repair-ridge-20263883-v18-label.tsv": "e57c1326785c9f0ffd8e1d348b9b98c5d1774df32efef3c4734a21bbd6fac6d0",
+    "slate-repair-shield-20263884-rules-scout.tsv": "337fd6c78ebebe0d85b0ee5d1afe3d6dd499861d243d32a420f94e18912e736e",
+    "slate-repair-shield-20263884-rules-label.tsv": "a85ef77d50c27cc9ad26f6caf9b1d683708e98dba23072e3dc4e4915741ad87f",
+    "slate-repair-shield-20263884-v18-scout.tsv": "337fd6c78ebebe0d85b0ee5d1afe3d6dd499861d243d32a420f94e18912e736e",
+    "slate-repair-shield-20263884-v18-label.tsv": "81a59cd798b2ccf3b8547a8ecd35b5cd9f3b766f3b569389af2c89903af849df",
+    "slate-repair-spider-20263885-rules-scout.tsv": "8b0ae3f52a0092467db775583ad6fc32703ea9419c93c3e55f38aa155c1d54a5",
+    "slate-repair-spider-20263885-rules-label.tsv": "8776959c72f56403f795f282b66db2ed4cf93cea9c6fde99c1ad05fa064b9cd9",
+    "slate-repair-spider-20263885-v18-scout.tsv": "8b0ae3f52a0092467db775583ad6fc32703ea9419c93c3e55f38aa155c1d54a5",
+    "slate-repair-spider-20263885-v18-label.tsv": "8a1eb286201333411845f315b7c9442c72afa23d0d3512049b3694ad1b9b3720",
+    "slate-repair-open-20263886-rules-scout.tsv": "90cd72e0d6d1aa75058da3a29e1d1acd879a1774198019b4edba1accc1bcd45c",
+    "slate-repair-open-20263886-rules-label.tsv": "6e919765a1dcc86aff8e4e0a107459a5b66a0f93223fbe6c52ae5f434db6c29c",
+    "slate-repair-open-20263886-v18-scout.tsv": "6e735b80a5ee37941418ef3012ae7600aaee03b3da145497f69cf97e6b2bb89d",
+    "slate-repair-open-20263886-v18-label.tsv": "948362f13ac288d5b4780e91110f3f83e000bed06ec100043bc65c2631efb8fd",
+    "slate-repair-crossing-20263887-rules-scout.tsv": "4946a8b4308bbeada0e771092caad0f18e2f3718aec088149319ea6058162e67",
+    "slate-repair-crossing-20263887-rules-label.tsv": "4692cdb1444cbe817929cd4e49a7cedec03a484fa6b704c2897d8018779aab0d",
+    "slate-repair-crossing-20263887-v18-scout.tsv": "52859be3ae6f90c8bef5f47961fdb7e86557ab471908dffdede9dbc7da8fc750",
+    "slate-repair-crossing-20263887-v18-label.tsv": "141f6ebdc9491f669d50345db753ef2652a4bf22314c097d14e5c891ad785f33",
+    "slate-repair-ridge-20263888-rules-scout.tsv": "afa61161797f9aee6d27c4aa171ad60c61678c726cf415e99a6b48fe2e146982",
+    "slate-repair-ridge-20263888-rules-label.tsv": "aa378855bcf3d716f6845f392fa5c99041088e622e6ee92096cc39a3bd15f430",
+    "slate-repair-ridge-20263888-v18-scout.tsv": "badad29ab73be1e9de3253ea83f0a28dc6289124631a8955fe5503066d6f3f99",
+    "slate-repair-ridge-20263888-v18-label.tsv": "c25d2da08643aea1fea68457747945ebfb27e21a427aa493b7961b6cf8dd45f2",
+    "slate-repair-shield-20263889-rules-scout.tsv": "2d1e364555679d5dc357783e9330b910c47c2ca8a388fc4368afc31052f2da3c",
+    "slate-repair-shield-20263889-rules-label.tsv": "cebcbef0036ad3d57d976014a32a93f074cacc7c38a3a6e88800511c6d792ea3",
+    "slate-repair-shield-20263889-v18-scout.tsv": "2d1e364555679d5dc357783e9330b910c47c2ca8a388fc4368afc31052f2da3c",
+    "slate-repair-shield-20263889-v18-label.tsv": "52a065387e93fdfb9c4139f404a0a2ef27753dd89f717410f0178b6264f01d78",
+    "slate-repair-spider-20263890-rules-scout.tsv": "ee67b05a828b286f7360527ab7ddf5f019bc276ba7784f7ce8e376f155bf7fdc",
+    "slate-repair-spider-20263890-rules-label.tsv": "bb4efb6d01772383f62db1344c8317b0158adb70db2ba78bd1fba00c62e6e6b4",
+    "slate-repair-spider-20263890-v18-scout.tsv": "7a5ab90c20cf7c57bd249301744c5c47b53d8e4eb612cc9604c7511a91926303",
+    "slate-repair-spider-20263890-v18-label.tsv": "ae267b059f40cfee9425790b44ffcdb68f10974d37dd8b59a98b62db99ad141d",
+    "slate-repair-open-20263891-rules-scout.tsv": "c9914eaba590025e3228390f10d03f3a24fd44936ea62fa7b4f749fcc1f214b3",
+    "slate-repair-open-20263891-rules-label.tsv": "0485e34573b9b4cf909ac6278112e7023368a3c9adbfb0ccfab2c213e51ea2ff",
+    "slate-repair-open-20263891-v18-scout.tsv": "c9914eaba590025e3228390f10d03f3a24fd44936ea62fa7b4f749fcc1f214b3",
+    "slate-repair-open-20263891-v18-label.tsv": "0485e34573b9b4cf909ac6278112e7023368a3c9adbfb0ccfab2c213e51ea2ff",
+    "slate-repair-crossing-20263892-rules-scout.tsv": "31db382c473ffc98968d7d000b7afa90076bc36d679588da2c7350f6ee3aedf2",
+    "slate-repair-crossing-20263892-rules-label.tsv": "0d26278177d0cd5eb047fcce65f28f52db8ddffad670e9fee418269b4b213a1a",
+    "slate-repair-crossing-20263892-v18-scout.tsv": "31db382c473ffc98968d7d000b7afa90076bc36d679588da2c7350f6ee3aedf2",
+    "slate-repair-crossing-20263892-v18-label.tsv": "0d26278177d0cd5eb047fcce65f28f52db8ddffad670e9fee418269b4b213a1a",
+    "slate-repair-ridge-20263893-rules-scout.tsv": "901c9266203b8b510ad483d1573941255b4787897ce5117f3009d25f39c95af4",
+    "slate-repair-ridge-20263893-rules-label.tsv": "d27be055f611a98b0173d50137010b23bf10215fc3067b685ed5b722558b7b2a",
+    "slate-repair-ridge-20263893-v18-scout.tsv": "901c9266203b8b510ad483d1573941255b4787897ce5117f3009d25f39c95af4",
+    "slate-repair-ridge-20263893-v18-label.tsv": "81a253a31cc4856bb6cd240c81d7cf60a2eb73d29c32821accb2443066263988",
+    "slate-repair-shield-20263894-rules-scout.tsv": "dafdc42f10eff190b21dfc01e3136a49b66e4372d04c56c274aa98bb07e99e30",
+    "slate-repair-shield-20263894-rules-label.tsv": "cb174c8515112276f63cde241155d8737cc351e85360902ecac0a8ccbf8ff15d",
+    "slate-repair-shield-20263894-v18-scout.tsv": "dafdc42f10eff190b21dfc01e3136a49b66e4372d04c56c274aa98bb07e99e30",
+    "slate-repair-shield-20263894-v18-label.tsv": "eaaba140def19baa417f7b708a1c0e4503c7ad7b85331a474b5601d46a649780",
+    "slate-repair-spider-20263895-rules-scout.tsv": "ee98627983d3c2f834964559cf4164a7e1b8e46f234bb49c3717469a96ec5a64",
+    "slate-repair-spider-20263895-rules-label.tsv": "09d813ef34a3f3a9fd638e59fac14227265d39487957fed017e9746fd5f9c781",
+    "slate-repair-spider-20263895-v18-scout.tsv": "ee98627983d3c2f834964559cf4164a7e1b8e46f234bb49c3717469a96ec5a64",
+    "slate-repair-spider-20263895-v18-label.tsv": "13a1801f2f0b834809cd0fb79b3d6d41707e3c10c92b094a53b2f4e8bac4181d",
+    "slate-repair-open-20263896-rules-scout.tsv": "bb3a9ed49ee87c04750ba7e303403a248b2a0a1b2ec4c45cee629837b47437f3",
+    "slate-repair-open-20263896-rules-label.tsv": "7740a1cd9dbbca819fbd51bb13afec569e3b6b8a6c0b8fd7c453f6c3bf19703f",
+    "slate-repair-open-20263896-v18-scout.tsv": "bb3a9ed49ee87c04750ba7e303403a248b2a0a1b2ec4c45cee629837b47437f3",
+    "slate-repair-open-20263896-v18-label.tsv": "df0019a4e43db177c4772ee8d289152f73c86d89594cfa0521cea6539088ef54",
+    "slate-repair-crossing-20263897-rules-scout.tsv": "37a7e2832ea1909dd3efc72ff3ab89302c1875b9b83e821f0846099b299d6c63",
+    "slate-repair-crossing-20263897-rules-label.tsv": "e2ec1767701e9972e7b6088599ddafc135230ef52986f7116cbf2dc1eaa8b5d9",
+    "slate-repair-crossing-20263897-v18-scout.tsv": "37a7e2832ea1909dd3efc72ff3ab89302c1875b9b83e821f0846099b299d6c63",
+    "slate-repair-crossing-20263897-v18-label.tsv": "81cc09cf8222bcaa09c3b522f6f2668903bc6983a1712e847317ad59a493b8a9",
+    "slate-repair-ridge-20263898-rules-scout.tsv": "452011b9b58628ecd295dc23e0e82cb62675d645bb47dc5181109581867f1417",
+    "slate-repair-ridge-20263898-rules-label.tsv": "172456ecc7287b3a358bb5ec8359d808ffc452a5af25b7159284ed41cd1d83c1",
+    "slate-repair-ridge-20263898-v18-scout.tsv": "fa8978a62b266a9e5eb9128de15a38214fa79d79601a571343f0f65ac25a3639",
+    "slate-repair-ridge-20263898-v18-label.tsv": "4d0546c4b4430003a6c92197d6a6bbc3472abe1d2c0502d5b3614c989b411cf0",
+    "slate-repair-shield-20263899-rules-scout.tsv": "f997bb3ab10ea40a352961c8a1411cd263923100660ca005f073b8ddac778946",
+    "slate-repair-shield-20263899-rules-label.tsv": "b7cb899db4a565fa9cd7e829e3640970b434ad33829e076f546fa4ee80319fab",
+    "slate-repair-shield-20263899-v18-scout.tsv": "f997bb3ab10ea40a352961c8a1411cd263923100660ca005f073b8ddac778946",
+    "slate-repair-shield-20263899-v18-label.tsv": "090339efc781b5815b0d95d974e8f4bc7d100899974e2178a2cbb504d2035fdb",
+    "slate-repair-spider-20263900-rules-scout.tsv": "0538487c336ab8ce212bcdee3b99efe02a0feec2012fc77e276bb9bab056e721",
+    "slate-repair-spider-20263900-rules-label.tsv": "7e37d84eeab27d1a78fb284af73e98f32bb507fd5c1a87ed9a240ca50cdb0173",
+    "slate-repair-spider-20263900-v18-scout.tsv": "0538487c336ab8ce212bcdee3b99efe02a0feec2012fc77e276bb9bab056e721",
+    "slate-repair-spider-20263900-v18-label.tsv": "94eafc78dd118c34b1888ef250517da02e06c2ebb8e34790cc8279718ea83404"
+  },
+  "run": "rts-vox-slate-repair-labels-v1",
+  "report_version": 30,
+  "index_sha256": "fe8186a203ccff9096efbb84c90834454ffd760cac5059ec748e37f01aabee69"
+}

@@ -1,0 +1,758 @@
+{
+  "assets": {
+    "worker": "acd3d65004f0843955ff1ae76bb0d3fdfc7c52bc187280771271dc152036594a",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "scorer": "8ed17a9e940170e79f11e4ac2af7574618b742160c736737f40deb161bb10137",
+    "fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "opening": "414e9f337463790fadafb95f06bca26cf5d7cf9a366efe50e3ee62d1bc87b8c8",
+    "budget": "eb921493f1b0d87f7eb7f66c936db1e2c709d17dadfac9b41a4a1f2ba6165f99",
+    "caps": "eaaa433e7b546f9faf1924c515fe4250126fe8038221494f1a92b5ef777d0ac0",
+    "native": "29b8cf3a427d61ce48c84341e2330151e8b470c904ccf3d85276ce41bbfcbedf",
+    "slate": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "repair": "9f8c1561ef9e4d3d722f8b39d3004907a891362469e96fb15229cd4ee71b56b0",
+    "fit_scorer": "2a80c21c988a17cecde57a131ec92e0ba91365be0a9c664341ba6de301f6ca30",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "modes": [
+    "control",
+    "fixed-three",
+    "ordinary-three",
+    "ridge-slate",
+    "net-repair",
+    "risk-repair"
+  ],
+  "overall": {
+    "games": 80,
+    "points": {
+      "control": 0.5125,
+      "fixed-three": 0.68125,
+      "ordinary-three": 0.675,
+      "ridge-slate": 0.73125,
+      "net-repair": 0.73125,
+      "risk-repair": 0.73125
+    },
+    "changes": {
+      "net-repair": 18,
+      "risk-repair": 10
+    }
+  },
+  "comparisons": {
+    "fixed-three": {
+      "net-repair": {
+        "delta_points": 0.05,
+        "seeds": 20,
+        "exact_one_sided_p": 0.15625,
+        "games": 80,
+        "decisive_seeds": 5,
+        "minimum_attainable_p": 0.03125,
+        "improved_games": 7,
+        "regressed_games": 2,
+        "points": {
+          "net-repair": 0.73125,
+          "fixed-three": 0.68125
+        },
+        "forecast_ticks": {
+          "net-repair": 65855,
+          "fixed-three": 65520
+        },
+        "p_holm": 0.3125
+      },
+      "risk-repair": {
+        "delta_points": 0.05,
+        "seeds": 20,
+        "exact_one_sided_p": 0.15625,
+        "games": 80,
+        "decisive_seeds": 5,
+        "minimum_attainable_p": 0.03125,
+        "improved_games": 7,
+        "regressed_games": 2,
+        "points": {
+          "risk-repair": 0.73125,
+          "fixed-three": 0.68125
+        },
+        "forecast_ticks": {
+          "risk-repair": 65608,
+          "fixed-three": 65520
+        },
+        "p_holm": 0.3125
+      }
+    },
+    "ridge-slate": {
+      "net-repair": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "net-repair": 0.73125,
+          "ridge-slate": 0.73125
+        },
+        "forecast_ticks": {
+          "net-repair": 65855,
+          "ridge-slate": 65416
+        },
+        "p_holm": 1.0
+      },
+      "risk-repair": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "games": 80,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "risk-repair": 0.73125,
+          "ridge-slate": 0.73125
+        },
+        "forecast_ticks": {
+          "risk-repair": 65608,
+          "ridge-slate": 65416
+        },
+        "p_holm": 1.0
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "points": {
+          "control": 0.5625,
+          "fixed-three": 0.71875,
+          "ordinary-three": 0.75,
+          "ridge-slate": 0.9375,
+          "net-repair": 0.9375,
+          "risk-repair": 0.9375
+        },
+        "changes": {
+          "net-repair": 2,
+          "risk-repair": 0
+        }
+      },
+      "open": {
+        "games": 16,
+        "points": {
+          "control": 0.5,
+          "fixed-three": 0.75,
+          "ordinary-three": 0.625,
+          "ridge-slate": 0.6875,
+          "net-repair": 0.6875,
+          "risk-repair": 0.6875
+        },
+        "changes": {
+          "net-repair": 6,
+          "risk-repair": 2
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "points": {
+          "control": 0.46875,
+          "fixed-three": 0.65625,
+          "ordinary-three": 0.65625,
+          "ridge-slate": 0.625,
+          "net-repair": 0.625,
+          "risk-repair": 0.625
+        },
+        "changes": {
+          "net-repair": 4,
+          "risk-repair": 4
+        }
+      },
+      "shield": {
+        "games": 16,
+        "points": {
+          "control": 0.40625,
+          "fixed-three": 0.53125,
+          "ordinary-three": 0.59375,
+          "ridge-slate": 0.65625,
+          "net-repair": 0.65625,
+          "risk-repair": 0.65625
+        },
+        "changes": {
+          "net-repair": 4,
+          "risk-repair": 4
+        }
+      },
+      "spider": {
+        "games": 16,
+        "points": {
+          "control": 0.625,
+          "fixed-three": 0.75,
+          "ordinary-three": 0.75,
+          "ridge-slate": 0.75,
+          "net-repair": 0.75,
+          "risk-repair": 0.75
+        },
+        "changes": {
+          "net-repair": 2,
+          "risk-repair": 0
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "points": {
+          "control": 0.5125,
+          "fixed-three": 0.7125,
+          "ordinary-three": 0.625,
+          "ridge-slate": 0.675,
+          "net-repair": 0.675,
+          "risk-repair": 0.675
+        },
+        "changes": {
+          "net-repair": 8,
+          "risk-repair": 8
+        }
+      },
+      "close": {
+        "games": 40,
+        "points": {
+          "control": 0.5125,
+          "fixed-three": 0.65,
+          "ordinary-three": 0.725,
+          "ridge-slate": 0.7875,
+          "net-repair": 0.7875,
+          "risk-repair": 0.7875
+        },
+        "changes": {
+          "net-repair": 10,
+          "risk-repair": 2
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "points": {
+          "control": 0.5375,
+          "fixed-three": 0.85,
+          "ordinary-three": 0.825,
+          "ridge-slate": 0.9,
+          "net-repair": 0.9,
+          "risk-repair": 0.9
+        },
+        "changes": {
+          "net-repair": 6,
+          "risk-repair": 4
+        }
+      },
+      "True": {
+        "games": 40,
+        "points": {
+          "control": 0.4875,
+          "fixed-three": 0.5125,
+          "ordinary-three": 0.525,
+          "ridge-slate": 0.5625,
+          "net-repair": 0.5625,
+          "risk-repair": 0.5625
+        },
+        "changes": {
+          "net-repair": 12,
+          "risk-repair": 6
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "points": {
+          "control": 0.525,
+          "fixed-three": 0.65,
+          "ordinary-three": 0.6375,
+          "ridge-slate": 0.7125,
+          "net-repair": 0.7125,
+          "risk-repair": 0.7125
+        },
+        "changes": {
+          "net-repair": 9,
+          "risk-repair": 5
+        }
+      },
+      "v18": {
+        "games": 40,
+        "points": {
+          "control": 0.5,
+          "fixed-three": 0.7125,
+          "ordinary-three": 0.7125,
+          "ridge-slate": 0.75,
+          "net-repair": 0.75,
+          "risk-repair": 0.75
+        },
+        "changes": {
+          "net-repair": 9,
+          "risk-repair": 5
+        }
+      }
+    }
+  },
+  "ridge_extra": {
+    "summary": {
+      "games": 32,
+      "points": {
+        "control": 0.546875,
+        "fixed-three": 0.640625,
+        "ordinary-three": 0.609375,
+        "ridge-slate": 0.65625,
+        "net-repair": 0.65625,
+        "risk-repair": 0.625
+      },
+      "changes": {
+        "net-repair": 12,
+        "risk-repair": 7
+      }
+    },
+    "comparisons": {
+      "fixed-three": {
+        "net-repair": {
+          "delta_points": 0.015625,
+          "seeds": 8,
+          "exact_one_sided_p": 0.5,
+          "games": 32,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 1,
+          "regressed_games": 0,
+          "points": {
+            "net-repair": 0.65625,
+            "fixed-three": 0.640625
+          },
+          "forecast_ticks": {
+            "net-repair": 27276,
+            "fixed-three": 27053
+          },
+          "p_holm": 1.0
+        },
+        "risk-repair": {
+          "delta_points": -0.015625,
+          "seeds": 8,
+          "exact_one_sided_p": 0.75,
+          "games": 32,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 1,
+          "regressed_games": 1,
+          "points": {
+            "risk-repair": 0.625,
+            "fixed-three": 0.640625
+          },
+          "forecast_ticks": {
+            "risk-repair": 27276,
+            "fixed-three": 27053
+          },
+          "p_holm": 1.0
+        }
+      },
+      "ridge-slate": {
+        "net-repair": {
+          "delta_points": 0.0,
+          "seeds": 8,
+          "exact_one_sided_p": 0.75,
+          "games": 32,
+          "decisive_seeds": 2,
+          "minimum_attainable_p": 0.25,
+          "improved_games": 1,
+          "regressed_games": 1,
+          "points": {
+            "net-repair": 0.65625,
+            "ridge-slate": 0.65625
+          },
+          "forecast_ticks": {
+            "net-repair": 27276,
+            "ridge-slate": 27294
+          },
+          "p_holm": 1.0
+        },
+        "risk-repair": {
+          "delta_points": -0.03125,
+          "seeds": 8,
+          "exact_one_sided_p": 1.0,
+          "games": 32,
+          "decisive_seeds": 1,
+          "minimum_attainable_p": 0.5,
+          "improved_games": 0,
+          "regressed_games": 1,
+          "points": {
+            "risk-repair": 0.625,
+            "ridge-slate": 0.65625
+          },
+          "forecast_ticks": {
+            "risk-repair": 27276,
+            "ridge-slate": 27294
+          },
+          "p_holm": 1.0
+        }
+      }
+    }
+  },
+  "shared_cpu_seconds": 2229.328125,
+  "changed_cases": [
+    {
+      "family": "ridge",
+      "seed": 20264462,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "tick": 60,
+      "slates": [
+        [],
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            7
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            3
+          ],
+          [
+            1,
+            0,
+            7
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            1,
+            0,
+            7
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          3
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        -1,
+        -1,
+        1,
+        -1
+      ],
+      "work": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264466,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Allied",
+      "tick": 60,
+      "slates": [
+        [],
+        [],
+        [],
+        [
+          [
+            1,
+            0,
+            3
+          ],
+          [
+            2,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            3
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            3
+          ],
+          [
+            4,
+            1,
+            3
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            1
+          ],
+          [
+            4,
+            1,
+            3
+          ]
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        1,
+        -1,
+        -1
+      ],
+      "work": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ]
+    }
+  ],
+  "verified_tables": {
+    "forecast-repair-native-open-20264441-rules.tsv": "0cb4711be220d04385041beec238667509e30187e76b85257f21613cfd722189",
+    "forecast-repair-native-open-20264441-v18.tsv": "0cb4711be220d04385041beec238667509e30187e76b85257f21613cfd722189",
+    "forecast-repair-native-crossing-20264442-rules.tsv": "8b3777a96ee5dc987bc97eabe4c91503f6d0e80f4063a10232b486fb1ba05c6f",
+    "forecast-repair-native-crossing-20264442-v18.tsv": "8040da7c88cb3df1ce272d2ec0e49d462346f0ddf2bcaa132252260918ca73bf",
+    "forecast-repair-native-ridge-20264443-rules.tsv": "2637df25a793b8967ec0800782fca83dd16e07b1b670d97291ca07bfcaa50318",
+    "forecast-repair-native-ridge-20264443-v18.tsv": "382c7e5980c07ba2479982cec963eacfbe99677d037966a08deebe959a14a3f8",
+    "forecast-repair-native-shield-20264444-rules.tsv": "f0fc13b753fa1b578103c7421c33bfda571c22991c5f028a9c86fcc7a46d3d3b",
+    "forecast-repair-native-shield-20264444-v18.tsv": "4722419aa591db4fcb2ca71149ee239e8ac3380dadaeac2c0fd70c2224c9e3ca",
+    "forecast-repair-native-spider-20264445-rules.tsv": "87ced2e1bcccc32b6a5f640db9bc5d3bbd7c9720d912af8ce16ce0653ce60ea9",
+    "forecast-repair-native-spider-20264445-v18.tsv": "7118706bbdc68e033f4827ccca6a22cbc7aef458f2bf7f44f81d944f369a7d2e",
+    "forecast-repair-native-open-20264446-rules.tsv": "0b2224609702ae7f15f4c84265c437b04745b6ae17b514f82bb3c6d70a5e3b24",
+    "forecast-repair-native-open-20264446-v18.tsv": "12091189e3394dae38e3ff692d1378eddad088e1bc6aa70d032e6a75f7b3e3ba",
+    "forecast-repair-native-crossing-20264447-rules.tsv": "13b7153a5022480d9ec22c5c59881f9351f9e308fba3421256e6cd4c6e558ab8",
+    "forecast-repair-native-crossing-20264447-v18.tsv": "6af3edddceb13eba95cecafd3cd056e88d2290006dde2d7b01e5d7a5145dcfad",
+    "forecast-repair-native-ridge-20264448-rules.tsv": "2f3240972307e04f2830b91c86b21cf8cacccc811269ed216ddf1be3aaf3c384",
+    "forecast-repair-native-ridge-20264448-v18.tsv": "dc799e4aa0d07f15753e0077e2e5de0daf5dd13d8b61c97d05250b728b29e10e",
+    "forecast-repair-native-shield-20264449-rules.tsv": "a2dbe6096aa0330771e033d5803ae46253bc69fc6cde61413a8018dc9e30d38c",
+    "forecast-repair-native-shield-20264449-v18.tsv": "ce0beaa607a5299e101c99ab6211a51edb6011f70449243cad36bdf0ed5a912d",
+    "forecast-repair-native-spider-20264450-rules.tsv": "8c21036672f7f03aed091b6087dcdb137f281ca3b0345900c4685f06d8020b0c",
+    "forecast-repair-native-spider-20264450-v18.tsv": "b942a8370281d24bc5c8b2d0046d06c8d54ac566eec31dd6ced54205621b23e4",
+    "forecast-repair-native-open-20264451-rules.tsv": "9bcf643e75071d649475285142123fda2471059287509ac627f87884e2757489",
+    "forecast-repair-native-open-20264451-v18.tsv": "9bcf643e75071d649475285142123fda2471059287509ac627f87884e2757489",
+    "forecast-repair-native-crossing-20264452-rules.tsv": "779a2904f7691f11ae0ea583403d4729ba735c96c1b592691a8a66a11031c50a",
+    "forecast-repair-native-crossing-20264452-v18.tsv": "8118e397aa023c7f3cbc7eda3ec3db6da075df7f3be8e7d90d410e47c9457467",
+    "forecast-repair-native-ridge-20264453-rules.tsv": "9433124dadfa2a8fdc3a51f2c2105a13f5eb788c7556db63223d6a17d8da5a07",
+    "forecast-repair-native-ridge-20264453-v18.tsv": "c57b4017776c3b3c34e73b6b7216f380221551d2e8115a749e1cdf3054659ae4",
+    "forecast-repair-native-shield-20264454-rules.tsv": "ea25a4451a1b3b7213d48127347fa8b4c20edaec12fa3fee433e55a5d67b7ff9",
+    "forecast-repair-native-shield-20264454-v18.tsv": "76cb763711ff5dbac5a727de7dc7b1aba54f6b9e9d84faf38c1eeac60fe9ee1f",
+    "forecast-repair-native-spider-20264455-rules.tsv": "d601bff0ad8b27871a5b75d495242698bf4672c59c5e153336f93af86197b975",
+    "forecast-repair-native-spider-20264455-v18.tsv": "26b5cf60743bec937b8014b386687d3f15b7c342122c4ee43bd720168030f6b8",
+    "forecast-repair-native-open-20264456-rules.tsv": "f2e59301b6736c3d82215ebf47a1fa2360daef6eeb1ac79ce62c6b5fd8fea07f",
+    "forecast-repair-native-open-20264456-v18.tsv": "287d78d517c24b2c0219381e8e8df7fbf85b236b19eeab8d82a121a6768c2be5",
+    "forecast-repair-native-crossing-20264457-rules.tsv": "aadbdbfbb02c209476e1c1dc2b1752273a023982bc7d5dfbdab819242bdf7816",
+    "forecast-repair-native-crossing-20264457-v18.tsv": "cf71f9c7edb022aad64299e73c43074f62d994696ef07f6a30283594a41a3aba",
+    "forecast-repair-native-ridge-20264458-rules.tsv": "269c27f15c60c3b59b02761d3c2a4b84f1a1ea2b9f90f10994971fdfac030bef",
+    "forecast-repair-native-ridge-20264458-v18.tsv": "65978a68a2853cae5d06a8fea16daf59587e4564d02b60c4b0b75cb745d428e8",
+    "forecast-repair-native-shield-20264459-rules.tsv": "ee71654676769104c2316e4c0039ee6f2226298fe834e54ad6f9290b74a04914",
+    "forecast-repair-native-shield-20264459-v18.tsv": "138f41826e1d871eea253a92301bc7f8dd8062ad40ca96368d08f9b57de6c122",
+    "forecast-repair-native-spider-20264460-rules.tsv": "26e209ee895c022fecc00476deb15117466420595eb7947632ea628d647ceb26",
+    "forecast-repair-native-spider-20264460-v18.tsv": "ce215825d08612783c7d0331b16da1283bbcf813c55665eac0e321a0d26b35ff",
+    "forecast-repair-native-ridge-20264461-rules.tsv": "b2365880ba5e943f05e7db6f86ccfc91beca9868aa509f28b6d74144d35f5036",
+    "forecast-repair-native-ridge-20264461-v18.tsv": "3c396eeeff0a365f6fbac3d75f0c63178e9eb728d78349efbfd69c0c7c5bec69",
+    "forecast-repair-native-ridge-20264462-rules.tsv": "a1247e26984bdda408341bb28207f9ead0a1b688cbf6e43ae514dc9e39ea30d0",
+    "forecast-repair-native-ridge-20264462-v18.tsv": "e67d6d3b384b993e1b4f44a99ede379d8e92171332adccc6153e3d2e2497f8d9",
+    "forecast-repair-native-ridge-20264463-rules.tsv": "55d82d7d32cb3c42f722fe230ae847aebca4a3905b43e6796ac5e939bd91ce6b",
+    "forecast-repair-native-ridge-20264463-v18.tsv": "c409c7232f641ebf54a89e68cda9d5a4b596beb553e53b3490a3c1fabc44cb95",
+    "forecast-repair-native-ridge-20264464-rules.tsv": "3a4c7feb44af542f612af9c288cb51ab755307f5a957eb624202b86472cb7161",
+    "forecast-repair-native-ridge-20264464-v18.tsv": "9185c643246604f453c8b0e721603d3612073f60c2e6f6717587e6041a77b1a3",
+    "forecast-repair-native-ridge-20264465-rules.tsv": "2e8f73e579681073ee4ded83731f092349c200e0817bdb9f29832fe5d79a6a13",
+    "forecast-repair-native-ridge-20264465-v18.tsv": "927cec2e64faca17ddc2f26da25909c45c00cce0805084a465a627e8b773875f",
+    "forecast-repair-native-ridge-20264466-rules.tsv": "1feb883979ea19a2f6e5947328dae2d5aec60fc3f0c83e3f7e7f7420e7054de1",
+    "forecast-repair-native-ridge-20264466-v18.tsv": "9d95d72c6f78abd581baca0d3769fca573772b27b3f4834e988b78acbbf6b6d3",
+    "forecast-repair-native-ridge-20264467-rules.tsv": "992a9f9d42219717a80a40ad88b5fb41edd6487735314370077b346838c2ed25",
+    "forecast-repair-native-ridge-20264467-v18.tsv": "992a9f9d42219717a80a40ad88b5fb41edd6487735314370077b346838c2ed25",
+    "forecast-repair-native-ridge-20264468-rules.tsv": "5e3a4a15fa41e724aae165fc7b0b0476489f4609b582e6eff64595ed88baa43a",
+    "forecast-repair-native-ridge-20264468-v18.tsv": "a93b93b89fc984813d1e4701fdfbfecaca3ccf5aceb760f03d86b2a9f7419e2f"
+  },
+  "run": "rts-vox-slate-repair-xfer-v1",
+  "report_version": 30,
+  "index_sha256": "03b2f6c6835218f7e1cc3ff010f84a0f1fc1125ff6e85e21ec0b5f7d99b9092a"
+}

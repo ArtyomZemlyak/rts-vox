@@ -1,0 +1,1878 @@
+{
+  "assets": {
+    "scorer": "2a80c21c988a17cecde57a131ec92e0ba91365be0a9c664341ba6de301f6ca30",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "audit": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "sight": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+    "test": "fe8186a203ccff9096efbb84c90834454ffd760cac5059ec748e37f01aabee69",
+    "ridge": "237bf467e45ad0de5632bcb54a18dd600f7b3a3ca51c1395630b3304afe5e263",
+    "conflict_corpus": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+    "labels": "50ef6ff60a112ee841278e82973a01e71978c81ee088b8c2d0e3fd40f311c981",
+    "slate_selector": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "conflict_selector": "b1156cbc1e47778d7cc6ebca0474b3c3f0597723350c4574457e4366baefb6b9",
+    "frozen_slate": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "audit_reader": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "ridge_solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232"
+  },
+  "margin": 0.035,
+  "harm_cost": 1.5,
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 45.8855000033509,
+      "cuda": 11.425500008044764
+    },
+    "coefficient_parity": true,
+    "examples": 1704,
+    "improved": 56,
+    "harmed": 97,
+    "training_games": 308,
+    "training_seeds": 77
+  },
+  "weights": [
+    [
+      461,
+      141,
+      193,
+      127,
+      0,
+      340,
+      -3,
+      -39,
+      163,
+      -277,
+      -393,
+      17,
+      101,
+      -306,
+      0,
+      0,
+      0,
+      0,
+      43,
+      -139,
+      21,
+      -79,
+      39,
+      -35,
+      -129,
+      287,
+      -30,
+      -90,
+      45,
+      -112,
+      118,
+      -94,
+      85,
+      15,
+      0,
+      -21,
+      0,
+      -1,
+      0,
+      -42,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -201,
+      -154,
+      0,
+      0,
+      0,
+      139,
+      0,
+      0,
+      5,
+      6,
+      26,
+      75,
+      -7,
+      36,
+      -118,
+      95,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      68,
+      -13,
+      -113,
+      -143,
+      119,
+      197,
+      -71,
+      151,
+      -118,
+      151,
+      142,
+      -25,
+      -75,
+      -19,
+      -422,
+      74,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -30,
+      -90,
+      3,
+      0,
+      0,
+      6,
+      0,
+      0,
+      -34,
+      12,
+      -23,
+      144,
+      0,
+      0,
+      0,
+      0,
+      78,
+      -139,
+      -16,
+      -100,
+      64,
+      -72,
+      18,
+      75,
+      8,
+      102,
+      -37,
+      -91,
+      -26,
+      0,
+      232,
+      6,
+      0,
+      -12,
+      0,
+      -22,
+      0,
+      -22,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -100,
+      199,
+      0,
+      0,
+      0,
+      71,
+      0,
+      0,
+      116,
+      6,
+      8,
+      114,
+      -48,
+      30,
+      98,
+      23,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      6,
+      26,
+      83,
+      125,
+      -63,
+      2,
+      4,
+      247,
+      -154,
+      94,
+      183,
+      0,
+      -62,
+      -78,
+      -431,
+      10,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -119,
+      -3,
+      0,
+      0,
+      6,
+      0,
+      0,
+      -3,
+      -29,
+      16,
+      137,
+      -74,
+      -122,
+      180,
+      -78,
+      -265,
+      -72,
+      -43,
+      0,
+      0,
+      -70,
+      34
+    ],
+    [
+      165,
+      64,
+      194,
+      -93,
+      0,
+      40,
+      128,
+      -123,
+      120,
+      -129,
+      41,
+      197,
+      -68,
+      -349,
+      0,
+      0,
+      0,
+      0,
+      -5,
+      -56,
+      -43,
+      20,
+      23,
+      19,
+      73,
+      57,
+      0,
+      -21,
+      10,
+      -49,
+      17,
+      -30,
+      47,
+      9,
+      0,
+      -52,
+      0,
+      10,
+      0,
+      -36,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -102,
+      -22,
+      0,
+      0,
+      0,
+      43,
+      0,
+      0,
+      5,
+      -2,
+      14,
+      -60,
+      12,
+      6,
+      -47,
+      56,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      67,
+      -1,
+      -45,
+      -50,
+      2,
+      110,
+      -35,
+      27,
+      -67,
+      76,
+      30,
+      -27,
+      -62,
+      -43,
+      -157,
+      34,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -8,
+      -105,
+      -7,
+      0,
+      0,
+      -1,
+      0,
+      0,
+      -34,
+      18,
+      -16,
+      27,
+      0,
+      0,
+      0,
+      0,
+      -37,
+      -56,
+      -46,
+      26,
+      70,
+      38,
+      45,
+      61,
+      -14,
+      -100,
+      -41,
+      -13,
+      5,
+      -70,
+      81,
+      3,
+      0,
+      11,
+      0,
+      -4,
+      0,
+      12,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -82,
+      -21,
+      0,
+      0,
+      0,
+      31,
+      0,
+      0,
+      28,
+      -2,
+      6,
+      32,
+      25,
+      -12,
+      125,
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -6,
+      15,
+      68,
+      31,
+      34,
+      -9,
+      43,
+      9,
+      -63,
+      70,
+      57,
+      -29,
+      -43,
+      -42,
+      -242,
+      42,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -14,
+      -86,
+      -7,
+      0,
+      0,
+      -2,
+      0,
+      0,
+      3,
+      -4,
+      -20,
+      22,
+      -88,
+      51,
+      136,
+      -37,
+      2,
+      -81,
+      -81,
+      0,
+      0,
+      -21,
+      -110
+    ],
+    [
+      -210,
+      -77,
+      10,
+      -143,
+      0,
+      -270,
+      84,
+      -43,
+      18,
+      89,
+      379,
+      121,
+      -73,
+      -26,
+      0,
+      0,
+      0,
+      0,
+      -41,
+      94,
+      -56,
+      89,
+      -17,
+      63,
+      197,
+      -260,
+      13,
+      69,
+      -52,
+      89,
+      -138,
+      45,
+      16,
+      -6,
+      0,
+      -14,
+      0,
+      12,
+      0,
+      11,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      95,
+      155,
+      0,
+      0,
+      0,
+      -54,
+      0,
+      0,
+      8,
+      -11,
+      -9,
+      -69,
+      20,
+      -22,
+      97,
+      -43,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -12,
+      20,
+      36,
+      64,
+      -141,
+      -77,
+      37,
+      -136,
+      75,
+      -106,
+      -105,
+      42,
+      20,
+      -18,
+      232,
+      -45,
+      0,
+      0,
+      0,
+      0,
+      0,
+      42,
+      8,
+      -9,
+      0,
+      0,
+      -8,
+      0,
+      0,
+      6,
+      7,
+      11,
+      -118,
+      0,
+      0,
+      0,
+      0,
+      -95,
+      94,
+      -37,
+      152,
+      19,
+      114,
+      -5,
+      -63,
+      -31,
+      -222,
+      24,
+      127,
+      5,
+      -132,
+      -118,
+      -3,
+      0,
+      13,
+      0,
+      12,
+      0,
+      30,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -25,
+      -202,
+      0,
+      0,
+      0,
+      21,
+      0,
+      0,
+      -103,
+      -11,
+      1,
+      -40,
+      45,
+      -50,
+      3,
+      -15,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -12,
+      -4,
+      -3,
+      -95,
+      109,
+      -14,
+      36,
+      -257,
+      126,
+      -42,
+      -133,
+      -27,
+      37,
+      55,
+      148,
+      38,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -27,
+      64,
+      -6,
+      0,
+      0,
+      -9,
+      0,
+      0,
+      6,
+      30,
+      -35,
+      -128,
+      30,
+      140,
+      -30,
+      87,
+      222,
+      -8,
+      -49,
+      0,
+      0,
+      36,
+      -177
+    ]
+  ],
+  "training": {
+    "seed": {
+      "fixed-three": 0.689935064935065,
+      "ordinary-three": 0.7126623376623377,
+      "ridge-slate": 0.7402597402597403,
+      "simple-repair": 0.7012987012987013,
+      "net-repair": 0.7516233766233766,
+      "risk-repair": 0.7435064935064936
+    },
+    "family": {
+      "fixed-three": 0.689935064935065,
+      "ordinary-three": 0.7126623376623377,
+      "ridge-slate": 0.7402597402597403,
+      "simple-repair": 0.7012987012987013,
+      "net-repair": 0.7353896103896104,
+      "risk-repair": 0.7483766233766234
+    }
+  },
+  "held": {
+    "games": 80,
+    "points": {
+      "fixed-three": 0.61875,
+      "ordinary-three": 0.725,
+      "ridge-slate": 0.74375,
+      "simple-repair": 0.69375,
+      "net-repair": 0.75625,
+      "risk-repair": 0.74375
+    },
+    "against_ridge": {
+      "fixed-three": {
+        "delta_points": -0.125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.9765625,
+        "improved": 2,
+        "harmed": 13
+      },
+      "ordinary-three": {
+        "delta_points": -0.01875,
+        "seeds": 20,
+        "exact_one_sided_p": 0.75,
+        "improved": 3,
+        "harmed": 6
+      },
+      "ridge-slate": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "improved": 0,
+        "harmed": 0
+      },
+      "simple-repair": {
+        "delta_points": -0.05,
+        "seeds": 20,
+        "exact_one_sided_p": 0.890625,
+        "improved": 2,
+        "harmed": 8
+      },
+      "net-repair": {
+        "delta_points": 0.0125,
+        "seeds": 20,
+        "exact_one_sided_p": 0.5,
+        "improved": 2,
+        "harmed": 1
+      },
+      "risk-repair": {
+        "delta_points": 0.0,
+        "seeds": 20,
+        "exact_one_sided_p": 1.0,
+        "improved": 0,
+        "harmed": 0
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "points": {
+          "fixed-three": 0.5,
+          "ordinary-three": 0.75,
+          "ridge-slate": 0.75,
+          "simple-repair": 0.625,
+          "net-repair": 0.75,
+          "risk-repair": 0.75
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.25,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 4
+          },
+          "ordinary-three": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 2
+          },
+          "net-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "open": {
+        "games": 16,
+        "points": {
+          "fixed-three": 0.4375,
+          "ordinary-three": 0.6875,
+          "ridge-slate": 0.6875,
+          "simple-repair": 0.625,
+          "net-repair": 0.6875,
+          "risk-repair": 0.6875
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.25,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 4
+          },
+          "ordinary-three": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 1
+          },
+          "net-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "points": {
+          "fixed-three": 0.78125,
+          "ordinary-three": 0.65625,
+          "ridge-slate": 0.65625,
+          "simple-repair": 0.6875,
+          "net-repair": 0.78125,
+          "risk-repair": 0.65625
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": 0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "improved": 2,
+            "harmed": 0
+          },
+          "ordinary-three": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 0.625,
+            "improved": 2,
+            "harmed": 3
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": 0.03125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "improved": 2,
+            "harmed": 3
+          },
+          "net-repair": {
+            "delta_points": 0.125,
+            "seeds": 4,
+            "exact_one_sided_p": 0.5,
+            "improved": 2,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "shield": {
+        "games": 16,
+        "points": {
+          "fixed-three": 0.625,
+          "ordinary-three": 0.71875,
+          "ridge-slate": 0.8125,
+          "simple-repair": 0.71875,
+          "net-repair": 0.75,
+          "risk-repair": 0.8125
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.1875,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 4
+          },
+          "ordinary-three": {
+            "delta_points": -0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 1,
+            "harmed": 3
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.09375,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 2
+          },
+          "net-repair": {
+            "delta_points": -0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 1
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "spider": {
+        "games": 16,
+        "points": {
+          "fixed-three": 0.75,
+          "ordinary-three": 0.8125,
+          "ridge-slate": 0.8125,
+          "simple-repair": 0.8125,
+          "net-repair": 0.8125,
+          "risk-repair": 0.8125
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.0625,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 1
+          },
+          "ordinary-three": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "net-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 4,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "points": {
+          "fixed-three": 0.6875,
+          "ordinary-three": 0.725,
+          "ridge-slate": 0.7625,
+          "simple-repair": 0.675,
+          "net-repair": 0.7375,
+          "risk-repair": 0.7625
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.075,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 4
+          },
+          "ordinary-three": {
+            "delta_points": -0.0375,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 1,
+            "harmed": 4
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.0875,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 5
+          },
+          "net-repair": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 1
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "close": {
+        "games": 40,
+        "points": {
+          "fixed-three": 0.55,
+          "ordinary-three": 0.725,
+          "ridge-slate": 0.725,
+          "simple-repair": 0.7125,
+          "net-repair": 0.775,
+          "risk-repair": 0.725
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.175,
+            "seeds": 10,
+            "exact_one_sided_p": 0.9375,
+            "improved": 2,
+            "harmed": 9
+          },
+          "ordinary-three": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 0.625,
+            "improved": 2,
+            "harmed": 2
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.0125,
+            "seeds": 10,
+            "exact_one_sided_p": 0.75,
+            "improved": 2,
+            "harmed": 3
+          },
+          "net-repair": {
+            "delta_points": 0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "improved": 2,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "points": {
+          "fixed-three": 0.6625,
+          "ordinary-three": 0.8875,
+          "ridge-slate": 0.8875,
+          "simple-repair": 0.8375,
+          "net-repair": 0.9375,
+          "risk-repair": 0.8875
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.225,
+            "seeds": 10,
+            "exact_one_sided_p": 0.96875,
+            "improved": 2,
+            "harmed": 11
+          },
+          "ordinary-three": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 0.625,
+            "improved": 2,
+            "harmed": 3
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 0.8125,
+            "improved": 2,
+            "harmed": 5
+          },
+          "net-repair": {
+            "delta_points": 0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 0.5,
+            "improved": 2,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "True": {
+        "games": 40,
+        "points": {
+          "fixed-three": 0.575,
+          "ordinary-three": 0.5625,
+          "ridge-slate": 0.6,
+          "simple-repair": 0.55,
+          "net-repair": 0.575,
+          "risk-repair": 0.6
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 2
+          },
+          "ordinary-three": {
+            "delta_points": -0.0375,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 1,
+            "harmed": 3
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.05,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 3
+          },
+          "net-repair": {
+            "delta_points": -0.025,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 1
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 10,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "points": {
+          "fixed-three": 0.6125,
+          "ordinary-three": 0.7125,
+          "ridge-slate": 0.725,
+          "simple-repair": 0.6875,
+          "net-repair": 0.725,
+          "risk-repair": 0.725
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.1125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.96875,
+            "improved": 1,
+            "harmed": 6
+          },
+          "ordinary-three": {
+            "delta_points": -0.0125,
+            "seeds": 20,
+            "exact_one_sided_p": 0.75,
+            "improved": 1,
+            "harmed": 2
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.0375,
+            "seeds": 20,
+            "exact_one_sided_p": 0.875,
+            "improved": 1,
+            "harmed": 3
+          },
+          "net-repair": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 0.75,
+            "improved": 1,
+            "harmed": 1
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      },
+      "v18": {
+        "games": 40,
+        "points": {
+          "fixed-three": 0.625,
+          "ordinary-three": 0.7375,
+          "ridge-slate": 0.7625,
+          "simple-repair": 0.7,
+          "net-repair": 0.7875,
+          "risk-repair": 0.7625
+        },
+        "against_ridge": {
+          "fixed-three": {
+            "delta_points": -0.1375,
+            "seeds": 20,
+            "exact_one_sided_p": 0.984375,
+            "improved": 1,
+            "harmed": 7
+          },
+          "ordinary-three": {
+            "delta_points": -0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.78125,
+            "improved": 2,
+            "harmed": 4
+          },
+          "ridge-slate": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          },
+          "simple-repair": {
+            "delta_points": -0.0625,
+            "seeds": 20,
+            "exact_one_sided_p": 0.9375,
+            "improved": 1,
+            "harmed": 5
+          },
+          "net-repair": {
+            "delta_points": 0.025,
+            "seeds": 20,
+            "exact_one_sided_p": 0.5,
+            "improved": 1,
+            "harmed": 0
+          },
+          "risk-repair": {
+            "delta_points": 0.0,
+            "seeds": 20,
+            "exact_one_sided_p": 1.0,
+            "improved": 0,
+            "harmed": 0
+          }
+        }
+      }
+    }
+  },
+  "modes": [
+    "fixed-three",
+    "ordinary-three",
+    "ridge-slate",
+    "simple-repair",
+    "net-repair",
+    "risk-repair"
+  ],
+  "changed_cases": [
+    {
+      "family": "ridge",
+      "seed": 20263883,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "outcomes": [
+        1,
+        1,
+        -1,
+        1,
+        1,
+        -1
+      ],
+      "actions": [
+        [
+          1,
+          0,
+          9
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          9
+        ]
+      ],
+      "picks": [
+        [
+          [
+            2,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        null
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263883,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "outcomes": [
+        1,
+        1,
+        -1,
+        1,
+        1,
+        -1
+      ],
+      "actions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "picks": [
+        [
+          [
+            2,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        null
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20263892,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "outcomes": [
+        -1,
+        1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "picks": [
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            4
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            4
+          ]
+        ]
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20263892,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "outcomes": [
+        -1,
+        1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "picks": [
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            4
+          ]
+        ],
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            2,
+            0,
+            4
+          ]
+        ]
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263893,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "outcomes": [
+        1,
+        -1,
+        1,
+        0,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          4,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          1
+        ]
+      ],
+      "picks": [
+        [
+          [
+            2,
+            0,
+            0
+          ],
+          [
+            4,
+            2,
+            8
+          ]
+        ],
+        null
+      ]
+    },
+    {
+      "family": "open",
+      "seed": 20263896,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "outcomes": [
+        -1,
+        1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          1,
+          0,
+          4
+        ]
+      ],
+      "picks": [
+        null,
+        null
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263898,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "outcomes": [
+        1,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "picks": [
+        [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ],
+        null
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263898,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "outcomes": [
+        0,
+        -1,
+        0,
+        -1,
+        0,
+        0
+      ],
+      "actions": [
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ]
+      ],
+      "picks": [
+        null,
+        null
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20263899,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Enemy",
+      "outcomes": [
+        1,
+        -1,
+        1,
+        -1,
+        -1,
+        1
+      ],
+      "actions": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0
+        ]
+      ],
+      "picks": [
+        [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            0
+          ]
+        ],
+        null
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20263899,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "outcomes": [
+        0,
+        0,
+        1,
+        0,
+        1,
+        1
+      ],
+      "actions": [
+        [
+          4,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          0,
+          4
+        ],
+        [
+          4,
+          0,
+          4
+        ]
+      ],
+      "picks": [
+        null,
+        null
+      ]
+    }
+  ],
+  "run": "rts-vox-slate-repair-fit-v1",
+  "report_version": 31,
+  "index_sha256": "9f8c1561ef9e4d3d722f8b39d3004907a891362469e96fb15229cd4ee71b56b0"
+}

@@ -1,0 +1,190 @@
+{
+  "assets": {
+    "scorer": "7a57ca8957641c03dddc0102a5cf497cc4c8ee1eaa9d2e441bdb1b2e403bc4d1",
+    "source": "03b2f6c6835218f7e1cc3ff010f84a0f1fc1125ff6e85e21ec0b5f7d99b9092a",
+    "fitted": "9f8c1561ef9e4d3d722f8b39d3004907a891362469e96fb15229cd4ee71b56b0",
+    "hold": "fe8186a203ccff9096efbb84c90834454ffd760cac5059ec748e37f01aabee69",
+    "transfer": "8ed17a9e940170e79f11e4ac2af7574618b742160c736737f40deb161bb10137",
+    "fit": "2a80c21c988a17cecde57a131ec92e0ba91365be0a9c664341ba6de301f6ca30",
+    "label_scorer": "50ef6ff60a112ee841278e82973a01e71978c81ee088b8c2d0e3fd40f311c981",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "worker": "ebac72193fbef29f1300cb32f4c3883f68f693da1b3963a521c151f9f677e91f",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07"
+  },
+  "margin": 0.05,
+  "overall": {
+    "games": 80,
+    "points": {
+      "fixed-three": 0.68125,
+      "ridge-slate": 0.73125,
+      "net-repair": 0.73125,
+      "strict-repair": 0.73125
+    },
+    "against_ridge": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0
+    },
+    "against_net": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0
+    }
+  },
+  "ridge_extra": {
+    "games": 32,
+    "points": {
+      "fixed-three": 0.640625,
+      "ridge-slate": 0.65625,
+      "net-repair": 0.65625,
+      "strict-repair": 0.65625
+    },
+    "against_ridge": {
+      "delta_points": 0.0,
+      "seeds": 8,
+      "exact_one_sided_p": 0.75
+    },
+    "against_net": {
+      "delta_points": 0.0,
+      "seeds": 8,
+      "exact_one_sided_p": 1.0
+    }
+  },
+  "family": {
+    "open": {
+      "games": 16,
+      "points": {
+        "fixed-three": 0.75,
+        "ridge-slate": 0.6875,
+        "net-repair": 0.6875,
+        "strict-repair": 0.6875
+      },
+      "against_ridge": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      },
+      "against_net": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      }
+    },
+    "crossing": {
+      "games": 16,
+      "points": {
+        "fixed-three": 0.71875,
+        "ridge-slate": 0.9375,
+        "net-repair": 0.9375,
+        "strict-repair": 0.9375
+      },
+      "against_ridge": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      },
+      "against_net": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      }
+    },
+    "ridge": {
+      "games": 16,
+      "points": {
+        "fixed-three": 0.65625,
+        "ridge-slate": 0.625,
+        "net-repair": 0.625,
+        "strict-repair": 0.625
+      },
+      "against_ridge": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      },
+      "against_net": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      }
+    },
+    "shield": {
+      "games": 16,
+      "points": {
+        "fixed-three": 0.53125,
+        "ridge-slate": 0.65625,
+        "net-repair": 0.65625,
+        "strict-repair": 0.65625
+      },
+      "against_ridge": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      },
+      "against_net": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      }
+    },
+    "spider": {
+      "games": 16,
+      "points": {
+        "fixed-three": 0.75,
+        "ridge-slate": 0.75,
+        "net-repair": 0.75,
+        "strict-repair": 0.75
+      },
+      "against_ridge": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      },
+      "against_net": {
+        "delta_points": 0.0,
+        "seeds": 4,
+        "exact_one_sided_p": 1.0
+      }
+    }
+  },
+  "scout_cpu_seconds": 23.671875,
+  "changed_cases": [
+    {
+      "family": "ridge",
+      "seed": 20264462,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Allied",
+      "outcomes": [
+        1,
+        -1,
+        1,
+        1
+      ],
+      "net_expected_delta": 0.056282316666666665
+    },
+    {
+      "family": "ridge",
+      "seed": 20264466,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Allied",
+      "outcomes": [
+        -1,
+        1,
+        -1,
+        -1
+      ],
+      "net_expected_delta": 0.09059453333333334
+    }
+  ],
+  "verified_tables": {
+    "repair-margin-ridge-20264462-rules.tsv": "52a73ef77b0457f31fe0e51ceb884ed54741a1f523ceb0e8f581f6da2effda99",
+    "repair-margin-ridge-20264466-v18.tsv": "a8d1b939e2cef03aece7cfea337e7fd3ec4c43f6d8a183fa0a2e52d89c18e0be"
+  },
+  "run": "rts-vox-slate-repair-margin-v1",
+  "report_version": 30,
+  "index_sha256": "a29b29b61f951a0e72d761cffd1a976fae72a2ba4ecf9fa8d161d2588dd1402d"
+}
