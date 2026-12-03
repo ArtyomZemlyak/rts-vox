@@ -1,0 +1,334 @@
+{
+  "worker_sha256": "a59679db4e90ae584521a590f608d855b30dc8ef283ae4463652e453e1cf37d8",
+  "native_smoke_sha256": "769e649aece246a227bff93ec21b0a92a0888d58efd28b53a3a3902b62ac976c",
+  "native": {
+    "scope": [
+      "shield",
+      20264075,
+      "approach",
+      false,
+      "rules"
+    ],
+    "cpu_seconds": 46.203125,
+    "policies": [
+      {
+        "side": "Allied",
+        "original": {
+          "tick": 0,
+          "action": [
+            3,
+            0,
+            0
+          ],
+          "outcome": -1,
+          "menu": "standard",
+          "work": [
+            320,
+            0,
+            638,
+            0,
+            2
+          ],
+          "extended": 2
+        },
+        "fill": {
+          "tick": 0,
+          "action": [
+            4,
+            0,
+            1
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            320,
+            0,
+            957,
+            0,
+            3
+          ],
+          "extended": 3
+        },
+        "original_slate": [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        "filled_slate": [
+          [
+            1,
+            0,
+            1
+          ],
+          [
+            1,
+            0,
+            0
+          ],
+          [
+            4,
+            0,
+            1
+          ]
+        ]
+      },
+      {
+        "side": "Enemy",
+        "original": {
+          "tick": 0,
+          "action": [
+            4,
+            1,
+            4
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            477,
+            0,
+            3
+          ],
+          "extended": 0
+        },
+        "fill": {
+          "tick": 0,
+          "action": [
+            4,
+            1,
+            4
+          ],
+          "outcome": 1,
+          "menu": "expanded",
+          "work": [
+            160,
+            0,
+            477,
+            0,
+            3
+          ],
+          "extended": 0
+        },
+        "original_slate": [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            4,
+            0,
+            4
+          ],
+          [
+            4,
+            1,
+            4
+          ]
+        ],
+        "filled_slate": [
+          [
+            1,
+            0,
+            4
+          ],
+          [
+            4,
+            0,
+            4
+          ],
+          [
+            4,
+            1,
+            4
+          ]
+        ]
+      }
+    ]
+  },
+  "recorded_replay": {
+    "historical": {
+      "states": 128,
+      "eligible": 2,
+      "positive": 0,
+      "negative": 0,
+      "cases": [
+        {
+          "seed": 20263579,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "pair": [
+            4,
+            0,
+            1
+          ],
+          "old_order": [
+            3,
+            0,
+            0
+          ],
+          "new_order": [
+            3,
+            0,
+            0
+          ],
+          "old": 1.0,
+          "new": 1.0
+        },
+        {
+          "seed": 20263579,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "pair": [
+            4,
+            0,
+            1
+          ],
+          "old_order": [
+            1,
+            0,
+            0
+          ],
+          "new_order": [
+            1,
+            0,
+            0
+          ],
+          "old": 1.0,
+          "new": 1.0
+        }
+      ]
+    },
+    "difficult": {
+      "states": 48,
+      "eligible": 0,
+      "positive": 0,
+      "negative": 0,
+      "cases": []
+    },
+    "conflict": {
+      "states": 80,
+      "eligible": 2,
+      "positive": 0,
+      "negative": 0,
+      "cases": [
+        {
+          "seed": 20263979,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Enemy",
+          "pair": [
+            4,
+            0,
+            1
+          ],
+          "old_order": [
+            3,
+            0,
+            0
+          ],
+          "new_order": [
+            4,
+            0,
+            1
+          ],
+          "old": 1.0,
+          "new": 1.0
+        },
+        {
+          "seed": 20263979,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Enemy",
+          "pair": [
+            4,
+            0,
+            1
+          ],
+          "old_order": [
+            1,
+            0,
+            0
+          ],
+          "new_order": [
+            1,
+            0,
+            0
+          ],
+          "old": 1.0,
+          "new": 1.0
+        }
+      ]
+    },
+    "fresh": {
+      "states": 64,
+      "eligible": 2,
+      "positive": 1,
+      "negative": 0,
+      "cases": [
+        {
+          "seed": 20264075,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "rules",
+          "side": "Allied",
+          "pair": [
+            4,
+            0,
+            1
+          ],
+          "old_order": [
+            3,
+            0,
+            0
+          ],
+          "new_order": [
+            4,
+            0,
+            1
+          ],
+          "old": 0.0,
+          "new": 1.0
+        },
+        {
+          "seed": 20264075,
+          "family": "shield",
+          "deployment": "approach",
+          "opponent": "v18",
+          "side": "Allied",
+          "pair": [
+            4,
+            0,
+            1
+          ],
+          "old_order": [
+            1,
+            0,
+            0
+          ],
+          "new_order": [
+            1,
+            0,
+            0
+          ],
+          "old": 1.0,
+          "new": 1.0
+        }
+      ]
+    }
+  }
+}
