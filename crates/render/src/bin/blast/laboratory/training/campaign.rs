@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
+const REPLAYS_PER_PAGE: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Campaign {
@@ -22,6 +23,8 @@ pub(super) struct Details {
     pub last_event: Option<&'static str>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
+    pub replay_page: usize,
+    pub more_replays: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -37,6 +40,7 @@ pub(super) struct ReplayArtifact {
     pub label: String,
     pub wire_checksum: Option<u64>,
     pub sha256: Option<[u8; 32]>,
+    publication_id: Option<String>,
     root: PathBuf,
     relative_path: PathBuf,
 }
@@ -122,7 +126,8 @@ fn node_replays(
         (manifest.schema == 1 && manifest.publication_id == evaluated.publication_id)
             .then_some(manifest)
     })();
-    let sealed = evaluated.publication_id.is_some();
+    let publication_id = evaluated.publication_id.clone();
+    let sealed = publication_id.is_some();
     let hashed_manifest = evaluated.manifest_sha256.is_some();
     manifest
         .into_iter()
@@ -151,6 +156,7 @@ fn node_replays(
                 relative_path: artifact.path,
                 wire_checksum,
                 sha256,
+                publication_id: publication_id.clone(),
             })
         })
 }
@@ -383,7 +389,7 @@ impl History {
         }
     }
 
-    pub fn scan(&mut self, campaign: &Campaign) -> Details {
+    pub fn scan(&mut self, campaign: &Campaign, requested_page: usize) -> Details {
         let path = campaign.path.join("events.jsonl");
         if self.path != path {
             *self = Self {
@@ -418,16 +424,28 @@ impl History {
             .filter_map(|(&id, node)| Some((id, node.evaluated.as_ref()?)))
             .collect();
         evaluated.sort_unstable_by_key(|(_, entry)| std::cmp::Reverse(entry.order));
-        Details {
+        let mut details = Details {
             loading: false,
             last_event: self.last_event,
             report: self.report.clone(),
-            replays: evaluated
-                .into_iter()
-                .flat_map(|(id, entry)| node_replays(&campaign.path, id, entry))
-                .take(4)
-                .collect(),
+            ..Details::default()
+        };
+        let replays = evaluated
+            .into_iter()
+            .flat_map(|(id, entry)| node_replays(&campaign.path, id, entry));
+        for (index, replay) in replays.enumerate() {
+            let page = index / REPLAYS_PER_PAGE;
+            if page > requested_page {
+                details.more_replays = true;
+                break;
+            }
+            if page != details.replay_page {
+                details.replay_page = page;
+                details.replays.clear();
+            }
+            details.replays.push(replay);
         }
+        details
     }
 }
 
@@ -484,13 +502,13 @@ mod tests {
         assert_eq!(campaigns[0].id, "external-rts");
         assert_eq!(campaigns[0].goal, "Compare two openings");
         let mut history = History::default();
-        let state = history.scan(&campaigns[0]);
+        let state = history.scan(&campaigns[0], 0);
         assert_eq!(state.last_event, Some("Кампания завершена"));
         assert_eq!(state.report.unwrap().verdict, "Same score on new maps");
 
         journal.push(b'\n');
         fs::write(&path, journal).unwrap();
-        let state = history.scan(&campaigns[0]);
+        let state = history.scan(&campaigns[0], 0);
         assert_eq!(state.last_event, Some("Кампания открыта"));
         assert!(state.report.is_none());
         fs::remove_dir_all(&root).unwrap();
@@ -528,8 +546,8 @@ mod tests {
             path: run.clone(),
             goal: String::new(),
         };
-        assert!(history.scan(&campaign).loading);
-        let state = history.scan(&campaign);
+        assert!(history.scan(&campaign, 0).loading);
+        let state = history.scan(&campaign, 0);
         assert_eq!(state.replays.len(), 1);
         assert_eq!(
             state.replays[0].path(),
@@ -539,7 +557,7 @@ mod tests {
         let retry = r#"{"type":"node_reset","data":{"node_id":0,"generation":0}}"#;
         journal.push_str(&format!("{retry}\n{evaluated}\n"));
         fs::write(&events, &journal).unwrap();
-        assert!(history.scan(&campaign).replays.is_empty());
+        assert!(history.scan(&campaign, 0).replays.is_empty());
 
         let id = "0011223344556677889900aabbccddee";
         let selected = serde_json::json!({"schema":1,"publication_id":id,"artifacts":[{
@@ -560,20 +578,61 @@ mod tests {
         }});
         journal.push_str(&format!("{receipt}\n{evaluated}\n"));
         fs::write(&events, &journal).unwrap();
-        let state = history.scan(&campaign);
+        let state = history.scan(&campaign, 0);
         assert_eq!(state.replays.len(), 1);
         assert_eq!(state.replays[0].label, "№0 · Retry");
         assert_eq!(state.replays[0].wire_checksum, Some(0x0011223344556677));
         assert_eq!(state.replays[0].sha256, Some(sha256(b"")));
         fs::write(&published_path, format!("{published_bytes}\n")).unwrap();
-        assert!(history.scan(&campaign).replays.is_empty());
+        assert!(history.scan(&campaign, 0).replays.is_empty());
         fs::write(&published_path, published_bytes).unwrap();
-        assert_eq!(history.scan(&campaign).replays.len(), 1);
+        assert_eq!(history.scan(&campaign, 0).replays.len(), 1);
 
         let tombstone = r#"{"type":"node_tombstoned","data":{"node_ids":[0]}}"#;
         journal.push_str(&format!("{tombstone}\n{receipt}\n"));
         fs::write(&events, &journal).unwrap();
-        assert!(history.scan(&campaign).replays.is_empty());
+        assert!(history.scan(&campaign, 0).replays.is_empty());
+        fs::remove_dir_all(run).unwrap();
+    }
+
+    #[test]
+    fn older_evaluations_remain_accessible_and_removing_a_page_clamps_the_selection() {
+        let run = std::env::temp_dir().join(format!("rts-looplab-replay-pages-{}", std::process::id()));
+        for id in 0..2 {
+            let node = run.join("nodes").join(format!("node_{id}"));
+            fs::create_dir_all(&node).unwrap();
+            fs::write(node.join("game.rtsr"), b"fixture").unwrap();
+            let artifacts: Vec<_> = (0..REPLAYS_PER_PAGE)
+                .map(|index| serde_json::json!({
+                    "format":"rts-vox/rtslab01", "kind":"replay", "label":format!("Реплей {index}"),
+                    "path":"game.rtsr"
+                }))
+                .collect();
+            fs::write(node.join("looplab-artifacts.json"),
+                serde_json::json!({"schema":1,"artifacts":artifacts}).to_string()).unwrap();
+        }
+        let events = run.join("events.jsonl");
+        let mut journal = (0..3).map(|id| {
+            serde_json::json!({"type":"node_evaluated","data":{"node_id":id,"metric":1}}).to_string()
+        }).collect::<Vec<_>>().join("\n");
+        journal.push('\n');
+        fs::write(&events, &journal).unwrap();
+        let campaign = Campaign { id: "fixture".into(), path: run.clone(), goal: String::new() };
+        let mut history = History::default();
+        let newest = history.scan(&campaign, 0);
+        assert!(newest.more_replays);
+        assert_eq!(newest.replays.len(), REPLAYS_PER_PAGE);
+        assert_eq!(newest.replays[0].label, "№1 · Реплей 0");
+        let older = history.scan(&campaign, 1);
+        assert_eq!(older.replay_page, 1);
+        assert!(!older.more_replays);
+        assert_eq!(older.replays.len(), REPLAYS_PER_PAGE);
+        assert_eq!(older.replays[0].label, "№0 · Реплей 0");
+
+        journal.push_str("{\"type\":\"node_tombstoned\",\"data\":{\"node_ids\":[0]}}\n");
+        fs::write(&events, &journal).unwrap();
+        let remaining = history.scan(&campaign, 1);
+        assert_eq!(remaining, Details { last_event: newest.last_event, more_replays: false, ..newest });
         fs::remove_dir_all(run).unwrap();
     }
 

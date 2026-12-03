@@ -47,6 +47,7 @@ pub(crate) enum Action {
     CampaignSelect(usize),
     CampaignFolder,
     CampaignOpen,
+    CampaignReplayPage(i8),
     CampaignReplay(usize),
     Stop,
     ActiveRun,
@@ -110,9 +111,16 @@ pub(super) struct BattleFollow {
 struct Scan {
     history: Option<std::io::Result<Vec<Entry>>>,
     campaigns: Option<std::io::Result<Vec<campaign::Campaign>>>,
-    campaign_details: Option<(String, campaign::Details, campaign::History)>,
+    campaign_details: Option<CampaignScan>,
     selected: Option<Delta>,
     pinned: Option<Delta>,
+}
+
+struct CampaignScan {
+    id: String,
+    requested_page: usize,
+    details: campaign::Details,
+    history: campaign::History,
 }
 
 struct ReplayLoad {
@@ -153,6 +161,7 @@ pub struct Training {
     campaigns: Vec<campaign::Campaign>,
     campaigns_error: Option<String>,
     campaign_page: usize,
+    campaign_replay_page: usize,
     campaign_id: Option<String>,
     campaign_details: Option<campaign::Details>,
     campaign_history: Option<campaign::History>,
@@ -238,6 +247,7 @@ impl Training {
             campaigns: Vec::new(),
             campaigns_error: None,
             campaign_page: 0,
+            campaign_replay_page: 0,
             campaign_id: None,
             campaign_details: None,
             campaign_history: None,
@@ -523,7 +533,6 @@ impl Training {
     }
 
     fn poll(&mut self) -> bool {
-        let now = Instant::now();
         let scan = self.scan.get_mut().unwrap();
         let update = match scan.as_ref().map(Receiver::try_recv) {
             Some(Ok(delta)) => {
@@ -536,6 +545,13 @@ impl Training {
             }
             _ => None,
         };
+        let changed = update.is_some_and(|update| self.apply_scan(update));
+        self.start_scan(Instant::now());
+        changed
+    }
+
+    fn start_scan(&mut self, now: Instant) {
+        let scan = self.scan.get_mut().unwrap();
         if scan.is_none()
             && self
                 .last_poll
@@ -557,6 +573,7 @@ impl Training {
                         .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
             });
             let campaign_id = self.campaign_id.clone();
+            let requested_page = self.campaign_replay_page;
             let mut campaign_history = campaign_root.as_ref()
                 .and_then(|_| self.campaign_history.take())
                 .unwrap_or_default();
@@ -592,7 +609,11 @@ impl Training {
                                 .find(|item| Some(&item.id) == campaign_id.as_ref())
                                 .or_else(|| items.first())
                         })
-                        .map(|item| (item.id.clone(), campaign_history.scan(item), campaign_history));
+                        .map(|item| {
+                            let page = if campaign_id.as_ref() == Some(&item.id) { requested_page } else { 0 };
+                            let details = campaign_history.scan(item, page);
+                            CampaignScan { id: item.id.clone(), requested_page: page, details, history: campaign_history }
+                        });
                     let _ = sender.send(Scan {
                         campaigns,
                         campaign_details,
@@ -610,7 +631,9 @@ impl Training {
                 });
             }
         }
-        let Some(update) = update else { return false };
+    }
+
+    fn apply_scan(&mut self, update: Scan) -> bool {
         let mut changed = false;
         if let Some(result) = update.campaigns {
             match result {
@@ -623,6 +646,8 @@ impl Training {
                     if self.selected_campaign().is_none() {
                         self.campaign_id = self.campaigns.first().map(|item| item.id.clone());
                         self.campaign_details = None;
+                        self.campaign_replay_page = 0;
+                        self.cancel_replay_load();
                     }
                     self.campaign_page = self
                         .campaign_page
@@ -635,15 +660,20 @@ impl Training {
                 }
             }
         }
-        if let Some((id, details, history)) = update.campaign_details {
-            if self.campaign_id.as_ref() == Some(&id) {
-                self.campaign_history = Some(history);
-                if details.loading {
+        if let Some(result) = update.campaign_details {
+            if self.campaign_id.as_ref() == Some(&result.id) {
+                self.campaign_history = Some(result.history);
+                if result.details.loading || self.campaign_replay_page != result.requested_page {
                     self.last_campaign_scan = None;
                 }
-                if self.campaign_details.as_ref() != Some(&details) {
-                    self.campaign_details = Some(details);
-                    changed = true;
+                if self.campaign_replay_page == result.requested_page {
+                    if !result.details.loading {
+                        self.campaign_replay_page = result.details.replay_page;
+                    }
+                    if self.campaign_details.as_ref() != Some(&result.details) {
+                        self.campaign_details = Some(result.details);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1051,6 +1081,7 @@ impl Training {
                 if let Some(item) = self.campaigns.get(index)
                     .filter(|item| self.campaign_id.as_ref() != Some(&item.id)) {
                     self.campaign_id = Some(item.id.clone());
+                    self.campaign_replay_page = 0;
                     self.cancel_replay_load();
                     self.notice.clear();
                     self.campaign_details = None;
@@ -1070,11 +1101,26 @@ impl Training {
                     .ok_or("Укажите LOOPLAB_HARNESS_URL")?;
                 open_url(&url)?;
             }
+            Action::CampaignReplayPage(delta) => {
+                if let Some(details) = self.visible_replay_page() {
+                    let page = details.replay_page;
+                    let next = match delta {
+                        -1 if page > 0 => page - 1,
+                        1 if details.more_replays => page + 1,
+                        _ => return Ok(()),
+                    };
+                    self.campaign_replay_page = next;
+                    self.cancel_replay_load();
+                    self.notice.clear();
+                    self.last_campaign_scan = None;
+                    self.last_poll = None;
+                }
+            }
             Action::CampaignReplay(index) => {
                 if self.replay_load.is_some() {
                     return Ok(());
                 }
-                let recording = self.campaign_details.as_ref()
+                let recording = self.visible_replay_page()
                     .and_then(|details| details.replays.get(index))
                     .ok_or("Запись боя больше не доступна")?;
                 self.pending_replay = Some(recording.clone());
@@ -1690,6 +1736,11 @@ fn open_run_file(run: &Path, file: &Path) -> Result<(), String> {
 }
 
 impl Training {
+    fn visible_replay_page(&self) -> Option<&campaign::Details> {
+        self.campaign_details.as_ref()
+            .filter(|details| !details.loading && details.replay_page == self.campaign_replay_page)
+    }
+
     fn cancel_replay_load(&mut self) {
         self.pending_replay = None;
         if let Some(load) = &mut self.replay_load {
@@ -1730,7 +1781,7 @@ impl Training {
             Err(TryRecvError::Disconnected) => Err("Не удалось загрузить запись боя".into()),
         };
         let recording = self.replay_load.take()?.recording?;
-        if !self.campaign_details.as_ref().is_some_and(|details| details.replays.contains(&recording)) {
+        if !self.visible_replay_page().is_some_and(|details| details.replays.contains(&recording)) {
             return Some(Err("Запись боя больше не доступна".into()));
         }
         Some(result)
@@ -1907,6 +1958,7 @@ pub fn update(
         }
         dirty = true;
     }
+    dirty |= training.poll();
     if let Some(result) = training.poll_replay_load() {
         training.notice.clear();
         match result.and_then(|replay| lab.open_training_replay(replay)) {
@@ -1973,16 +2025,20 @@ pub fn update(
             });
         }
     }
-    dirty |= training.poll();
     if training.fixture && !training.fixture_focus {
         if training.campaigns_open {
-            if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-looplab-replay") {
-                if training.action(Action::CampaignReplay(0)).is_ok() {
+            let capture_page = std::env::var("RTS_ML_CAPTURE_REPLAY_PAGE").ok()
+                .and_then(|value| value.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+            if let Some(details) = training.visible_replay_page() {
+                if details.replay_page < capture_page && details.more_replays {
+                    let _ = training.action(Action::CampaignReplayPage(1));
+                    dirty = true;
+                } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() != Ok("ml-training-looplab-replay") {
+                    training.fixture_focus = true;
+                } else if training.action(Action::CampaignReplay(0)).is_ok() {
                     training.fixture_focus = true;
                     return;
                 }
-            } else {
-                training.fixture_focus = training.campaign_details.as_ref().is_some_and(|details| !details.loading);
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
             if training.selected.caught_up && training.battle_checkpoint(None).is_some() {
@@ -2125,6 +2181,35 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_page_navigation_ignores_outdated_scans_and_clamps_to_available_replays() {
+        let mut training = Training::new(TextFont::default());
+        training.campaign_id = Some("fixture".into());
+        training.campaign_details = Some(campaign::Details { more_replays: true, ..default() });
+        training.action(Action::CampaignReplayPage(1)).unwrap();
+        assert_eq!(training.campaign_replay_page, 1);
+        assert!(training.visible_replay_page().is_none());
+        assert!(training.action(Action::CampaignReplay(0)).is_err());
+        let scan = |requested_page| Scan {
+            history: None,
+            campaigns: None,
+            campaign_details: Some(CampaignScan {
+                id: "fixture".into(),
+                requested_page,
+                details: campaign::Details::default(),
+                history: campaign::History::default(),
+            }),
+            selected: None,
+            pinned: None,
+        };
+        training.apply_scan(scan(0));
+        assert_eq!(training.campaign_replay_page, 1);
+        assert!(training.visible_replay_page().is_none());
+        training.apply_scan(scan(1));
+        assert_eq!(training.campaign_replay_page, 0);
+        assert!(training.visible_replay_page().is_some());
+    }
 
     #[test]
     fn training_comparison_picks_a_compatible_reference_and_swaps_the_delta() {

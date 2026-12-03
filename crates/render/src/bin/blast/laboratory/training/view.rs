@@ -699,9 +699,20 @@ fn campaigns(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: b
             }
             if !details.replays.is_empty() {
                 heading(p, t, "Записи боёв · 3D");
+                let ready = t.visible_replay_page().is_some();
+                if details.replay_page > 0 || details.more_replays {
+                    p.spawn(row()).with_children(|p| {
+                        button(p, t, "‹ Назад", Action::CampaignReplayPage(-1), false,
+                            ready && details.replay_page > 0);
+                        text(p, t, format!("Страница {}", t.campaign_replay_page + 1), 13., theme::MUTED);
+                        button(p, t, "Дальше ›", Action::CampaignReplayPage(1), false,
+                            ready && details.more_replays);
+                    });
+                }
                 p.spawn(row()).with_children(|p| {
                     for (i, replay) in details.replays.iter().enumerate() {
-                        button(p, t, replay.label.as_str(), Action::CampaignReplay(i), false, true);
+                        button(p, t, replay.label.as_str(), Action::CampaignReplay(i), false,
+                            ready && t.replay_load.is_none());
                     }
                 });
             }
