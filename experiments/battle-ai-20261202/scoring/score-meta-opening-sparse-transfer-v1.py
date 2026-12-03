@@ -58,10 +58,11 @@ def plan(path, actions):
     return path
 
 
-def execute(seed, mixed, paths, name, options, opponent="v18", family=None):
+def execute(seed, mixed, paths, name, options, opponent="v18", family=None, *,
+            worker=WORKER, action_count=len(corpus.ACTIONS)):
     roster = absolute.ROSTERS[mixed]
     table = Path(f"sparse-opening-{seed}-{roster}-{name}.tsv")
-    command = [str(WORKER), "--rollout-meta", str(paths["v18"]), str(paths[opponent]), str(table), "-",
+    command = [str(worker), "--rollout-meta", str(paths["v18"]), str(paths[opponent]), str(table), "-",
                str(seed), "1", "0", str(transfer.STOCK), "--meta-order-actions",
                f"--meta-order-ticks={corpus.ORDER_TICKS}", *options]
     if mixed:
@@ -80,14 +81,14 @@ def execute(seed, mixed, paths, name, options, opponent="v18", family=None):
             raise
         prefix = "META_ORDER_FEATURES" if name == "features" else "META_ACTIONS"
         count = 4 if family else 20
-        if child.returncode or stdout.strip() != f"{prefix} {count} {len(corpus.ACTIONS)}":
+        if child.returncode or stdout.strip() != f"{prefix} {count} {action_count}":
             raise RuntimeError(f"{table.stem}: {child.returncode}: {stdout[-400:]} {stderr[-800:]}")
         cpu = transfer.contact.cpu_time(child)
     rows = load_rows(table)
     for arena, side, action in rows:
         found = transfer.ARENA.fullmatch(arena)
         assert found and int(found[3]) == seed and found[2] in transfer.FAMILIES
-        assert side in transfer.SIDES and 0 <= action < len(corpus.ACTIONS)
+        assert side in transfer.SIDES and 0 <= action < action_count
     metadata = dict(table=table.name, sha256=transfer.digest(table), rows=len(rows), cpu_seconds=cpu,
                     wall_seconds=perf_counter() - wall)
     return rows, metadata

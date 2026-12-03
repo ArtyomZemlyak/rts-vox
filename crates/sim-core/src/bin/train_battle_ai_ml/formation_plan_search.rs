@@ -370,6 +370,7 @@ const NAMES: [&str; 9] = [
 pub(in super::super) const META_ORDER_ACTIONS: [&str; 6] = [
     "focus", "left", "right", "pressure", "cover", "joint-salvo-live",
 ];
+pub(in super::super) const META_COMBINED_ROUTES: [&str; 4] = ["left", "right", "pressure", "cover"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub(in super::super) struct OpeningOrderPolicy {
@@ -385,20 +386,48 @@ impl OpeningOrderPolicy {
         ticks: u32,
         action: usize,
     ) -> Option<Self> {
-        let name = META_ORDER_ACTIONS[action];
+        if META_ORDER_ACTIONS.get(action) == Some(&"joint-salvo-live") {
+            return Self::from_branches(&[], action);
+        }
+        Self::from_branches(&branches(world, observation, allied, ticks), action)
+    }
+
+    pub(in super::super) fn all(
+        world: &BlastRange,
+        observation: &Observation,
+        allied: bool,
+        ticks: u32,
+        count: usize,
+    ) -> impl Iterator<Item = Option<Self>> {
+        let branches = branches(world, observation, allied, ticks);
+        (0..count).map(move |action| Self::from_branches(&branches, action))
+    }
+
+    fn from_branches(branches: &[Branch], action: usize) -> Option<Self> {
+        let combined = action >= META_ORDER_ACTIONS.len();
+        let name = if combined {
+            META_COMBINED_ROUTES[action - META_ORDER_ACTIONS.len()]
+        } else {
+            META_ORDER_ACTIONS[action]
+        };
+        let salvo = Targeting::CooperativeSalvo { initial: [None; 4] };
         let plan = if name == "joint-salvo-live" {
             Plan {
                 strategy: Strategy::Focus,
                 routes: Vec::new(),
                 features: [0; super::INPUTS],
-                targeting: Targeting::CooperativeSalvo { initial: [None; 4] },
+                targeting: salvo,
                 move_while_reloading: false,
             }
         } else {
-            branches(world, observation, allied, ticks)
-                .into_iter()
-                .find(|branch| branch.name == name)?
-                .plan
+            let mut plan = branches.iter().find(|branch| branch.name == name)?.plan.clone();
+            if combined {
+                if plan.routes.is_empty() {
+                    return None;
+                }
+                plan.targeting = salvo;
+            }
+            plan
         };
         Some(Self { plan, previous_target: None })
     }
@@ -447,19 +476,18 @@ impl OpeningOrderPolicy {
         observation: &Observation,
         allied: bool,
     ) -> Vec<Decision> {
-        if matches!(self.plan.targeting, Targeting::CooperativeSalvo { .. }) {
-            let mut proposals = Vec::new();
-            targeting::update_salvo(world, observation, allied, &mut proposals);
-            return proposals;
-        }
-        proposed_orders(
+        let mut proposals = proposed_orders(
             world,
             observation,
             allied,
             &self.plan.routes,
             &mut self.previous_target,
             self.plan.targeting,
-        )
+        );
+        if matches!(self.plan.targeting, Targeting::CooperativeSalvo { .. }) {
+            targeting::update_salvo_with_moves(world, observation, allied, &mut proposals);
+        }
+        proposals
     }
 }
 

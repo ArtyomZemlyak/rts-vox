@@ -1,0 +1,57 @@
+{
+  "worker": "b6df60e905565e44d8ef4a9ae8cdb3bc33117af191b76f47eccd75cd938b6fb8",
+  "previous_worker": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+  "optimized_binary_tests": 28,
+  "test_sha256": "8ed058e551e400842c41255ea04bdaf982878ad78667b554b59e2783e78d91c8",
+  "raw_smoke_sha256": "72a26fa444be9433bd94b2bde2a0e0d570a10c6d69454b24af33284e1d6ea9ba",
+  "descriptor_benchmark_sha256": "81afecf2a85ec30408704a981685b12e0de0c31a26d9d20567eeb6eff7dc5539",
+  "descriptor_benchmark": {
+    "table_sha256": "a9c1bc3c526343cc93f5509ad482a60c137fcc74693e37365084794ff66e9d86",
+    "runs": {
+      "old": [
+        5.15625,
+        5.6875
+      ],
+      "cached": [
+        5.0625,
+        5.046875
+      ]
+    },
+    "median_cpu_seconds": {
+      "old": 5.421875,
+      "cached": 5.0546875
+    }
+  },
+  "scopes": [
+    {
+      "family": "shield",
+      "movement": {
+        "8": 4,
+        "9": 4,
+        "10": 2,
+        "11": 2
+      },
+      "attack": {
+        "8": 2,
+        "9": 2,
+        "11": 2,
+        "10": 1
+      },
+      "preview_rows": 12
+    },
+    {
+      "family": "open",
+      "movement": {
+        "8": 4,
+        "9": 4,
+        "10": 2,
+        "11": 2
+      },
+      "attack": {
+        "8": 3,
+        "9": 3
+      },
+      "preview_rows": 12
+    }
+  ]
+}

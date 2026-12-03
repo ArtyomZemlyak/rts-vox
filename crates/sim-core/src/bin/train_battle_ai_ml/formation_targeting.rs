@@ -111,7 +111,7 @@ pub(super) fn append_assignment_sweep(
         own,
         enemies,
         shooters,
-    }) = prepare(world, observation, allied, model)
+    }) = prepare(world, observation, allied, model, &[])
     else {
         return;
     };
@@ -239,6 +239,7 @@ fn prepare<'a>(
     observation: &'a Observation,
     allied: bool,
     model: &Tuning,
+    moving: &[Decision],
 ) -> Option<PreparedSalvo<'a>> {
     let (own, foes): (Vec<_>, Vec<_>) = observation
         .units
@@ -278,6 +279,9 @@ fn prepare<'a>(
         .collect();
     let mut shooters = Vec::new();
     for (actor, reload, ordinary) in available {
+        if moving.iter().any(|proposal| proposal.actor == actor.id) {
+            continue;
+        }
         let nearby = |units: &[&UnitObservation]| {
             units
                 .iter()
@@ -367,6 +371,25 @@ pub(in super::super) fn update_salvo(
     allied: bool,
     proposals: &mut Vec<Decision>,
 ) {
+    update_salvo_plan(world, observation, allied, proposals, false);
+}
+
+pub(super) fn update_salvo_with_moves(
+    world: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    proposals: &mut Vec<Decision>,
+) {
+    update_salvo_plan(world, observation, allied, proposals, true);
+}
+
+fn update_salvo_plan(
+    world: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    proposals: &mut Vec<Decision>,
+    keep_moves: bool,
+) {
     let Some(PreparedSalvo {
         shooters, enemies, ..
     }) = prepare(
@@ -374,6 +397,7 @@ pub(in super::super) fn update_salvo(
         observation,
         allied,
         world.battle_ai_ml_tuning(allied),
+        if keep_moves { proposals.as_slice() } else { &[] },
     )
     else {
         return;
@@ -406,7 +430,7 @@ pub(super) fn append_joint_targets(
         own,
         enemies,
         shooters,
-    }) = prepare(world, observation, allied, model)
+    }) = prepare(world, observation, allied, model, &[])
     else {
         return;
     };
@@ -679,7 +703,7 @@ fn append_response(
     if incoming.is_empty() {
         return;
     }
-    let prepared = prepare(world, observation, allied, model);
+    let prepared = prepare(world, observation, allied, model, &[]);
     let early_escape = options.early_escape
         && cooling.is_none()
         && prepared.as_ref().is_none_or(|salvo| salvo.shooters.is_empty());
