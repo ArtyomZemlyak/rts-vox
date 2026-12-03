@@ -106,6 +106,9 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
         Ok(true) => {
             scene.paused = true;
             lab.notice = "Воспроизведение завершено".into();
+            if lab.training_sample.is_some() {
+                lab.training_sample_done = Some(std::time::Instant::now());
+            }
             if lab.training_capture_play() {
                 lab.training_capture_ready = true;
             }
@@ -395,6 +398,8 @@ pub struct Laboratory {
     training_open: bool,
     training_battle: Option<training::BattleRequest>,
     training_replay_pending: bool,
+    training_sample: Option<training::BattleSample>,
+    training_sample_done: Option<std::time::Instant>,
     training_battle_follow: Option<training::BattleFollow>,
     training_capture: bool,
     training_capture_ready: bool,
@@ -461,6 +466,8 @@ impl Laboratory {
             training_open: false,
             training_battle: None,
             training_replay_pending: false,
+            training_sample: None,
+            training_sample_done: None,
             training_battle_follow: None,
             training_capture: false,
             training_capture_ready: false,
@@ -478,11 +485,17 @@ impl Laboratory {
     fn training_capture_play(&self) -> bool {
         self.training_capture && std::env::var_os("RTS_ML_CAPTURE_REPLAY_PLAY").is_some()
     }
-    fn open_training_replay(&mut self, replay: replay::Replay) -> Result<(), String> {
+    fn open_training_replay(
+        &mut self,
+        replay: replay::Replay,
+        sample: Option<training::BattleSample>,
+    ) -> Result<(), String> {
         if self.replay.recording {
             return Err("Сначала остановите запись".into());
         }
         self.replay = replay;
+        self.training_sample = sample;
+        self.training_sample_done = None;
         self.training_open = false;
         self.training_replay_pending = true;
         self.training_battle_follow = None;
@@ -772,6 +785,8 @@ fn open_training_battle(
         run: request.run.clone(),
         loaded: request.weights.clone(),
     });
+    lab.training_sample = None;
+    lab.training_sample_done = None;
     Ok(())
 }
 
@@ -1587,7 +1602,10 @@ pub fn actions(
                     edit.zoom = battle_ai::CAMERA_ZOOM;
                     edit.orbit = 0.;
                     edit.pitch = 0.;
-                    if lab.training_capture_play() {
+                    if let Some(sample) = &lab.training_sample {
+                        println!("TRAINING_DUEL {}", sample.label);
+                    }
+                    if lab.training_capture_play() || lab.training_sample.is_some() {
                         lab.replay_motion(&mut scene, LabAction::ReplayPlay);
                     } else if lab.training_capture {
                         lab.training_capture_ready = true;
@@ -1712,6 +1730,8 @@ pub fn actions(
             continue;
         }
         if action == LabAction::Back {
+            lab.training_sample = None;
+            lab.training_sample_done = None;
             if lab.replay.recording {
                 let _ = lab.replay.stop(&mut scene.sim);
             }
@@ -1857,7 +1877,11 @@ pub fn actions(
                 }
                 lab.replay.start(&mut scene.sim)
             } {
-                Ok(()) => lab.notice = "Запись начата".into(),
+                Ok(()) => {
+                    lab.training_sample = None;
+                    lab.training_sample_done = None;
+                    lab.notice = "Запись начата".into();
+                }
                 Err(e) => lab.notice = e,
             },
             LabAction::ReplayStop => match lab.replay.stop(&mut scene.sim) {
@@ -1881,6 +1905,8 @@ pub fn actions(
                 };
                 match lab.replay.open(delta) {
                     Ok(path) => {
+                        lab.training_sample = None;
+                        lab.training_sample_done = None;
                         let start = lab.replay.bounds().unwrap().0;
                         scene.paused = true;
                         lab.step_requested = false;
@@ -1901,6 +1927,8 @@ pub fn actions(
             }
             LabAction::ReplayLeave => {
                 lab.replay.leave();
+                lab.training_sample = None;
+                lab.training_sample_done = None;
                 lab.battle_ai.cancel_step();
                 if battle_ai::active(&lab) && scene.sim.battle_ai_trace().is_none() {
                     lab.battle_ai.reset();
@@ -1909,6 +1937,7 @@ pub fn actions(
                 lab.notice = "Можно продолжить симуляцию с текущего состояния".into();
             }
             LabAction::ReplaySeek(tick) => {
+                lab.training_sample_done = None;
                 scene.paused = true;
                 lab.step_requested = false;
                 lab.launch.clear();
@@ -1919,6 +1948,7 @@ pub fn actions(
                 }
             }
             LabAction::ReplayJump(delta) => {
+                lab.training_sample_done = None;
                 if let Some((a, b)) = lab.replay.bounds() {
                     let at = lab
                         .replay

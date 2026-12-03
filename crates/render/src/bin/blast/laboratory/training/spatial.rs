@@ -443,6 +443,7 @@ pub(crate) enum Control {
     Walker(usize),
     Run,
     Play,
+    Speed(u8),
     Step(i32),
     Event(i8),
     Difference,
@@ -480,6 +481,8 @@ pub(super) struct Stage {
     pub running: bool,
     pub playing: bool,
     pub autoplay: bool,
+    pub speed: u8,
+    pub completed: bool,
     pub tick: u32,
     phase: f32,
     yaw: f32,
@@ -512,6 +515,8 @@ impl Default for Stage {
             running: false,
             playing: false,
             autoplay: false,
+            speed: 1,
+            completed: false,
             tick: 0,
             phase: 0.,
             yaw: -0.72,
@@ -608,6 +613,7 @@ impl Stage {
     fn launch(&mut self, work: impl FnOnce() -> Result<Pair, String> + Send + 'static) {
         self.pair = None;
         self.playing = false;
+        self.completed = false;
         self.running = true;
         self.message = "Симулятор записывает две попытки…".into();
         let (tx, rx) = mpsc::channel();
@@ -678,10 +684,12 @@ impl Stage {
                     if self.tick >= pair.last() {
                         self.tick = pair.first();
                     }
+                    self.completed = false;
                     self.phase = 0.;
                     self.playing = !self.playing;
                 }
             }
+            Control::Speed(speed) => self.speed = speed,
             Control::Step(delta) => self.seek(self.tick.saturating_add_signed(delta)),
             Control::Difference => {
                 if let Some(tick) = self.difference() {
@@ -738,6 +746,7 @@ impl Stage {
             self.tick = tick.clamp(first, last);
         }
         self.playing = false;
+        self.completed = false;
         self.phase = 0.;
     }
 
@@ -746,11 +755,12 @@ impl Stage {
         if !self.playing {
             return;
         }
-        self.phase += dt.min(0.25) * pair.rate as f32;
+        self.phase += dt.min(0.25) * pair.rate as f32 * f32::from(self.speed);
         let steps = self.phase.floor() as u32;
         self.phase -= steps as f32;
         self.tick = self.tick.saturating_add(steps).min(pair.last());
         self.playing = self.tick < pair.last();
+        self.completed = !self.playing;
     }
 
     fn label(&self, field: &LiveText) -> String {

@@ -534,6 +534,10 @@ def main() -> None:
 
     t_qat = time.perf_counter()
     lab.stage("qat", "MotorHead, LimpHead и FootholdHead учатся на примерах", args.qat_epochs)
+    if lab.run_directory() is not None:
+        starting = args.report_dir / "checkpoint-start.ron"
+        server.save_ron(starting, init_genome if init_genome is not None else net.export_quantized_genome(init_scalars))
+        lab.artifact(starting, "Стартовый пакет" if init_genome is not None else "До обучения", "qat", 0, "checkpoint")
     for ep in range(1, args.qat_epochs + 1):
         opt.zero_grad()
 
@@ -772,10 +776,11 @@ def main() -> None:
                         incumbent_x = fav_v.copy()
                         improved = True
 
-                    if improved and lab.run_directory() is not None:
+                    if (improved or g in (1, n_gens) or g % 5 == 0) and lab.run_directory() is not None:
                         preview = args.report_dir / f"preview-{stage_name}-{g:04d}.ron"
                         server.save_ron(preview, quantize_vec(incumbent_x, lo, hi))
-                        lab.artifact(preview, "Лидер для живого 3D-просмотра", stage_name, g, "checkpoint")
+                        label = "Новый лидер" if improved else "Лидер без улучшения"
+                        lab.artifact(preview, label, stage_name, g, "checkpoint")
 
                     hold = (
                         server.eval_batch("HOLDOUT", [quantize_vec(incumbent_x, lo, hi)])[0]

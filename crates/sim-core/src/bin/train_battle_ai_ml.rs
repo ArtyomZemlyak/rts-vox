@@ -919,22 +919,51 @@ fn benchmark_match(
         }
         gated_to_rules = close_start || !model.is_active();
     }
-    let initial = replay.map(|_| (range.snapshot(), range.config, range.tick));
-    let final_range = simulate_controlled_world(range, arena.ticks, None, None, None);
-    if let Some((path, (snapshot, config, start))) = replay.zip(initial) {
-        let tape = Tape {
-            snapshot,
-            config,
-            start,
-            end: final_range.tick,
-            records: Vec::new(),
-            end_hash: final_range.state_hash(),
-        };
+    let final_range = if let Some(path) = replay {
+        let (world, tape) = record_match(range, arena.ticks);
         if let Err(error) = save_replay_tape(path, &tape) {
             eprintln!("benchmark replay {}: {error}", path.display());
         }
-    }
+        world
+    } else {
+        simulate_controlled_world(range, arena.ticks, None, None, None)
+    };
     (assess_match(&final_range, allied), gated_to_rules)
+}
+
+fn record_match(range: BlastRange, ticks: u32) -> (BlastRange, Tape) {
+    let (snapshot, config, start) = (range.snapshot(), range.config, range.tick);
+    let world = simulate_controlled_world(range, ticks, None, None, None);
+    let tape = Tape {
+        snapshot, config, start, end: world.tick,
+        records: Vec::new(), end_hash: world.state_hash(),
+    };
+    (world, tape)
+}
+
+fn record_training_duel<'a>(
+    arenas: &'a [SkirmishArena],
+    opponents: &[Arc<Tuning>],
+    input: &str,
+    version: u32,
+) -> Result<(&'a str, MatchOutcome), String> {
+    let arena = arenas.iter().find(|arena| arena.split == Split::Train)
+        .ok_or("no training arena")?;
+    let mut fields = input.splitn(3, '\t');
+    let (Some(path), Some(candidate), Some(reference)) =
+        (fields.next(), fields.next(), fields.next()) else {
+            return Err("expected path and two models".into());
+        };
+    let (reference, allied) = if let Some(index) = reference.strip_prefix('@') {
+        let index: usize = index.parse().map_err(|_| "invalid league opponent")?;
+        (Arc::clone(opponents.get(index).ok_or("league opponent not found")?), index % 2 == 0)
+    } else {
+        (Arc::new(tuning_from_vec(&parse_vec(reference), version)), true)
+    };
+    let world = restore_match(arena, Arc::new(tuning_from_vec(&parse_vec(candidate), version)), reference, allied);
+    let (world, tape) = record_match(world, arena.ticks);
+    save_replay_tape(Path::new(path), &tape).map_err(|error| error.to_string())?;
+    Ok((&arena.name, assess_match(&world, allied)))
 }
 
 fn save_replay_tape(path: &Path, tape: &Tape) -> std::io::Result<()> {
@@ -3889,12 +3918,13 @@ fn main() {
 
     // Persistent `--serve` mode for PyTorch QAT + League Self-Play `sep-CMA-ES`
     let mut opponents: Vec<Arc<Tuning>> = vec![Arc::new(Tuning::disabled_zero())];
+    let watch_arenas = std::cell::OnceCell::new();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     writeln!(
         out,
-        "READY arenas={} param_dim={} match_trace={}",
+        "READY arenas={} param_dim={} match_trace={} watch_replay=1",
         arenas.len(),
         PARAM_DIM,
         u8::from(!weights_only),
@@ -3908,7 +3938,24 @@ fn main() {
         if line.is_empty() || line == "QUIT" {
             break;
         }
-        if let Some(rest) = line.strip_prefix("ADD_HOF ") {
+        if let Some(rest) = line.strip_prefix("WATCH ") {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let view = if weights_only {
+                    watch_arenas.get_or_init(|| {
+                        procedural_arenas_for(20_261_123, 1, Split::Train, Deployment::Close, Some("ridge"))
+                    })
+                } else {
+                    &arenas
+                };
+                record_training_duel(view, &opponents, rest, version)
+            }));
+            match result {
+                Ok(Ok((arena, outcome))) => writeln!(out, "WATCHED\t{arena}\t{}\t{:.3}", outcome.win, outcome.score).unwrap(),
+                Ok(Err(error)) => writeln!(out, "ERROR {error}").unwrap(),
+                Err(_) => writeln!(out, "ERROR training replay simulation failed").unwrap(),
+            }
+            out.flush().unwrap();
+        } else if let Some(rest) = line.strip_prefix("ADD_HOF ") {
             let vals = parse_vec(rest);
             opponents.push(Arc::new(tuning_from_vec(&vals, version)));
             // Keep opponent pool bounded: [Rules, most recent 2 HOF checkpoints]

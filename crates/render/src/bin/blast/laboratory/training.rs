@@ -28,8 +28,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(crate) enum Action {
     Close,
     SpatialOpen(Option<usize>),
+    MotionVersion(usize, i8),
     SpatialFollow(bool),
     BattleOpen(Option<usize>),
+    BattleWatch(bool),
+    BattleSample(usize),
     Spatial(spatial::Control),
     Trainer(usize),
     Full(bool),
@@ -108,6 +111,22 @@ pub(super) struct BattleFollow {
     pub loaded: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BattleSample {
+    run: PathBuf,
+    index: usize,
+    path: PathBuf,
+    pub label: String,
+    pub league: bool,
+    follow: bool,
+}
+
+#[derive(Clone)]
+enum ReplaySource {
+    Campaign(campaign::ReplayArtifact),
+    Battle(BattleSample),
+}
+
 struct Scan {
     history: Option<std::io::Result<Vec<Entry>>>,
     campaigns: Option<std::io::Result<Vec<campaign::Campaign>>>,
@@ -124,8 +143,9 @@ struct CampaignScan {
 }
 
 struct ReplayLoad {
-    recording: Option<campaign::ReplayArtifact>,
+    recording: Option<ReplaySource>,
     receiver: Mutex<Receiver<Result<Replay, String>>>,
+    autoplay_next: bool,
 }
 
 #[derive(Resource)]
@@ -150,8 +170,9 @@ pub struct Training {
     spatial: spatial::Stage,
     spatial_follow: bool,
     spatial_loaded: Option<PathBuf>,
+    spatial_versions: [Option<usize>; 2],
     pending_battle: Option<BattleRequest>,
-    pending_replay: Option<campaign::ReplayArtifact>,
+    pending_replay: Option<ReplaySource>,
     replay_load: Option<ReplayLoad>,
     child: Option<(Child, PathBuf)>,
     child_trainer: Option<String>,
@@ -203,6 +224,40 @@ fn repo() -> Option<PathBuf> {
 }
 
 impl Training {
+    fn battle_samples(&self, league: bool) -> impl Iterator<Item = usize> + '_ {
+        let kind = if league { "battle-league" } else { "battle-preview" };
+        self.selected.artifacts.iter().enumerate()
+            .filter_map(move |(index, artifact)| (artifact.4 == kind).then_some(index))
+    }
+
+    fn battle_sample(&self, index: usize, follow: bool) -> Option<BattleSample> {
+        let artifact = self.selected.artifacts.get(index)?;
+        matches!(artifact.4.as_str(), "battle-preview" | "battle-league").then(|| BattleSample {
+            run: self.selected.path.clone(),
+            index,
+            path: artifact.0.clone(),
+            label: artifact.1.clone(),
+            league: artifact.4 == "battle-league",
+            follow,
+        })
+    }
+
+    fn choose_battle_sample(&mut self, index: usize, follow: bool) -> Result<(), String> {
+        if self.replay_load.is_none() {
+            let recording = self.battle_sample(index, follow).ok_or("Дуэль больше не доступна")?;
+            self.pending_replay = Some(ReplaySource::Battle(recording));
+        }
+        Ok(())
+    }
+
+    fn next_battle_sample(&self, current: &BattleSample) -> Option<BattleSample> {
+        if !current.follow || self.battle_sample(current.index, true).as_ref() != Some(current) {
+            return None;
+        }
+        let index = self.battle_samples(current.league).find(|&index| index > current.index)?;
+        self.battle_sample(index, true)
+    }
+
     fn new(font: TextFont) -> Self {
         let repo = repo();
         let root = std::env::var_os("RTS_ML_RUNS")
@@ -236,6 +291,7 @@ impl Training {
             spatial: spatial::Stage::default(),
             spatial_follow: false,
             spatial_loaded: None,
+            spatial_versions: [None; 2],
             pending_battle: None,
             pending_replay: None,
             replay_load: None,
@@ -997,12 +1053,27 @@ impl Training {
         match action {
             Action::Close => {}
             Action::SpatialOpen(artifact) => self.open_spatial(artifact)?,
+            Action::MotionVersion(side, delta) => {
+                if self.spatial.running {
+                    return Ok(());
+                }
+                if let Some(index) = self.adjacent_motion_version(side, delta) {
+                    let mut versions = self.spatial_versions;
+                    versions[side] = Some(index);
+                    self.show_spatial(versions, false)?;
+                }
+            }
             Action::BattleOpen(artifact) => {
                 self.pending_battle = Some(
                     self.battle_checkpoint(artifact)
                         .ok_or("Файл весов боевого ИИ недоступен")?,
                 );
             }
+            Action::BattleWatch(league) => {
+                let index = self.battle_samples(league).next().ok_or("Тренер ещё не записал бой")?;
+                self.choose_battle_sample(index, true)?;
+            }
+            Action::BattleSample(index) => self.choose_battle_sample(index, false)?,
             Action::SpatialFollow(follow) => {
                 self.spatial_follow = follow && self.live_motion_run();
                 self.spatial.autoplay = self.spatial_follow;
@@ -1123,7 +1194,7 @@ impl Training {
                 let recording = self.visible_replay_page()
                     .and_then(|details| details.replays.get(index))
                     .ok_or("Запись боя больше не доступна")?;
-                self.pending_replay = Some(recording.clone());
+                self.pending_replay = Some(ReplaySource::Campaign(recording.clone()));
             }
             Action::Stop => {
                 if self.child.is_some() {
@@ -1471,22 +1542,24 @@ impl Training {
     }
 
     fn refresh_spatial(&mut self) -> bool {
-        if !self.spatial_follow || !self.spatial.open || self.spatial.running {
+        if !self.spatial_follow || !self.spatial.open || self.spatial.running
+            || (self.spatial.ready() && !self.spatial.completed)
+        {
             return false;
+        }
+        let version = self.motion_index(&self.selected);
+        let latest = version.and_then(|index| self.motion_checkpoint(&self.selected, Some(index)))
+            .and_then(|input| input.weights);
+        if latest.is_some() && latest != self.spatial_loaded {
+            let baseline = self.spatial_versions[1].or_else(|| self.first_motion_version(version));
+            return self.show_spatial([version, baseline], true).is_ok();
         }
         if !self.live_motion_run() {
             self.spatial_follow = false;
             self.spatial.autoplay = false;
             return true;
         }
-        let latest = self
-            .motion_checkpoint(&self.selected, None)
-            .and_then(|input| input.weights);
-        if latest.is_none() || latest == self.spatial_loaded {
-            return false;
-        }
-        let _ = self.open_spatial(None);
-        true
+        false
     }
 
     fn battle_follow_step(
@@ -1541,6 +1614,12 @@ impl Training {
         })
     }
 
+    fn motion_index(&self, run: &Run) -> Option<usize> {
+        let checkpoints = run.artifacts.iter().enumerate().rev().filter(|(_, artifact)| artifact.4 == "checkpoint");
+        checkpoints.clone().find(|(_, artifact)| artifact.0 == Path::new("model.ron"))
+            .or_else(|| checkpoints.into_iter().next()).map(|(index, _)| index)
+    }
+
     fn motion_checkpoint(&self, run: &Run, index: Option<usize>) -> Option<spatial::Input> {
         let manifest = self.manifest_for(run)?;
         let model = match manifest.trainer.as_str() {
@@ -1548,35 +1627,53 @@ impl Training {
             "navigation" => "Навигация",
             _ => return None,
         };
-        let checkpoint =
-            |artifact: &&(PathBuf, String, String, u32, String)| artifact.4 == "checkpoint";
-        let artifact = if let Some(index) = index {
-            run.artifacts.get(index).filter(checkpoint)?
-        } else {
-            run.artifacts
-                .iter()
-                .rev()
-                .filter(checkpoint)
-                .find(|artifact| artifact.0 == Path::new("model.ron"))
-                .or_else(|| run.artifacts.iter().rev().find(checkpoint))?
-        };
+        let artifact = run.artifacts.get(index.or_else(|| self.motion_index(run))?)?;
+        if artifact.4 != "checkpoint" {
+            return None;
+        }
         let root = run.path.canonicalize().ok()?;
         let weights = run.path.join(&artifact.0).canonicalize().ok()?;
         (weights.starts_with(root) && weights.is_file()).then(|| spatial::Input {
             weights: Some(weights),
-            label: format!(
-                "{model} · {} · {}",
-                view::manifest_stamp(&run.path, manifest),
-                artifact.0.display()
-            ),
+            label: format!("{model} · {} · {}", artifact.1, artifact.0.display()),
         })
     }
 
-    fn open_spatial(&mut self, artifact: Option<usize>) -> Result<(), String> {
-        let selected = self.motion_checkpoint(&self.selected, artifact);
-        if artifact.is_some() && selected.is_none() {
-            return Err("Файл весов для ходовой недоступен".into());
+    fn first_motion_version(&self, skip: Option<usize>) -> Option<usize> {
+        if self.pinned.as_ref().and_then(|run| self.motion_checkpoint(run, None)).is_some() {
+            return None;
         }
+        (0..self.selected.artifacts.len()).find(|&index| {
+            Some(index) != skip && self.motion_checkpoint(&self.selected, Some(index)).is_some()
+        })
+    }
+
+    fn adjacent_motion_version(&self, side: usize, delta: i8) -> Option<usize> {
+        let current = *self.spatial_versions.get(side)?;
+        let exists = |index| self.motion_checkpoint(&self.selected, Some(index)).is_some();
+        if delta < 0 {
+            (0..current?).rev().find(|&index| exists(index))
+        } else {
+            (current.map_or(0, |index| index + 1)..self.selected.artifacts.len())
+                .find(|&index| exists(index))
+        }
+    }
+
+    fn open_spatial(&mut self, artifact: Option<usize>) -> Result<(), String> {
+        if self.spatial.running {
+            return Ok(());
+        }
+        let index = artifact.or_else(|| self.motion_index(&self.selected));
+        self.show_spatial([index, self.first_motion_version(index)],
+            artifact.is_none() && self.live_motion_run())
+    }
+
+    fn show_spatial(&mut self, versions: [Option<usize>; 2], follow: bool) -> Result<(), String> {
+        let [a, b] = versions.map(|index| {
+            index.map(|index| self.motion_checkpoint(&self.selected, Some(index))
+                .ok_or("Файл весов для ходовой недоступен")).transpose()
+        });
+        let selected = a?;
         let a = selected.unwrap_or_else(|| spatial::Input {
             weights: self
                 .repo
@@ -1584,16 +1681,17 @@ impl Training {
                 .map(|repo| repo.join("data/walking-ml.ron")),
             label: "Гибрид · пакеты игры".into(),
         });
-        let b = self
+        let b = b?.or_else(|| self
             .pinned
             .as_ref()
             .and_then(|run| self.motion_checkpoint(run, None))
-            .filter(|reference| reference.weights != a.weights)
+            .filter(|reference| reference.weights != a.weights))
             .unwrap_or_else(|| spatial::Input {
                 weights: None,
                 label: "Классический контроллер".into(),
             });
-        self.spatial_follow = artifact.is_none() && self.live_motion_run();
+        self.spatial_follow = follow;
+        self.spatial_versions = versions;
         self.spatial_loaded = a.weights.clone();
         self.spatial.autoplay = self.spatial_follow;
         self.spatial.open(self.repo.as_deref(), [a, b]);
@@ -1750,7 +1848,7 @@ impl Training {
         }
     }
 
-    fn start_replay_load(&mut self, seek_to_end: bool) -> Result<(), String> {
+    fn start_replay_load(&mut self, seek_to_end: bool, autoplay_next: bool) -> Result<(), String> {
         let Some(recording) = self.pending_replay.take() else {
             return Ok(());
         };
@@ -1759,21 +1857,20 @@ impl Training {
         std::thread::Builder::new()
             .name("looplab-replay".into())
             .spawn(move || {
-                let result = artifact.path()
-                    .ok_or_else(|| "Запись боя больше не доступна".into())
-                    .and_then(|path| Replay::prepare_training(&path, artifact.wire_checksum, artifact.sha256, seek_to_end));
+                let result = artifact.prepare(seek_to_end);
                 let _ = sender.send(result);
             })
             .map_err(|error| error.to_string())?;
         self.replay_load = Some(ReplayLoad {
             recording: Some(recording),
             receiver: Mutex::new(receiver),
+            autoplay_next,
         });
         self.notice = "Проверка и загрузка записи боя…".into();
         Ok(())
     }
 
-    fn poll_replay_load(&mut self) -> Option<Result<Replay, String>> {
+    fn poll_replay_load(&mut self) -> Option<Result<(Replay, Option<BattleSample>), String>> {
         let load = self.replay_load.as_mut()?;
         let result = match load.receiver.get_mut().unwrap().try_recv() {
             Ok(result) => result,
@@ -1781,10 +1878,83 @@ impl Training {
             Err(TryRecvError::Disconnected) => Err("Не удалось загрузить запись боя".into()),
         };
         let recording = self.replay_load.take()?.recording?;
-        if !self.visible_replay_page().is_some_and(|details| details.replays.contains(&recording)) {
-            return Some(Err("Запись боя больше не доступна".into()));
+        let sample = match recording {
+            ReplaySource::Campaign(recording) if self.visible_replay_page()
+                .is_some_and(|details| details.replays.contains(&recording)) => None,
+            ReplaySource::Battle(recording) if self.battle_sample(recording.index, recording.follow)
+                .as_ref() == Some(&recording) => Some(recording),
+            _ => return Some(Err("Запись боя больше не доступна".into())),
+        };
+        Some(result.map(|replay| (replay, sample)))
+    }
+
+    fn advance_battle_watch(&mut self, lab: &mut Laboratory) {
+        self.poll();
+        let Some(sample) = lab.training_sample.as_mut().filter(|sample| sample.follow) else {
+            return;
+        };
+        if self.selected.path != sample.run || self.battle_sample(sample.index, true).as_ref() != Some(sample) {
+            sample.follow = false;
+            self.cancel_replay_load();
+            return;
         }
-        Some(result)
+        if !lab.training_sample_done.is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
+            || lab.replay.playing || lab.replay.target.is_some()
+        {
+            self.cancel_replay_load();
+            self.poll_replay_load();
+            return;
+        }
+        let opened = if self.replay_load.is_none() {
+            if let Some(next) = self.next_battle_sample(sample) {
+                self.pending_replay = Some(ReplaySource::Battle(next));
+                self.start_replay_load(false, true)
+            } else {
+                if self.selected.caught_up && self.selected.status.is_some() {
+                    if let Some(sample) = &mut lab.training_sample {
+                        sample.follow = false;
+                    }
+                    if lab.training_capture {
+                        lab.training_capture_ready = true;
+                    }
+                }
+                return;
+            }
+        } else {
+            match self.poll_replay_load() {
+                Some(Ok((replay, sample))) => lab.open_training_replay(replay, sample),
+                Some(Err(error)) => Err(error),
+                None => return,
+            }
+        };
+        if let Err(error) = opened {
+            self.notice.clear();
+            lab.notice = error;
+            if let Some(sample) = &mut lab.training_sample {
+                sample.follow = false;
+            }
+        } else if self.replay_load.is_none() {
+            self.notice.clear();
+        }
+    }
+}
+
+impl ReplaySource {
+    fn prepare(&self, seek_to_end: bool) -> Result<Replay, String> {
+        match self {
+            Self::Campaign(recording) => {
+                let path = recording.path().ok_or("Запись боя больше не доступна")?;
+                Replay::prepare_training(&path, recording.wire_checksum, recording.sha256, seek_to_end)
+            }
+            Self::Battle(sample) => {
+                let run = sample.run.canonicalize().map_err(|error| error.to_string())?;
+                let path = run.join(&sample.path).canonicalize().map_err(|error| error.to_string())?;
+                if !path.starts_with(run) || path.extension().and_then(|ext| ext.to_str()) != Some("rtsr") {
+                    return Err("Запись боя находится вне папки прогона или имеет неизвестный формат".into());
+                }
+                Replay::prepare_training(&path, None, None, seek_to_end)
+            }
+        }
     }
 }
 
@@ -1831,10 +2001,17 @@ pub fn update(
         return;
     };
     let mut dirty = training.tick_child() | training.tick_looplab();
-    let active = lab.active() && lab.training_open && !menu.is_some_and(|menu| menu.shown());
+    let lab_visible = lab.active() && !menu.is_some_and(|menu| menu.shown());
+    let active = lab_visible && lab.training_open;
     if !active {
-        training.cancel_replay_load();
-        training.poll_replay_load();
+        if lab_visible && !lab.training_open
+            && lab.training_sample.as_ref().is_some_and(|sample| sample.follow)
+        {
+            training.advance_battle_watch(&mut lab);
+        } else {
+            training.cancel_replay_load();
+            training.poll_replay_load();
+        }
         if let Some(follow) = lab.training_battle_follow.take() {
             training.poll();
             let (keep, next) = training.battle_follow_step(follow);
@@ -1848,6 +2025,9 @@ pub fn update(
         }
         *rendered = None;
         return;
+    }
+    if training.replay_load.as_ref().is_some_and(|load| load.autoplay_next) {
+        training.cancel_replay_load();
     }
     if keys.just_pressed(KeyCode::Escape) && training.spatial.open {
         keys.reset(KeyCode::Escape);
@@ -1889,7 +2069,7 @@ pub fn update(
             training.reset_view(path);
         }
         training.tab = match std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() {
-            Ok("ml-training-battle-live") => Tab::Curves,
+            Ok("ml-training-battle-live" | "ml-training-battle-watch") => Tab::Curves,
             Ok("ml-training-looplab" | "ml-training-looplab-replay") => {
                 training.campaigns_open = true;
                 training.campaign_id = std::env::var("RTS_ML_CAPTURE_CAMPAIGN").ok();
@@ -1953,7 +2133,7 @@ pub fn update(
     if training.pending_replay.is_some() {
         let seek_to_end = lab.training_capture && !lab.training_capture_play()
             && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some();
-        if let Err(error) = training.start_replay_load(seek_to_end) {
+        if let Err(error) = training.start_replay_load(seek_to_end, false) {
             training.notice = error;
         }
         dirty = true;
@@ -1961,7 +2141,7 @@ pub fn update(
     dirty |= training.poll();
     if let Some(result) = training.poll_replay_load() {
         training.notice.clear();
-        match result.and_then(|replay| lab.open_training_replay(replay)) {
+        match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
             Ok(()) => return,
             Err(error) => {
                 training.notice = error;
@@ -2039,6 +2219,12 @@ pub fn update(
                     training.fixture_focus = true;
                     return;
                 }
+            }
+        } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-watch") {
+            let league = std::env::var_os("RTS_ML_CAPTURE_WATCH_LEAGUE").is_some();
+            if training.action(Action::BattleWatch(league)).is_ok() {
+                training.fixture_focus = true;
+                return;
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
             if training.selected.caught_up && training.battle_checkpoint(None).is_some() {
@@ -2375,6 +2561,59 @@ mod tests {
         assert!(!training.spatial_follow && !training.spatial.autoplay);
         training.action(Action::SpatialFollow(true)).unwrap();
         assert!(!training.spatial_follow);
+    }
+
+    #[test]
+    fn battle_watch_starts_before_training_and_only_advances_to_duels_from_the_same_run() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("first-run".into());
+        for (path, label, kind) in [
+            ("start.rtsr", "До обучения", "battle-preview"),
+            ("weights.ron", "Пакет", "checkpoint"),
+            ("league.rtsr", "Матч лиги", "battle-league"),
+            ("generation.rtsr", "Поколение", "battle-preview"),
+        ] {
+            training.selected.artifacts.push((path.into(), label.into(), "league".into(), 0, kind.into()));
+        }
+        training.action(Action::BattleWatch(false)).unwrap();
+        let Some(ReplaySource::Battle(first)) = training.pending_replay.take() else {
+            panic!("expected the first recorded match");
+        };
+        assert_eq!(first.index, 0);
+        assert!(first.follow);
+        let later = training.next_battle_sample(&first).unwrap();
+        assert_eq!(later.index, 3);
+        assert!(training.next_battle_sample(&later).is_none());
+        training.action(Action::BattleSample(3)).unwrap();
+        let Some(ReplaySource::Battle(single)) = training.pending_replay.take() else {
+            panic!("expected the selected recorded match");
+        };
+        assert!(!single.follow);
+        training.reset_view("other-run".into());
+        assert!(training.next_battle_sample(&first).is_none());
+    }
+
+    #[test]
+    fn motion_view_compares_first_and_last_weights_and_navigates_each_side() {
+        let path = std::env::temp_dir().join(format!("rts-motion-versions-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let mut training = Training::new(TextFont::default());
+        training.repo = None;
+        training.reset_view(path.clone());
+        training.selected.manifest = Some(serde_json::from_str(
+            r#"{"schema":1,"trainer":"walking","profile":"quick","started_at":"2026-11-29T00:00:00+00:00","seed":1,"threads":1,"python":"3"}"#,
+        ).unwrap());
+        for file in ["start.ron", "mid.ron", "model.ron"] {
+            fs::write(path.join(file), "model").unwrap();
+            training.selected.artifacts.push((file.into(), file.into(), "arena".into(), 0, "checkpoint".into()));
+        }
+        training.action(Action::SpatialOpen(None)).unwrap();
+        assert_eq!(training.spatial_versions, [Some(2), Some(0)]);
+        training.action(Action::MotionVersion(0, -1)).unwrap();
+        assert_eq!(training.spatial_versions, [Some(1), Some(0)]);
+        training.action(Action::MotionVersion(1, 1)).unwrap();
+        assert_eq!(training.spatial_versions, [Some(1), Some(1)]);
+        fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

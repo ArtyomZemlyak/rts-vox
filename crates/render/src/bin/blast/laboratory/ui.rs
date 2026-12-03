@@ -809,6 +809,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     31=>{
                         heading(p,&f,"Реплей опыта");label(p,&f,"",Some(30));
                         controls(p,&f,&[("Воспроизвести","play",LabAction::ReplayPlay),("Продолжить отсюда","move",LabAction::ReplayLeave)]);
+                        controls(p,&f,&[("1×","play",LabAction::TimeScale(1000)),("2×","play",LabAction::TimeScale(2000)),("4×","play",LabAction::TimeScale(4000))]);
                         replay::track(p,&f);
                         controls(p,&f,&[("В начало","chevron-left",LabAction::ReplayJump(i32::MIN)),("−10","chevron-left",LabAction::ReplayJump(-10)),("−1","chevron-left",LabAction::ReplayJump(-1))]);
                         controls(p,&f,&[("+1","chevron-right",LabAction::ReplayJump(1)),("+10","chevron-right",LabAction::ReplayJump(10)),("В конец","chevron-right",LabAction::ReplayJump(i32::MAX))]);
@@ -1278,7 +1279,14 @@ pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
 pub fn text(lab: &Laboratory, kind: u8) -> String {
     let c = &lab.constructor;
     match kind {
-        30=>lab.replay.text(lab.replay.position.unwrap_or(0)),
+        30=>{
+            let timing = lab.replay.text(lab.replay.position.unwrap_or(0));
+            match &lab.training_sample {
+                Some(sample) if sample.league => format!("{}\n{timing}", sample.label),
+                Some(sample) => format!("{}\nAllied · модель этапа / Enemy · старт\n{timing}", sample.label),
+                None => timing,
+            }
+        },
         29=>"Весь мир · все юниты и обломки · серый: нет физических данных".into(),
         28=>match lab.tools.metric {0=>"Карта выключена".into(),1=>"Нагрев: синий 0 — красный 1000 ед.; серый — нет данных".into(),2=>"Влажность: синий 0% — красный 100%".into(),3=>"Синий — жидкость · жёлтый — сыпучее · серый — твёрдое".into(),4=>"Прочность: синий 0 — красный 500".into(),5=>"Плотность: синий 0 — красный 10 000 кг/м³".into(),6=>"Скорость: синий 0 — красный 5 м/с".into(),7=>"Деформация: синий 0 — красный 2000 ед.".into(),8=>"Горение: синий 0 — красный 40 тиков; серый — нет данных".into(),9=>"Вода: синий пусто — красный полный куб".into(),_=>"Материал: каждому ID соответствует свой цвет".into()},
         27=>format!("{} · ось {} · сторона {} · точка X {} Y {} Z {}",if lab.tools.section.enabled {"Разрез включён"}else{"Разрез выключен"},["X","Y","Z"][lab.tools.section.axis.min(2) as usize],if lab.tools.section.positive {"+"}else{"−"},lab.tools.section.point()[0],lab.tools.section.point()[1],lab.tools.section.point()[2]),
@@ -1725,7 +1733,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
     let Ok(case) = std::env::var("RTS_LAB_CAPTURE_CASE") else {
         return false;
     };
-    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-looplab" | "ml-training-looplab-replay") {
+    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-battle-watch" | "ml-training-looplab" | "ml-training-looplab-replay") {
         lab.training_capture = true;
         lab.training_open = true;
         return true;

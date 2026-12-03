@@ -183,6 +183,10 @@ fn title(p: &mut ChildSpawnerCommands, t: &Training) {
         } else if t.trainer_for(&t.selected) == Some("battle") {
             let available = t.battle_checkpoint(None).is_some();
             button(p, t, "3D бой", Action::BattleOpen(None), false, available);
+            button(p, t, "Смотреть обучение", Action::BattleWatch(false), false, t.battle_samples(false).next().is_some());
+            if t.battle_samples(true).next().is_some() {
+                button(p, t, "Матчи лиги", Action::BattleWatch(true), false, true);
+            }
         } else {
             button(p, t, "3D попытки", Action::SpatialOpen(None), false, true);
         }
@@ -923,7 +927,15 @@ fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                     ))
                     .with_children(|p| {
                         let title = if side == 0 { "A" } else { "B" };
-                        text(p, t, format!("{title} · {}", stage.labels[side]), 15., ink);
+                        p.spawn(row()).with_children(|p| {
+                            text(p, t, format!("{title} · {}", stage.labels[side]), 15., ink);
+                            if t.spatial_versions[side].is_some() || t.adjacent_motion_version(side, 1).is_some() {
+                                for (delta, label) in [(-1, "‹ Итерация"), (1, "Итерация ›")] {
+                                    button(p, t, label, Action::MotionVersion(side, delta), false,
+                                        t.adjacent_motion_version(side, delta).is_some());
+                                }
+                            }
+                        });
                         p.spawn((
                             Text::default(),
                             TextFont {
@@ -1064,6 +1076,9 @@ fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 stage.playing,
                 ready,
             );
+            for speed in [1, 2, 4] {
+                button(p, t, format!("{speed}×"), action(Motion::Speed(speed)), stage.speed == speed, ready);
+            }
             button(p, t, "‹ Тик", action(Motion::Step(-1)), false, ready);
             button(p, t, "Тик ›", action(Motion::Step(1)), false, ready);
             button(
@@ -3480,6 +3495,8 @@ fn reports(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 if let Some((label, action)) = preview {
                     button(p, t, label, action, false, true);
                 }
+            } else if matches!(kind.as_str(), "battle-preview" | "battle-league") {
+                button(p, t, "Смотреть запись", Action::BattleSample(i), false, true);
             }
             let step = if *step > 0 {
                 format!(" · {} {step}", stage_name(stage))

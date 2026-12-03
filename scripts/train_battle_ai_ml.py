@@ -176,6 +176,7 @@ def train_qat_warmstart(
     seed=20261123,
     learning_rate=0.45,
     weight_decay=1e-4,
+    on_initial=None,
 ):
     import numpy as np
     import torch
@@ -194,6 +195,15 @@ def train_qat_warmstart(
     lab.stage("qat", "TargetHead учится на примерах правил", epochs)
     x, y = x.to(device), y.to(device)
     model = QuantSCReLU(TGT_IN, TGT_HID, TGT_OUT, init_scale=16.0).to(device)
+
+    def quantized_layers():
+        return tuple(
+            layer.detach().clamp(-limit, limit).round().cpu().numpy().astype(np.int32).reshape(-1)
+            for layer, limit in ((model.w1, 127), (model.b1, 4096), (model.w2, 127), (model.b2, 4096))
+        )
+
+    if on_initial is not None:
+        on_initial(quantized_layers())
     opt = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
     loss_fn = nn.SmoothL1Loss(beta=8.0)
@@ -220,11 +230,7 @@ def train_qat_warmstart(
         final_loss = float(loss_fn(model(x), y).item())
     print(f"[QAT warm-start] {device} | {time.perf_counter() - started:.3f}s | "
           f"TargetHead SmoothL1 loss = {final_loss:.3f}", flush=True)
-    w1 = model.w1.detach().clamp(-127, 127).round().cpu().numpy().astype(np.int32).reshape(-1)
-    b1 = model.b1.detach().clamp(-4096, 4096).round().cpu().numpy().astype(np.int32).reshape(-1)
-    w2 = model.w2.detach().clamp(-127, 127).round().cpu().numpy().astype(np.int32).reshape(-1)
-    b2 = model.b2.detach().clamp(-4096, 4096).round().cpu().numpy().astype(np.int32).reshape(-1)
-    return w1, b1, w2, b2
+    return quantized_layers()
 
 
 def fine_tune_target_pairs(
@@ -585,22 +591,9 @@ def main() -> None:
     hp_lo = np.array([0, 0, 0, 0, 0, 0, 0, 40], dtype=np.float64)
     hp_hi = np.array([1000, 4000, 2000, 2000, 127, 127, 127, 600], dtype=np.float64)
     hp0 = np.array([220, 520, 820, 520, 58, 74, 32, 170], dtype=np.int32)
-    if args.start_ron is None:
-        layers = train_qat_warmstart(
-            epochs=args.warmstart_epochs,
-            device=args.qat_device,
-            n_samples=args.dataset_samples,
-            seed=args.seed,
-            learning_rate=args.learning_rate,
-            weight_decay=args.weight_decay,
-        )
-        x0_int = np.concatenate([*layers, hp0])
-
     if args.fit_only:
-        lab.stage("checkpoint", "Rust загружает и сохраняет тактические веса")
         serve_command = [str(worker_exe), "--serve-weights"]
     else:
-        lab.stage("arena", "Rust подготавливает арены и начальную проверку")
         serve_command = [str(worker_exe), "--serve"]
     if args.arena_seed is not None and not args.fit_only:
         mode = {"close": "--serve-diverse", "approach": "--serve-approach", "both": "--serve-both"}[args.deployment]
@@ -623,7 +616,55 @@ def main() -> None:
     if not ready.startswith("READY "):
         raise RuntimeError(f"Battle evaluator failed to start: {ready}")
     print(f"[worker] {ready}", flush=True)
-    if args.start_ron is not None:
+
+    def wire_weights(values):
+        return ",".join(str(int(round(value))) for value in values)
+
+    preview_dir = lab.run_directory()
+    enabled = preview_dir is not None and "watch_replay=1" in ready.split()
+    reference = None
+
+    def capture_duel(weights, stage, step, name, measured=None):
+        if not enabled:
+            return
+        try:
+            prefix = "match-" if measured is not None else ""
+            kind = "battle-league" if measured is not None else "battle-preview"
+            path = preview_dir.resolve() / "battle-previews" / f"{prefix}{stage}-{step:04d}.rtsr"
+            path.parent.mkdir(exist_ok=True)
+            opponent = f"@{measured[0]}" if measured is not None else reference
+            proc.stdin.write(f"WATCH {path}\t{wire_weights(weights)}\t{opponent}\n")
+            proc.stdin.flush()
+            response = proc.stdout.readline().strip().split("\t")
+            if len(response) != 4 or response[0] != "WATCHED" or not path.is_file():
+                raise RuntimeError(response[0][:180] or "воркер не ответил")
+            _, arena, outcome, score = response
+            if measured is not None and (arena, outcome, score) != measured[1:]:
+                raise RuntimeError("исход повторного матча отличается от оценки лиги")
+            result = {"1": "победа", "0": "ничья", "-1": "поражение"}[outcome]
+            lab.artifact(path, f"{name} · {result} ({float(score):+.1f}) · {arena}", stage, step, kind)
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            print(f"[3D] Не удалось сохранить дуэль: {error}", flush=True)
+
+    def starting_duel(weights, label):
+        nonlocal reference
+        reference = wire_weights(weights)
+        capture_duel(weights, "start", 0, label)
+
+    if args.start_ron is None:
+        def before_qat(layers):
+            starting_duel(np.concatenate([*layers, hp0]), "До обучения")
+        layers = train_qat_warmstart(
+            epochs=args.warmstart_epochs,
+            device=args.qat_device,
+            n_samples=args.dataset_samples,
+            seed=args.seed,
+            learning_rate=args.learning_rate,
+            weight_decay=args.weight_decay,
+            on_initial=before_qat if enabled else None,
+        )
+        x0_int = np.concatenate([*layers, hp0])
+    else:
         proc.stdin.write(f"LOAD {args.start_ron.resolve()}\n")
         proc.stdin.flush()
         reply = proc.stdout.readline().strip()
@@ -632,6 +673,8 @@ def main() -> None:
             proc.wait()
             raise RuntimeError(f"Battle checkpoint could not be loaded: {reply}")
         x0_int = np.array([int(value) for value in reply.removeprefix("LOADED ").split(",")])
+        if enabled:
+            starting_duel(x0_int, "Стартовый чекпойнт")
     if len(x0_int) != PARAMETER_COUNT:
         raise RuntimeError(f"Expected {PARAMETER_COUNT} checkpoint parameters, received {len(x0_int)}")
     if args.target_pairs:
@@ -662,7 +705,11 @@ def main() -> None:
             checkpoint = out_path.with_name(f"checkpoint-{generation:04d}.ron")
             lab.artifact(checkpoint, "Веса лидера", stage, generation, "checkpoint")
 
+    if args.start_ron is None or args.target_pairs or args.maneuver_trials:
+        capture_duel(x0_int, "arena", 0, "После подгонки")
+
     if args.fit_only:
+        lab.stage("checkpoint", "Rust сохраняет тактические веса")
         try:
             save_checkpoint(x0_int, 0, stage="checkpoint")
         finally:
@@ -687,6 +734,7 @@ def main() -> None:
         proc.wait()
         raise RuntimeError("Paired-arena selection requires a worker providing match traces")
     opponents = ["Rules"]
+    first_matches = {}
 
     def eval_batch(vecs: list[np.ndarray], generation=0, candidate=None, phase="league") -> list[tuple[float, float, float]]:
         payload = ";".join(",".join(str(int(round(v))) for v in vec) for vec in vecs)
@@ -695,8 +743,11 @@ def main() -> None:
         proc.stdin.flush()
         resp = proc.stdout.readline().strip()
         rules_matches = [[] for _ in vecs]
+        first_matches.clear()
         while resp.startswith("MATCH\t"):
             _, index, opponent, arena, side, outcome, score, *detail = resp.split("\t")
+            if enabled:
+                first_matches.setdefault((int(index), int(opponent)), (side, arena, outcome, score))
             details = None
             if detail:
                 a_alive, b_alive, a_armed, b_armed, a_damage, b_damage, alive_pts, armed_pts, damage_pts, outcome_pts, failed = detail
@@ -729,8 +780,18 @@ def main() -> None:
                 out.append((score, match_points, score))
         return out
 
+    def capture_league(weights, index, stage, step, name):
+        opponent = len(opponents) - 1
+        match = first_matches.get((index, opponent))
+        if match is not None:
+            side, arena, outcome, score = match
+            label = f"{name} · {side} против {opponents[opponent]}"
+            capture_duel(weights, stage, step, label, measured=(opponent, arena, outcome, score))
+
     initial_name = "Чекпоинт" if args.start_ron is not None else "QAT"
+    lab.stage("arena", "Начальная проверка против Rules")
     init_sc, init_wr, init_league = eval_batch([x0_int.astype(np.float64)], candidate=initial_name, phase="arena")[0]
+    capture_league(x0_int, 0, "arena", 0, initial_name)
     lab.metrics("arena", 0, score=init_league, selection_score=init_sc, win_rate=100 * init_wr)
     print(
         f"[init] {initial_name} vs Rules: score={init_league:+.2f} selection={init_sc:+.4f} match_points={init_wr*100:.1f}%",
@@ -763,6 +824,7 @@ def main() -> None:
     save_checkpoint(best_vec, 0)
 
     t0 = time.perf_counter()
+    sample_every = max(1, (args.gens + 7) // 8)
     for gen in range(1, args.gens + 1):
         xs_norm = es.ask()
         cands = []
@@ -786,6 +848,9 @@ def main() -> None:
 
         lab.population("league", gen, scores, win_rate=[100 * w for w in wrs], league_score=[r[2] for r in res])
         lab.metrics("league", gen, champion=best_score, win_rate=100 * best_wr)
+        if gen in (1, args.gens) or gen % sample_every == 0:
+            capture_duel(cands[bi], "league", gen, f"Лучший в поколении {gen}")
+            capture_league(cands[bi], bi, "league", gen, f"Поколение {gen}")
 
         # League self-play: after initial Rules mastery, add champion to HOF opponent pool!
         if gen in (6, 12) and gen < args.gens:
