@@ -1,0 +1,3232 @@
+{
+  "run": "rts-vox-contact-pair-pool-v1",
+  "report_version": 31,
+  "index_sha256": "c3e9d098c25f98e5edd14fafd4f9c926148f0609132729744aa543e07d9ab220",
+  "assets": {
+    "scorer": "962adde59fb3a52619110c4ea77c36ae6cb9e3adb8ec1bda70a3efe1e6796c83",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "ordinary": "e4d4c07c7eac4e4787bbf82e2feaec320df140aa490a3962cd12c2424f9b9611",
+    "difficult": "79d58850fa2aadeab5722b09f443b472658a1c07e62a27deb61292ad46c05ceb",
+    "audit": "71230a7f75ff6db1334f1fdb020fc01b394e1bd59326c96b6af12ebe15db4290",
+    "shared": "dc82cda7319eee04567271b7fcddace04d5ccf3ed56383ffed90fcbef8ef0254",
+    "sight": "895b883647708bdbab4ca317d03e60b0c1647d124429456efff0fc2fe5c4f508",
+    "proposal": "ec3071fd9cb47b878eb9cbe11f1c6a32eb5783ae896334510daf5a4ef30e02ce",
+    "slate": "ee5548b6ce4801697db40d555c42f3b1c6f5b2d75484f1002b0ec8fb69526e2c",
+    "conflict": "b1156cbc1e47778d7cc6ebca0474b3c3f0597723350c4574457e4366baefb6b9",
+    "recent": "7ce0b1ff7c3a08aa99eca8188483c89cf55eb2de10bd078fb47258c678edf34b",
+    "previous_fit": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "fitting": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232"
+  },
+  "training": 208,
+  "difficult": 48,
+  "reports": {
+    "family": {
+      "games": 208,
+      "seeds": 52,
+      "oracle": 0.8677884615384616,
+      "policies": {
+        "fixed-three": {
+          "points": 0.6947115384615384,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7548076923076923,
+          "gains": 22,
+          "losses": 8
+        },
+        "ridge-slate": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 9
+        },
+        "ridge-refit": {
+          "points": 0.7427884615384616,
+          "gains": 26,
+          "losses": 18
+        },
+        "expanded-frozen": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 8,
+          "added_pair_used": 97,
+          "improved": 1,
+          "regressed": 1
+        },
+        "expanded-refit": {
+          "points": 0.75,
+          "gains": 24,
+          "losses": 14,
+          "added_pair_used": 109,
+          "improved": 8,
+          "regressed": 5
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.925,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8125,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.825,
+                "gains": 11,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1,
+                "added_pair_used": 10,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.85,
+                "gains": 11,
+                "losses": 2,
+                "added_pair_used": 20,
+                "improved": 2,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.925,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4
+          },
+          "open": {
+            "games": 44,
+            "seeds": 11,
+            "oracle": 0.8636363636363636,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6590909090909091,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8068181818181818,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 0
+              },
+              "expanded-frozen": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7386363636363636,
+                "gains": 4,
+                "losses": 1,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.8636363636363636,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4545454545454546
+          },
+          "ridge": {
+            "games": 48,
+            "seeds": 12,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6666666666666666,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-slate": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-refit": {
+                "points": 0.6145833333333334,
+                "gains": 2,
+                "losses": 12
+              },
+              "expanded-frozen": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 4,
+                "added_pair_used": 23,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.6354166666666666,
+                "gains": 1,
+                "losses": 8,
+                "added_pair_used": 25,
+                "improved": 4,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8125,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.25
+          },
+          "shield": {
+            "games": 36,
+            "seeds": 9,
+            "oracle": 0.8472222222222222,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6805555555555556,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8055555555555556,
+                "gains": 6,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 1,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.3333333333333333
+          },
+          "spider": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.8625,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.7625,
+                "gains": 3,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 2,
+                "added_pair_used": 22,
+                "improved": 1,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8625,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 108,
+            "seeds": 27,
+            "oracle": 0.8425925925925926,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7268518518518519,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7268518518518519,
+                "gains": 4,
+                "losses": 6
+              },
+              "ridge-slate": {
+                "points": 0.7638888888888888,
+                "gains": 9,
+                "losses": 7
+              },
+              "ridge-refit": {
+                "points": 0.7175925925925926,
+                "gains": 8,
+                "losses": 12
+              },
+              "expanded-frozen": {
+                "points": 0.7592592592592593,
+                "gains": 9,
+                "losses": 7,
+                "added_pair_used": 41,
+                "improved": 0,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7129629629629629,
+                "gains": 7,
+                "losses": 11,
+                "added_pair_used": 45,
+                "improved": 2,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.1481481481481481
+          },
+          "close": {
+            "games": 100,
+            "seeds": 25,
+            "oracle": 0.895,
+            "policies": {
+              "fixed-three": {
+                "points": 0.66,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.785,
+                "gains": 18,
+                "losses": 2
+              },
+              "ridge-slate": {
+                "points": 0.855,
+                "gains": 23,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.77,
+                "gains": 18,
+                "losses": 6
+              },
+              "expanded-frozen": {
+                "points": 0.86,
+                "gains": 23,
+                "losses": 1,
+                "added_pair_used": 56,
+                "improved": 1,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.79,
+                "gains": 17,
+                "losses": 3,
+                "added_pair_used": 64,
+                "improved": 6,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.885,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.56
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8846153846153846,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7355769230769231,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7884615384615384,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3
+              },
+              "ridge-refit": {
+                "points": 0.7596153846153846,
+                "gains": 12,
+                "losses": 9
+              },
+              "expanded-frozen": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3,
+                "added_pair_used": 49,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7692307692307693,
+                "gains": 11,
+                "losses": 8,
+                "added_pair_used": 55,
+                "improved": 4,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8653846153846154,
+            "recovered_positions": 3,
+            "mean_added_pairs": 1.3461538461538463
+          },
+          "v18": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8509615384615384,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6538461538461539,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7211538461538461,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 6
+              },
+              "ridge-refit": {
+                "points": 0.7259615384615384,
+                "gains": 14,
+                "losses": 9
+              },
+              "expanded-frozen": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 5,
+                "added_pair_used": 48,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7307692307692307,
+                "gains": 13,
+                "losses": 6,
+                "added_pair_used": 54,
+                "improved": 4,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8509615384615384,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3461538461538463
+          }
+        }
+      },
+      "previous_oracle": 0.8581730769230769,
+      "recovered_positions": 3,
+      "mean_added_pairs": 1.3461538461538463
+    },
+    "cohort": {
+      "games": 208,
+      "seeds": 52,
+      "oracle": 0.8677884615384616,
+      "policies": {
+        "fixed-three": {
+          "points": 0.6947115384615384,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7548076923076923,
+          "gains": 22,
+          "losses": 8
+        },
+        "ridge-slate": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 9
+        },
+        "ridge-refit": {
+          "points": 0.7692307692307693,
+          "gains": 31,
+          "losses": 16
+        },
+        "expanded-frozen": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 8,
+          "added_pair_used": 97,
+          "improved": 1,
+          "regressed": 1
+        },
+        "expanded-refit": {
+          "points": 0.7692307692307693,
+          "gains": 30,
+          "losses": 13,
+          "added_pair_used": 114,
+          "improved": 5,
+          "regressed": 4
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.925,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8125,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.85,
+                "gains": 11,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1,
+                "added_pair_used": 10,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.85,
+                "gains": 11,
+                "losses": 2,
+                "added_pair_used": 16,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.925,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4
+          },
+          "open": {
+            "games": 44,
+            "seeds": 11,
+            "oracle": 0.8636363636363636,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6590909090909091,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8068181818181818,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.8068181818181818,
+                "gains": 7,
+                "losses": 1
+              },
+              "expanded-frozen": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8409090909090909,
+                "gains": 8,
+                "losses": 0,
+                "added_pair_used": 30,
+                "improved": 2,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8636363636363636,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4545454545454546
+          },
+          "ridge": {
+            "games": 48,
+            "seeds": 12,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6666666666666666,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-slate": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-refit": {
+                "points": 0.6458333333333334,
+                "gains": 3,
+                "losses": 9
+              },
+              "expanded-frozen": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 4,
+                "added_pair_used": 23,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.625,
+                "gains": 2,
+                "losses": 8,
+                "added_pair_used": 26,
+                "improved": 2,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8125,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.25
+          },
+          "shield": {
+            "games": 36,
+            "seeds": 9,
+            "oracle": 0.8472222222222222,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6805555555555556,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7777777777777778,
+                "gains": 5,
+                "losses": 1,
+                "added_pair_used": 18,
+                "improved": 1,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.3333333333333333
+          },
+          "spider": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.8625,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.775,
+                "gains": 4,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.775,
+                "gains": 4,
+                "losses": 2,
+                "added_pair_used": 24,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8625,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 108,
+            "seeds": 27,
+            "oracle": 0.8425925925925926,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7268518518518519,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7268518518518519,
+                "gains": 4,
+                "losses": 6
+              },
+              "ridge-slate": {
+                "points": 0.7638888888888888,
+                "gains": 9,
+                "losses": 7
+              },
+              "ridge-refit": {
+                "points": 0.7083333333333334,
+                "gains": 6,
+                "losses": 10
+              },
+              "expanded-frozen": {
+                "points": 0.7592592592592593,
+                "gains": 9,
+                "losses": 7,
+                "added_pair_used": 41,
+                "improved": 0,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7083333333333334,
+                "gains": 6,
+                "losses": 9,
+                "added_pair_used": 52,
+                "improved": 3,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.1481481481481481
+          },
+          "close": {
+            "games": 100,
+            "seeds": 25,
+            "oracle": 0.895,
+            "policies": {
+              "fixed-three": {
+                "points": 0.66,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.785,
+                "gains": 18,
+                "losses": 2
+              },
+              "ridge-slate": {
+                "points": 0.855,
+                "gains": 23,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.835,
+                "gains": 25,
+                "losses": 6
+              },
+              "expanded-frozen": {
+                "points": 0.86,
+                "gains": 23,
+                "losses": 1,
+                "added_pair_used": 56,
+                "improved": 1,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.835,
+                "gains": 24,
+                "losses": 4,
+                "added_pair_used": 62,
+                "improved": 2,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.885,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.56
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8846153846153846,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7355769230769231,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7884615384615384,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3
+              },
+              "ridge-refit": {
+                "points": 0.7884615384615384,
+                "gains": 14,
+                "losses": 8
+              },
+              "expanded-frozen": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3,
+                "added_pair_used": 49,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7740384615384616,
+                "gains": 12,
+                "losses": 7,
+                "added_pair_used": 57,
+                "improved": 1,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8653846153846154,
+            "recovered_positions": 3,
+            "mean_added_pairs": 1.3461538461538463
+          },
+          "v18": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8509615384615384,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6538461538461539,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7211538461538461,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 6
+              },
+              "ridge-refit": {
+                "points": 0.75,
+                "gains": 17,
+                "losses": 8
+              },
+              "expanded-frozen": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 5,
+                "added_pair_used": 48,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7644230769230769,
+                "gains": 18,
+                "losses": 6,
+                "added_pair_used": 57,
+                "improved": 4,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8509615384615384,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3461538461538463
+          }
+        }
+      },
+      "previous_oracle": 0.8581730769230769,
+      "recovered_positions": 3,
+      "mean_added_pairs": 1.3461538461538463
+    },
+    "deployment": {
+      "games": 208,
+      "seeds": 52,
+      "oracle": 0.8677884615384616,
+      "policies": {
+        "fixed-three": {
+          "points": 0.6947115384615384,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7548076923076923,
+          "gains": 22,
+          "losses": 8
+        },
+        "ridge-slate": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 9
+        },
+        "ridge-refit": {
+          "points": 0.7307692307692307,
+          "gains": 23,
+          "losses": 17
+        },
+        "expanded-frozen": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 8,
+          "added_pair_used": 97,
+          "improved": 1,
+          "regressed": 1
+        },
+        "expanded-refit": {
+          "points": 0.7379807692307693,
+          "gains": 25,
+          "losses": 14,
+          "added_pair_used": 78,
+          "improved": 6,
+          "regressed": 4
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.925,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8125,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.75,
+                "gains": 7,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1,
+                "added_pair_used": 10,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.725,
+                "gains": 7,
+                "losses": 3,
+                "added_pair_used": 12,
+                "improved": 0,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.925,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4
+          },
+          "open": {
+            "games": 44,
+            "seeds": 11,
+            "oracle": 0.8636363636363636,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6590909090909091,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8068181818181818,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.8181818181818182,
+                "gains": 8,
+                "losses": 1
+              },
+              "expanded-frozen": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8181818181818182,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8636363636363636,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4545454545454546
+          },
+          "ridge": {
+            "games": 48,
+            "seeds": 12,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6666666666666666,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-slate": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-refit": {
+                "points": 0.6770833333333334,
+                "gains": 4,
+                "losses": 8
+              },
+              "expanded-frozen": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 4,
+                "added_pair_used": 23,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.6770833333333334,
+                "gains": 4,
+                "losses": 6,
+                "added_pair_used": 16,
+                "improved": 2,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8125,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.25
+          },
+          "shield": {
+            "games": 36,
+            "seeds": 9,
+            "oracle": 0.8472222222222222,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6805555555555556,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.6666666666666666,
+                "gains": 2,
+                "losses": 3
+              },
+              "expanded-frozen": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.6944444444444444,
+                "gains": 3,
+                "losses": 2,
+                "added_pair_used": 14,
+                "improved": 2,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.3333333333333333
+          },
+          "spider": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.8625,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.7375,
+                "gains": 2,
+                "losses": 3
+              },
+              "expanded-frozen": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.775,
+                "gains": 3,
+                "losses": 2,
+                "added_pair_used": 14,
+                "improved": 2,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8625,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 108,
+            "seeds": 27,
+            "oracle": 0.8425925925925926,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7268518518518519,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7268518518518519,
+                "gains": 4,
+                "losses": 6
+              },
+              "ridge-slate": {
+                "points": 0.7638888888888888,
+                "gains": 9,
+                "losses": 7
+              },
+              "ridge-refit": {
+                "points": 0.7083333333333334,
+                "gains": 9,
+                "losses": 14
+              },
+              "expanded-frozen": {
+                "points": 0.7592592592592593,
+                "gains": 9,
+                "losses": 7,
+                "added_pair_used": 41,
+                "improved": 0,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7129629629629629,
+                "gains": 10,
+                "losses": 13,
+                "added_pair_used": 62,
+                "improved": 3,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.1481481481481481
+          },
+          "close": {
+            "games": 100,
+            "seeds": 25,
+            "oracle": 0.895,
+            "policies": {
+              "fixed-three": {
+                "points": 0.66,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.785,
+                "gains": 18,
+                "losses": 2
+              },
+              "ridge-slate": {
+                "points": 0.855,
+                "gains": 23,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.755,
+                "gains": 14,
+                "losses": 3
+              },
+              "expanded-frozen": {
+                "points": 0.86,
+                "gains": 23,
+                "losses": 1,
+                "added_pair_used": 56,
+                "improved": 1,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.765,
+                "gains": 15,
+                "losses": 1,
+                "added_pair_used": 16,
+                "improved": 3,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.885,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.56
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8846153846153846,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7355769230769231,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7884615384615384,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3
+              },
+              "ridge-refit": {
+                "points": 0.75,
+                "gains": 10,
+                "losses": 9
+              },
+              "expanded-frozen": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3,
+                "added_pair_used": 49,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7451923076923077,
+                "gains": 10,
+                "losses": 8,
+                "added_pair_used": 39,
+                "improved": 2,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8653846153846154,
+            "recovered_positions": 3,
+            "mean_added_pairs": 1.3461538461538463
+          },
+          "v18": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8509615384615384,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6538461538461539,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7211538461538461,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 6
+              },
+              "ridge-refit": {
+                "points": 0.7115384615384616,
+                "gains": 13,
+                "losses": 8
+              },
+              "expanded-frozen": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 5,
+                "added_pair_used": 48,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7307692307692307,
+                "gains": 15,
+                "losses": 6,
+                "added_pair_used": 39,
+                "improved": 4,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8509615384615384,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3461538461538463
+          }
+        }
+      },
+      "previous_oracle": 0.8581730769230769,
+      "recovered_positions": 3,
+      "mean_added_pairs": 1.3461538461538463
+    },
+    "opponent": {
+      "games": 208,
+      "seeds": 52,
+      "oracle": 0.8677884615384616,
+      "policies": {
+        "fixed-three": {
+          "points": 0.6947115384615384,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7548076923076923,
+          "gains": 22,
+          "losses": 8
+        },
+        "ridge-slate": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 9
+        },
+        "ridge-refit": {
+          "points": 0.7403846153846154,
+          "gains": 25,
+          "losses": 15
+        },
+        "expanded-frozen": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 8,
+          "added_pair_used": 97,
+          "improved": 1,
+          "regressed": 1
+        },
+        "expanded-refit": {
+          "points": 0.7451923076923077,
+          "gains": 23,
+          "losses": 11,
+          "added_pair_used": 87,
+          "improved": 10,
+          "regressed": 7
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.925,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8125,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.825,
+                "gains": 11,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1,
+                "added_pair_used": 10,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8,
+                "gains": 9,
+                "losses": 2,
+                "added_pair_used": 16,
+                "improved": 4,
+                "regressed": 4
+              }
+            },
+            "previous_oracle": 0.925,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4
+          },
+          "open": {
+            "games": 44,
+            "seeds": 11,
+            "oracle": 0.8636363636363636,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6590909090909091,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8068181818181818,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.7613636363636364,
+                "gains": 5,
+                "losses": 1
+              },
+              "expanded-frozen": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.75,
+                "gains": 4,
+                "losses": 0,
+                "added_pair_used": 18,
+                "improved": 1,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.8636363636363636,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4545454545454546
+          },
+          "ridge": {
+            "games": 48,
+            "seeds": 12,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6666666666666666,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-slate": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-refit": {
+                "points": 0.6458333333333334,
+                "gains": 2,
+                "losses": 7
+              },
+              "expanded-frozen": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 4,
+                "added_pair_used": 23,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.65625,
+                "gains": 3,
+                "losses": 7,
+                "added_pair_used": 20,
+                "improved": 2,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8125,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.25
+          },
+          "shield": {
+            "games": 36,
+            "seeds": 9,
+            "oracle": 0.8472222222222222,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6805555555555556,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.7638888888888888,
+                "gains": 5,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7777777777777778,
+                "gains": 5,
+                "losses": 1,
+                "added_pair_used": 13,
+                "improved": 1,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.3333333333333333
+          },
+          "spider": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.8625,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.725,
+                "gains": 2,
+                "losses": 3
+              },
+              "expanded-frozen": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7625,
+                "gains": 2,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 2,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8625,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 108,
+            "seeds": 27,
+            "oracle": 0.8425925925925926,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7268518518518519,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7268518518518519,
+                "gains": 4,
+                "losses": 6
+              },
+              "ridge-slate": {
+                "points": 0.7638888888888888,
+                "gains": 9,
+                "losses": 7
+              },
+              "ridge-refit": {
+                "points": 0.6666666666666666,
+                "gains": 3,
+                "losses": 12
+              },
+              "expanded-frozen": {
+                "points": 0.7592592592592593,
+                "gains": 9,
+                "losses": 7,
+                "added_pair_used": 41,
+                "improved": 0,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.6805555555555556,
+                "gains": 2,
+                "losses": 8,
+                "added_pair_used": 35,
+                "improved": 5,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.1481481481481481
+          },
+          "close": {
+            "games": 100,
+            "seeds": 25,
+            "oracle": 0.895,
+            "policies": {
+              "fixed-three": {
+                "points": 0.66,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.785,
+                "gains": 18,
+                "losses": 2
+              },
+              "ridge-slate": {
+                "points": 0.855,
+                "gains": 23,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.82,
+                "gains": 22,
+                "losses": 3
+              },
+              "expanded-frozen": {
+                "points": 0.86,
+                "gains": 23,
+                "losses": 1,
+                "added_pair_used": 56,
+                "improved": 1,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.815,
+                "gains": 21,
+                "losses": 3,
+                "added_pair_used": 52,
+                "improved": 5,
+                "regressed": 4
+              }
+            },
+            "previous_oracle": 0.885,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.56
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8846153846153846,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7355769230769231,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7884615384615384,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3
+              },
+              "ridge-refit": {
+                "points": 0.7788461538461539,
+                "gains": 13,
+                "losses": 7
+              },
+              "expanded-frozen": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3,
+                "added_pair_used": 49,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7836538461538461,
+                "gains": 13,
+                "losses": 7,
+                "added_pair_used": 61,
+                "improved": 4,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8653846153846154,
+            "recovered_positions": 3,
+            "mean_added_pairs": 1.3461538461538463
+          },
+          "v18": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8509615384615384,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6538461538461539,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7211538461538461,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 6
+              },
+              "ridge-refit": {
+                "points": 0.7019230769230769,
+                "gains": 12,
+                "losses": 8
+              },
+              "expanded-frozen": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 5,
+                "added_pair_used": 48,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7067307692307693,
+                "gains": 10,
+                "losses": 4,
+                "added_pair_used": 26,
+                "improved": 6,
+                "regressed": 4
+              }
+            },
+            "previous_oracle": 0.8509615384615384,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3461538461538463
+          }
+        }
+      },
+      "previous_oracle": 0.8581730769230769,
+      "recovered_positions": 3,
+      "mean_added_pairs": 1.3461538461538463
+    },
+    "seed-group": {
+      "games": 208,
+      "seeds": 52,
+      "oracle": 0.8677884615384616,
+      "policies": {
+        "fixed-three": {
+          "points": 0.6947115384615384,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.7548076923076923,
+          "gains": 22,
+          "losses": 8
+        },
+        "ridge-slate": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 9
+        },
+        "ridge-refit": {
+          "points": 0.7524038461538461,
+          "gains": 27,
+          "losses": 15
+        },
+        "expanded-frozen": {
+          "points": 0.8076923076923077,
+          "gains": 32,
+          "losses": 8,
+          "added_pair_used": 97,
+          "improved": 1,
+          "regressed": 1
+        },
+        "expanded-refit": {
+          "points": 0.7548076923076923,
+          "gains": 27,
+          "losses": 15,
+          "added_pair_used": 118,
+          "improved": 6,
+          "regressed": 4
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.925,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8125,
+                "gains": 9,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.775,
+                "gains": 11,
+                "losses": 4
+              },
+              "expanded-frozen": {
+                "points": 0.8875,
+                "gains": 12,
+                "losses": 1,
+                "added_pair_used": 10,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8,
+                "gains": 11,
+                "losses": 4,
+                "added_pair_used": 23,
+                "improved": 2,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.925,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4
+          },
+          "open": {
+            "games": 44,
+            "seeds": 11,
+            "oracle": 0.8636363636363636,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6590909090909091,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.8068181818181818,
+                "gains": 7,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.8181818181818182,
+                "gains": 8,
+                "losses": 1
+              },
+              "expanded-frozen": {
+                "points": 0.8295454545454546,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8181818181818182,
+                "gains": 8,
+                "losses": 1,
+                "added_pair_used": 26,
+                "improved": 1,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.8636363636363636,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.4545454545454546
+          },
+          "ridge": {
+            "games": 48,
+            "seeds": 12,
+            "oracle": 0.84375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7291666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6666666666666666,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-slate": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 5
+              },
+              "ridge-refit": {
+                "points": 0.6458333333333334,
+                "gains": 0,
+                "losses": 6
+              },
+              "expanded-frozen": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 4,
+                "added_pair_used": 23,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.6354166666666666,
+                "gains": 0,
+                "losses": 6,
+                "added_pair_used": 23,
+                "improved": 2,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8125,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.25
+          },
+          "shield": {
+            "games": 36,
+            "seeds": 9,
+            "oracle": 0.8472222222222222,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6805555555555556,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.7916666666666666,
+                "gains": 6,
+                "losses": 2,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.8194444444444444,
+                "gains": 6,
+                "losses": 1,
+                "added_pair_used": 20,
+                "improved": 1,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.3333333333333333
+          },
+          "spider": {
+            "games": 40,
+            "seeds": 10,
+            "oracle": 0.8625,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7375,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.75,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.75,
+                "gains": 2,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.8375,
+                "gains": 4,
+                "losses": 0,
+                "added_pair_used": 22,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.725,
+                "gains": 2,
+                "losses": 3,
+                "added_pair_used": 26,
+                "improved": 0,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.8625,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 108,
+            "seeds": 27,
+            "oracle": 0.8425925925925926,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7268518518518519,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7268518518518519,
+                "gains": 4,
+                "losses": 6
+              },
+              "ridge-slate": {
+                "points": 0.7638888888888888,
+                "gains": 9,
+                "losses": 7
+              },
+              "ridge-refit": {
+                "points": 0.7083333333333334,
+                "gains": 6,
+                "losses": 10
+              },
+              "expanded-frozen": {
+                "points": 0.7592592592592593,
+                "gains": 9,
+                "losses": 7,
+                "added_pair_used": 41,
+                "improved": 0,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.7083333333333334,
+                "gains": 6,
+                "losses": 10,
+                "added_pair_used": 48,
+                "improved": 3,
+                "regressed": 3
+              }
+            },
+            "previous_oracle": 0.8333333333333334,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.1481481481481481
+          },
+          "close": {
+            "games": 100,
+            "seeds": 25,
+            "oracle": 0.895,
+            "policies": {
+              "fixed-three": {
+                "points": 0.66,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.785,
+                "gains": 18,
+                "losses": 2
+              },
+              "ridge-slate": {
+                "points": 0.855,
+                "gains": 23,
+                "losses": 2
+              },
+              "ridge-refit": {
+                "points": 0.8,
+                "gains": 21,
+                "losses": 5
+              },
+              "expanded-frozen": {
+                "points": 0.86,
+                "gains": 23,
+                "losses": 1,
+                "added_pair_used": 56,
+                "improved": 1,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.805,
+                "gains": 21,
+                "losses": 5,
+                "added_pair_used": 70,
+                "improved": 3,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.885,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.56
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8846153846153846,
+            "policies": {
+              "fixed-three": {
+                "points": 0.7355769230769231,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7884615384615384,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3
+              },
+              "ridge-refit": {
+                "points": 0.7644230769230769,
+                "gains": 12,
+                "losses": 8
+              },
+              "expanded-frozen": {
+                "points": 0.8269230769230769,
+                "gains": 13,
+                "losses": 3,
+                "added_pair_used": 49,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7596153846153846,
+                "gains": 11,
+                "losses": 8,
+                "added_pair_used": 60,
+                "improved": 3,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8653846153846154,
+            "recovered_positions": 3,
+            "mean_added_pairs": 1.3461538461538463
+          },
+          "v18": {
+            "games": 104,
+            "seeds": 52,
+            "oracle": 0.8509615384615384,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6538461538461539,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7211538461538461,
+                "gains": 11,
+                "losses": 4
+              },
+              "ridge-slate": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 6
+              },
+              "ridge-refit": {
+                "points": 0.7403846153846154,
+                "gains": 15,
+                "losses": 7
+              },
+              "expanded-frozen": {
+                "points": 0.7884615384615384,
+                "gains": 19,
+                "losses": 5,
+                "added_pair_used": 48,
+                "improved": 1,
+                "regressed": 1
+              },
+              "expanded-refit": {
+                "points": 0.75,
+                "gains": 16,
+                "losses": 7,
+                "added_pair_used": 58,
+                "improved": 3,
+                "regressed": 2
+              }
+            },
+            "previous_oracle": 0.8509615384615384,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.3461538461538463
+          }
+        }
+      },
+      "previous_oracle": 0.8581730769230769,
+      "recovered_positions": 3,
+      "mean_added_pairs": 1.3461538461538463
+    },
+    "difficult": {
+      "games": 48,
+      "seeds": 12,
+      "oracle": 0.6770833333333334,
+      "policies": {
+        "fixed-three": {
+          "points": 0.5625,
+          "gains": 0,
+          "losses": 0
+        },
+        "ordinary-three": {
+          "points": 0.59375,
+          "gains": 3,
+          "losses": 1
+        },
+        "ridge-slate": {
+          "points": 0.6041666666666666,
+          "gains": 3,
+          "losses": 1
+        },
+        "ridge-refit": {
+          "points": 0.6041666666666666,
+          "gains": 4,
+          "losses": 2
+        },
+        "expanded-frozen": {
+          "points": 0.6041666666666666,
+          "gains": 3,
+          "losses": 1,
+          "added_pair_used": 22,
+          "improved": 0,
+          "regressed": 0
+        },
+        "expanded-refit": {
+          "points": 0.5833333333333334,
+          "gains": 3,
+          "losses": 2,
+          "added_pair_used": 36,
+          "improved": 0,
+          "regressed": 1
+        }
+      },
+      "strata": {
+        "family": {
+          "crossing": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.5,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expanded-frozen": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0,
+                "added_pair_used": 2,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0,
+                "added_pair_used": 4,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.5,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.5
+          },
+          "open": {
+            "games": 12,
+            "seeds": 3,
+            "oracle": 0.5,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expanded-frozen": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0,
+                "added_pair_used": 8,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0,
+                "added_pair_used": 12,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.5,
+            "recovered_positions": 0,
+            "mean_added_pairs": 2
+          },
+          "ridge": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.6875,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0
+              },
+              "expanded-frozen": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0,
+                "added_pair_used": 4,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.5,
+                "gains": 0,
+                "losses": 0,
+                "added_pair_used": 6,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.6875,
+            "recovered_positions": 0,
+            "mean_added_pairs": 1.875
+          },
+          "shield": {
+            "games": 12,
+            "seeds": 3,
+            "oracle": 0.7916666666666666,
+            "policies": {
+              "fixed-three": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.6666666666666666,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 0
+              },
+              "expanded-frozen": {
+                "points": 0.6666666666666666,
+                "gains": 1,
+                "losses": 0,
+                "added_pair_used": 4,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.7083333333333334,
+                "gains": 2,
+                "losses": 0,
+                "added_pair_used": 6,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.7083333333333334,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.6666666666666667
+          },
+          "spider": {
+            "games": 8,
+            "seeds": 2,
+            "oracle": 0.9375,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6875,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.625,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.875,
+                "gains": 2,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.8125,
+                "gains": 2,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.875,
+                "gains": 2,
+                "losses": 1,
+                "added_pair_used": 4,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.6875,
+                "gains": 1,
+                "losses": 2,
+                "added_pair_used": 8,
+                "improved": 0,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.9375,
+            "recovered_positions": 0,
+            "mean_added_pairs": 2
+          }
+        },
+        "deployment": {
+          "approach": {
+            "games": 20,
+            "seeds": 5,
+            "oracle": 0.65,
+            "policies": {
+              "fixed-three": {
+                "points": 0.525,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.525,
+                "gains": 1,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.575,
+                "gains": 2,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.55,
+                "gains": 2,
+                "losses": 2
+              },
+              "expanded-frozen": {
+                "points": 0.575,
+                "gains": 2,
+                "losses": 1,
+                "added_pair_used": 8,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.5,
+                "gains": 1,
+                "losses": 2,
+                "added_pair_used": 12,
+                "improved": 0,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.6,
+            "recovered_positions": 2,
+            "mean_added_pairs": 1.55
+          },
+          "close": {
+            "games": 28,
+            "seeds": 7,
+            "oracle": 0.6964285714285714,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5892857142857143,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6428571428571429,
+                "gains": 2,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.6428571428571429,
+                "gains": 2,
+                "losses": 0
+              },
+              "expanded-frozen": {
+                "points": 0.625,
+                "gains": 1,
+                "losses": 0,
+                "added_pair_used": 14,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.6428571428571429,
+                "gains": 2,
+                "losses": 0,
+                "added_pair_used": 24,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.6964285714285714,
+            "recovered_positions": 0,
+            "mean_added_pairs": 2
+          }
+        },
+        "opponent": {
+          "rules": {
+            "games": 24,
+            "seeds": 12,
+            "oracle": 0.6458333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.6041666666666666,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-slate": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "ridge-refit": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1
+              },
+              "expanded-frozen": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1,
+                "added_pair_used": 11,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.5833333333333334,
+                "gains": 0,
+                "losses": 1,
+                "added_pair_used": 18,
+                "improved": 0,
+                "regressed": 0
+              }
+            },
+            "previous_oracle": 0.625,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.7916666666666667
+          },
+          "v18": {
+            "games": 24,
+            "seeds": 12,
+            "oracle": 0.7083333333333334,
+            "policies": {
+              "fixed-three": {
+                "points": 0.5208333333333334,
+                "gains": 0,
+                "losses": 0
+              },
+              "ordinary-three": {
+                "points": 0.6041666666666666,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-slate": {
+                "points": 0.625,
+                "gains": 3,
+                "losses": 0
+              },
+              "ridge-refit": {
+                "points": 0.625,
+                "gains": 4,
+                "losses": 1
+              },
+              "expanded-frozen": {
+                "points": 0.625,
+                "gains": 3,
+                "losses": 0,
+                "added_pair_used": 11,
+                "improved": 0,
+                "regressed": 0
+              },
+              "expanded-refit": {
+                "points": 0.5833333333333334,
+                "gains": 3,
+                "losses": 1,
+                "added_pair_used": 18,
+                "improved": 0,
+                "regressed": 1
+              }
+            },
+            "previous_oracle": 0.6875,
+            "recovered_positions": 1,
+            "mean_added_pairs": 1.8333333333333333
+          }
+        }
+      },
+      "previous_oracle": 0.65625,
+      "recovered_positions": 2,
+      "mean_added_pairs": 1.8125
+    }
+  },
+  "weights": {
+    "ridge-refit": [
+      -182,
+      42,
+      -226,
+      10,
+      175,
+      46,
+      0,
+      0,
+      0,
+      0,
+      -10,
+      -51,
+      101,
+      -15,
+      -123,
+      202,
+      -70,
+      444,
+      -98,
+      -13,
+      -68,
+      53,
+      -48,
+      30,
+      22,
+      -2,
+      0,
+      40,
+      0,
+      46,
+      0,
+      34,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -234,
+      -148,
+      0,
+      0,
+      0,
+      357,
+      0,
+      0,
+      118,
+      9,
+      -10,
+      133,
+      13,
+      3,
+      107,
+      106,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -73,
+      -18,
+      -307,
+      -196,
+      -127,
+      -79,
+      218,
+      99,
+      -201,
+      191,
+      301,
+      355,
+      8,
+      -41,
+      -186,
+      174,
+      0,
+      0,
+      0,
+      -21,
+      0,
+      301,
+      -165,
+      20,
+      0,
+      0,
+      21,
+      0,
+      0,
+      42,
+      141,
+      37,
+      -26,
+      0,
+      0,
+      0,
+      0,
+      -23,
+      42,
+      67,
+      -122,
+      31,
+      244,
+      -153,
+      201,
+      -49,
+      214,
+      217,
+      284,
+      17,
+      297,
+      -58,
+      -6,
+      0,
+      -90,
+      0,
+      4,
+      0,
+      -59,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      128,
+      155,
+      0,
+      0,
+      0,
+      168,
+      0,
+      0,
+      80,
+      3,
+      -22,
+      -31,
+      -276,
+      57,
+      -16,
+      5,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -76,
+      -14,
+      142,
+      86,
+      51,
+      -211,
+      -6,
+      96,
+      -193,
+      183,
+      222,
+      -105,
+      102,
+      133,
+      -22,
+      -189,
+      0,
+      0,
+      0,
+      21,
+      0,
+      -93,
+      4,
+      15,
+      0,
+      0,
+      -10,
+      0,
+      0,
+      -43,
+      35,
+      -76,
+      144
+    ],
+    "expanded-refit": [
+      -219,
+      70,
+      -208,
+      0,
+      138,
+      38,
+      0,
+      0,
+      0,
+      0,
+      -17,
+      -53,
+      -69,
+      139,
+      -49,
+      213,
+      32,
+      369,
+      -122,
+      -39,
+      20,
+      4,
+      -85,
+      -27,
+      70,
+      -3,
+      0,
+      6,
+      0,
+      43,
+      0,
+      31,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -219,
+      -109,
+      0,
+      0,
+      0,
+      399,
+      0,
+      0,
+      134,
+      11,
+      -7,
+      123,
+      17,
+      0,
+      79,
+      73,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -52,
+      -17,
+      -317,
+      -133,
+      -210,
+      -10,
+      221,
+      70,
+      -67,
+      148,
+      345,
+      336,
+      -6,
+      -84,
+      -293,
+      203,
+      0,
+      0,
+      0,
+      -13,
+      0,
+      256,
+      -120,
+      -12,
+      0,
+      0,
+      34,
+      0,
+      0,
+      30,
+      157,
+      26,
+      20,
+      0,
+      0,
+      0,
+      0,
+      4,
+      48,
+      -27,
+      -132,
+      68,
+      292,
+      -56,
+      302,
+      -4,
+      295,
+      309,
+      226,
+      -11,
+      248,
+      -30,
+      -4,
+      0,
+      -73,
+      0,
+      1,
+      0,
+      -53,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      180,
+      123,
+      0,
+      0,
+      0,
+      167,
+      0,
+      0,
+      101,
+      8,
+      -17,
+      -3,
+      -273,
+      79,
+      -54,
+      42,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -55,
+      -19,
+      168,
+      65,
+      82,
+      -199,
+      0,
+      193,
+      -51,
+      166,
+      218,
+      -103,
+      89,
+      120,
+      -29,
+      -206,
+      0,
+      0,
+      0,
+      13,
+      0,
+      -88,
+      -31,
+      -5,
+      0,
+      0,
+      -10,
+      0,
+      0,
+      -31,
+      29,
+      -86,
+      94
+    ]
+  },
+  "timing": {
+    "restricted": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 91.16185001039412,
+        "cuda": 9.55039999098517
+      },
+      "coefficient_parity": true,
+      "examples": 7926,
+      "examples_changing_outcome": 1255
+    },
+    "expanded": {
+      "device": "cuda",
+      "warmed_median_ms": {
+        "cpu": 172.75894999329466,
+        "cuda": 16.861500014783815
+      },
+      "coefficient_parity": true,
+      "examples": 15180,
+      "examples_changing_outcome": 2557
+    }
+  }
+}
