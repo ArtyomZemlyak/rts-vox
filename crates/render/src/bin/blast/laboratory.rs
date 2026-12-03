@@ -140,6 +140,7 @@ pub(crate) use metric_fragments::{colour as fragment_metric_colour, quantize as 
 pub use metrics::terrain_offset as metrics_terrain_offset;
 pub(crate) use metrics::{scale as metric_colour, UNKNOWN as METRIC_UNKNOWN};
 pub use replay::input as replay_input;
+pub(super) use replay::Track as ReplayTrack;
 pub use section::camera as section_camera;
 pub use section::clip_units as section_clip_units;
 pub use section::unit_caps as section_unit_caps;
@@ -480,6 +481,10 @@ impl Laboratory {
     }
     pub fn active(&self) -> bool {
         self.saved.is_some()
+    }
+    pub(super) fn watch_acceptance(&self) -> Option<(usize, (u32, u32))> {
+        self.training_sample.as_ref()?;
+        Some((self.training_watch.current, self.replay.bounds()?))
     }
     pub fn play_loaded_recording(&mut self, path: &str, sim: &BlastRange) -> Result<(), String> {
         self.replay.play_loaded(std::path::Path::new(path), sim)

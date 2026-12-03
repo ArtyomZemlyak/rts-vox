@@ -283,14 +283,14 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
     click(&mut app, LabAction::ReplayStop);
     app.init_resource::<ButtonInput<MouseButton>>()
         .add_systems(Update, replay::input.after(actions));
-    app.world_mut().spawn((
+    let track = app.world_mut().spawn((
         replay::Track,
         Interaction::Pressed,
         bevy::ui::RelativeCursorPosition {
             cursor_over: true,
             normalized: Some(Vec2::new(-0.25, 0.0)),
         },
-    ));
+    )).id();
     app.world_mut().spawn((replay::Fill, Node::default()));
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
@@ -298,6 +298,12 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
     app.update();
     assert!(app.world().resource::<Laboratory>().training_watch.scrubbing);
     assert!(app.world().resource::<Laboratory>().replay.target.is_none());
+    *app.world_mut().get_mut::<Interaction>(track).unwrap() = Interaction::None;
+    *app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(track).unwrap() =
+        bevy::ui::RelativeCursorPosition {
+            cursor_over: false,
+            normalized: Some(Vec2::new(0.22, 1.5)),
+        };
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);
@@ -311,14 +317,14 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
         }
         app.update();
     }
-    assert_eq!(app.world().resource::<Scene>().sim.tick, 3);
+    assert_eq!(app.world().resource::<Scene>().sim.tick, 7);
     click(&mut app, LabAction::ReplaySeek(10));
     assert!(app.world().resource::<Laboratory>().replay.target.is_some());
     click(&mut app, LabAction::ReplayLeave);
     let lab = app.world().resource::<Laboratory>();
     assert!(lab.replay.target.is_none());
     assert!(lab.replay.position.is_none());
-    assert_eq!(app.world().resource::<Scene>().sim.tick, 3);
+    assert_eq!(app.world().resource::<Scene>().sim.tick, 7);
 }
 
 #[test]

@@ -514,9 +514,9 @@ pub fn timeline_track(p: &mut ChildSpawnerCommands) {
 pub fn input(
     mut lab: ResMut<Laboratory>,
     mouse: Res<ButtonInput<MouseButton>>,
-    tracks: Query<(&Interaction, &bevy::ui::RelativeCursorPosition), With<Track>>,
+    tracks: Query<(Entity, &Interaction, &bevy::ui::RelativeCursorPosition), With<Track>>,
     mut fills: Query<&mut Node, With<Fill>>,
-    mut drag: Local<Option<u32>>,
+    mut drag: Local<Option<(Entity, u32)>>,
 ) {
     lab.training_watch.scrubbing = false;
     if !lab.active() || lab.training_open {
@@ -524,22 +524,29 @@ pub fn input(
         return;
     }
     if let Some((a, b)) = lab.replay.bounds() {
-        if mouse.pressed(MouseButton::Left) {
-            for (interaction, cursor) in &tracks {
-                if *interaction == Interaction::Pressed {
-                    if let Some(p) = cursor.normalized {
-                        // Bevy normalizes node coordinates around its center.
-                        *drag = Some(tick_at(a, b, p.x + 0.5));
-                    }
+        if drag.is_none() && mouse.just_pressed(MouseButton::Left) {
+            *drag = tracks.iter().find_map(|(entity, interaction, cursor)| {
+                if *interaction != Interaction::Pressed {
+                    return None;
                 }
+                // Bevy normalizes node coordinates around its center.
+                cursor.normalized.map(|p| (entity, tick_at(a, b, p.x + 0.5)))
+            });
+        }
+        if let Some((entity, tick)) = drag.as_mut() {
+            if let Some(p) = tracks.get(*entity).ok().and_then(|(_, _, cursor)| cursor.normalized) {
+                *tick = tick_at(a, b, p.x + 0.5);
             }
-        } else if let Some(tick) = drag.take().filter(|_| mouse.just_released(MouseButton::Left)) {
-            lab.constructor.pending.push(LabAction::ReplaySeek(tick));
-            // The action system will apply the seek on the next frame.
-            lab.training_watch.scrubbing = true;
+        }
+        if !mouse.pressed(MouseButton::Left) {
+            if let Some((_, tick)) = drag.take().filter(|_| mouse.just_released(MouseButton::Left)) {
+                lab.constructor.pending.push(LabAction::ReplaySeek(tick));
+                // The action system will apply the seek on the next frame.
+                lab.training_watch.scrubbing = true;
+            }
         }
         lab.training_watch.scrubbing |= drag.is_some();
-        let at = drag
+        let at = drag.map(|(_, tick)| tick)
             .or(lab.replay.target)
             .or(lab.replay.position)
             .unwrap_or(a)

@@ -13,6 +13,7 @@ enum Mode {
     LabLayout,
     MenuLayout,
     PilotLayout,
+    TrainingWatch,
     Battle,
 }
 #[derive(Resource)]
@@ -54,6 +55,7 @@ impl Acceptance {
             Some("lab-layout") => Mode::LabLayout,
             Some("menu-layout") => Mode::MenuLayout,
             Some("pilot-layout") => Mode::PilotLayout,
+            Some("training-watch") => Mode::TrainingWatch,
             Some("battle") => Mode::Battle,
             _ => panic!("invalid --ui-acceptance"),
         };
@@ -101,7 +103,7 @@ impl Plugin for AcceptancePlugin {
         app.init_resource::<Acceptance>()
             .add_systems(
                 PreUpdate,
-                drive
+                (drive, drive_training_watch).chain()
                     .after(bevy::input::InputSystems)
                     .before(bevy::ui::UiSystems::Focus),
             )
@@ -130,6 +132,81 @@ fn restore_cursor(mut a: ResMut<Acceptance>, mut windows: Query<&mut Window>) {
             w.set_cursor_position(point);
             w.focused = focused;
         }
+    }
+}
+#[derive(Default)]
+enum TrainingWatchCheck {
+    #[default]
+    Wait,
+    Drag(Option<f64>),
+    Seek(u32),
+    Next,
+    Finish(f64),
+}
+
+fn drive_training_watch(
+    mut a: ResMut<Acceptance>,
+    mut check: Local<TrainingWatchCheck>,
+    time: Res<Time<Real>>,
+    scene: Res<Scene>,
+    lab: Res<laboratory::Laboratory>,
+    mut window: Single<&mut Window>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    tracks: Query<(&ComputedNode, &UiGlobalTransform), With<laboratory::ReplayTrack>>,
+    mut commands: Commands,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if a.mode != Mode::TrainingWatch {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let start = *a.start.get_or_insert(now);
+    assert!(now - start < 175., "training watch acceptance timed out");
+    mouse.clear();
+    let Some((clip, (first, last))) = lab.watch_acceptance() else { return };
+    let Some((node, transform)) = tracks.iter().find(|(node, _)| node.size().cmpgt(Vec2::ZERO).all()) else {
+        return;
+    };
+    let scale = window.scale_factor();
+    let point = |x, y| transform.transform_point2(node.size() * Vec2::new(x, y)) / scale;
+    match &mut *check {
+        TrainingWatchCheck::Wait if clip == 1 && scene.sim.tick > first && scene.sim.tick < last => {
+            virtual_cursor(&mut a, window.bypass_change_detection(), point(-0.25, 0.));
+            mouse.press(MouseButton::Left);
+            *check = TrainingWatchCheck::Drag(None);
+        }
+        TrainingWatchCheck::Drag(at_end) => {
+            assert_eq!(clip, 1, "autoplay replaced the recording during the drag");
+            let held_after_end = scene.sim.tick == last && now - *at_end.get_or_insert(now) >= 1.5;
+            virtual_cursor(&mut a, window.bypass_change_detection(), point(0.25, -1.));
+            if held_after_end {
+                mouse.release(MouseButton::Left);
+                let expected = first + ((last - first) as f32 * 0.75).round() as u32;
+                *check = TrainingWatchCheck::Seek(expected);
+            } else {
+                mouse.press(MouseButton::Left);
+            }
+        }
+        TrainingWatchCheck::Seek(expected) => {
+            assert_eq!(clip, 1, "autoplay replaced the recording during the seek");
+            if scene.paused && scene.sim.tick == *expected {
+                println!("TRAINING_WATCH_SEEK clip={clip} tick={expected}");
+                let dir = a.dir.as_ref().unwrap();
+                commands.spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(format!("{dir}/seek.png")));
+                keys.press(KeyCode::Space);
+                *check = TrainingWatchCheck::Next;
+            }
+        }
+        TrainingWatchCheck::Next if clip == 2 => {
+            println!("TRAINING_WATCH_ADVANCE clip={clip}");
+            *check = TrainingWatchCheck::Finish(now + 0.5);
+        }
+        TrainingWatchCheck::Finish(deadline) if now >= *deadline => {
+            exit.write(AppExit::Success);
+        }
+        _ => {}
     }
 }
 #[derive(Clone)]
@@ -187,7 +264,7 @@ fn drive(
         Query<Entity, With<Window>>,
     ),
 ) {
-    if a.mode == Mode::Off {
+    if matches!(a.mode, Mode::Off | Mode::TrainingWatch) {
         return;
     }
     if a.mode == Mode::Battle {
@@ -510,7 +587,7 @@ fn capture(
         }
         return;
     }
-    if !a.enabled() || !a.ready {
+    if a.mode == Mode::TrainingWatch || !a.enabled() || !a.ready {
         return;
     }
     let now = time.elapsed_secs_f64();

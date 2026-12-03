@@ -149,9 +149,10 @@ pub(super) struct WatchControls {
 
 impl WatchControls {
     pub fn allows(&self, action: WatchAction) -> bool {
+        let can_navigate = !self.loading && !self.scrubbing;
         match action {
-            WatchAction::Previous => !self.loading && self.current > 1,
-            WatchAction::Next | WatchAction::Latest => !self.loading && self.current > 0 && self.current < self.total,
+            WatchAction::Previous => can_navigate && self.current > 1,
+            WatchAction::Next | WatchAction::Latest => can_navigate && self.current > 0 && self.current < self.total,
             WatchAction::Follow => self.current > 0,
         }
     }
@@ -2027,6 +2028,11 @@ impl Training {
             if command == WatchAction::Follow {
                 sample.follow = !sample.follow;
                 status.error.clear();
+                if sample.follow && lab.replay.target.is_none()
+                    && lab.replay.bounds().is_some_and(|(_, end)| lab.replay.position == Some(end))
+                {
+                    lab.training_sample_done = Some(Instant::now());
+                }
             } else if self.replay_load.is_none() {
                 target = self.adjacent_battle_sample(sample, command).map(|index| (index, ReplayLoadOrigin::Watch));
                 if target.is_some() {
