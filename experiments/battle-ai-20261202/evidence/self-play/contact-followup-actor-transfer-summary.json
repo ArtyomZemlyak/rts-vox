@@ -1,0 +1,207 @@
+{
+  "run": "rts-vox-followup-actor-transfer-v1",
+  "generation": "3dce2355ea20b0e11cf4e4149884022a3a706819d4ecd493ddfa7aa696a39353",
+  "report": 30,
+  "raw_sha256": "d58a580f93fc3ed118d065b183dba04c6227690c726f8c261fb1396ba573f861",
+  "assets": {
+    "scorer": "2107c498da4d13941ca099d48df8e23301cd2b616d8fe137fa41e6d97114ff49",
+    "source": "9b161c34e4f738fdd7ecf5175630879fde5f7adc6999a2d94860ceeecf91964e",
+    "frozen_weights": "fe8b8adcea61a0417c89e9f1a9c37bf4f73b3d48d1d63ef44426b7e4b44e13c2",
+    "actor_fit": "41e8c7e3382311ef37eae17e1c01ab82f77cc3dd757e573d8191443c7c188f5b",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "features": "ce47466006ad25d00a4999a223253eeb5db8e043966cb4e972241e78d20e02da",
+    "gate": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "held_reader": "64c6574780cd98c3c8b4e3887c6445e1d1712af2ce3282b5e03113bc2d3ce045",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "actor_reader": "64329cb4afe899c19fadcf9d39dcaed77f0442f7a86ed2df1cd18660909d57e1",
+    "table_reader": "6614cce371ba1a8dbf5e0511a8cd3b71c27e11a3ae3340bfd212f34fc39ebe52",
+    "label_reader": "b236e0f965db59cff0d431beee9bf1f554ca3cf6febad274ccc0e50f1622f37d",
+    "archive": "07f5e5d7cf4ab75a11baa4bddbb2c6403a86a1a4782fd3d9eca9b67d9300fec8"
+  },
+  "modes": [
+    "three-fixed",
+    "three-aggregate",
+    "three-actor",
+    "full-fixed",
+    "full-aggregate",
+    "full-actor"
+  ],
+  "summary": {
+    "games": 32,
+    "points": {
+      "three-fixed": 0.8125,
+      "three-aggregate": 0.8125,
+      "three-actor": 0.8125,
+      "full-fixed": 0.875,
+      "full-aggregate": 0.875,
+      "full-actor": 0.8125
+    },
+    "forecast_ticks": {
+      "three-fixed": 28689,
+      "three-aggregate": 28689,
+      "three-actor": 28689,
+      "full-fixed": 83384,
+      "full-aggregate": 83388,
+      "full-actor": 83575
+    },
+    "finalized_changes": {
+      "three-fixed": 0,
+      "three-aggregate": 0,
+      "three-actor": 3,
+      "full-fixed": 0,
+      "full-aggregate": 5,
+      "full-actor": 10
+    },
+    "distance": {
+      "approach": {
+        "three-fixed": 0.8125,
+        "three-aggregate": 0.8125,
+        "three-actor": 0.8125,
+        "full-fixed": 0.90625,
+        "full-aggregate": 0.90625,
+        "full-actor": 0.84375
+      },
+      "close": {
+        "three-fixed": 0.8125,
+        "three-aggregate": 0.8125,
+        "three-actor": 0.8125,
+        "full-fixed": 0.84375,
+        "full-aggregate": 0.84375,
+        "full-actor": 0.78125
+      }
+    },
+    "comparisons": {
+      "three-actor/three-fixed": {
+        "delta_points": 0.0,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "three-actor": 0.8125,
+          "three-fixed": 0.8125
+        },
+        "forecast_ticks": {
+          "three-actor": 28689,
+          "three-fixed": 28689
+        },
+        "p_holm": 1.0
+      },
+      "three-actor/three-aggregate": {
+        "delta_points": 0.0,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "three-actor": 0.8125,
+          "three-aggregate": 0.8125
+        },
+        "forecast_ticks": {
+          "three-actor": 28689,
+          "three-aggregate": 28689
+        },
+        "p_holm": 1.0
+      },
+      "three-aggregate/three-fixed": {
+        "delta_points": 0.0,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "three-aggregate": 0.8125,
+          "three-fixed": 0.8125
+        },
+        "forecast_ticks": {
+          "three-aggregate": 28689,
+          "three-fixed": 28689
+        },
+        "p_holm": 1.0
+      },
+      "full-actor/full-fixed": {
+        "delta_points": -0.0625,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 0,
+        "regressed_games": 2,
+        "points": {
+          "full-actor": 0.8125,
+          "full-fixed": 0.875
+        },
+        "forecast_ticks": {
+          "full-actor": 83575,
+          "full-fixed": 83384
+        },
+        "p_holm": 1.0
+      },
+      "full-actor/full-aggregate": {
+        "delta_points": -0.0625,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 2,
+        "minimum_attainable_p": 0.25,
+        "improved_games": 0,
+        "regressed_games": 2,
+        "points": {
+          "full-actor": 0.8125,
+          "full-aggregate": 0.875
+        },
+        "forecast_ticks": {
+          "full-actor": 83575,
+          "full-aggregate": 83388
+        },
+        "p_holm": 1.0
+      },
+      "full-aggregate/full-fixed": {
+        "delta_points": 0.0,
+        "seeds": 8,
+        "exact_one_sided_p": 1.0,
+        "games": 32,
+        "decisive_seeds": 0,
+        "minimum_attainable_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "points": {
+          "full-aggregate": 0.875,
+          "full-fixed": 0.875
+        },
+        "forecast_ticks": {
+          "full-aggregate": 83388,
+          "full-fixed": 83384
+        },
+        "p_holm": 1.0
+      }
+    }
+  },
+  "work": {
+    "new_previews": 38,
+    "new_labels": 12,
+    "preview_cpu": 205.015625,
+    "label_cpu": 104.703125
+  },
+  "tables_checked": 21,
+  "frozen_full_menu_exact_selection_check_games": 32,
+  "control_cross_check_games": 32,
+  "seed_ranges": {
+    "frozen_model_recheck": [
+      20264461,
+      20264468
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "run": "rts-vox-followup-early-corpus-v1",
+  "generation": "0ecfc66c46f03eb26df123cd23890f646528680213eaa84fc5a545e84841ab65",
+  "report": 30,
+  "raw_sha256": "42b2411ba199d3ac8ee7d8e3e7b84f20420ff5418b55580f9dd51cbe7d4e5268",
+  "assets": {
+    "scorer": "5decf3bff22a34a9434a8199f2b7c822a571e60dfde56d18176004a0fc9fe9a1",
+    "source": "9a8d099a9b18afbfe372b3ff8389755e47fbe7ea90bcc195d3df793aee75f8f9",
+    "prior_actor_cases": "85dd8c61c4db842505dec5550d774d43b576232074b0136f5253f219c279bad6",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "table_reader": "6614cce371ba1a8dbf5e0511a8cd3b71c27e11a3ae3340bfd212f34fc39ebe52",
+    "label_reader": "b236e0f965db59cff0d431beee9bf1f554ca3cf6febad274ccc0e50f1622f37d",
+    "actor_reader": "64329cb4afe899c19fadcf9d39dcaed77f0442f7a86ed2df1cd18660909d57e1"
+  },
+  "summary": {
+    "orders": 403,
+    "target_orders": 36,
+    "route_orders": 147,
+    "joint_orders": 84,
+    "paired_orders": 136,
+    "cpu_seconds": 952.984375,
+    "games": 160,
+    "tables": 78
+  },
+  "tables_checked": 78
+}

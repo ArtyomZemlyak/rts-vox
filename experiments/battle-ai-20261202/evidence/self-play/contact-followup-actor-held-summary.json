@@ -1,0 +1,24 @@
+{
+  "run": "rts-vox-followup-actor-held-v1",
+  "generation": "e2d459f14d81ea12a161d8aff0aff3562bd19377fa7b97e856f77a582f352c36",
+  "report": 30,
+  "raw_sha256": "9b161c34e4f738fdd7ecf5175630879fde5f7adc6999a2d94860ceeecf91964e",
+  "assets": {
+    "scorer": "64c6574780cd98c3c8b4e3887c6445e1d1712af2ce3282b5e03113bc2d3ce045",
+    "source": "07f5e5d7cf4ab75a11baa4bddbb2c6403a86a1a4782fd3d9eca9b67d9300fec8",
+    "prior_actor_cases": "85dd8c61c4db842505dec5550d774d43b576232074b0136f5253f219c279bad6",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "table_reader": "6614cce371ba1a8dbf5e0511a8cd3b71c27e11a3ae3340bfd212f34fc39ebe52",
+    "label_reader": "b236e0f965db59cff0d431beee9bf1f554ca3cf6febad274ccc0e50f1622f37d",
+    "actor_reader": "64329cb4afe899c19fadcf9d39dcaed77f0442f7a86ed2df1cd18660909d57e1"
+  },
+  "summary": {
+    "orders": 501,
+    "overlaps": 247,
+    "cpu_seconds": 728.734375,
+    "tables": 16,
+    "games": 32
+  },
+  "tables_checked": 16
+}
