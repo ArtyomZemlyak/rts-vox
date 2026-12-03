@@ -47,6 +47,9 @@
 //!   Add `--mixed-armies` for uneven rosters, wider formations, and low cover.
 //!   Add `--rules-opening-ticks=N` to use Rules for the first N ticks if combat begins in reach.
 //!   Add `--baseline-out=<csv>` to record the frozen opponent playing both sides on those maps.
+//!   Opening-order tables accept `--meta-order-plan=<tsv>` to run a sparse set of actions.
+//!   Add `--meta-order-preview` to stop at the last requested checkpoint.
+//!   Add `--meta-order-context` to include initial policy features in the candidate descriptor table.
 
 use fx::rng::Rng;
 use modding::battle_ai_ml::{
@@ -3393,12 +3396,15 @@ fn apply_meta_orders(
     contact_world(runtime)
 }
 
-fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str) {
+fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str, include_context: bool) {
     let rows: Vec<_> = jobs.par_iter().map(|&(arena, allied)| {
         let stock = &league.packs[1];
         let world = restore_match(arena, Arc::clone(stock), Arc::clone(stock), allied);
         let observation = world.enemy_ai_observation().expect("meta opening observation");
         let side = if allied { "Allied" } else { "Enemy" };
+        let context = include_context.then(|| meta_policy_features(
+            &world, &observation, allied, arena.ticks, league.learner.feature_count > META_INPUTS,
+        ));
         let mut rows = String::new();
         for action in 0..league.action_count() {
             let candidates = if let Some(order) = action.checked_sub(league.packs.len()) {
@@ -3410,11 +3416,19 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
             } else {
                 [1, 0, 0, 0, 0, 0, 0, 0]
             };
-            writeln!(rows, "{}\t{side}\t{}\t{action}\t{candidates:?}", arena.name, observation.decision_tick).unwrap();
+            write!(rows, "{}\t{side}\t{}\t{action}\t{candidates:?}", arena.name, observation.decision_tick).unwrap();
+            if let Some(features) = context {
+                write!(rows, "\t{:?}", &features[..league.learner.feature_count]).unwrap();
+            }
+            rows.push('\n');
         }
         rows
     }).collect();
-    let mut report = String::from("arena\tside\ttick\taction\tcandidate_features\n");
+    let mut report = String::from("arena\tside\ttick\taction\tcandidate_features");
+    if include_context {
+        report.push_str("\tfeatures");
+    }
+    report.push('\n');
     for row in rows {
         report.push_str(&row);
     }
@@ -3452,8 +3466,45 @@ struct MetaOpeningTrial {
     trace: Vec<MetaOpeningCheckpoint>,
 }
 
-fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)], path: &str, checkpoints: &[u32]) {
+fn meta_opening_action_plan(
+    path: &str,
+    jobs: &[(&SkirmishArena, bool)],
+    action_count: usize,
+) -> Vec<Vec<usize>> {
+    let names: BTreeMap<_, _> = jobs.iter().enumerate()
+        .map(|(index, (arena, allied))| ((arena.name.as_str(), *allied), index))
+        .collect();
+    let text = fs::read_to_string(path).expect("read opening action plan");
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some("arena\tside\taction"), "opening action plan header");
+    let mut plan = vec![BTreeSet::new(); jobs.len()];
+    for line in lines {
+        let mut fields = line.split('\t');
+        let arena = fields.next().expect("opening plan arena");
+        let allied = match fields.next() {
+            Some("Allied") => true,
+            Some("Enemy") => false,
+            _ => panic!("opening plan side must be Allied or Enemy"),
+        };
+        let action: usize = fields.next().expect("opening plan action").parse().expect("unsigned opening action");
+        assert!(action < action_count && fields.next().is_none(), "invalid opening plan action {line}");
+        let index = names.get(&(arena, allied)).expect("opening plan arena must match a generated arena");
+        assert!(plan[*index].insert(action), "duplicate opening plan row {line}");
+    }
+    assert!(plan.iter().all(|actions| !actions.is_empty()), "opening plan must cover every arena side");
+    plan.into_iter().map(|actions| actions.into_iter().collect()).collect()
+}
+
+fn write_meta_action_table(
+    league: &MetaLeague,
+    jobs: &[(&SkirmishArena, bool)],
+    path: &str,
+    checkpoints: &[u32],
+    plan: Option<&[Vec<usize>]>,
+    preview: bool,
+) {
     let actions = league.action_count();
+    let all_actions: Vec<_> = (0..actions).collect();
     let row_text = |arena: &SkirmishArena, allied, outcome: MatchOutcome, sample: &MetaSample, reused,
                     trace: &[MetaOpeningCheckpoint]| {
         let side = if allied { "Allied" } else { "Enemy" };
@@ -3491,8 +3542,14 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
                 panic!("opening action tables require paired sides");
             };
             assert!(std::ptr::eq(*arena, *other), "opening trial sides must share an arena");
+            let ticks = if preview {
+                arena.ticks.min(*checkpoints.last().expect("preview checkpoint"))
+            } else {
+                arena.ticks
+            };
             for (side, allied) in [true, false].into_iter().enumerate() {
-                for action in 0..actions {
+                let selected = plan.map_or(all_actions.as_slice(), |p| p[pair * 2 + side].as_slice());
+                for &action in selected {
                     let mut world = restore_match(arena, Arc::clone(rules), Arc::clone(rules), allied);
                     let mut rng = Rng::new(league.seed, (pair * 2 + side) as u64);
                     let (orders, mut sample) = league.prepare_opening_orders(
@@ -3515,7 +3572,7 @@ fn write_meta_action_table(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)],
                             Some(&mut observe)
                         };
                         let world = finish_meta_opening_orders(
-                            world, arena.ticks, league.order_ticks, orders.clone(), &mut sample, after_step,
+                            world, ticks, league.order_ticks, orders.clone(), &mut sample, after_step,
                         );
                         collect_meta_opening_checkpoints(&mut trace, checkpoints, &world, command_tick, true);
                         let outcomes = [assess_match(&world, true), assess_match(&world, false)];
@@ -3572,6 +3629,9 @@ fn rollout_meta(args: &[String]) {
     let mut order_actions = false;
     let mut order_ticks = None;
     let mut order_features = false;
+    let mut include_context = false;
+    let mut action_plan = None;
+    let mut preview = false;
     let mut checkpoints: Vec<u32> = Vec::new();
     let mut family = None;
     for path in &args[9..] {
@@ -3608,6 +3668,18 @@ fn rollout_meta(args: &[String]) {
             order_features = true;
             continue;
         }
+        if path == "--meta-order-context" {
+            include_context = true;
+            continue;
+        }
+        if path == "--meta-order-preview" {
+            preview = true;
+            continue;
+        }
+        if let Some(path) = path.strip_prefix("--meta-order-plan=") {
+            assert!(action_plan.replace(path).is_none(), "opening action plan may be specified once");
+            continue;
+        }
         if let Some(name) = path.strip_prefix("--meta-family=") {
             family = Some(name);
             continue;
@@ -3635,6 +3707,9 @@ fn rollout_meta(args: &[String]) {
     assert!(!action_table || trace_path != "-", "the action table needs a TSV output path");
     assert!(checkpoints.is_empty() || (action_table && order_actions),
             "opening checkpoints require --meta-action-table and --meta-order-actions");
+    assert!(!include_context || order_features, "opening context requires --meta-order-features");
+    assert!(action_plan.is_none() || (action_table && order_actions), "opening plan requires an order action table");
+    assert!(!preview || !checkpoints.is_empty(), "opening preview requires checkpoints");
     let actions = packs.len() + usize::from(order_actions) * formation::META_ORDER_ACTIONS.len();
     let learner = MetaPolicy::read(learner_path, actions);
     let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, actions));
@@ -3653,11 +3728,12 @@ fn rollout_meta(args: &[String]) {
     assert!(!arenas.is_empty(), "unknown meta family");
     let jobs: Vec<_> = arenas.iter().flat_map(|arena| [(arena, true), (arena, false)]).collect();
     if order_features {
-        write_meta_order_features(&league, &jobs, trace_path);
+        write_meta_order_features(&league, &jobs, trace_path, include_context);
         return;
     }
     if action_table {
-        write_meta_action_table(&league, &jobs, trace_path, &checkpoints);
+        let plan = action_plan.map(|path| meta_opening_action_plan(path, &jobs, actions));
+        write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview);
         return;
     }
     let results: Vec<_> = jobs

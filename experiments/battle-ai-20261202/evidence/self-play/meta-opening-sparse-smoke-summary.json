@@ -1,0 +1,241 @@
+{
+  "native_tests": 28,
+  "test_sha256": "0450bd9d36778dcf8635a78e82aba432617c68e9c43f2b2a72cc2b2354402502",
+  "worker_sha256": "6916c27a041add352f81b512cf53bb8407113ebc5eac476f6a3890b78945884d",
+  "old_trace_run": "rts-vox-meta-horizon-transfer-v2",
+  "smoke_sha256": "8c657725555657977023e34a301bb7f626c45ae7f9810c55841bb73464319a98",
+  "cases": [
+    {
+      "seed": 20264741,
+      "mixed": false,
+      "family": "open",
+      "descriptors": {
+        "table": "sparse-opening-20264741-standard-features.tsv",
+        "sha256": "6701a744902d65d790dc46762c1d34011446fc1e7b5cc10ce66039886ad75125",
+        "rows": 32,
+        "cpu_seconds": 0.8125,
+        "wall_seconds": 0.2940128999762237
+      },
+      "preview": {
+        "table": "sparse-opening-20264741-standard-preview.tsv",
+        "sha256": "4969c613496f3c8e97ad26ab444c1c4a1849d66c340c916ba9614fdb2af0532e",
+        "rows": 14,
+        "cpu_seconds": 6.46875,
+        "wall_seconds": 2.5495459999947343
+      },
+      "full": {
+        "table": "sparse-opening-20264741-standard-full.tsv",
+        "sha256": "3d449a39b258edbba34ab0c855190f5e6ed585d5578353886574abc18fd80f1b",
+        "rows": 14,
+        "cpu_seconds": 8.5,
+        "wall_seconds": 4.203510400024243
+      },
+      "decisions": [
+        {
+          "actions": [
+            1,
+            6,
+            1
+          ],
+          "work": [
+            0,
+            960,
+            960
+          ],
+          "candidates": [
+            [
+              3,
+              6
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "actions": [
+            1,
+            1,
+            1
+          ],
+          "work": [
+            0,
+            897,
+            897
+          ],
+          "candidates": [
+            [
+              3,
+              6
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "actions": [
+            1,
+            1,
+            1
+          ],
+          "work": [
+            0,
+            831,
+            831
+          ],
+          "candidates": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        },
+        {
+          "actions": [
+            1,
+            4,
+            4
+          ],
+          "work": [
+            0,
+            816,
+            816
+          ],
+          "candidates": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "seed": 20264742,
+      "mixed": true,
+      "family": "ridge",
+      "descriptors": {
+        "table": "sparse-opening-20264742-mixed-features.tsv",
+        "sha256": "555ca12d456a4491f51f071cc9cc0e7b54ad6cd4ce491c4d253f0b1897f86b6e",
+        "rows": 32,
+        "cpu_seconds": 1.015625,
+        "wall_seconds": 0.2846885000180919
+      },
+      "preview": {
+        "table": "sparse-opening-20264742-mixed-preview.tsv",
+        "sha256": "b4bb283535d7189f644cafec08c4a5a6d5c7deeeb94ad10e4050e45c5f5e226f",
+        "rows": 14,
+        "cpu_seconds": 27.59375,
+        "wall_seconds": 13.712546099995961
+      },
+      "full": {
+        "table": "sparse-opening-20264742-mixed-full.tsv",
+        "sha256": "fe7871ffb3e351c8a2b6a5090b75193ac9849dc02bbe5dffc4a2680b90b125fc",
+        "rows": 14,
+        "cpu_seconds": 37.390625,
+        "wall_seconds": 20.102569499984384
+      },
+      "decisions": [
+        {
+          "actions": [
+            1,
+            1,
+            1
+          ],
+          "work": [
+            0,
+            960,
+            960
+          ],
+          "candidates": [
+            [
+              3,
+              6
+            ],
+            [
+              0,
+              3
+            ]
+          ]
+        },
+        {
+          "actions": [
+            1,
+            6,
+            6
+          ],
+          "work": [
+            0,
+            942,
+            942
+          ],
+          "candidates": [
+            [
+              3,
+              6
+            ],
+            [
+              3,
+              6
+            ]
+          ]
+        },
+        {
+          "actions": [
+            1,
+            3,
+            1
+          ],
+          "work": [
+            0,
+            960,
+            960
+          ],
+          "candidates": [
+            [
+              3,
+              4
+            ],
+            [
+              4,
+              7
+            ]
+          ]
+        },
+        {
+          "actions": [
+            1,
+            1,
+            1
+          ],
+          "work": [
+            0,
+            960,
+            960
+          ],
+          "candidates": [
+            [
+              3,
+              4
+            ],
+            [
+              3,
+              4
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}
