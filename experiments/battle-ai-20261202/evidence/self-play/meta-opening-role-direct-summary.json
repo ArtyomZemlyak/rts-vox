@@ -1,0 +1,449 @@
+{
+  "looplab": {
+    "run_id": "rts-vox-meta-role-direct-v1",
+    "generation": "dab51b3302bedf06e4813cfd3199e6101987aa8590fb5c6f7991c5d5076a0e7f",
+    "inject": {
+      "command_id": "cmd_135c5ff2e1e7349a0017c207f2194da8",
+      "event_seq": 8
+    },
+    "final_report_seq": 31,
+    "report_http_status": 200,
+    "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c",
+    "raw_index": "meta-opening-role-direct-index.json",
+    "raw_sha256": "b728aa1d4a3384a7ccaa7c2c768d4864dc047461b8ab13f6dab0b07ff23fc63f"
+  },
+  "training_v18": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.9166666666666666,
+          "fixed-160-400": 0.75,
+          "geometry-direct": 0.25,
+          "learned-direct": 0.75
+        },
+        "open": {
+          "fixed-320": 0.7916666666666666,
+          "fixed-160-400": 0.75,
+          "geometry-direct": 0.6666666666666666,
+          "learned-direct": 0.75
+        },
+        "ridge": {
+          "fixed-320": 0.7916666666666666,
+          "fixed-160-400": 0.7916666666666666,
+          "geometry-direct": 0.625,
+          "learned-direct": 0.7916666666666666
+        },
+        "shield": {
+          "fixed-320": 0.6666666666666666,
+          "fixed-160-400": 0.6666666666666666,
+          "geometry-direct": 0.5,
+          "learned-direct": 0.6666666666666666
+        },
+        "spider": {
+          "fixed-320": 0.4583333333333333,
+          "fixed-160-400": 0.5,
+          "geometry-direct": 0.5,
+          "learned-direct": 0.5
+        }
+      },
+      "opponent": {
+        "v18": {
+          "fixed-320": 0.725,
+          "fixed-160-400": 0.6916666666666667,
+          "geometry-direct": 0.5083333333333333,
+          "learned-direct": 0.6916666666666667
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "fixed-320": {
+          "delta_points": -0.03333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.9375
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.18333333333333332,
+          "seeds": 6,
+          "exact_one_sided_p": 0.0625
+        }
+      },
+      "crossing": {
+        "fixed-320": {
+          "delta_points": -0.16666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.5,
+          "seeds": 6,
+          "exact_one_sided_p": 0.03125
+        }
+      },
+      "open": {
+        "fixed-320": {
+          "delta_points": -0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.4375
+        }
+      },
+      "ridge": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 0.625
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.16666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 0.125
+        }
+      },
+      "shield": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.16666666666666666,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        }
+      },
+      "spider": {
+        "fixed-320": {
+          "delta_points": 0.041666666666666664,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 49044,
+      "fixed-160-400": 45562,
+      "geometry-direct": 22189,
+      "learned-direct": 45562
+    },
+    "selected": {
+      "fixed-320/fixed-320": 60,
+      "fixed-160-400/fixed-160-400": 60,
+      "geometry-direct/mover": 19,
+      "learned-direct/fixed-160-400": 60,
+      "geometry-direct/target": 14,
+      "geometry-direct/fixed-160-400": 27
+    },
+    "changed_outcomes": {
+      "v18/+0": 60
+    },
+    "raw_v18_ceiling": {
+      "v18_points_gain_twice": 16,
+      "v18_starts": 10
+    },
+    "points": {
+      "fixed-320": 0.725,
+      "fixed-160-400": 0.6916666666666667,
+      "geometry-direct": 0.5083333333333333,
+      "learned-direct": 0.6916666666666667
+    }
+  },
+  "transfer": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.9027777777777778,
+          "fixed-160-400": 0.9027777777777778,
+          "geometry-direct": 0.8472222222222222,
+          "learned-direct": 0.9027777777777778
+        },
+        "open": {
+          "fixed-320": 0.875,
+          "fixed-160-400": 0.9027777777777778,
+          "geometry-direct": 0.8194444444444444,
+          "learned-direct": 0.9027777777777778
+        },
+        "ridge": {
+          "fixed-320": 0.6111111111111112,
+          "fixed-160-400": 0.7361111111111112,
+          "geometry-direct": 0.375,
+          "learned-direct": 0.7361111111111112
+        },
+        "shield": {
+          "fixed-320": 0.5416666666666666,
+          "fixed-160-400": 0.5138888888888888,
+          "geometry-direct": 0.5138888888888888,
+          "learned-direct": 0.5138888888888888
+        },
+        "spider": {
+          "fixed-320": 0.8333333333333334,
+          "fixed-160-400": 0.8333333333333334,
+          "geometry-direct": 0.8333333333333334,
+          "learned-direct": 0.8333333333333334
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.75,
+          "fixed-160-400": 0.7916666666666666,
+          "geometry-direct": 0.6833333333333333,
+          "learned-direct": 0.7916666666666666
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.7333333333333333,
+          "fixed-160-400": 0.7416666666666667,
+          "geometry-direct": 0.65,
+          "learned-direct": 0.7416666666666667
+        },
+        "v18": {
+          "fixed-320": 0.775,
+          "fixed-160-400": 0.8,
+          "geometry-direct": 0.7,
+          "learned-direct": 0.8
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "fixed-320": {
+          "delta_points": 0.025,
+          "seeds": 6,
+          "exact_one_sided_p": 0.1875
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.1,
+          "seeds": 6,
+          "exact_one_sided_p": 0.03125
+        }
+      },
+      "crossing": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "open": {
+        "fixed-320": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "ridge": {
+        "fixed-320": {
+          "delta_points": 0.125,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.3611111111111111,
+          "seeds": 6,
+          "exact_one_sided_p": 0.03125
+        }
+      },
+      "shield": {
+        "fixed-320": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "spider": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry-direct": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 46844,
+      "fixed-160-400": 44260,
+      "geometry-direct": 24219,
+      "learned-direct": 44260
+    },
+    "selected": {
+      "fixed-320/fixed-320": 60,
+      "fixed-160-400/fixed-160-400": 60,
+      "geometry-direct/mover": 17,
+      "learned-direct/fixed-160-400": 60,
+      "geometry-direct/fixed-160-400": 33,
+      "geometry-direct/target": 10
+    },
+    "changed_outcomes": {
+      "v18/+0": 60,
+      "salvo/+0": 60,
+      "salvo-or-pressure/+0": 60
+    },
+    "raw_v18_ceiling": {
+      "v18_points_gain_twice": 3,
+      "v18_starts": 3
+    },
+    "points": {
+      "fixed-320": 0.7527777777777778,
+      "fixed-160-400": 0.7777777777777778,
+      "geometry-direct": 0.6777777777777778,
+      "learned-direct": 0.7777777777777778
+    }
+  },
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.15154998982325196,
+      "cuda": 0.4457500035641715
+    },
+    "coefficient_parity": true,
+    "examples": 144
+  },
+  "coverage": {
+    "v18/prior": 27,
+    "salvo/simulated": 22,
+    "salvo-or-pressure/simulated": 12,
+    "salvo-or-pressure/same-policy": 10,
+    "salvo/prior": 5,
+    "salvo-or-pressure/prior": 5
+  },
+  "cpu_seconds": 87.421875,
+  "verified_tables": 44,
+  "weights": [
+    -824,
+    -729,
+    -95,
+    275,
+    -13,
+    -125,
+    410,
+    -819,
+    7,
+    783,
+    -1228,
+    -549,
+    -137,
+    -132,
+    -24,
+    51,
+    -615,
+    -222,
+    -786,
+    0,
+    -1591,
+    313,
+    0,
+    -549,
+    0,
+    0,
+    -510,
+    -162,
+    0,
+    0,
+    0,
+    25,
+    -92,
+    -684,
+    119,
+    -75,
+    446,
+    0,
+    -427,
+    63,
+    -216,
+    0,
+    0,
+    0,
+    -121,
+    46,
+    0
+  ],
+  "active_label_sha256": "7c6c6e6d8262494da1ce148f4ac6d4f5bc0f307a0c05b8f5a6e96d97809dbaad",
+  "scorer_sha256": "a0b35dd680edb4846e36436a871dc4c09bac9d2cfe32cf929328f0c7797b3e7f"
+}

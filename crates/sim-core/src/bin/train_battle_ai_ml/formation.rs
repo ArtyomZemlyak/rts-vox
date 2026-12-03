@@ -11,6 +11,7 @@ pub(super) use positions::firing_terrain;
 pub(super) use search::{benchmark_search, probe_replan, probe_search};
 pub(super) use search::{
     OpeningOrderPolicy, META_COMBINED_ROUTES, META_ORDER_ACTIONS, META_PAIRED_ORDERS, META_REACTIVE_ORDERS,
+    META_ROLE_ORDERS,
 };
 
 const INPUTS: usize = META_INPUTS + 6;
@@ -168,15 +169,86 @@ fn fire_line(
     positions::firing_lane(range, actor, y, target, height(range, target), false)
 }
 
+pub(super) fn opening_role_features(world: &BlastRange, observation: &Observation, proposals: &[Decision]) -> [i32; 10] {
+    let mut features = [0; 10];
+    for decision in proposals {
+        let actor = &observation.units[decision.actor];
+        match decision.order {
+            AiOrder::Move(_) => {
+                let enemies = observation.units.iter().filter(|unit| unit.allied != actor.allied && unit.alive && unit.armed);
+                features[0] += world.battle_reload_until(actor.id)
+                    .map_or(0, |tick| tick.saturating_sub(observation.decision_tick).min(600)) as i32;
+                features[1] += enemies.clone().filter(|enemy| fire_line(world, actor, height(world, actor), enemy)).count() as i32;
+                features[2] += enemies.map(|enemy| dist_euclid(actor.position, enemy.position)).min().unwrap_or(0) as i32;
+                features[3] += i32::from(under_shield(world, actor));
+                features[4] += i32::from(actor.mobile);
+            }
+            AiOrder::Attack(target) => {
+                let target = &observation.units[target];
+                features[5] += i32::from(under_shield(world, target));
+                features[6] += damage_percent(world, target.id) as i32;
+                features[7] += i32::from(target.kind.artillery());
+                features[8] += dist_euclid(actor.position, target.position) as i32;
+                features[9] += i32::from(actor.ordered_target == Some(target.id));
+            }
+            AiOrder::Hold | AiOrder::Auto => {}
+        }
+    }
+    features
+}
+
 fn flank_route(
     range: &BlastRange,
     observation: &Observation,
     allied: bool,
     side: i64,
 ) -> Option<Route> {
-    flank_routes(range, observation, allied, side).into_iter().min_by_key(|route| {
-        (Reverse(route.shot), route.exposed, route.travel, route.actor, route.point)
-    })
+    flank_routes(range, observation, allied, side).into_iter().min_by_key(flank_rank)
+}
+
+fn flank_rank(route: &Route) -> (Reverse<bool>, usize, i64, usize, [i32; 2]) {
+    (Reverse(route.shot), route.exposed, route.travel, route.actor, route.point)
+}
+
+fn can_flank(unit: &UnitObservation, allied: bool) -> bool {
+    unit.allied == allied && unit.alive && unit.armed && unit.can_reposition && !unit.kind.artillery()
+}
+
+fn flank_route_to(
+    range: &BlastRange,
+    observation: &Observation,
+    actor: &UnitObservation,
+    point: [i32; 2],
+) -> Option<Route> {
+    let interior = (64..observation.size[0] as i32 - 64).contains(&point[0])
+        && (64..observation.size[2] as i32 - 64).contains(&point[1]);
+    if !interior || observation.units.iter().any(|unit| {
+        unit.alive && unit.id != actor.id && dist_euclid(point, unit.position) < 90
+    }) {
+        return None;
+    }
+    let origin_y = height(range, actor);
+    let path_height = |part| {
+        let at = std::array::from_fn::<_, 2, _>(|axis| {
+            actor.position[axis] + (point[axis] - actor.position[axis]) * part / 3
+        });
+        ground_top_near(&range.world, at[0], at[1], origin_y)
+    };
+    let end_y = path_height(3);
+    if [path_height(1), path_height(2), end_y].into_iter().any(|y| (y - origin_y).abs() > 16) {
+        return None;
+    }
+    let at = UnitObservation { position: point, ..*actor };
+    let enemies = observation.units.iter().filter(|unit| unit.allied != actor.allied && unit.alive && unit.armed);
+    let shot = enemies.clone().any(|enemy| fire_line(range, &at, end_y, enemy));
+    let exposed = enemies.filter(|enemy| {
+        if !enemy.in_weapon_reach(&at) {
+            return false;
+        }
+        let los = terrain_los_features(&range.world, enemy.position, height(range, enemy), point, end_y);
+        los.los_clear || (enemy.kind.artillery() && los.arc_clear)
+    }).count();
+    Some(Route { actor: actor.id, point, exposed, travel: dist_euclid(actor.position, point), shot })
 }
 
 fn flank_routes(
@@ -186,13 +258,7 @@ fn flank_routes(
     side: i64,
 ) -> Vec<Route> {
     let mut routes = Vec::new();
-    for actor in observation.units.iter().filter(|unit| {
-        unit.allied == allied
-            && unit.alive
-            && unit.armed
-            && unit.can_reposition
-            && !unit.kind.artillery()
-    }) {
+    for actor in observation.units.iter().filter(|unit| can_flank(unit, allied)) {
         let enemies = observation
             .units
             .iter()
@@ -207,7 +273,6 @@ fn flank_routes(
         let dz = i64::from(target.position[1]) - i64::from(actor.position[1]);
         let distance = (dx * dx + dz * dz).isqrt().max(1);
         let forward = (distance / 4).clamp(48, 260);
-        let origin_y = height(range, actor);
         for offset in [144, 216] {
             let point = [
                 (i64::from(actor.position[0]) + (dx * forward - dz * offset * side) / distance)
@@ -215,55 +280,7 @@ fn flank_routes(
                 (i64::from(actor.position[1]) + (dz * forward + dx * offset * side) / distance)
                     as i32,
             ];
-            let interior = (64..observation.size[0] as i32 - 64).contains(&point[0])
-                && (64..observation.size[2] as i32 - 64).contains(&point[1]);
-            if !interior
-                || observation.units.iter().any(|unit| {
-                    unit.alive && unit.id != actor.id && dist_euclid(point, unit.position) < 90
-                })
-            {
-                continue;
-            }
-            let path_height = |part| {
-                let at = std::array::from_fn::<_, 2, _>(|axis| {
-                    actor.position[axis] + (point[axis] - actor.position[axis]) * part / 3
-                });
-                ground_top_near(&range.world, at[0], at[1], origin_y)
-            };
-            let end_y = path_height(3);
-            if [path_height(1), path_height(2), end_y].into_iter().any(|y| (y - origin_y).abs() > 16) {
-                continue;
-            }
-            let at = UnitObservation {
-                position: point,
-                ..*actor
-            };
-            let shot = enemies
-                .clone()
-                .any(|enemy| fire_line(range, &at, end_y, enemy));
-            let exposed = enemies
-                .clone()
-                .filter(|enemy| {
-                    if !enemy.in_weapon_reach(&at) {
-                        return false;
-                    }
-                    let los = terrain_los_features(
-                        &range.world,
-                        enemy.position,
-                        height(range, enemy),
-                        point,
-                        end_y,
-                    );
-                    los.los_clear || (enemy.kind.artillery() && los.arc_clear)
-                })
-                .count();
-            routes.push(Route {
-                actor: actor.id,
-                point,
-                exposed,
-                travel: dist_euclid(actor.position, point),
-                shot,
-            });
+            routes.extend(flank_route_to(range, observation, actor, point));
         }
     }
     routes

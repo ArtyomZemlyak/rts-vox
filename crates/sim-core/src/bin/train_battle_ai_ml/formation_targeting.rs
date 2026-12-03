@@ -383,6 +383,27 @@ pub(super) fn update_salvo_with_moves(
     update_salvo_plan(world, observation, allied, proposals, true);
 }
 
+pub(super) fn alternate_opening_shot(
+    world: &BlastRange,
+    observation: &Observation,
+    allied: bool,
+    proposals: &[Decision],
+) -> Option<(usize, usize)> {
+    let moves: Vec<_> = proposals.iter().copied()
+        .filter(|decision| matches!(decision.order, AiOrder::Move(_))).collect();
+    let PreparedSalvo { shooters, enemies, .. } =
+        prepare(world, observation, allied, world.battle_ai_ml_tuning(allied), &moves)?;
+    shooters.iter().filter_map(|shooter| {
+        let AiOrder::Attack(preferred) = proposals.iter().find(|decision| decision.actor == shooter.actor)
+            .map_or(shooter.ordinary, |decision| decision.order) else { return None };
+        let value = |shot: &Shot| shot.utility[0] + enemies[shot.target].urgency * shot.impact;
+        let initial = shooter.shots.iter().find(|shot| enemies[shot.target].unit.id == preferred)?;
+        let alternate = shooter.shots.iter().filter(|shot| enemies[shot.target].unit.id != preferred)
+            .min_by_key(|shot| (Reverse(value(shot)), enemies[shot.target].unit.id))?;
+        Some((value(initial) - value(alternate), shooter.actor, enemies[alternate.target].unit.id))
+    }).min().map(|(_, actor, target)| (actor, target))
+}
+
 fn update_salvo_plan(
     world: &BlastRange,
     observation: &Observation,

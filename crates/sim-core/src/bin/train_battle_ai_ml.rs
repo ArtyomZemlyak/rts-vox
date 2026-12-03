@@ -3169,6 +3169,7 @@ struct MetaLeague {
     combined_orders: bool,
     paired_flanks: bool,
     reactive_flanks: bool,
+    role_variants: bool,
     order_ticks: u32,
 }
 
@@ -3194,7 +3195,11 @@ struct MetaOpeningOrders {
 
 impl MetaLeague {
     fn action_count(&self) -> usize {
-        self.packs.len() + meta_order_count(self.order_actions, self.combined_orders, self.paired_flanks, self.reactive_flanks)
+        self.packs.len() + self.order_count()
+    }
+
+    fn order_count(&self) -> usize {
+        meta_order_count(self.order_actions, self.combined_orders, self.paired_flanks, self.reactive_flanks, self.role_variants)
     }
 
     fn fight(
@@ -3343,11 +3348,12 @@ impl MetaLeague {
     }
 }
 
-fn meta_order_count(order_actions: bool, combined_orders: bool, paired_flanks: bool, reactive_flanks: bool) -> usize {
+fn meta_order_count(order_actions: bool, combined_orders: bool, paired_flanks: bool, reactive_flanks: bool, role_variants: bool) -> usize {
     usize::from(order_actions) * formation::META_ORDER_ACTIONS.len()
         + usize::from(combined_orders) * formation::META_COMBINED_ROUTES.len()
         + usize::from(paired_flanks) * formation::META_PAIRED_ORDERS
         + usize::from(reactive_flanks) * formation::META_REACTIVE_ORDERS
+        + usize::from(role_variants) * formation::META_ROLE_ORDERS
 }
 
 fn finish_meta_opening_orders(
@@ -3427,17 +3433,25 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
             &world, &observation, allied, arena.ticks, league.learner.feature_count > META_INPUTS,
         ));
         let mut rows = String::new();
-        let packs = std::iter::repeat_n([1, 0, 0, 0, 0, 0, 0, 0], league.packs.len());
-        let count = meta_order_count(league.order_actions, league.combined_orders, league.paired_flanks, league.reactive_flanks);
+        let packs = std::iter::repeat_n(([1, 0, 0, 0, 0, 0, 0, 0], [0; 10]), league.packs.len());
+        let count = league.order_count();
         let orders = formation::OpeningOrderPolicy::all(&world, &observation, allied, arena.ticks, count, league.paired_flanks)
-            .map(|policy| policy.map_or([0; 8], |mut plan| {
+            .map(|policy| policy.map_or(([0; 8], [0; 10]), |mut plan| {
                 let proposed = plan.first_orders(&world, &observation, allied);
-                plan.describe(&proposed)
+                let roles = if league.role_variants {
+                    formation::opening_role_features(&world, &observation, &proposed)
+                } else {
+                    [0; 10]
+                };
+                (plan.describe(&proposed), roles)
             }));
-        for (action, candidates) in packs.chain(orders).enumerate() {
+        for (action, (candidates, roles)) in packs.chain(orders).enumerate() {
             write!(rows, "{}\t{side}\t{}\t{action}\t{candidates:?}", arena.name, observation.decision_tick).unwrap();
             if let Some(features) = context {
                 write!(rows, "\t{:?}", &features[..league.learner.feature_count]).unwrap();
+            }
+            if league.role_variants {
+                write!(rows, "\t{roles:?}").unwrap();
             }
             rows.push('\n');
         }
@@ -3446,6 +3460,9 @@ fn write_meta_order_features(league: &MetaLeague, jobs: &[(&SkirmishArena, bool)
     let mut report = String::from("arena\tside\ttick\taction\tcandidate_features");
     if include_context {
         report.push_str("\tfeatures");
+    }
+    if league.role_variants {
+        report.push_str("\trole_features");
     }
     report.push('\n');
     for row in rows {
@@ -3716,6 +3733,7 @@ fn rollout_meta(args: &[String]) {
     let mut combined_orders = false;
     let mut paired_flanks = false;
     let mut reactive_flanks = false;
+    let mut role_variants = false;
     let mut order_ticks = None;
     let mut order_features = false;
     let mut include_context = false;
@@ -3756,6 +3774,10 @@ fn rollout_meta(args: &[String]) {
         }
         if path == "--meta-reactive-flanks" {
             reactive_flanks = true;
+            continue;
+        }
+        if path == "--meta-role-variants" {
+            role_variants = true;
             continue;
         }
         if let Some(ticks) = path.strip_prefix("--meta-order-ticks=") {
@@ -3826,6 +3848,7 @@ fn rollout_meta(args: &[String]) {
     assert!(!combined_orders || order_actions, "combined orders require --meta-order-actions");
     assert!(!paired_flanks || combined_orders, "paired flanks require --meta-combined-orders");
     assert!(!reactive_flanks || combined_orders, "reactive flanks require --meta-combined-orders");
+    assert!(!role_variants || reactive_flanks, "role variants require --meta-reactive-flanks");
     assert!(order_ticks.is_none() || order_actions, "order ticks require --meta-order-actions");
     let order_ticks = order_ticks.unwrap_or(1);
     assert!(order_ticks > 0, "order ticks must be positive");
@@ -3849,14 +3872,14 @@ fn rollout_meta(args: &[String]) {
                 "resume requires a terminal action table without phase checkpoints"),
         None => {}
     }
-    let actions = packs.len() + meta_order_count(order_actions, combined_orders, paired_flanks, reactive_flanks);
+    let actions = packs.len() + meta_order_count(order_actions, combined_orders, paired_flanks, reactive_flanks, role_variants);
     let learner = MetaPolicy::read(learner_path, actions);
     let opponent = (opponent_path != "rules").then(|| MetaPolicy::read(opponent_path, actions));
     let opponent_exploration = if baseline_path.is_some() || action_table { 0 } else { exploration / 2 };
     let league = MetaLeague {
         packs, learner, opponent, exploration, opponent_exploration, seed,
         save_trace: trace_path != "-", rules_opening_ticks, opening_only, order_actions, combined_orders, paired_flanks,
-        reactive_flanks, order_ticks,
+        reactive_flanks, role_variants, order_ticks,
     };
     let split = if league.opponent.is_some() { Split::Train } else { Split::Holdout };
     assert!(baseline_path.is_none() || league.opponent.is_some(), "baseline requires a frozen opponent policy");
@@ -3917,6 +3940,7 @@ fn rollout_meta(args: &[String]) {
             combined_orders,
             paired_flanks,
             reactive_flanks,
+            role_variants,
             order_ticks,
         };
         let outcomes: Vec<_> = arenas

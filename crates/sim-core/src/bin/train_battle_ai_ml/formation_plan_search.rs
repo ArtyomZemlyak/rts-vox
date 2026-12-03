@@ -380,6 +380,7 @@ const REACTIVE_FLANKS: [(&str, FlankRelease); 4] = [
     ("right", FlankRelease::LoadedInLane),
 ];
 pub(in super::super) const META_REACTIVE_ORDERS: usize = REACTIVE_FLANKS.len();
+pub(in super::super) const META_ROLE_ORDERS: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlankRelease {
@@ -416,6 +417,7 @@ pub(in super::super) struct OpeningOrderPolicy {
     plan: Plan,
     previous_target: Option<usize>,
     release: FlankRelease,
+    first_attack: Option<(usize, usize)>,
 }
 
 impl OpeningOrderPolicy {
@@ -435,17 +437,18 @@ impl OpeningOrderPolicy {
         if META_ORDER_ACTIONS.get(action) == Some(&"joint-salvo-live") {
             return Self::from_branches(&[], action, reactive_start);
         }
-        Self::from_branches(&branches(world, observation, allied, ticks), action, reactive_start)
+        let branches = branches(world, observation, allied, ticks);
+        Self::single(&branches, world, observation, allied, action, reactive_start)
     }
 
-    pub(in super::super) fn all(
-        world: &BlastRange,
-        observation: &Observation,
+    pub(in super::super) fn all<'a>(
+        world: &'a BlastRange,
+        observation: &'a Observation,
         allied: bool,
         ticks: u32,
         count: usize,
         paired_flanks: bool,
-    ) -> impl Iterator<Item = Option<Self>> {
+    ) -> impl Iterator<Item = Option<Self>> + 'a {
         let branches = branches(world, observation, allied, ticks);
         let reactive_start = FIRST_PAIRED_ORDER + usize::from(paired_flanks) * META_PAIRED_ORDERS;
         let paired = paired_flanks.then(|| paired_flank_routes(world, observation, allied)).flatten();
@@ -453,9 +456,48 @@ impl OpeningOrderPolicy {
             if (FIRST_PAIRED_ORDER..reactive_start).contains(&action) {
                 paired.map(|routes| Self::paired(routes, action == FIRST_PAIRED_ORDER + 1))
             } else {
-                Self::from_branches(&branches, action, reactive_start)
+                Self::single(&branches, world, observation, allied, action, reactive_start)
             }
         })
+    }
+
+    fn single(
+        branches: &[Branch],
+        world: &BlastRange,
+        observation: &Observation,
+        allied: bool,
+        action: usize,
+        reactive_start: usize,
+    ) -> Option<Self> {
+        let role_start = reactive_start + META_REACTIVE_ORDERS;
+        let Some(role) = action.checked_sub(role_start) else {
+            return Self::from_branches(branches, action, reactive_start);
+        };
+        let direction = role % 2;
+        let mut policy = Self::from_branches(branches, reactive_start + 2 + direction, reactive_start)?;
+        let [route] = policy.plan.routes.as_mut_slice() else { return None };
+        match role / 2 {
+            0 => {
+                let point = route.point;
+                let replacement = observation.units.iter()
+                    .filter(|actor| actor.id != route.actor && can_flank(actor, allied))
+                    .filter_map(|actor| flank_route_to(world, observation, actor, point))
+                    .filter(|other| other.travel > 40).min_by_key(flank_rank)?;
+                *route = replacement;
+            }
+            1 => {
+                let side = if direction == 0 { -1 } else { 1 };
+                *route = flank_routes(world, observation, allied, side).into_iter()
+                    .filter(|other| other.actor == route.actor && other.point != route.point)
+                    .min_by_key(flank_rank)?;
+            }
+            2 => {
+                let proposals = policy.clone().first_orders(world, observation, allied);
+                policy.first_attack = Some(targeting::alternate_opening_shot(world, observation, allied, &proposals)?);
+            }
+            _ => return None,
+        }
+        Some(policy)
     }
 
     fn paired(routes: [Route; 2], fire_when_ready: bool) -> Self {
@@ -469,6 +511,7 @@ impl OpeningOrderPolicy {
             },
             previous_target: None,
             release: FlankRelease::Arrival,
+            first_attack: None,
         }
     }
 
@@ -500,7 +543,7 @@ impl OpeningOrderPolicy {
             }
             plan
         };
-        Some(Self { plan, previous_target: None, release })
+        Some(Self { plan, previous_target: None, release, first_attack: None })
     }
 
     pub(in super::super) fn describe(&self, proposals: &[Decision]) -> [i32; 8] {
@@ -567,6 +610,15 @@ impl OpeningOrderPolicy {
         );
         if matches!(self.plan.targeting, Targeting::CooperativeSalvo { .. }) {
             targeting::update_salvo_with_moves(world, observation, allied, &mut proposals);
+        }
+        if let Some((actor, target)) = self.first_attack.take() {
+            let order = AiOrder::Attack(target);
+            if let Some(shot) = proposals.iter_mut().find(|proposal| proposal.actor == actor) {
+                debug_assert!(matches!(shot.order, AiOrder::Attack(_)));
+                shot.order = order;
+            } else {
+                proposals.push(Decision { actor, order });
+            }
         }
         proposals
     }

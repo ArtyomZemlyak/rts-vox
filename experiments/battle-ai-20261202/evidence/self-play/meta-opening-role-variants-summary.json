@@ -1,0 +1,986 @@
+{
+  "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c",
+  "labels": {
+    "run_id": "rts-vox-meta-role-labels-v1",
+    "generation": "4de124a6ad9e96858b21b8279a3597fd3ad3e1f6c4529950199f89f3cf712866",
+    "inject": {
+      "command_id": "cmd_b5de5aa41dc7098ed20cec9e8f48eb29",
+      "event_seq": 8
+    },
+    "final_report_seq": 30,
+    "report_http_status": 200,
+    "raw_index": "meta-opening-role-labels-index.json",
+    "raw_sha256": "7c6c6e6d8262494da1ce148f4ac6d4f5bc0f307a0c05b8f5a6e96d97809dbaad"
+  },
+  "fit": {
+    "run_id": "rts-vox-meta-role-variants-v1",
+    "generation": "1411b84744969f74558071d2e0400bdb380051d2757d126714b1a28587d305d4",
+    "inject": {
+      "command_id": "cmd_bdafde491718ef80ec6caed905d1f998",
+      "event_seq": 8
+    },
+    "final_report_seq": 31,
+    "report_http_status": 200,
+    "raw_index": "meta-opening-role-variants-index.json",
+    "raw_sha256": "7006262ee5279584730a8a4666f5d1fc8ffbe3d3edc39a73937e6f85682386e1"
+  },
+  "verified_tables": 186,
+  "coverage": {
+    "direction/0": 59,
+    "flank": 120,
+    "mover": 116,
+    "waypoint": 117,
+    "target": 54,
+    "preview_rows": 407,
+    "v18/prior": 186,
+    "v18/simulated": 148,
+    "v18/resolved": 190,
+    "salvo/prior": 135,
+    "salvo/simulated": 43,
+    "salvo-or-pressure/prior": 135,
+    "salvo-or-pressure/same-policy": 22,
+    "direction/1": 61,
+    "salvo-or-pressure/simulated": 21
+  },
+  "label_cpu_seconds": 1265.03125,
+  "worker_sha256": "3e8e032b892642eb818ab9470e857b074ebe2ac0e698cb93d04e34760b282bf2",
+  "scorer_sha256": "c41a94912c37c66b7f0efa3d12464979f03923680b187d438e03190d0dd1fbc5",
+  "checks": {
+    "fast_test_index_sha256": "a3677e33a96aca78516f6fc4e809080ed3a7c3421a279ae6e0b9b8580d96c700",
+    "native_role_smoke_sha256": "b7dbadd0f0301ad4582d59a6ca4638b97cf8698c3e534dd2d0273e5545cb8b55",
+    "legacy_parity": {
+      "matched_hashes": 6,
+      "legacy_action_count": 16,
+      "old": {
+        "table": "sparse-opening-20264761-standard-old.tsv",
+        "sha256": "caf5d16a5807be3095734c28fe9cc1ad07aa5a9ce503bb607d0eb2272fab2f39",
+        "rows": 6,
+        "cpu_seconds": 2.640625,
+        "wall_seconds": 1.6424511999939568
+      },
+      "new": {
+        "table": "sparse-opening-20264761-standard-new.tsv",
+        "sha256": "caf5d16a5807be3095734c28fe9cc1ad07aa5a9ce503bb607d0eb2272fab2f39",
+        "rows": 6,
+        "cpu_seconds": 2.46875,
+        "wall_seconds": 1.8479823999805376
+      }
+    },
+    "legacy_smoke_sha256": "7de01c7733f065b06c083092b9595cd266e158223e642899fe51de0ecb376720"
+  },
+  "training": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.7777777777777778,
+          "fixed-160-400": 0.6388888888888888,
+          "flank": 0.7777777777777778,
+          "mover": 0.75,
+          "waypoint": 0.7777777777777778,
+          "target": 0.7777777777777778,
+          "geometry": 0.75,
+          "learned": 0.7777777777777778,
+          "oracle": 0.7777777777777778
+        },
+        "open": {
+          "fixed-320": 0.7916666666666666,
+          "fixed-160-400": 0.7777777777777778,
+          "flank": 0.8611111111111112,
+          "mover": 0.8611111111111112,
+          "waypoint": 0.7361111111111112,
+          "target": 0.8055555555555556,
+          "geometry": 0.8055555555555556,
+          "learned": 0.8611111111111112,
+          "oracle": 0.9722222222222222
+        },
+        "ridge": {
+          "fixed-320": 0.7222222222222222,
+          "fixed-160-400": 0.6944444444444444,
+          "flank": 0.6944444444444444,
+          "mover": 0.7361111111111112,
+          "waypoint": 0.6944444444444444,
+          "target": 0.6944444444444444,
+          "geometry": 0.7638888888888888,
+          "learned": 0.6666666666666666,
+          "oracle": 0.7638888888888888
+        },
+        "shield": {
+          "fixed-320": 0.5833333333333334,
+          "fixed-160-400": 0.5833333333333334,
+          "flank": 0.6111111111111112,
+          "mover": 0.6111111111111112,
+          "waypoint": 0.5833333333333334,
+          "target": 0.6111111111111112,
+          "geometry": 0.6111111111111112,
+          "learned": 0.6111111111111112,
+          "oracle": 0.6111111111111112
+        },
+        "spider": {
+          "fixed-320": 0.4722222222222222,
+          "fixed-160-400": 0.4861111111111111,
+          "flank": 0.6388888888888888,
+          "mover": 0.5416666666666666,
+          "waypoint": 0.6388888888888888,
+          "target": 0.6388888888888888,
+          "geometry": 0.4722222222222222,
+          "learned": 0.5555555555555556,
+          "oracle": 0.7083333333333334
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.6833333333333333,
+          "fixed-160-400": 0.625,
+          "flank": 0.725,
+          "mover": 0.7083333333333334,
+          "waypoint": 0.7,
+          "target": 0.7083333333333334,
+          "geometry": 0.6833333333333333,
+          "learned": 0.7083333333333334,
+          "oracle": 0.775
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.6,
+          "fixed-160-400": 0.5916666666666667,
+          "flank": 0.675,
+          "mover": 0.65,
+          "waypoint": 0.6333333333333333,
+          "target": 0.6583333333333333,
+          "geometry": 0.6333333333333333,
+          "learned": 0.6416666666666667,
+          "oracle": 0.7166666666666667
+        },
+        "v18": {
+          "fixed-320": 0.725,
+          "fixed-160-400": 0.6916666666666667,
+          "flank": 0.75,
+          "mover": 0.7416666666666667,
+          "waypoint": 0.725,
+          "target": 0.75,
+          "geometry": 0.725,
+          "learned": 0.7333333333333333,
+          "oracle": 0.8083333333333333
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.6888888888888889,
+          "fixed-160-400": 0.6166666666666667,
+          "flank": 0.6944444444444444,
+          "mover": 0.7277777777777777,
+          "waypoint": 0.6833333333333333,
+          "target": 0.7055555555555556,
+          "geometry": 0.7055555555555556,
+          "learned": 0.6833333333333333,
+          "oracle": 0.7666666666666667
+        },
+        "generated": {
+          "fixed-320": 0.65,
+          "fixed-160-400": 0.6555555555555556,
+          "flank": 0.7388888888888889,
+          "mover": 0.6722222222222223,
+          "waypoint": 0.6888888888888889,
+          "target": 0.7055555555555556,
+          "geometry": 0.6555555555555556,
+          "learned": 0.7055555555555556,
+          "oracle": 0.7666666666666667
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.6,
+          "fixed-160-400": 0.5722222222222222,
+          "flank": 0.6222222222222222,
+          "mover": 0.6388888888888888,
+          "waypoint": 0.5722222222222222,
+          "target": 0.5888888888888889,
+          "geometry": 0.5777777777777777,
+          "learned": 0.6222222222222222,
+          "oracle": 0.6666666666666666
+        },
+        "standard": {
+          "fixed-320": 0.7388888888888889,
+          "fixed-160-400": 0.7,
+          "flank": 0.8111111111111111,
+          "mover": 0.7611111111111111,
+          "waypoint": 0.8,
+          "target": 0.8222222222222222,
+          "geometry": 0.7833333333333333,
+          "learned": 0.7666666666666667,
+          "oracle": 0.8666666666666667
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "fixed-320": {
+          "delta_points": 0.025,
+          "seeds": 6,
+          "exact_one_sided_p": 0.0625
+        },
+        "fixed-160-400": {
+          "delta_points": 0.058333333333333334,
+          "seeds": 6,
+          "exact_one_sided_p": 0.03125
+        },
+        "flank": {
+          "delta_points": -0.022222222222222223,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.013888888888888888,
+          "seeds": 6,
+          "exact_one_sided_p": 0.375
+        }
+      },
+      "crossing": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.1388888888888889,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "open": {
+        "fixed-320": {
+          "delta_points": 0.06944444444444445,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "fixed-160-400": {
+          "delta_points": 0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.25
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      },
+      "ridge": {
+        "fixed-320": {
+          "delta_points": -0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 0.625
+        },
+        "fixed-160-400": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "flank": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": -0.09722222222222222,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "shield": {
+        "fixed-320": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-160-400": {
+          "delta_points": 0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "spider": {
+        "fixed-320": {
+          "delta_points": 0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "fixed-160-400": {
+          "delta_points": 0.06944444444444445,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        },
+        "flank": {
+          "delta_points": -0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.08333333333333333,
+          "seeds": 6,
+          "exact_one_sided_p": 0.5
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 49044,
+      "fixed-160-400": 45562,
+      "flank": 48049,
+      "mover": 48109,
+      "waypoint": 48116,
+      "target": 47976,
+      "geometry": 47904,
+      "learned": 48115,
+      "oracle": 48120
+    },
+    "nominated": {
+      "fixed-320/fixed-320": 60,
+      "fixed-160-400/fixed-160-400": 60,
+      "flank/flank": 60,
+      "mover/mover": 58,
+      "waypoint/waypoint": 58,
+      "target/flank": 32,
+      "geometry/mover": 19,
+      "learned/mover": 6,
+      "oracle/flank": 55,
+      "target/target": 28,
+      "geometry/target": 14,
+      "learned/flank": 53,
+      "geometry/flank": 27,
+      "waypoint/flank": 2,
+      "oracle/mover": 4,
+      "mover/flank": 2,
+      "learned/target": 1,
+      "oracle/target": 1
+    },
+    "executed_variants": {
+      "target/target": 6,
+      "geometry/target": 3,
+      "mover/mover": 13,
+      "waypoint/waypoint": 6,
+      "geometry/mover": 4,
+      "learned/mover": 2,
+      "oracle/mover": 4,
+      "oracle/target": 1
+    },
+    "raw_v18": {
+      "mover": {
+        "tied": 33,
+        "point_delta_twice": -6,
+        "regressed": 13,
+        "improved": 12
+      },
+      "waypoint": {
+        "improved": 9,
+        "point_delta_twice": 1,
+        "regressed": 8,
+        "tied": 41
+      },
+      "target": {
+        "tied": 20,
+        "point_delta_twice": -1,
+        "improved": 3,
+        "regressed": 5
+      }
+    },
+    "points": {
+      "fixed-320": 0.6694444444444444,
+      "fixed-160-400": 0.6361111111111111,
+      "flank": 0.7166666666666667,
+      "mover": 0.7,
+      "waypoint": 0.6861111111111111,
+      "target": 0.7055555555555556,
+      "geometry": 0.6805555555555556,
+      "learned": 0.6944444444444444,
+      "oracle": 0.7666666666666667
+    }
+  },
+  "transfer": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.9027777777777778,
+          "fixed-160-400": 0.9027777777777778,
+          "flank": 0.9305555555555556,
+          "mover": 0.8472222222222222,
+          "waypoint": 0.875,
+          "target": 0.9027777777777778,
+          "geometry": 0.875,
+          "learned": 0.875,
+          "oracle": 0.9305555555555556
+        },
+        "open": {
+          "fixed-320": 0.875,
+          "fixed-160-400": 0.9027777777777778,
+          "flank": 0.8055555555555556,
+          "mover": 0.9166666666666666,
+          "waypoint": 0.8472222222222222,
+          "target": 0.9166666666666666,
+          "geometry": 0.8333333333333334,
+          "learned": 0.8055555555555556,
+          "oracle": 0.9166666666666666
+        },
+        "ridge": {
+          "fixed-320": 0.6111111111111112,
+          "fixed-160-400": 0.7361111111111112,
+          "flank": 0.6111111111111112,
+          "mover": 0.6111111111111112,
+          "waypoint": 0.6666666666666666,
+          "target": 0.6111111111111112,
+          "geometry": 0.6111111111111112,
+          "learned": 0.6111111111111112,
+          "oracle": 0.6666666666666666
+        },
+        "shield": {
+          "fixed-320": 0.5416666666666666,
+          "fixed-160-400": 0.5138888888888888,
+          "flank": 0.5138888888888888,
+          "mover": 0.5138888888888888,
+          "waypoint": 0.5138888888888888,
+          "target": 0.5138888888888888,
+          "geometry": 0.5138888888888888,
+          "learned": 0.5138888888888888,
+          "oracle": 0.5138888888888888
+        },
+        "spider": {
+          "fixed-320": 0.8333333333333334,
+          "fixed-160-400": 0.8333333333333334,
+          "flank": 0.8333333333333334,
+          "mover": 0.8333333333333334,
+          "waypoint": 0.8333333333333334,
+          "target": 0.8333333333333334,
+          "geometry": 0.8333333333333334,
+          "learned": 0.8333333333333334,
+          "oracle": 0.8333333333333334
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.75,
+          "fixed-160-400": 0.7916666666666666,
+          "flank": 0.75,
+          "mover": 0.75,
+          "waypoint": 0.7583333333333333,
+          "target": 0.7666666666666667,
+          "geometry": 0.7333333333333333,
+          "learned": 0.7333333333333333,
+          "oracle": 0.7833333333333333
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.7333333333333333,
+          "fixed-160-400": 0.7416666666666667,
+          "flank": 0.6833333333333333,
+          "mover": 0.7166666666666667,
+          "waypoint": 0.725,
+          "target": 0.7166666666666667,
+          "geometry": 0.7,
+          "learned": 0.6833333333333333,
+          "oracle": 0.7333333333333333
+        },
+        "v18": {
+          "fixed-320": 0.775,
+          "fixed-160-400": 0.8,
+          "flank": 0.7833333333333333,
+          "mover": 0.7666666666666667,
+          "waypoint": 0.7583333333333333,
+          "target": 0.7833333333333333,
+          "geometry": 0.7666666666666667,
+          "learned": 0.7666666666666667,
+          "oracle": 0.8
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.75,
+          "fixed-160-400": 0.7833333333333333,
+          "flank": 0.7388888888888889,
+          "mover": 0.7277777777777777,
+          "waypoint": 0.7277777777777777,
+          "target": 0.75,
+          "geometry": 0.7277777777777777,
+          "learned": 0.7166666666666667,
+          "oracle": 0.75
+        },
+        "generated": {
+          "fixed-320": 0.7555555555555555,
+          "fixed-160-400": 0.7722222222222223,
+          "flank": 0.7388888888888889,
+          "mover": 0.7611111111111111,
+          "waypoint": 0.7666666666666667,
+          "target": 0.7611111111111111,
+          "geometry": 0.7388888888888889,
+          "learned": 0.7388888888888889,
+          "oracle": 0.7944444444444444
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.7222222222222222,
+          "fixed-160-400": 0.7388888888888889,
+          "flank": 0.7222222222222222,
+          "mover": 0.7222222222222222,
+          "waypoint": 0.7444444444444445,
+          "target": 0.7222222222222222,
+          "geometry": 0.7222222222222222,
+          "learned": 0.7222222222222222,
+          "oracle": 0.7444444444444445
+        },
+        "standard": {
+          "fixed-320": 0.7833333333333333,
+          "fixed-160-400": 0.8166666666666667,
+          "flank": 0.7555555555555555,
+          "mover": 0.7666666666666667,
+          "waypoint": 0.75,
+          "target": 0.7888888888888889,
+          "geometry": 0.7444444444444445,
+          "learned": 0.7333333333333333,
+          "oracle": 0.8
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "fixed-320": {
+          "delta_points": -0.025,
+          "seeds": 6,
+          "exact_one_sided_p": 0.875
+        },
+        "fixed-160-400": {
+          "delta_points": -0.05,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "flank": {
+          "delta_points": -0.011111111111111112,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": -0.005555555555555556,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "crossing": {
+        "fixed-320": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "fixed-160-400": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 0.75
+        },
+        "flank": {
+          "delta_points": -0.05555555555555555,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "open": {
+        "fixed-320": {
+          "delta_points": -0.06944444444444445,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": -0.09722222222222222,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "ridge": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": -0.125,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "shield": {
+        "fixed-320": {
+          "delta_points": -0.027777777777777776,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      },
+      "spider": {
+        "fixed-320": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "fixed-160-400": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "flank": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        },
+        "geometry": {
+          "delta_points": 0.0,
+          "seeds": 6,
+          "exact_one_sided_p": 1.0
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 46844,
+      "fixed-160-400": 44260,
+      "flank": 46234,
+      "mover": 46524,
+      "waypoint": 46113,
+      "target": 46465,
+      "geometry": 46628,
+      "learned": 46021,
+      "oracle": 46224
+    },
+    "nominated": {
+      "fixed-320/fixed-320": 60,
+      "fixed-160-400/fixed-160-400": 60,
+      "flank/flank": 60,
+      "mover/mover": 58,
+      "waypoint/waypoint": 59,
+      "target/flank": 34,
+      "geometry/mover": 17,
+      "learned/flank": 54,
+      "oracle/flank": 56,
+      "target/target": 26,
+      "geometry/flank": 33,
+      "oracle/target": 2,
+      "waypoint/flank": 1,
+      "mover/flank": 2,
+      "geometry/target": 10,
+      "oracle/waypoint": 1,
+      "learned/mover": 6,
+      "oracle/mover": 1
+    },
+    "executed_variants": {
+      "mover/mover": 9,
+      "target/target": 4,
+      "oracle/target": 2,
+      "waypoint/waypoint": 5,
+      "geometry/target": 2,
+      "oracle/waypoint": 1,
+      "geometry/mover": 3,
+      "oracle/mover": 1
+    },
+    "raw_v18": {
+      "mover": {
+        "improved": 9,
+        "point_delta_twice": 0,
+        "tied": 40,
+        "regressed": 9
+      },
+      "waypoint": {
+        "tied": 47,
+        "point_delta_twice": 0,
+        "regressed": 6,
+        "improved": 6
+      },
+      "target": {
+        "tied": 21,
+        "point_delta_twice": -3,
+        "improved": 2,
+        "regressed": 3
+      }
+    },
+    "points": {
+      "fixed-320": 0.7527777777777778,
+      "fixed-160-400": 0.7777777777777778,
+      "flank": 0.7388888888888889,
+      "mover": 0.7444444444444445,
+      "waypoint": 0.7472222222222222,
+      "target": 0.7555555555555555,
+      "geometry": 0.7333333333333333,
+      "learned": 0.7277777777777777,
+      "oracle": 0.7722222222222223
+    }
+  },
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 0.15474999963771552,
+      "cuda": 0.4376500000944361
+    },
+    "coefficient_parity": true,
+    "examples": 144
+  },
+  "weights": [
+    -214,
+    97,
+    -158,
+    -81,
+    -234,
+    239,
+    428,
+    -277,
+    265,
+    111,
+    57,
+    -142,
+    -36,
+    92,
+    13,
+    -59,
+    175,
+    158,
+    163,
+    0,
+    -260,
+    398,
+    0,
+    -142,
+    0,
+    0,
+    63,
+    43,
+    0,
+    0,
+    0,
+    -80,
+    5,
+    -142,
+    -52,
+    -70,
+    -72,
+    0,
+    -265,
+    -27,
+    -340,
+    0,
+    0,
+    0,
+    6,
+    23,
+    0
+  ],
+  "direct_command_results": {
+    "held": {
+      "mover": {
+        "offered": 58,
+        "executed": 9,
+        "improved": 9,
+        "regressed": 9,
+        "missed_improvement": 7
+      },
+      "waypoint": {
+        "offered": 59,
+        "executed": 5,
+        "improved": 6,
+        "regressed": 6,
+        "missed_improvement": 4
+      },
+      "target": {
+        "offered": 26,
+        "executed": 4,
+        "improved": 2,
+        "regressed": 3,
+        "missed_improvement": 2
+      }
+    },
+    "held_by_family": {
+      "crossing": {
+        "mover": {
+          "offered": 12,
+          "executed": 0,
+          "improved": 1,
+          "regressed": 3,
+          "missed_improvement": 1
+        },
+        "waypoint": {
+          "offered": 11,
+          "executed": 1,
+          "improved": 0,
+          "regressed": 2,
+          "missed_improvement": 0
+        },
+        "target": {
+          "offered": 7,
+          "executed": 0,
+          "improved": 1,
+          "regressed": 1,
+          "missed_improvement": 1
+        }
+      },
+      "open": {
+        "mover": {
+          "offered": 11,
+          "executed": 3,
+          "improved": 1,
+          "regressed": 1,
+          "missed_improvement": 1
+        },
+        "waypoint": {
+          "offered": 12,
+          "executed": 1,
+          "improved": 1,
+          "regressed": 1,
+          "missed_improvement": 1
+        },
+        "target": {
+          "offered": 11,
+          "executed": 3,
+          "improved": 0,
+          "regressed": 1,
+          "missed_improvement": 0
+        }
+      },
+      "ridge": {
+        "mover": {
+          "offered": 12,
+          "executed": 2,
+          "improved": 2,
+          "regressed": 3,
+          "missed_improvement": 2
+        },
+        "waypoint": {
+          "offered": 12,
+          "executed": 1,
+          "improved": 4,
+          "regressed": 1,
+          "missed_improvement": 3
+        },
+        "target": {
+          "offered": 5,
+          "executed": 0,
+          "improved": 1,
+          "regressed": 1,
+          "missed_improvement": 1
+        }
+      },
+      "shield": {
+        "mover": {
+          "offered": 11,
+          "executed": 3,
+          "improved": 1,
+          "regressed": 2,
+          "missed_improvement": 0
+        },
+        "waypoint": {
+          "offered": 12,
+          "executed": 1,
+          "improved": 0,
+          "regressed": 1,
+          "missed_improvement": 0
+        },
+        "target": {}
+      },
+      "spider": {
+        "mover": {
+          "offered": 12,
+          "executed": 1,
+          "improved": 4,
+          "regressed": 0,
+          "missed_improvement": 3
+        },
+        "waypoint": {
+          "offered": 12,
+          "executed": 1,
+          "improved": 1,
+          "regressed": 1,
+          "missed_improvement": 0
+        },
+        "target": {
+          "offered": 3,
+          "executed": 1,
+          "improved": 0,
+          "regressed": 0,
+          "missed_improvement": 0
+        }
+      }
+    }
+  },
+  "physical_trace_changes": {
+    "mover": {
+      "verified_pair": 116,
+      "different_actor_frame": 116,
+      "different_aggregate_frame": 116
+    },
+    "waypoint": {
+      "verified_pair": 117,
+      "different_actor_frame": 117,
+      "different_aggregate_frame": 116
+    },
+    "target": {
+      "verified_pair": 54,
+      "different_actor_frame": 52,
+      "different_aggregate_frame": 48
+    }
+  },
+  "held_combined_hindsight": {
+    "points": 0.7944444444444444,
+    "improved_starts": 4
+  }
+}
