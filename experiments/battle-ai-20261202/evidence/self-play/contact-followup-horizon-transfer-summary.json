@@ -1,0 +1,1411 @@
+{
+  "assets": {
+    "scorer": "6cd19721c26d932fffbaee88f8081439e0e06f62452184609bb22f05a3c955c4",
+    "source": "2e7b2e912178aa13204de481f78712eb410e374bef1a4578df24ac0600fd5a67",
+    "fitted": "1b274b78a12bf69c5bb0e417ba0cdc027ab3b16624e2b9636f41621dfa23885f",
+    "scout": "1578cbf345f01933c233a7206b5867ac2ddfc78038d72a1320dd1ff2504f6dac",
+    "selection": "6a93ddf19203cf011bba8d8dc1656c5a59b754b71b2a49b1b098b4a9b245c625",
+    "worker": "ebac72193fbef29f1300cb32f4c3883f68f693da1b3963a521c151f9f677e91f",
+    "older-fit": "4aca7afc076017bda6422d35754b8cf29efc59477a36a4913b6c4fd6dd6c5762",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f",
+    "training": "901302e1628aea1b7ae19055499ce533f0d06e431a964880d2bf005c0d419f8a",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "forecast-slate-batch-open-20263881-rules.tsv": "d0150c03b4b26c819e16cbaffd64a640c2ebb5a37758434397a40683f61a3987",
+    "forecast-slate-batch-open-20263881-v18.tsv": "5746d807a2c46f8bfcadc523e225333dbffff70ee23f4300941ba2ced94d1b61",
+    "forecast-slate-batch-crossing-20263882-rules.tsv": "82f7e315618a1b151539622c53c2b149fcc79be270bc976ee22770d44ca3f2b2",
+    "forecast-slate-batch-crossing-20263882-v18.tsv": "42e0ded26fe1be4e00ca05de44546a4c395b226923b292d8ac9af3dbc94b384f",
+    "forecast-slate-batch-ridge-20263883-rules.tsv": "19b3b1ef38038d5ba5dd986c3b24c92957ffe3aecc4b2c6ec80deea576bb15a7",
+    "forecast-slate-batch-ridge-20263883-v18.tsv": "62135d4d7dcf9d19d402a86d79e73e73ddeaa1c2519f422022f18ab7b84a35ca",
+    "forecast-slate-batch-shield-20263884-rules.tsv": "24f1ae0a11d09d05fd4e91a3eb3970e203eba506d431e28cd089a3dab9a675ff",
+    "forecast-slate-batch-shield-20263884-v18.tsv": "24f1ae0a11d09d05fd4e91a3eb3970e203eba506d431e28cd089a3dab9a675ff",
+    "forecast-slate-batch-spider-20263885-rules.tsv": "0e0d9b1d2dae2f7d3da428129efd18dfb3b489b544b1a39280d1d949a3e052be",
+    "forecast-slate-batch-spider-20263885-v18.tsv": "b7a6d797c4fcf55bb41ce6f2dbb8b120480d4cb082b398533bc7c6806568b7a8",
+    "forecast-slate-batch-open-20263886-rules.tsv": "76ff9b56953fbde79c17512d29f37370e00e1e41bee8c0c62e0127980fe51f37",
+    "forecast-slate-batch-open-20263886-v18.tsv": "241c329a1073e51d28c781c3479284a6fe56a248923d86fe0943ce6873e2dfbd",
+    "forecast-slate-batch-crossing-20263887-rules.tsv": "f98544413ef28edd8574245f150f4680d999dff3d8b5f4a2c31c682aa479fbe2",
+    "forecast-slate-batch-crossing-20263887-v18.tsv": "22790f5f26ab154a2a93e0d24dba9c17b1a43896aae92a9901e824458b785fcb",
+    "forecast-slate-batch-ridge-20263888-rules.tsv": "cfeb6114e9e56ccad2cc1fb988eb2011ae4b44154bd351b1883221cf59ccb2fe",
+    "forecast-slate-batch-ridge-20263888-v18.tsv": "1b1efc2e1d6ef7e1734eedbfd96ae1ed20f93552b4fdbe6ede5bef63a0692997",
+    "forecast-slate-batch-shield-20263889-rules.tsv": "3ad57aef37197c639c8c4385a6a2d2cd4248beb4a72429512a8a2559fdb0d7ff",
+    "forecast-slate-batch-shield-20263889-v18.tsv": "e2095c8533b1e8e7f4bc644d36265ed799ca953794df1d6272c9b7c9d2f425de",
+    "forecast-slate-batch-spider-20263890-rules.tsv": "e9274dfc68c9f9486363b619be40891f80943b5c6578e50e32628a52d558bb4b",
+    "forecast-slate-batch-spider-20263890-v18.tsv": "897eebbe6839aa2522a6ee78afc49b4743b880c79789ab53516498e5840ea5df",
+    "forecast-slate-batch-open-20263891-rules.tsv": "6302d8c19aecbc3c081b0a48be8627b833ba10417758bc4a6c203222839eb92e",
+    "forecast-slate-batch-open-20263891-v18.tsv": "6302d8c19aecbc3c081b0a48be8627b833ba10417758bc4a6c203222839eb92e",
+    "forecast-slate-batch-crossing-20263892-rules.tsv": "e28191e57321f2524b0bbc61e611483d7c4733bbae68762dd5c8a70526d7c554",
+    "forecast-slate-batch-crossing-20263892-v18.tsv": "e28191e57321f2524b0bbc61e611483d7c4733bbae68762dd5c8a70526d7c554",
+    "forecast-slate-batch-ridge-20263893-rules.tsv": "c8db274a8dadf6d74cba277cfb24ff4f39118350d538c1f78ec135577d2ee841",
+    "forecast-slate-batch-ridge-20263893-v18.tsv": "4c2c3c748a1f536e02ba818ca466f746222b0fd669cdbca552125cb97920da83",
+    "forecast-slate-batch-shield-20263894-rules.tsv": "05ef1d385fbae59e7126ae655cbad616c6cc421e34da197efc326c847bb0f5ab",
+    "forecast-slate-batch-shield-20263894-v18.tsv": "e92d21975775c4f4c58795d157c65e17e7aadaf508115933a12e8e033bbf7105",
+    "forecast-slate-batch-spider-20263895-rules.tsv": "129e728d1e4516a33e5017ebe81f660cb4ecb8d41053d170f1a7807c8b4702af",
+    "forecast-slate-batch-spider-20263895-v18.tsv": "54ae6c0244892ff5508b481f44c554683b31a87b4291e3956ea06e60e13551bf",
+    "forecast-slate-batch-open-20263896-rules.tsv": "36e154a241f2eec1b31061b401ac1015fb0c1ed62892140d4c64fdfffce7099f",
+    "forecast-slate-batch-open-20263896-v18.tsv": "bb6e43f0053e002ad2dd11a38e0064d6f777249ff09f7ce68b0824a230d89bbf",
+    "forecast-slate-batch-crossing-20263897-rules.tsv": "1ba0add5dcdc72999bef22e2f12c0ddf3ccfd398157b06f3cb8eb29a9412f336",
+    "forecast-slate-batch-crossing-20263897-v18.tsv": "2339f17a258805adff4445ed794272b394f17617ba73f797957bb76d48d1e7cd",
+    "forecast-slate-batch-ridge-20263898-rules.tsv": "a0ab7ecc2991237f7dfa64445173d2418b37235d668d4397995c454cfba5e6fb",
+    "forecast-slate-batch-ridge-20263898-v18.tsv": "1f2352a71785554eaf0e265024e9392e580db62dc0345b74a224139241144621",
+    "forecast-slate-batch-shield-20263899-rules.tsv": "d206f565864344b72d302d77b61381c0444967dbfbf2079a117e3c258e87a5e3",
+    "forecast-slate-batch-shield-20263899-v18.tsv": "2e1900d0225e244ee95591ca844ecee121be15fce2e9e3c23912f8774944717b",
+    "forecast-slate-batch-spider-20263900-rules.tsv": "d34217d8ae1f966040c2999148e3c299cdf97915eb3bc1603f7031e9ce8dfb22",
+    "forecast-slate-batch-spider-20263900-v18.tsv": "6ddb6359486d2a8972c4f1d4dd378802d15f31a9b71246584ecd1ca35e2da2fe"
+  },
+  "modes": [
+    "fixed-three",
+    "ridge-continue",
+    "wide-80",
+    "learned-160",
+    "nominated-80",
+    "nominated-160",
+    "augmented-80",
+    "augmented-160",
+    "fixed-160",
+    "prior-160",
+    "learned-80",
+    "learned-320",
+    "deferred-160"
+  ],
+  "games": 80,
+  "overall": {
+    "fixed-three": 0.61875,
+    "ridge-continue": 0.74375,
+    "wide-80": 0.75625,
+    "learned-160": 0.75625,
+    "nominated-80": 0.75625,
+    "nominated-160": 0.75625,
+    "augmented-80": 0.75625,
+    "augmented-160": 0.75625,
+    "fixed-160": 0.7375,
+    "prior-160": 0.74375,
+    "learned-80": 0.75625,
+    "learned-320": 0.75625,
+    "deferred-160": 0.74375
+  },
+  "comparisons": {
+    "fixed-three": {
+      "delta_points": -0.125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.9765625,
+      "games": 80,
+      "decisive_seeds": 7,
+      "minimum_attainable_p": 0.0078125,
+      "improved_games": 2,
+      "regressed_games": 13,
+      "points": {
+        "fixed-three": 0.61875,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "fixed-three": 70206,
+        "ridge-continue": 67315
+      }
+    },
+    "ridge-continue": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "ridge-continue": 67315
+      }
+    },
+    "wide-80": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "wide-80": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "wide-80": 90484,
+        "ridge-continue": 67315
+      }
+    },
+    "learned-160": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "learned-160": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "learned-160": 85277,
+        "ridge-continue": 67315
+      }
+    },
+    "nominated-80": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "nominated-80": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "nominated-80": 90484,
+        "ridge-continue": 67315
+      },
+      "p_holm": 1.0
+    },
+    "nominated-160": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "nominated-160": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "nominated-160": 85277,
+        "ridge-continue": 67315
+      },
+      "p_holm": 1.0
+    },
+    "augmented-80": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "augmented-80": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "augmented-80": 90484,
+        "ridge-continue": 67315
+      },
+      "p_holm": 1.0
+    },
+    "augmented-160": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "augmented-160": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "augmented-160": 85277,
+        "ridge-continue": 67315
+      },
+      "p_holm": 1.0
+    },
+    "fixed-160": {
+      "delta_points": -0.00625,
+      "seeds": 20,
+      "exact_one_sided_p": 0.75,
+      "games": 80,
+      "decisive_seeds": 3,
+      "minimum_attainable_p": 0.125,
+      "improved_games": 1,
+      "regressed_games": 2,
+      "points": {
+        "fixed-160": 0.7375,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "fixed-160": 91199,
+        "ridge-continue": 67315
+      }
+    },
+    "prior-160": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "prior-160": 0.74375,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "prior-160": 91275,
+        "ridge-continue": 67315
+      }
+    },
+    "learned-80": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "learned-80": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "learned-80": 76892,
+        "ridge-continue": 67315
+      }
+    },
+    "learned-320": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "learned-320": 0.75625,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "learned-320": 95041,
+        "ridge-continue": 67315
+      },
+      "p_holm": 1.0
+    },
+    "deferred-160": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 0.75,
+      "games": 80,
+      "decisive_seeds": 2,
+      "minimum_attainable_p": 0.25,
+      "improved_games": 1,
+      "regressed_games": 1,
+      "points": {
+        "deferred-160": 0.74375,
+        "ridge-continue": 0.74375
+      },
+      "forecast_ticks": {
+        "deferred-160": 85867,
+        "ridge-continue": 67315
+      }
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "fixed-three": 0.5,
+        "ridge-continue": 0.75,
+        "wide-80": 0.8125,
+        "learned-160": 0.8125,
+        "nominated-80": 0.8125,
+        "nominated-160": 0.8125,
+        "augmented-80": 0.8125,
+        "augmented-160": 0.8125,
+        "fixed-160": 0.75,
+        "prior-160": 0.75,
+        "learned-80": 0.8125,
+        "learned-320": 0.8125,
+        "deferred-160": 0.8125
+      },
+      "open": {
+        "fixed-three": 0.4375,
+        "ridge-continue": 0.6875,
+        "wide-80": 0.6875,
+        "learned-160": 0.6875,
+        "nominated-80": 0.6875,
+        "nominated-160": 0.6875,
+        "augmented-80": 0.6875,
+        "augmented-160": 0.6875,
+        "fixed-160": 0.6875,
+        "prior-160": 0.6875,
+        "learned-80": 0.6875,
+        "learned-320": 0.6875,
+        "deferred-160": 0.6875
+      },
+      "ridge": {
+        "fixed-three": 0.78125,
+        "ridge-continue": 0.65625,
+        "wide-80": 0.65625,
+        "learned-160": 0.65625,
+        "nominated-80": 0.65625,
+        "nominated-160": 0.65625,
+        "augmented-80": 0.65625,
+        "augmented-160": 0.65625,
+        "fixed-160": 0.6875,
+        "prior-160": 0.65625,
+        "learned-80": 0.65625,
+        "learned-320": 0.65625,
+        "deferred-160": 0.65625
+      },
+      "shield": {
+        "fixed-three": 0.625,
+        "ridge-continue": 0.8125,
+        "wide-80": 0.8125,
+        "learned-160": 0.8125,
+        "nominated-80": 0.8125,
+        "nominated-160": 0.8125,
+        "augmented-80": 0.8125,
+        "augmented-160": 0.8125,
+        "fixed-160": 0.8125,
+        "prior-160": 0.8125,
+        "learned-80": 0.8125,
+        "learned-320": 0.8125,
+        "deferred-160": 0.8125
+      },
+      "spider": {
+        "fixed-three": 0.75,
+        "ridge-continue": 0.8125,
+        "wide-80": 0.8125,
+        "learned-160": 0.8125,
+        "nominated-80": 0.8125,
+        "nominated-160": 0.8125,
+        "augmented-80": 0.8125,
+        "augmented-160": 0.8125,
+        "fixed-160": 0.75,
+        "prior-160": 0.8125,
+        "learned-80": 0.8125,
+        "learned-320": 0.8125,
+        "deferred-160": 0.75
+      }
+    },
+    "deployment": {
+      "approach": {
+        "fixed-three": 0.6875,
+        "ridge-continue": 0.7625,
+        "wide-80": 0.7875,
+        "learned-160": 0.7875,
+        "nominated-80": 0.7875,
+        "nominated-160": 0.7875,
+        "augmented-80": 0.7875,
+        "augmented-160": 0.7875,
+        "fixed-160": 0.725,
+        "prior-160": 0.7625,
+        "learned-80": 0.7875,
+        "learned-320": 0.7875,
+        "deferred-160": 0.7625
+      },
+      "close": {
+        "fixed-three": 0.55,
+        "ridge-continue": 0.725,
+        "wide-80": 0.725,
+        "learned-160": 0.725,
+        "nominated-80": 0.725,
+        "nominated-160": 0.725,
+        "augmented-80": 0.725,
+        "augmented-160": 0.725,
+        "fixed-160": 0.75,
+        "prior-160": 0.725,
+        "learned-80": 0.725,
+        "learned-320": 0.725,
+        "deferred-160": 0.725
+      }
+    },
+    "opponent": {
+      "rules": {
+        "fixed-three": 0.6125,
+        "ridge-continue": 0.725,
+        "wide-80": 0.725,
+        "learned-160": 0.725,
+        "nominated-80": 0.725,
+        "nominated-160": 0.725,
+        "augmented-80": 0.725,
+        "augmented-160": 0.725,
+        "fixed-160": 0.75,
+        "prior-160": 0.725,
+        "learned-80": 0.725,
+        "learned-320": 0.725,
+        "deferred-160": 0.725
+      },
+      "v18": {
+        "fixed-three": 0.625,
+        "ridge-continue": 0.7625,
+        "wide-80": 0.7875,
+        "learned-160": 0.7875,
+        "nominated-80": 0.7875,
+        "nominated-160": 0.7875,
+        "augmented-80": 0.7875,
+        "augmented-160": 0.7875,
+        "fixed-160": 0.725,
+        "prior-160": 0.7625,
+        "learned-80": 0.7875,
+        "learned-320": 0.7875,
+        "deferred-160": 0.7625
+      }
+    },
+    "mixed": {
+      "False": {
+        "fixed-three": 0.6625,
+        "ridge-continue": 0.8875,
+        "wide-80": 0.8875,
+        "learned-160": 0.8875,
+        "nominated-80": 0.8875,
+        "nominated-160": 0.8875,
+        "augmented-80": 0.8875,
+        "augmented-160": 0.8875,
+        "fixed-160": 0.875,
+        "prior-160": 0.8875,
+        "learned-80": 0.8875,
+        "learned-320": 0.8875,
+        "deferred-160": 0.8875
+      },
+      "True": {
+        "fixed-three": 0.575,
+        "ridge-continue": 0.6,
+        "wide-80": 0.625,
+        "learned-160": 0.625,
+        "nominated-80": 0.625,
+        "nominated-160": 0.625,
+        "augmented-80": 0.625,
+        "augmented-160": 0.625,
+        "fixed-160": 0.6,
+        "prior-160": 0.6,
+        "learned-80": 0.625,
+        "learned-320": 0.625,
+        "deferred-160": 0.6
+      }
+    }
+  },
+  "cpu_seconds": {
+    "scout": 796.46875,
+    "label": 938.4375
+  },
+  "changed_cases": [
+    {
+      "family": "spider",
+      "seed": 20263890,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          8
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        -1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          635,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          635,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          635,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          636,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          636,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          795,
+          0,
+          3
+        ]
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263893,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_action": [
+        4,
+        0,
+        1
+      ],
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          1,
+          3
+        ],
+        [
+          1,
+          0,
+          8
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          303,
+          0,
+          750,
+          0,
+          3
+        ],
+        [
+          383,
+          0,
+          987,
+          0,
+          3
+        ],
+        [
+          463,
+          0,
+          909,
+          0,
+          3
+        ],
+        [
+          383,
+          0,
+          987,
+          0,
+          3
+        ],
+        [
+          463,
+          0,
+          909,
+          0,
+          3
+        ],
+        [
+          383,
+          0,
+          987,
+          0,
+          3
+        ],
+        [
+          463,
+          0,
+          909,
+          0,
+          3
+        ],
+        [
+          463,
+          0,
+          909,
+          0,
+          3
+        ],
+        [
+          463,
+          0,
+          909,
+          0,
+          3
+        ],
+        [
+          383,
+          0,
+          829,
+          0,
+          3
+        ],
+        [
+          549,
+          0,
+          960,
+          0,
+          3
+        ],
+        [
+          303,
+          0,
+          750,
+          0,
+          3
+        ]
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20263897,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          4,
+          2,
+          12
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          2
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ],
+        [
+          4,
+          2,
+          12
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          797,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1034,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          956,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1034,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          956,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1034,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          956,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          956,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          956,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          876,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1274,
+          0,
+          3
+        ]
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20263898,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_action": [
+        1,
+        0,
+        1
+      ],
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          1,
+          0,
+          12
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          12
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        0,
+        0,
+        0,
+        0
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1115,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1115,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1115,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ]
+    }
+  ],
+  "verified_tables": {
+    "followup-horizon-transfer-open-20263881-rules-scout.tsv": "f078dc37111178319177543f6e97c77a3052299ec7853c7ceb2efb121bb75cd9",
+    "followup-horizon-transfer-open-20263881-rules-label.tsv": "66b8d21d167a61ad89c06aed3783a5f71e67b85e2a740d73ed16aa0d44b4f16f",
+    "followup-horizon-transfer-open-20263881-v18-scout.tsv": "f078dc37111178319177543f6e97c77a3052299ec7853c7ceb2efb121bb75cd9",
+    "followup-horizon-transfer-open-20263881-v18-label.tsv": "65c280b255393be47351638ee7efd4258b72cd0dc70c7b09cd5c54eb1cc0832e",
+    "followup-horizon-transfer-crossing-20263882-rules-scout.tsv": "3a333d07add5280740e010b01292b34a92d41c12ec27c1c4d958e92bb1f7c04c",
+    "followup-horizon-transfer-crossing-20263882-rules-label.tsv": "2c7f48ea28b37ae619509c80b1df89d15eef6934b0f40529ca1fbab2e97a593c",
+    "followup-horizon-transfer-crossing-20263882-v18-scout.tsv": "3a333d07add5280740e010b01292b34a92d41c12ec27c1c4d958e92bb1f7c04c",
+    "followup-horizon-transfer-crossing-20263882-v18-label.tsv": "2c7f48ea28b37ae619509c80b1df89d15eef6934b0f40529ca1fbab2e97a593c",
+    "followup-horizon-transfer-ridge-20263883-rules-scout.tsv": "7d8920f2092e14c1bd2deb6dd3f5c232fd8851ed26693e78c97b35136330e5e1",
+    "followup-horizon-transfer-ridge-20263883-rules-label.tsv": "7783905b1baedcb75cf8f5f90d4f26ac7133b9e44051db274e9059d94730af0f",
+    "followup-horizon-transfer-ridge-20263883-v18-scout.tsv": "8e902e7c560008e74d5e124ecab48d4a2fd1ddd07ebb72e673e77571de2725cd",
+    "followup-horizon-transfer-ridge-20263883-v18-label.tsv": "3f5fe4b85623bdc86203a4d480497590b4047f94a0a79073a8f8f9a1e975791c",
+    "followup-horizon-transfer-shield-20263884-rules-scout.tsv": "f8761854a97599fe237904e52c454492a4c6b9922c2808935d88a16167715816",
+    "followup-horizon-transfer-shield-20263884-rules-label.tsv": "10c141d2668ebf49591846663c4cc0af5125bba1d4b5ba13d1e78a78f5528b93",
+    "followup-horizon-transfer-shield-20263884-v18-scout.tsv": "f8761854a97599fe237904e52c454492a4c6b9922c2808935d88a16167715816",
+    "followup-horizon-transfer-shield-20263884-v18-label.tsv": "fa21fd244d569c3a5a63c607cd91b058fa46d5ff441c986b90b224909f430666",
+    "followup-horizon-transfer-spider-20263885-rules-scout.tsv": "3197c9c704d74edc3c330ac9461d957b7bdaf99946327d00a1e04bcf413675ff",
+    "followup-horizon-transfer-spider-20263885-rules-label.tsv": "f8f50109a843255974321d80f9172f522f0042831e03d53df85756354fd2b36a",
+    "followup-horizon-transfer-spider-20263885-v18-scout.tsv": "5c95739ec298ca432dea3229d5a9a9e4a4206779a218bfb9c2992e25bdcd9b6c",
+    "followup-horizon-transfer-spider-20263885-v18-label.tsv": "c379cff63e4a6fbdf91c42f453df625ff775468682e2eed72a76440392c1e4ba",
+    "followup-horizon-transfer-open-20263886-rules-scout.tsv": "69d33581c9e44f951bd772aa99ce21ef3610bef71c3e64aff0e4c1b388fdb70c",
+    "followup-horizon-transfer-open-20263886-rules-label.tsv": "fc766ce1ce56e1545145b4c0e21cdf4c497f2c5e05604a45e2ef8924dc1dccca",
+    "followup-horizon-transfer-open-20263886-v18-scout.tsv": "31ef2f35286da35749384a90245aa3f48913a88764f309253445618158938fc8",
+    "followup-horizon-transfer-open-20263886-v18-label.tsv": "9b45e46436baf8e497f00be3f25788680883c99f470263baad83f65bea9a7499",
+    "followup-horizon-transfer-crossing-20263887-rules-scout.tsv": "678ae27c9866f64cdd6c8b9ee71d95f8c00d2bc3d20b63f46e3a2b2dc8f84e9e",
+    "followup-horizon-transfer-crossing-20263887-rules-label.tsv": "c34f811d7e80bb80f643fac42a69d6358c7812051e2255327088b1f1d019d56f",
+    "followup-horizon-transfer-crossing-20263887-v18-scout.tsv": "fd001f2d9fa7ce7827bd99770acc50b82ad11d49a713d4d40a971c67e716457d",
+    "followup-horizon-transfer-crossing-20263887-v18-label.tsv": "eb9af3eacdaffca0fa0a630244de319891da2099661a7755288a8568d1a9a208",
+    "followup-horizon-transfer-ridge-20263888-rules-scout.tsv": "eae79a609a3daa415993c3ab1995236d56070b542068876bf87df3d228ef7dc0",
+    "followup-horizon-transfer-ridge-20263888-rules-label.tsv": "1d6c4b118cec838345f1a914334a1d6d4fcdce078796f4419311d5d1020312f7",
+    "followup-horizon-transfer-ridge-20263888-v18-scout.tsv": "672dcff21ace1db5b366d758acfe9a4f5d12875992b44567eea6a77a8822c80a",
+    "followup-horizon-transfer-ridge-20263888-v18-label.tsv": "8de010c5add7e358bf502eee1770651d94307af786a5999034798bd5beadf6d5",
+    "followup-horizon-transfer-shield-20263889-rules-scout.tsv": "9a3e68dd0512605dda96edc32c9e2963c9b17f8cf65b1b9243cd8d10bb3e8ba6",
+    "followup-horizon-transfer-shield-20263889-rules-label.tsv": "ccd05f03b4b408461724ac486bb717906bd6a32d2b2754999ef98e4d07b3d53e",
+    "followup-horizon-transfer-shield-20263889-v18-scout.tsv": "770517d6b344204a7e3599a1af23d6521efbbf1cf61d7efeb894d9b9a36e367a",
+    "followup-horizon-transfer-shield-20263889-v18-label.tsv": "3182aa3583730f30117024b8d234edc795bcdace525d92d259ad67fba11050c8",
+    "followup-horizon-transfer-spider-20263890-rules-scout.tsv": "a5ca3eacdac582e5d9390cc3217cf1ebdb7a24db98d547e12b54cb1256dab93e",
+    "followup-horizon-transfer-spider-20263890-rules-label.tsv": "18ea74feef4b70070ad1853a15d4c71b48c4cf6c1dedb5fc8594acbf8b02e062",
+    "followup-horizon-transfer-spider-20263890-v18-scout.tsv": "412154b6b6aad60db7e5763a7bc8e458bcbd8e40697ad64b0c96a51498c730ec",
+    "followup-horizon-transfer-spider-20263890-v18-label.tsv": "e0263798656cfcf14c25633b7c05dc33e394d2faeef798717724e0673d734dde",
+    "followup-horizon-transfer-open-20263891-rules-scout.tsv": "5ea2e077fa4520e24158ca58dc630f99a18409953ad896ddc741968138c10358",
+    "followup-horizon-transfer-open-20263891-rules-label.tsv": "63383eca73e36c56214a6d2538939ede1017a22860c83a19065a847265c4865e",
+    "followup-horizon-transfer-open-20263891-v18-scout.tsv": "5ea2e077fa4520e24158ca58dc630f99a18409953ad896ddc741968138c10358",
+    "followup-horizon-transfer-open-20263891-v18-label.tsv": "63383eca73e36c56214a6d2538939ede1017a22860c83a19065a847265c4865e",
+    "followup-horizon-transfer-crossing-20263892-rules-scout.tsv": "37f2b6746c4a64429a7eb013b702269d58fe701750a7946264d7558cb3f25e33",
+    "followup-horizon-transfer-crossing-20263892-rules-label.tsv": "640a81c4128ba8b49b7cb67c355113f043f161f93ec76856e23db8c00c1e4c99",
+    "followup-horizon-transfer-crossing-20263892-v18-scout.tsv": "37f2b6746c4a64429a7eb013b702269d58fe701750a7946264d7558cb3f25e33",
+    "followup-horizon-transfer-crossing-20263892-v18-label.tsv": "640a81c4128ba8b49b7cb67c355113f043f161f93ec76856e23db8c00c1e4c99",
+    "followup-horizon-transfer-ridge-20263893-rules-scout.tsv": "a47bc7acca203fd9d6cf974b85a10469f921a621f527aaa65639ab80af2b00c7",
+    "followup-horizon-transfer-ridge-20263893-rules-label.tsv": "8b27cfd7d2b41166c9ef4579623543adc60055594ec00f4256139a956976eee9",
+    "followup-horizon-transfer-ridge-20263893-v18-scout.tsv": "4de09d97a9b88be9d18d1cc6407b4364bbbe62a09fa7c0b94c806719be3a55de",
+    "followup-horizon-transfer-ridge-20263893-v18-label.tsv": "5cc6de035fa2d82338493e72e6933d54eed0bdc44710e62d079dfc457e88ba15",
+    "followup-horizon-transfer-shield-20263894-rules-scout.tsv": "127e4719de5d7e7142e62fabf769ed6f0729b35daeaf051eb85aad8a9a5d4f7e",
+    "followup-horizon-transfer-shield-20263894-rules-label.tsv": "5924a3c92e0a5b169ca0f5c944dce1a979f00f77d91270ee2c40b37fb9ee2543",
+    "followup-horizon-transfer-shield-20263894-v18-scout.tsv": "6c17fcfa2efac3406b3d45cc76345c22c80a3f79bc4e828b8cfd6b1a26d9d3d1",
+    "followup-horizon-transfer-shield-20263894-v18-label.tsv": "e928f02623745fee8b2c0d05a4c64f887ff9a12967ae5ef4bc1ff59cca1de98e",
+    "followup-horizon-transfer-spider-20263895-rules-scout.tsv": "a80ec41da70df0464a8b82595961df2dbcbd7932a84250ec9211937e7ff79b56",
+    "followup-horizon-transfer-spider-20263895-rules-label.tsv": "0351443845b9073510226249d33030f890c9675274580d42512b8c5b2fae4675",
+    "followup-horizon-transfer-spider-20263895-v18-scout.tsv": "2adaea4a74baa383f8c8e353c4d38d8bee27cbfc2c4fa5eb6a990953916b69b7",
+    "followup-horizon-transfer-spider-20263895-v18-label.tsv": "8c2ab2431eb37663456d52815eb4ed48766ff847c1135a3fb5f7f77427d70e4f",
+    "followup-horizon-transfer-open-20263896-rules-scout.tsv": "42af811b49ba850b301d89aa590278238af1eae3fae8a0308b86d38a29e6d0d3",
+    "followup-horizon-transfer-open-20263896-rules-label.tsv": "f58c82e0c6a00922b9ad1f702a86fcdb1058cd226691b1a763aa845764849b4f",
+    "followup-horizon-transfer-open-20263896-v18-scout.tsv": "823899d1ae0b8e85bd9273773bd662dad097557cab1ff285718058adc93a8055",
+    "followup-horizon-transfer-open-20263896-v18-label.tsv": "5fb4e56b8380031c6c74dde4a444e6683b6ab1ab38f772f5fd6b377a176fc494",
+    "followup-horizon-transfer-crossing-20263897-rules-scout.tsv": "70b1c156ff04e88fd9a690d264c35d0a345773fd2f1a4480d70769e621fb08fb",
+    "followup-horizon-transfer-crossing-20263897-rules-label.tsv": "7b770a47e2b6f34fe9768286058d5297e8cc5b16c01d970692f3a4a25b9781a0",
+    "followup-horizon-transfer-crossing-20263897-v18-scout.tsv": "7d1faa823cc66e919915c96309af0146cba8b2dd409b7c58d47dfe3cd543c034",
+    "followup-horizon-transfer-crossing-20263897-v18-label.tsv": "ab494d9e96b6b01997d3dabce8a32de03e0ded46a786e6315d3589cbfceed5a0",
+    "followup-horizon-transfer-ridge-20263898-rules-scout.tsv": "15f41d61d2fad8c9d0cf3f0f41715dfec1ab881112054ef0d848d94e1b4a68c2",
+    "followup-horizon-transfer-ridge-20263898-rules-label.tsv": "2e7d6553bbe300674981c00257fe1e635813f4979f96111f572c1b7c867e6d94",
+    "followup-horizon-transfer-ridge-20263898-v18-scout.tsv": "919b2ac4912b9f7e8edfec81887df61ba9128e405d27b7af9739c1b3ff82394f",
+    "followup-horizon-transfer-ridge-20263898-v18-label.tsv": "bf000cadf61308ad3df2f895f8825e7254e9f51e26f7567fe6abe52d525db589",
+    "followup-horizon-transfer-shield-20263899-rules-scout.tsv": "d375af284c7c818639323999b78d9fbe3d1150e6f1c35cf224a92c222e2c8536",
+    "followup-horizon-transfer-shield-20263899-rules-label.tsv": "c6ffbd6dbe0afa9e9aeeb95b4a639e44cae60f7bc9ddb9d3353f0219bd3d46a8",
+    "followup-horizon-transfer-shield-20263899-v18-scout.tsv": "94272d8d5f15a52a592b0d5160d59bf6620521e183476a85887b86ec66ec59fc",
+    "followup-horizon-transfer-shield-20263899-v18-label.tsv": "6579a3de109ae874196a89ad66f95629dd7802991fc7528b5398cea94784a211",
+    "followup-horizon-transfer-spider-20263900-rules-scout.tsv": "8046ecadbd783e60b7b0d25b18d26204c8858a2b477676ac69d332b2483d578f",
+    "followup-horizon-transfer-spider-20263900-rules-label.tsv": "2c5167f1c1f85f7ca654585564ee038213be8574249f639dc999a466536ab267",
+    "followup-horizon-transfer-spider-20263900-v18-scout.tsv": "50d042cf9785e4b5703d27577ae44eda65553b26c7181ec8599fce1af8d5d227",
+    "followup-horizon-transfer-spider-20263900-v18-label.tsv": "0b74a18948586ca30fd5f9817a505003a41d05b0dd837bd373d8335ccec2c0d3"
+  },
+  "run": "rts-vox-followup-horizon-xfer-v1",
+  "report_version": 30,
+  "index_sha256": "3d594c361c541781cecaacc105736ce708f74d52514df1ab61555292e3957450"
+}

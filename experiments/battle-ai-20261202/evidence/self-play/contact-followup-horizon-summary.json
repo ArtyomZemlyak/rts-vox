@@ -1,0 +1,2259 @@
+{
+  "assets": {
+    "scorer": "1578cbf345f01933c233a7206b5867ac2ddfc78038d72a1320dd1ff2504f6dac",
+    "worker": "ebac72193fbef29f1300cb32f4c3883f68f693da1b3963a521c151f9f677e91f",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "source": "c7866a85020a96008c2985d79f55c0367aafbf0854e8b942bda4b997ce99ca2f",
+    "replay": "4e48157e72692c7b533bedae30b61d5f060dae0c060466f973ab036010876658",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "horizons": [
+    80,
+    160,
+    320
+  ],
+  "overall": {
+    "games": 80,
+    "opportunities": 10,
+    "admitted": {
+      "80": 1,
+      "160": 4,
+      "320": 8
+    },
+    "points": {
+      "fixed-three": 0.75,
+      "ridge-continue": 0.79375,
+      "fixed-80": 0.79375,
+      "fixed-160": 0.79375,
+      "fixed-320": 0.80625,
+      "prior-80": 0.76875,
+      "prior-160": 0.79375,
+      "prior-320": 0.80625,
+      "learned-80": 0.79375,
+      "learned-160": 0.81875,
+      "learned-320": 0.81875,
+      "wide-80": 0.76875,
+      "wide-160": 0.80625,
+      "deferred-160": 0.80625
+    }
+  },
+  "comparisons": {
+    "fixed-three": {
+      "delta_points": -0.04375,
+      "seeds": 20,
+      "exact_one_sided_p": 0.8984375,
+      "games": 80,
+      "decisive_seeds": 8,
+      "minimum_attainable_p": 0.00390625,
+      "improved_games": 6,
+      "regressed_games": 9,
+      "points": {
+        "fixed-three": 0.75,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "fixed-three": 66995,
+        "ridge-continue": 68864
+      }
+    },
+    "ridge-continue": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "ridge-continue": 68864
+      }
+    },
+    "fixed-80": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "fixed-80": 0.79375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "fixed-80": 80858,
+        "ridge-continue": 68864
+      }
+    },
+    "fixed-160": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "fixed-160": 0.79375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "fixed-160": 91231,
+        "ridge-continue": 68864
+      }
+    },
+    "fixed-320": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "fixed-320": 0.80625,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "fixed-320": 106466,
+        "ridge-continue": 68864
+      }
+    },
+    "prior-80": {
+      "delta_points": -0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 0,
+      "regressed_games": 2,
+      "points": {
+        "prior-80": 0.76875,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "prior-80": 80864,
+        "ridge-continue": 68864
+      }
+    },
+    "prior-160": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "prior-160": 0.79375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "prior-160": 91212,
+        "ridge-continue": 68864
+      }
+    },
+    "prior-320": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 2,
+      "regressed_games": 0,
+      "points": {
+        "prior-320": 0.80625,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "prior-320": 106398,
+        "ridge-continue": 68864
+      }
+    },
+    "learned-80": {
+      "delta_points": 0.0,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "learned-80": 0.79375,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "learned-80": 76188,
+        "ridge-continue": 68864
+      }
+    },
+    "learned-160": {
+      "delta_points": 0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 0.25,
+      "games": 80,
+      "decisive_seeds": 2,
+      "minimum_attainable_p": 0.25,
+      "improved_games": 2,
+      "regressed_games": 0,
+      "points": {
+        "learned-160": 0.81875,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "learned-160": 82186,
+        "ridge-continue": 68864
+      }
+    },
+    "learned-320": {
+      "delta_points": 0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 0.25,
+      "games": 80,
+      "decisive_seeds": 2,
+      "minimum_attainable_p": 0.25,
+      "improved_games": 2,
+      "regressed_games": 0,
+      "points": {
+        "learned-320": 0.81875,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "learned-320": 90451,
+        "ridge-continue": 68864
+      }
+    },
+    "wide-80": {
+      "delta_points": -0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 1.0,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 0,
+      "regressed_games": 2,
+      "points": {
+        "wide-80": 0.76875,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "wide-80": 89288,
+        "ridge-continue": 68864
+      }
+    },
+    "wide-160": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "wide-160": 0.80625,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "wide-160": 107119,
+        "ridge-continue": 68864
+      }
+    },
+    "deferred-160": {
+      "delta_points": 0.0125,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 1,
+      "regressed_games": 0,
+      "points": {
+        "deferred-160": 0.80625,
+        "ridge-continue": 0.79375
+      },
+      "forecast_ticks": {
+        "deferred-160": 81197,
+        "ridge-continue": 68864
+      }
+    }
+  },
+  "equal_budget": {
+    "fixed-160": {
+      "delta_points": 0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 2,
+      "regressed_games": 0,
+      "points": {
+        "fixed-160": 0.79375,
+        "wide-80": 0.76875
+      },
+      "forecast_ticks": {
+        "fixed-160": 91231,
+        "wide-80": 89288
+      },
+      "p_holm": 1.0
+    },
+    "prior-160": {
+      "delta_points": 0.025,
+      "seeds": 20,
+      "exact_one_sided_p": 0.5,
+      "games": 80,
+      "decisive_seeds": 1,
+      "minimum_attainable_p": 0.5,
+      "improved_games": 2,
+      "regressed_games": 0,
+      "points": {
+        "prior-160": 0.79375,
+        "wide-80": 0.76875
+      },
+      "forecast_ticks": {
+        "prior-160": 91212,
+        "wide-80": 89288
+      },
+      "p_holm": 1.0
+    },
+    "learned-160": {
+      "delta_points": 0.05,
+      "seeds": 20,
+      "exact_one_sided_p": 0.125,
+      "games": 80,
+      "decisive_seeds": 3,
+      "minimum_attainable_p": 0.125,
+      "improved_games": 4,
+      "regressed_games": 0,
+      "points": {
+        "learned-160": 0.81875,
+        "wide-80": 0.76875
+      },
+      "forecast_ticks": {
+        "learned-160": 82186,
+        "wide-80": 89288
+      },
+      "p_holm": 0.375
+    }
+  },
+  "strata": {
+    "family": {
+      "crossing": {
+        "games": 16,
+        "opportunities": 3,
+        "admitted": {
+          "80": 0,
+          "160": 0,
+          "320": 2
+        },
+        "points": {
+          "fixed-three": 0.84375,
+          "ridge-continue": 0.78125,
+          "fixed-80": 0.78125,
+          "fixed-160": 0.78125,
+          "fixed-320": 0.78125,
+          "prior-80": 0.78125,
+          "prior-160": 0.78125,
+          "prior-320": 0.84375,
+          "learned-80": 0.78125,
+          "learned-160": 0.78125,
+          "learned-320": 0.78125,
+          "wide-80": 0.78125,
+          "wide-160": 0.78125,
+          "deferred-160": 0.78125
+        }
+      },
+      "open": {
+        "games": 16,
+        "opportunities": 2,
+        "admitted": {
+          "80": 0,
+          "160": 1,
+          "320": 1
+        },
+        "points": {
+          "fixed-three": 0.8125,
+          "ridge-continue": 0.9375,
+          "fixed-80": 0.9375,
+          "fixed-160": 0.9375,
+          "fixed-320": 0.9375,
+          "prior-80": 0.9375,
+          "prior-160": 0.9375,
+          "prior-320": 0.9375,
+          "learned-80": 0.9375,
+          "learned-160": 0.9375,
+          "learned-320": 0.9375,
+          "wide-80": 0.9375,
+          "wide-160": 0.9375,
+          "deferred-160": 0.9375
+        }
+      },
+      "ridge": {
+        "games": 16,
+        "opportunities": 3,
+        "admitted": {
+          "80": 0,
+          "160": 2,
+          "320": 3
+        },
+        "points": {
+          "fixed-three": 0.625,
+          "ridge-continue": 0.625,
+          "fixed-80": 0.625,
+          "fixed-160": 0.625,
+          "fixed-320": 0.625,
+          "prior-80": 0.625,
+          "prior-160": 0.625,
+          "prior-320": 0.625,
+          "learned-80": 0.625,
+          "learned-160": 0.6875,
+          "learned-320": 0.6875,
+          "wide-80": 0.625,
+          "wide-160": 0.6875,
+          "deferred-160": 0.6875
+        }
+      },
+      "shield": {
+        "games": 16,
+        "opportunities": 1,
+        "admitted": {
+          "80": 0,
+          "160": 0,
+          "320": 1
+        },
+        "points": {
+          "fixed-three": 0.71875,
+          "ridge-continue": 0.8125,
+          "fixed-80": 0.8125,
+          "fixed-160": 0.8125,
+          "fixed-320": 0.875,
+          "prior-80": 0.8125,
+          "prior-160": 0.8125,
+          "prior-320": 0.8125,
+          "learned-80": 0.8125,
+          "learned-160": 0.8125,
+          "learned-320": 0.8125,
+          "wide-80": 0.8125,
+          "wide-160": 0.8125,
+          "deferred-160": 0.8125
+        }
+      },
+      "spider": {
+        "games": 16,
+        "opportunities": 1,
+        "admitted": {
+          "80": 1,
+          "160": 1,
+          "320": 1
+        },
+        "points": {
+          "fixed-three": 0.75,
+          "ridge-continue": 0.8125,
+          "fixed-80": 0.8125,
+          "fixed-160": 0.8125,
+          "fixed-320": 0.8125,
+          "prior-80": 0.6875,
+          "prior-160": 0.8125,
+          "prior-320": 0.8125,
+          "learned-80": 0.8125,
+          "learned-160": 0.875,
+          "learned-320": 0.875,
+          "wide-80": 0.6875,
+          "wide-160": 0.8125,
+          "deferred-160": 0.8125
+        }
+      }
+    },
+    "deployment": {
+      "approach": {
+        "games": 40,
+        "opportunities": 8,
+        "admitted": {
+          "80": 1,
+          "160": 4,
+          "320": 6
+        },
+        "points": {
+          "fixed-three": 0.8125,
+          "ridge-continue": 0.7625,
+          "fixed-80": 0.7625,
+          "fixed-160": 0.7625,
+          "fixed-320": 0.7875,
+          "prior-80": 0.7625,
+          "prior-160": 0.7625,
+          "prior-320": 0.7625,
+          "learned-80": 0.7625,
+          "learned-160": 0.8125,
+          "learned-320": 0.8125,
+          "wide-80": 0.7625,
+          "wide-160": 0.7875,
+          "deferred-160": 0.7875
+        }
+      },
+      "close": {
+        "games": 40,
+        "opportunities": 2,
+        "admitted": {
+          "80": 0,
+          "160": 0,
+          "320": 2
+        },
+        "points": {
+          "fixed-three": 0.6875,
+          "ridge-continue": 0.825,
+          "fixed-80": 0.825,
+          "fixed-160": 0.825,
+          "fixed-320": 0.825,
+          "prior-80": 0.775,
+          "prior-160": 0.825,
+          "prior-320": 0.85,
+          "learned-80": 0.825,
+          "learned-160": 0.825,
+          "learned-320": 0.825,
+          "wide-80": 0.775,
+          "wide-160": 0.825,
+          "deferred-160": 0.825
+        }
+      }
+    },
+    "opponent": {
+      "rules": {
+        "games": 40,
+        "opportunities": 3,
+        "admitted": {
+          "80": 0,
+          "160": 1,
+          "320": 2
+        },
+        "points": {
+          "fixed-three": 0.7625,
+          "ridge-continue": 0.8125,
+          "fixed-80": 0.8125,
+          "fixed-160": 0.8125,
+          "fixed-320": 0.8125,
+          "prior-80": 0.7875,
+          "prior-160": 0.8125,
+          "prior-320": 0.825,
+          "learned-80": 0.8125,
+          "learned-160": 0.8375,
+          "learned-320": 0.8375,
+          "wide-80": 0.7875,
+          "wide-160": 0.8375,
+          "deferred-160": 0.8375
+        }
+      },
+      "v18": {
+        "games": 40,
+        "opportunities": 7,
+        "admitted": {
+          "80": 1,
+          "160": 3,
+          "320": 6
+        },
+        "points": {
+          "fixed-three": 0.7375,
+          "ridge-continue": 0.775,
+          "fixed-80": 0.775,
+          "fixed-160": 0.775,
+          "fixed-320": 0.8,
+          "prior-80": 0.75,
+          "prior-160": 0.775,
+          "prior-320": 0.7875,
+          "learned-80": 0.775,
+          "learned-160": 0.8,
+          "learned-320": 0.8,
+          "wide-80": 0.75,
+          "wide-160": 0.775,
+          "deferred-160": 0.775
+        }
+      }
+    },
+    "mixed": {
+      "False": {
+        "games": 40,
+        "opportunities": 2,
+        "admitted": {
+          "80": 0,
+          "160": 1,
+          "320": 2
+        },
+        "points": {
+          "fixed-three": 0.875,
+          "ridge-continue": 0.9375,
+          "fixed-80": 0.9375,
+          "fixed-160": 0.9375,
+          "fixed-320": 0.9375,
+          "prior-80": 0.8875,
+          "prior-160": 0.9375,
+          "prior-320": 0.9375,
+          "learned-80": 0.9375,
+          "learned-160": 0.9625,
+          "learned-320": 0.9625,
+          "wide-80": 0.8875,
+          "wide-160": 0.9625,
+          "deferred-160": 0.9625
+        }
+      },
+      "True": {
+        "games": 40,
+        "opportunities": 8,
+        "admitted": {
+          "80": 1,
+          "160": 3,
+          "320": 6
+        },
+        "points": {
+          "fixed-three": 0.625,
+          "ridge-continue": 0.65,
+          "fixed-80": 0.65,
+          "fixed-160": 0.65,
+          "fixed-320": 0.675,
+          "prior-80": 0.65,
+          "prior-160": 0.65,
+          "prior-320": 0.675,
+          "learned-80": 0.65,
+          "learned-160": 0.675,
+          "learned-320": 0.675,
+          "wide-80": 0.65,
+          "wide-160": 0.65,
+          "deferred-160": 0.65
+        }
+      }
+    }
+  },
+  "cpu_seconds": 1017.890625,
+  "changed_cases": [
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_action": [
+        4,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          636,
+          0,
+          3
+        ],
+        [
+          401,
+          0,
+          727,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          636,
+          0,
+          3
+        ],
+        [
+          401,
+          0,
+          756,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          635,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          795,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "helpful": 0,
+      "helpful_admitted": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_action": [
+        4,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          11
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          636,
+          0,
+          3
+        ],
+        [
+          418,
+          0,
+          742,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          556,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          636,
+          0,
+          3
+        ],
+        [
+          418,
+          0,
+          673,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ],
+        [
+          240,
+          0,
+          635,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          795,
+          0,
+          3
+        ],
+        [
+          160,
+          0,
+          477,
+          0,
+          3
+        ]
+      ],
+      "helpful": 0,
+      "helpful_admitted": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "family": "ridge",
+      "seed": 20264308,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "side": "Enemy",
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 100,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          14
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          14
+        ],
+        [
+          4,
+          1,
+          14
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          1,
+          14
+        ],
+        [
+          4,
+          1,
+          14
+        ]
+      ],
+      "outcomes": [
+        0,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        -1,
+        1,
+        1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          951,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          791,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          870,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          950,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1090,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          870,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          950,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1090,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          870,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          950,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1110,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1028,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1268,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1268,
+          0,
+          3
+        ]
+      ],
+      "helpful": 7,
+      "helpful_admitted": [
+        0,
+        2,
+        3
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20264312,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "side": "Allied",
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          3
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1241,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1194,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1434,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1434,
+          0,
+          3
+        ]
+      ],
+      "helpful": 2,
+      "helpful_admitted": [
+        0,
+        0,
+        2
+      ]
+    },
+    {
+      "family": "crossing",
+      "seed": 20264312,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 40,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          4,
+          0,
+          3
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1241,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1194,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1434,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1434,
+          0,
+          3
+        ]
+      ],
+      "helpful": 2,
+      "helpful_admitted": [
+        0,
+        0,
+        2
+      ]
+    },
+    {
+      "family": "shield",
+      "seed": 20264319,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Allied",
+      "first_action": [
+        1,
+        0,
+        1
+      ],
+      "second_tick": 40,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          6
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        1,
+        -1,
+        -1,
+        -1,
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "work": [
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1036,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1116,
+          0,
+          3
+        ],
+        [
+          640,
+          0,
+          1276,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ],
+        [
+          400,
+          0,
+          1115,
+          0,
+          3
+        ],
+        [
+          480,
+          0,
+          1275,
+          0,
+          3
+        ],
+        [
+          320,
+          0,
+          957,
+          0,
+          3
+        ]
+      ],
+      "helpful": 2,
+      "helpful_admitted": [
+        0,
+        0,
+        2
+      ]
+    },
+    {
+      "family": "spider",
+      "seed": 20264320,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "side": "Enemy",
+      "first_action": [
+        3,
+        0,
+        0
+      ],
+      "second_tick": 120,
+      "nominees": [
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          4,
+          4,
+          6
+        ]
+      ],
+      "actions": [
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          1,
+          0,
+          4
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          4,
+          4,
+          6
+        ],
+        [
+          4,
+          4,
+          6
+        ],
+        [
+          3,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          0
+        ]
+      ],
+      "outcomes": [
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        -1,
+        -1,
+        -1
+      ],
+      "work": [
+        [
+          297,
+          0,
+          849,
+          0,
+          3
+        ],
+        [
+          297,
+          0,
+          826,
+          0,
+          3
+        ],
+        [
+          377,
+          0,
+          905,
+          0,
+          3
+        ],
+        [
+          457,
+          0,
+          985,
+          0,
+          3
+        ],
+        [
+          554,
+          0,
+          1088,
+          0,
+          3
+        ],
+        [
+          377,
+          0,
+          905,
+          0,
+          3
+        ],
+        [
+          457,
+          0,
+          985,
+          0,
+          3
+        ],
+        [
+          554,
+          0,
+          1145,
+          0,
+          3
+        ],
+        [
+          377,
+          0,
+          905,
+          0,
+          3
+        ],
+        [
+          457,
+          0,
+          985,
+          0,
+          3
+        ],
+        [
+          554,
+          0,
+          1046,
+          0,
+          3
+        ],
+        [
+          377,
+          0,
+          1063,
+          0,
+          3
+        ],
+        [
+          457,
+          0,
+          1303,
+          0,
+          3
+        ],
+        [
+          457,
+          0,
+          1303,
+          0,
+          3
+        ]
+      ],
+      "helpful": 7,
+      "helpful_admitted": [
+        1,
+        6,
+        7
+      ]
+    }
+  ],
+  "verified_tables": {
+    "followup-horizon-open-20264301-rules.tsv": "6c8638bd4e0e73a12d84961031e523dae049fd384f0a98e7013736c868445427",
+    "followup-horizon-open-20264301-v18.tsv": "6c8638bd4e0e73a12d84961031e523dae049fd384f0a98e7013736c868445427",
+    "followup-horizon-crossing-20264302-rules.tsv": "dfaa1c2b6e5687b2e2b69d6a8e310c9f66925c55bff4d39cf27e6456926753a0",
+    "followup-horizon-crossing-20264302-v18.tsv": "07c6493bbe40dd0be492dfa97d8bc7becf92a4369acca251f38942830b3101c0",
+    "followup-horizon-ridge-20264303-rules.tsv": "ca5d35edea0e810de719d4d601876c73be16e102cee10d4511403aede8ae6e10",
+    "followup-horizon-ridge-20264303-v18.tsv": "91496825ca9f362ec050536ca3f0cb4f10007bbdbef1aa937b83c2e28a1709cb",
+    "followup-horizon-shield-20264304-rules.tsv": "2ba0c07feb687f4a919d973d4956dec71178fdb4137c523165e8e636cb83ea78",
+    "followup-horizon-shield-20264304-v18.tsv": "8ddb63161ee5e1501b7506e16ad3b8128b541cacbb82b48e14f590fcb4e72e21",
+    "followup-horizon-spider-20264305-rules.tsv": "46f99255cf2e1ddbadbe60f43a74be82d97cb5545221df26589624915d9da589",
+    "followup-horizon-spider-20264305-v18.tsv": "99039e4e8727c7fb9638c49b733c358c64c22b771453e594687ed8a4c07c76ac",
+    "followup-horizon-open-20264306-rules.tsv": "f2a3ae30c866ab1602aace9c439c25a4c29445cb880786136225680422292a4f",
+    "followup-horizon-open-20264306-v18.tsv": "9ff8d97236ab9ddb8f774576df8b7c755440df952e5626c6b8f0546b921c0f83",
+    "followup-horizon-crossing-20264307-rules.tsv": "d37d2a64103829db3cb86ce2084b30d5900978ce1d70e30f86f7c947116613c1",
+    "followup-horizon-crossing-20264307-v18.tsv": "a9f75b018ee06d8f3b40b4ce9a03e63beedf7df7466b8456d194ef836d0e69bb",
+    "followup-horizon-ridge-20264308-rules.tsv": "f7edcfda94980db04e4b406e38afca369f2a26f019a7277bc9318cdeb918fef8",
+    "followup-horizon-ridge-20264308-v18.tsv": "c3464d01e790bf4103029f96b29273d3f377723290df215f5111a71b40ba5ffb",
+    "followup-horizon-shield-20264309-rules.tsv": "ccf0c05235a647d170b7b364a7b1269696345be4bcfab9d1a894f39d7e4fea14",
+    "followup-horizon-shield-20264309-v18.tsv": "659677c7e2808da82d9952574285d2f7939177606aeaeed9603cabd150072472",
+    "followup-horizon-spider-20264310-rules.tsv": "d1cf1ffe4fc230a0e6b67abfe760a9a17938c8f9726477306cb4bb20f86dd173",
+    "followup-horizon-spider-20264310-v18.tsv": "feb12da8b5d3ff016a368cc499e7bf57a281a00e627d93068f896e8fb3532b57",
+    "followup-horizon-open-20264311-rules.tsv": "ac8afb05507c8c122bd59db177aa1433fc34b0b534e782ea9ea142d5631115c9",
+    "followup-horizon-open-20264311-v18.tsv": "754cf48ebf49360236795adafe2987f441c5753837a6b51b25faec61856cab94",
+    "followup-horizon-crossing-20264312-rules.tsv": "4fa3762259b41e2c26f7845f3ce0c827b333185b7344f72f467f7c149e60d2fd",
+    "followup-horizon-crossing-20264312-v18.tsv": "37bf907f73b645250201c21e7ec192d0151d4bd406a782f7d64870d9abbbb463",
+    "followup-horizon-ridge-20264313-rules.tsv": "4fc42c4209683aa0cf01826e3d81e89e8f82c922aa63172d873c15acacd7ad17",
+    "followup-horizon-ridge-20264313-v18.tsv": "7fef082576dc9c51628f16e6d36901fe0b7b57b4fa03aaf411172fba895436db",
+    "followup-horizon-shield-20264314-rules.tsv": "327df3f974797de8ef46a78580a907e6d4d2ee180d024645e36a8b31219cb3bf",
+    "followup-horizon-shield-20264314-v18.tsv": "5fb0b86d42aa09fd803181b4d14683a0aaba686977fe6b0d54c1919a16435472",
+    "followup-horizon-spider-20264315-rules.tsv": "ff98279061f7e98e9e0577a74eeb27b27db01e1a9243a5cf5b1e021e97fa1b1d",
+    "followup-horizon-spider-20264315-v18.tsv": "d373d4f6ce0b350833850089b113c9582e282f3c876b2c88c97c5c8929b0defe",
+    "followup-horizon-open-20264316-rules.tsv": "1d70488a3319f5858f5f0cbea466426cc7d79487a917dadc90f158ac6823e74e",
+    "followup-horizon-open-20264316-v18.tsv": "b66429931bc4eabb3b664d88a56f7ef044952e0e378778716b2b3efbe573980f",
+    "followup-horizon-crossing-20264317-rules.tsv": "63804d7d57ecf3552ed59972d67f93b7d663b9798ac1c7e7c55ee804bc0fde84",
+    "followup-horizon-crossing-20264317-v18.tsv": "4633829bdf1ae9b5332db01bc77da1347a7cb342f8a070ccae7cd8f608e79120",
+    "followup-horizon-ridge-20264318-rules.tsv": "78c23c2d63588566683ec3cd1e11abfbb26deddee1b37d1801bef6a377364c1f",
+    "followup-horizon-ridge-20264318-v18.tsv": "736624a67ec60a1dabcdde01ba7f4c408fb0e7a411a8204c786c3a752232df99",
+    "followup-horizon-shield-20264319-rules.tsv": "f822fe234413f45063dfbe998ba72824aa82abcdd87f7e707e78abf373f14fb0",
+    "followup-horizon-shield-20264319-v18.tsv": "58b9c4dc4c5a0e6c109ba5d03f92b77a45e8671eb8199c487a7ed4da8e140a96",
+    "followup-horizon-spider-20264320-rules.tsv": "5cc22f69fb4095063d40737740b52f5d8086fd48786d60cd5816ba6308b4a16d",
+    "followup-horizon-spider-20264320-v18.tsv": "29dce4204e96a438ae8921373d60295f5d066d9135bd15bd5c5005538d74545c"
+  },
+  "run": "rts-vox-followup-horizon-v1",
+  "report_version": 30,
+  "index_sha256": "901302e1628aea1b7ae19055499ce533f0d06e431a964880d2bf005c0d419f8a"
+}

@@ -1217,6 +1217,8 @@ pub(super) fn probe_adaptive(args: &[String]) {
         .map(followup::recorded_orders);
     let followup_after_continue = flags.clone().any(|arg| arg == "--followup-after-continue");
     let followup_features = flags.clone().any(|arg| arg == "--followup-features-only");
+    let followup_checkpoints: Vec<u32> = flags.clone().find_map(|arg| arg.strip_prefix("--followup-checkpoints="))
+        .map_or_else(Vec::new, |value| value.split(',').map(|tick| tick.parse().expect("unsigned follow-up checkpoint")).collect());
     let pair_geometry_only = flags.clone().any(|arg| arg == "--pair-geometry-only");
     let label_orders = flags.clone().find_map(|arg| arg.strip_prefix("--label-contact-orders="))
         .map(requested_contact_orders);
@@ -1339,6 +1341,10 @@ pub(super) fn probe_adaptive(args: &[String]) {
     assert!(!followup_after_continue || followup_first.is_some(), "follow-up after continuing needs recorded first orders");
     assert!(!followup_features || (followup_first.is_some() && label_orders.is_none()),
             "follow-up features need recorded first orders and no selected label orders");
+    assert!(followup_checkpoints.is_empty() || (followup_first.is_some() && !followup_features
+        && followup_checkpoints[0] > followup::LABEL_HORIZON
+        && followup_checkpoints.windows(2).all(|pair| pair[0] < pair[1])),
+        "follow-up checkpoints need recorded first orders and increasing offsets after 80 ticks");
     if let Some(delay) = followup_delay {
         assert!(delay > 0 && !forecast_batch && !forecast_stats && !after_shot && !pair_geometry_only
             && contact_delay == 0 && late_weights.is_none()
@@ -1394,6 +1400,7 @@ pub(super) fn probe_adaptive(args: &[String]) {
             && !arg.starts_with("--label-contact-orders=")
             && !arg.starts_with("--followup-after-order=")
             && !arg.starts_with("--followup-first-orders=")
+            && !arg.starts_with("--followup-checkpoints=")
             && arg.as_str() != "--pair-geometry-only"
             && !arg.starts_with("--late-weights=")
     }));
@@ -1412,11 +1419,16 @@ pub(super) fn probe_adaptive(args: &[String]) {
             };
             let selected_labels = label_orders.as_ref().map(|orders| &orders[usize::from(!allied)]);
             let options = followup::Options { first, delay, after_continue: followup_after_continue,
-                                               features_only: followup_features, selected_labels };
+                                               features_only: followup_features, selected_labels,
+                                               checkpoints: &followup_checkpoints };
             followup::trials(arena, &model, &opponent, allied, options)
         }).collect();
         let count = rows.iter().map(|row| row.lines().count()).sum::<usize>();
-        let mut output = String::from(if followup_features { followup::FEATURE_HEADER } else { followup::HEADER });
+        let mut output = if followup_checkpoints.is_empty() {
+            String::from(if followup_features { followup::FEATURE_HEADER } else { followup::HEADER })
+        } else {
+            format!("{}\tpreview_trace\n", followup::HEADER.trim_end())
+        };
         for row in rows {
             output.push_str(&row);
         }

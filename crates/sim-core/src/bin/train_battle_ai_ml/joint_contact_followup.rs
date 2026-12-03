@@ -6,7 +6,7 @@ pub(super) const HEADER: &str = concat!(
 );
 pub(super) const FEATURE_HEADER: &str = "arena\tside\tfirst_tick\tfirst_action\ttick\taction\tfeatures\tcontext\n";
 const CONTINUE: [usize; 3] = [3, 0, 0];
-const LABEL_HORIZON: u32 = 80;
+pub(super) const LABEL_HORIZON: u32 = 80;
 
 #[derive(Clone, Copy)]
 pub(super) enum FirstOrder<'a> {
@@ -20,6 +20,13 @@ pub(super) struct Options<'a> {
     pub(super) after_continue: bool,
     pub(super) features_only: bool,
     pub(super) selected_labels: Option<&'a BTreeSet<[usize; 3]>>,
+    pub(super) checkpoints: &'a [u32],
+}
+
+fn write_checkpoint(output: &mut String, elapsed: u32, outcome: MatchOutcome) {
+    write!(output, "[{elapsed},{},{},{},{},{},{:.6},{:.6},{:.6}]", outcome.win,
+           outcome.own_alive, outcome.opp_alive, outcome.own_armed, outcome.opp_armed,
+           outcome.own_dmg_pct, outcome.opp_dmg_pct, outcome.score).unwrap();
 }
 
 pub(super) fn recorded_orders(specification: &str) -> [[usize; 3]; 2] {
@@ -94,10 +101,25 @@ pub(super) fn trials(
             writeln!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}", arena.name).unwrap();
         } else {
             let start = world.tick;
-            let score = forecast_end.map_or(0.0, |deadline| advance_contact_preview(&mut world, deadline, allied).score);
+            let early = forecast_end.map(|deadline| advance_contact_preview(&mut world, deadline, allied));
+            let score = early.map_or(0.0, |outcome| outcome.score);
             let elapsed = world.tick - start;
+            let mut trace = String::new();
+            if !options.checkpoints.is_empty() {
+                trace.push_str("\t[");
+                if let Some(early) = early {
+                    write_checkpoint(&mut trace, elapsed, early);
+                    for &offset in options.checkpoints {
+                        let deadline = (tick as u32).saturating_add(offset).min(end);
+                        let later = advance_contact_preview(&mut world, deadline, allied);
+                        trace.push(',');
+                        write_checkpoint(&mut trace, world.tick - start, later);
+                    }
+                }
+                trace.push(']');
+            }
             let outcome = finish_trial(world, end, allied);
-            writeln!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{first_work:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}\t{elapsed}\t{score:.6}\t{}\t{:.6}",
+            writeln!(output, "{}\t{side}\t{first_tick}\t{first_key:?}\t{first_work:?}\t{tick}\t{action:?}\t{features:?}\t{inputs:?}\t{elapsed}\t{score:.6}\t{}\t{:.6}{trace}",
                      arena.name, outcome.win, outcome.score).unwrap();
         }
     };
