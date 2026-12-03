@@ -474,6 +474,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn attempt_retention_resumes_after_the_highest_ordinal() {
+        let directory =
+            std::env::temp_dir().join(format!("rts-attempt-retention-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        for ordinal in 1..=410 {
+            fs::write(directory.join(format!("attempt-{ordinal:08}.rtsr")), []).unwrap();
+        }
+        let watch = AttemptWatch::resume(directory.clone(), 1);
+        assert_eq!(watch.completed, 410);
+        assert_eq!(
+            watch.recording(watch.completed + 1),
+            Some(directory.join("attempt-00000411.rtsr"))
+        );
+        watch.prune();
+        assert_eq!(AttemptWatch::recorded(&directory).len(), 400);
+        assert!(directory.join("attempt-00000001.rtsr").is_file());
+        assert!(!directory.join("attempt-00000002.rtsr").exists());
+        assert!(directory.join("attempt-00000410.rtsr").is_file());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn exported_benchmark_replay_reproduces_the_scored_match() {
         let units = [true, false]
             .into_iter()
@@ -486,7 +508,8 @@ mod tests {
             .collect();
         let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
         let mut arena = snapshot_arena("replay-test".into(), Split::Holdout, layout, 80);
-        let model = Arc::new(Tuning::from_ron(include_str!("../../../../data/battle-ai-ml.ron")).unwrap());
+        let model =
+            Arc::new(Tuning::from_ron(include_str!("../../../../data/battle-ai-ml.ron")).unwrap());
         let rules = Arc::new(Tuning::disabled_zero());
         let path = std::env::temp_dir().join(format!("rts-benchmark-{}.rtsr", std::process::id()));
         for allied in [true, false] {
@@ -508,11 +531,24 @@ mod tests {
         arena.split = Split::Train;
         let directory = std::env::temp_dir().join(format!("rts-attempts-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();
-        let mut watch = AttemptWatch { directory: directory.clone(), interval: 2, completed: 0 };
-        let ordinary = eval_candidate_train(std::slice::from_ref(&arena), model.clone(),
-            std::slice::from_ref(&rules), None, |_, _, _, _, _| {});
-        let recorded = eval_candidate_train(std::slice::from_ref(&arena), model,
-            std::slice::from_ref(&rules), Some(&mut watch), |_, _, allied, expected, sample| {
+        let mut watch = AttemptWatch {
+            directory: directory.clone(),
+            interval: 2,
+            completed: 0,
+        };
+        let ordinary = eval_candidate_train(
+            std::slice::from_ref(&arena),
+            model.clone(),
+            std::slice::from_ref(&rules),
+            None,
+            |_, _, _, _, _| {},
+        );
+        let recorded = eval_candidate_train(
+            std::slice::from_ref(&arena),
+            model,
+            std::slice::from_ref(&rules),
+            Some(&mut watch),
+            |_, _, allied, expected, sample| {
                 let path = directory.join(format!("attempt-{:08}.rtsr", sample.unwrap()));
                 let tape = Tape::decode(&fs::read(&path).unwrap()).unwrap();
                 let mut range = BlastRange::restore(tape.config, &tape.snapshot).unwrap();
@@ -525,7 +561,8 @@ mod tests {
                 assert_eq!(range.state_hash(), tape.end_hash);
                 assert_eq!((actual.win, actual.score), (expected.win, expected.score));
                 fs::remove_file(path).unwrap();
-            });
+            },
+        );
         assert_eq!(ordinary, recorded);
         assert_eq!(watch.completed, 2);
         fs::remove_dir(directory).unwrap();
@@ -1216,7 +1253,55 @@ impl AttemptWatch {
     fn from_env() -> Option<Self> {
         let directory = std::env::var_os("RTS_ML_ATTEMPT_DIR")?.into();
         let interval = std::env::var("RTS_ML_ATTEMPT_EVERY").ok()?.parse().ok()?;
-        (interval > 0).then_some(Self { directory, interval, completed: 0 })
+        (interval > 0).then(|| Self::resume(directory, interval))
+    }
+
+    fn resume(directory: std::path::PathBuf, interval: usize) -> Self {
+        let completed = Self::recorded(&directory)
+            .into_iter()
+            .map(|(ordinal, _)| ordinal)
+            .max()
+            .unwrap_or(0);
+        Self {
+            directory,
+            interval,
+            completed,
+        }
+    }
+
+    fn recorded(directory: &std::path::Path) -> Vec<(usize, std::path::PathBuf)> {
+        std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                let ordinal = path
+                    .file_name()?
+                    .to_str()?
+                    .strip_prefix("attempt-")?
+                    .strip_suffix(".rtsr")?
+                    .parse()
+                    .ok()?;
+                Some((ordinal, path))
+            })
+            .collect()
+    }
+
+    fn prune(&self) {
+        const LIMIT: usize = 400;
+        if self.interval != 1 || self.completed <= LIMIT {
+            return;
+        }
+        let mut files = Self::recorded(&self.directory);
+        files.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        let excess = files.len().saturating_sub(LIMIT);
+        for (_, path) in files
+            .into_iter()
+            .filter(|(ordinal, _)| *ordinal != 1)
+            .take(excess)
+        {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     fn recording(&self, ordinal: usize) -> Option<std::path::PathBuf> {
@@ -1247,16 +1332,12 @@ fn eval_candidate_train(
             }
         }
     }
-    let mut results = Vec::with_capacity(jobs.len());
-    let mut start = 0;
-    while start < jobs.len() {
-        let width = watch.as_ref().map_or(jobs.len(), |watch| {
-            let first = watch.completed + start;
-            if first == 0 { 1 } else { (watch.interval - first % watch.interval).min(8) }
-        });
-        let end = (start + width).min(jobs.len());
-        let batch: Vec<_> = jobs[start..end].par_iter().enumerate().map(|(index, (arena, opp, _, side))| {
-            let ordinal = watch.as_ref().map_or(0, |watch| watch.completed + start + index + 1);
+    let base_completed = watch.as_ref().map_or(0, |watch| watch.completed);
+    let results: Vec<_> = jobs
+        .par_iter()
+        .enumerate()
+        .map(|(index, (arena, opp, _, side))| {
+            let ordinal = base_completed + index + 1;
             let recording = watch.as_ref().and_then(|watch| watch.recording(ordinal));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if let Some(path) = &recording {
@@ -1264,7 +1345,8 @@ fn eval_candidate_train(
                 } else {
                     eval_match(arena, cand.clone(), Arc::clone(opp), *side)
                 }
-            })).unwrap_or(MatchOutcome {
+            }))
+            .unwrap_or(MatchOutcome {
                 score: -600.0,
                 own_alive: 0,
                 opp_alive: 3,
@@ -1278,21 +1360,20 @@ fn eval_candidate_train(
             });
             let saved = !result.failed && recording.as_ref().is_some_and(|path| path.is_file());
             (result, saved.then_some(ordinal))
-        }).collect();
-        for ((arena, _, opponent, side), (result, sample)) in jobs[start..end].iter().zip(batch) {
-            trace(&arena.name, *opponent, *side, &result, sample);
-            results.push(result);
-        }
-        start = end;
+        })
+        .collect();
+    for ((arena, _, opponent, side), (result, sample)) in jobs.iter().zip(&results) {
+        trace(&arena.name, *opponent, *side, result, *sample);
     }
     if let Some(watch) = &mut watch {
         watch.completed += jobs.len();
+        watch.prune();
     }
     let n = results.len().max(1) as f64;
-    let mean_score = results.iter().map(|r| r.score).sum::<f64>() / n;
+    let mean_score = results.iter().map(|(result, _)| result.score).sum::<f64>() / n;
     let win_rate = results
         .iter()
-        .map(|r| match r.win {
+        .map(|(result, _)| match result.win {
             1 => 1.0,
             0 => 0.5,
             _ => 0.0,
@@ -4058,7 +4139,7 @@ fn main() {
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(4)
-        .clamp(1, 4);
+        .clamp(1, 64);
     // Terrain simulation on some layouts needs more stack than the default Rayon worker.
     let stack_bytes = std::env::var("RUST_MIN_STACK")
         .ok()
@@ -4328,8 +4409,8 @@ fn main() {
                             result.own_alive, result.opp_alive, result.own_armed, result.opp_armed,
                             result.own_dmg_pct, result.opp_dmg_pct, u8::from(result.failed)).unwrap();
                         if let Some(ordinal) = sample {
-                            writeln!(out, "WATCH_SAMPLE\t{ordinal}\t{i}\t{opponent}\t{arena}\t{}\t{}",
-                                if allied { "Allied" } else { "Enemy" }, result.win).unwrap();
+                            writeln!(out, "WATCH_SAMPLE\t{ordinal}\t{i}\t{opponent}\t{arena}\t{}\t{}\t{:.3}",
+                                if allied { "Allied" } else { "Enemy" }, result.win, result.score).unwrap();
                             out.flush().unwrap();
                         }
                     });

@@ -32,6 +32,18 @@ STOCK_MODEL = Path("data/battle-ai-ml.ron")
 DEFAULT_CANDIDATE = Path("out/battle-ai-ml/battle-ai-ml.ron")
 
 
+def watch_sample_label(response, generation, opponents):
+    _, ordinal, index, opponent, arena, side, outcome, *rest = response.split("\t")
+    number = int(ordinal)
+    result = {"1": "победа", "0": "ничья", "-1": "поражение"}[outcome]
+    team = "синие" if side == "Allied" else "красные"
+    rival = opponents[int(opponent)]
+    rival = "правила" if rival == "Rules" else rival
+    candidate = f"g{generation:04d}-{int(index) + 1:04d}"
+    score = f" · очки {float(rest[0]):+.1f}" if rest else ""
+    return number, f"Попытка {number} · {candidate} · {team} против «{rival}» · {result}{score} · {arena}"
+
+
 def evolution_positions(head):
     if head == "all":
         return list(range(PARAMETER_COUNT))
@@ -186,7 +198,7 @@ def train_qat_warmstart(
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA QAT was requested, but PyTorch cannot use CUDA")
     torch.manual_seed(seed)
-    torch.set_num_threads(max(1, min(4, int(os.environ.get("RTS_ML_THREADS", "2")))))
+    torch.set_num_threads(max(1, min(64, int(os.environ.get("RTS_ML_THREADS", "2")))))
     # QAT uses integer-valued float32 accumulators. Reduced-precision matmul can
     # change the bits selected by the subsequent arithmetic shift.
     torch.set_float32_matmul_precision("highest")
@@ -272,7 +284,7 @@ def fine_tune_target_pairs(
             alternative_costs.append(alternative_cost)
             weights.append(1 / (len(groups) * len(group)))
     count = len(preferred)
-    set_threads = max(1, min(4, int(os.environ.get("RTS_ML_THREADS", "2"))))
+    set_threads = max(1, min(64, int(os.environ.get("RTS_ML_THREADS", "2"))))
     torch.set_num_threads(set_threads)
     torch.set_float32_matmul_precision("highest")
     pairs = torch.tensor(preferred + alternatives, dtype=torch.float32, device=device)
@@ -407,7 +419,7 @@ def fine_tune_maneuver_trials(parameters, paths, epochs, device, policy_version)
         for features, channel, threshold, label, weight in group
     ]
     features, channels, thresholds, labels, weights = zip(*trials, strict=True)
-    torch.set_num_threads(max(1, min(4, int(os.environ.get("RTS_ML_THREADS", "2")))))
+    torch.set_num_threads(max(1, min(64, int(os.environ.get("RTS_ML_THREADS", "2")))))
     torch.set_float32_matmul_precision("highest")
     x = torch.tensor(features, dtype=torch.float32, device=device)
     indices = torch.tensor(channels, dtype=torch.long, device=device)
@@ -634,11 +646,10 @@ def main() -> None:
         return ",".join(str(int(round(value))) for value in values)
 
     enabled = preview_dir is not None and "watch_replay=1" in ready.split()
-    watching_attempts = "RTS_ML_ATTEMPT_DIR" in worker_env and "watch_attempts=1" in ready.split()
     reference = None
 
     def capture_duel(weights, stage, step, name, measured=None):
-        if not enabled or watching_attempts:
+        if not enabled:
             return
         try:
             prefix = "match-" if measured is not None else ""
@@ -759,13 +770,7 @@ def main() -> None:
         first_matches.clear()
         while resp.startswith(("MATCH\t", "WATCH_SAMPLE\t")):
             if resp.startswith("WATCH_SAMPLE\t"):
-                _, ordinal, _, opponent, arena, side, outcome = resp.split("\t")
-                number = int(ordinal)
-                result = {"1": "победа", "0": "ничья", "-1": "поражение"}[outcome]
-                team = "синие" if side == "Allied" else "красные"
-                rival = opponents[int(opponent)]
-                rival = "правила" if rival == "Rules" else rival
-                label = f"Попытка {number} · {team} против «{rival}» · {result}"
+                number, label = watch_sample_label(resp, generation, opponents)
                 if attempts is not None:
                     lab.artifact(attempts / f"attempt-{number:08}.rtsr", label, phase, generation, "battle-attempt")
                 resp = proc.stdout.readline().strip()
@@ -816,8 +821,7 @@ def main() -> None:
     initial_name = "Чекпоинт" if args.start_ron is not None else "QAT"
     lab.stage("arena", "Начальная проверка против Rules")
     init_sc, init_wr, init_league = eval_batch([x0_int.astype(np.float64)], candidate=initial_name, phase="arena")[0]
-    if not watching_attempts:
-        capture_league(x0_int, 0, "arena", 0, initial_name)
+    capture_league(x0_int, 0, "arena", 0, initial_name)
     lab.metrics("arena", 0, score=init_league, selection_score=init_sc, win_rate=100 * init_wr)
     print(
         f"[init] {initial_name} vs Rules: score={init_league:+.2f} selection={init_sc:+.4f} match_points={init_wr*100:.1f}%",
@@ -874,7 +878,7 @@ def main() -> None:
 
         lab.population("league", gen, scores, win_rate=[100 * w for w in wrs], league_score=[r[2] for r in res])
         lab.metrics("league", gen, champion=best_score, win_rate=100 * best_wr)
-        if not watching_attempts and (gen in (1, args.gens) or gen % sample_every == 0):
+        if gen in (1, args.gens) or gen % sample_every == 0:
             capture_duel(cands[bi], "league", gen, f"Лучший в поколении {gen}")
             capture_league(cands[bi], bi, "league", gen, f"Поколение {gen}")
 

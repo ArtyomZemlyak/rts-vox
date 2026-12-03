@@ -23,9 +23,19 @@ class ExperimentSchemaTests(unittest.TestCase):
         self.assertEqual(resolved["parameters"]["epochs"], 12)
         self.assertEqual(resolved["parameters"]["threads"], 2)
 
+    def test_thread_budget_accepts_64_and_preserves_a_small_default(self):
+        for trainer in self.catalog:
+            spec = {"trainer": trainer, "parameters": {"threads": 64}}
+            with self.subTest(trainer=trainer):
+                self.assertEqual(engine.normalize_experiment(spec, self.catalog)["parameters"]["threads"], 64)
+                spec["parameters"]["threads"] = 65
+                with self.assertRaises(engine.ExperimentError):
+                    engine.normalize_experiment(spec, self.catalog)
+
     def test_generic_catalog_options_construct_a_command_without_runner_branches(self):
         entry = {
             "id": "custom",
+            "budget_limits": self.catalog["walking"]["budget_limits"],
             "script": "custom_trainer.py",
             "worker": "custom_worker",
             "seed": 7,

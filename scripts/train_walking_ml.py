@@ -486,7 +486,7 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    torch.set_num_threads(min(4, args.threads))
+    torch.set_num_threads(min(64, args.threads))
 
     args.report_dir.mkdir(parents=True, exist_ok=True)
     oracle_tsv = args.report_dir / "oracle-dataset.tsv"

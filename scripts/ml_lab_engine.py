@@ -191,14 +191,20 @@ def normalize_experiment(spec: Mapping, catalog: Mapping[str, dict]) -> dict:
         raise ExperimentError(
             f"generations: нужно одно число или {len(preset['generations'])} значений по этапам"
         )
+    limits = entry["budget_limits"]
+
+    def budget_int(name, value, label=None):
+        limit = limits[name]
+        return _integer(label or name, value, limit["min"], limit["max"])
+
     parameters = {
-        "epochs": _integer("epochs", supplied.get("epochs", preset["epochs"]), 1, 10_000),
+        "epochs": budget_int("epochs", supplied.get("epochs", preset["epochs"])),
         "generations": [
-            _integer(f"generations[{index}]", value, 0, 10_000)
+            budget_int("generations", value, f"generations[{index}]")
             for index, value in enumerate(generations)
         ],
-        "population": _integer("population", supplied.get("population", preset["population"]), 4, 4_096),
-        "threads": _integer("threads", supplied.get("threads", 2), 1, 4),
+        "population": budget_int("population", supplied.get("population", preset["population"])),
+        "threads": budget_int("threads", supplied.get("threads", 2)),
     }
     if "base_ron" in supplied:
         parameters["base_ron"] = _option_value(

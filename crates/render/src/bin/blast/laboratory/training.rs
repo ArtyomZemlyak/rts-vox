@@ -13,7 +13,7 @@ pub use spatial::{draw as spatial_draw, register as register_spatial};
 
 use super::{replay::Replay, Laboratory};
 use crate::{frontend, panel};
-use bevy::input::{ButtonState, keyboard::KeyboardInput};
+use bevy::input::{keyboard::KeyboardInput, ButtonState};
 use bevy::prelude::*;
 use data::{Delta, Entry, Run, Trainer};
 use std::collections::BTreeMap;
@@ -43,7 +43,8 @@ pub(crate) enum Action {
     Settings(bool),
     History(bool),
     Details(bool),
-    WatchInterval(u32),
+    UseLoopLab(bool),
+    RunFilter(RunFilter),
     SettingsPage(i8),
     EditNumber(NumberField),
     Option(usize, i8),
@@ -97,6 +98,16 @@ pub(crate) enum NumberField {
     Parameter(usize),
 }
 
+const BUDGET_FIELDS: [&str; 4] = ["epochs", "generations", "population", "threads"];
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum RunFilter {
+    #[default]
+    All,
+    Local,
+    LoopLab,
+}
+
 struct NumberEdit {
     field: NumberField,
     text: String,
@@ -109,6 +120,7 @@ pub(crate) enum Tab {
     Curves,
     Population,
     Matches,
+    Attempts,
     Comparison,
     Reports,
 }
@@ -150,11 +162,33 @@ impl BattleSample {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchCadence {
+    All,
+    Every(u32),
+    Leaders,
+    League,
+    Checks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WatchAction {
     Previous,
     Next,
     Latest,
     Follow,
+    Cadence(WatchCadence),
+    Tick(usize),
+}
+
+pub(super) const ATTEMPT_TICKS: usize = 120;
+
+#[derive(PartialEq, Eq)]
+struct WatchTargetKey {
+    artifact_count: usize,
+    attempt_floor: Option<usize>,
+    cadence: Option<WatchCadence>,
+    after: Option<usize>,
+    bad_count: usize,
 }
 
 #[derive(Default)]
@@ -168,6 +202,16 @@ pub(super) struct WatchControls {
     pub archived: bool,
     pub scrubbing: bool,
     pub error: String,
+    pub cadence: Option<WatchCadence>,
+    pub has_league: bool,
+    pub has_checks: bool,
+    pub skipped: usize,
+    pub ticks: Vec<(usize, Color)>,
+    tick_key: Option<(data::JournalCursor, PathBuf, usize, bool, usize)>,
+    target_run: PathBuf,
+    target: Option<(WatchTargetKey, Option<(usize, usize)>)>,
+    skipped_bad: std::collections::BTreeSet<usize>,
+    failures: usize,
 }
 
 impl WatchControls {
@@ -175,8 +219,15 @@ impl WatchControls {
         let can_navigate = !self.loading && !self.scrubbing;
         match action {
             WatchAction::Previous => can_navigate && self.current > 1,
-            WatchAction::Next | WatchAction::Latest => can_navigate && self.current > 0 && self.current < self.total,
+            WatchAction::Next => can_navigate && self.current > 0 && self.current < self.total,
+            WatchAction::Latest => {
+                can_navigate && self.current > 0 && (!self.archived || self.current > 1)
+            }
             WatchAction::Follow => self.current > 0 && !self.archived,
+            WatchAction::Tick(slot) => can_navigate && slot < self.ticks.len(),
+            WatchAction::Cadence(WatchCadence::League) => self.has_league,
+            WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
+            WatchAction::Cadence(_) => true,
         }
     }
 }
@@ -191,6 +242,7 @@ struct Scan {
     history: Option<std::io::Result<Vec<Entry>>>,
     campaigns: Option<std::io::Result<Vec<campaign::Campaign>>>,
     campaign_details: Option<CampaignScan>,
+    watch_node: Option<(String, u64, PathBuf)>,
     selected: Option<Delta>,
     pinned: Option<Delta>,
 }
@@ -207,6 +259,7 @@ enum ReplayLoadOrigin {
     Training,
     Watch,
     Autoplay,
+    Prefetch,
 }
 
 struct ReplayLoad {
@@ -239,6 +292,9 @@ pub struct Training {
     settings_page: usize,
     budget: [Option<u32>; 4],
     number_edit: Option<NumberEdit>,
+    number_error: Option<(NumberField, String)>,
+    use_looplab: bool,
+    run_filter: RunFilter,
     options: BTreeMap<String, data::Value>,
     history: Vec<Entry>,
     history_page: usize,
@@ -251,11 +307,14 @@ pub struct Training {
     pending_battle: Option<BattleRequest>,
     pending_replay: Option<ReplaySource>,
     replay_load: Option<ReplayLoad>,
+    file_open: Mutex<Option<Receiver<Result<(), String>>>>,
     child: Option<(Child, PathBuf)>,
     child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
     looplab_url: Option<String>,
     auto_watch: bool,
+    watch_campaign: Option<String>,
+    watch_node: Option<u64>,
     campaigns_open: bool,
     campaigns: Vec<campaign::Campaign>,
     campaigns_error: Option<String>,
@@ -286,6 +345,15 @@ pub struct Training {
     fixture_focus: bool,
 }
 
+fn attempt_ordinal(path: &Path) -> Option<usize> {
+    path.file_name()?
+        .to_str()?
+        .strip_prefix("attempt-")?
+        .strip_suffix(".rtsr")?
+        .parse()
+        .ok()
+}
+
 fn repo() -> Option<PathBuf> {
     [
         std::env::var_os("RTS_ML_REPO").map(PathBuf::from),
@@ -303,18 +371,29 @@ fn repo() -> Option<PathBuf> {
 
 impl Training {
     fn battle_samples(&self, league: bool) -> impl Iterator<Item = usize> + '_ {
-        self.selected.artifacts.iter().enumerate()
+        self.selected
+            .artifacts
+            .iter()
+            .enumerate()
             .filter_map(move |(index, artifact)| {
                 let kind = artifact.4.as_str();
-                (if league { kind == "battle-league" }
-                 else { matches!(kind, "battle-attempt" | "battle-preview") })
-                    .then_some(index)
+                (if league {
+                    kind == "battle-league"
+                } else {
+                    matches!(kind, "battle-attempt" | "battle-preview")
+                        && self.selected.retains_attempt(&artifact.0)
+                })
+                .then_some(index)
             })
     }
 
     fn battle_sample(&self, index: usize, follow: bool) -> Option<BattleSample> {
         let artifact = self.selected.artifacts.get(index)?;
-        matches!(artifact.4.as_str(), "battle-attempt" | "battle-preview" | "battle-league").then(|| BattleSample {
+        matches!(
+            artifact.4.as_str(),
+            "battle-attempt" | "battle-preview" | "battle-league"
+        )
+        .then(|| BattleSample {
             run: self.selected.path.clone(),
             index,
             path: artifact.0.clone(),
@@ -327,11 +406,11 @@ impl Training {
 
     fn campaign_sample(&self, index: usize) -> Option<BattleSample> {
         let archive = self.selected_campaign()?;
-        let artifact = self.visible_replay_page()?.replays.get(index)?;
+        let artifact = self.campaign_details.as_ref()?.replays.get(index)?;
         Some(BattleSample {
             run: archive.path.clone(),
             index,
-            path: artifact.path()?,
+            path: artifact.relative_path().into(),
             label: artifact.label.clone(),
             league: false,
             follow: false,
@@ -341,9 +420,12 @@ impl Training {
 
     fn sample_source(&self, current: &BattleSample, index: usize) -> Option<ReplaySource> {
         if current.campaign.is_some() {
-            self.campaign_sample(index)?.campaign.map(ReplaySource::Campaign)
+            self.campaign_sample(index)?
+                .campaign
+                .map(ReplaySource::Campaign)
         } else {
-            self.battle_sample(index, current.follow).map(ReplaySource::Battle)
+            self.battle_sample(index, current.follow)
+                .map(ReplaySource::Battle)
         }
     }
 
@@ -357,12 +439,12 @@ impl Training {
 
     fn adjacent_battle_sample(&self, current: &BattleSample, action: WatchAction) -> Option<usize> {
         if current.campaign.is_some() {
-            let total = self.visible_replay_page()?.replays.len();
+            let total = self.campaign_details.as_ref()?.replays.len();
             return match action {
                 WatchAction::Previous => current.index.checked_sub(1),
                 WatchAction::Next => (current.index + 1 < total).then_some(current.index + 1),
-                WatchAction::Latest => (current.index + 1 < total).then_some(total - 1),
-                WatchAction::Follow => None,
+                WatchAction::Latest => (current.index > 0 && total > 0).then_some(0),
+                _ => None,
             };
         }
         if self.selected.path != current.run {
@@ -373,13 +455,14 @@ impl Training {
             WatchAction::Previous => samples.take_while(|&index| index < current.index).last(),
             WatchAction::Next => samples.find(|&index| index > current.index),
             WatchAction::Latest => samples.last().filter(|&index| index != current.index),
-            WatchAction::Follow => None,
+            _ => None,
         }
     }
 
     fn new(font: TextFont) -> Self {
         let repo = repo();
-        let looplab_connection: LoopLabConnection = repo.as_ref()
+        let looplab_connection: LoopLabConnection = repo
+            .as_ref()
             .and_then(|repo| fs::read(repo.join("out/looplab/connection.json")).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
@@ -401,7 +484,10 @@ impl Training {
             root,
             external_root,
             looplab_connection,
-            trainer: trainers.iter().position(|trainer| trainer.id == "battle").unwrap_or(0),
+            trainer: trainers
+                .iter()
+                .position(|trainer| trainer.id == "battle")
+                .unwrap_or(0),
             trainers,
             full: false,
             motor: false,
@@ -411,6 +497,9 @@ impl Training {
             settings_page: 0,
             budget: [None; 4],
             number_edit: None,
+            number_error: None,
+            use_looplab: false,
+            run_filter: RunFilter::All,
             options: BTreeMap::new(),
             history: Vec::new(),
             history_page: 0,
@@ -423,11 +512,14 @@ impl Training {
             pending_battle: None,
             pending_replay: None,
             replay_load: None,
+            file_open: Mutex::default(),
             child: None,
             child_trainer: None,
             looplab: None,
             looplab_url: None,
             auto_watch: false,
+            watch_campaign: None,
+            watch_node: None,
             campaigns_open: false,
             campaigns: Vec::new(),
             campaigns_error: None,
@@ -467,11 +559,15 @@ impl Training {
 
     fn campaign_url(&self, id: &str) -> Option<String> {
         let base = self.looplab_base_url();
-        base.as_deref().or(self.looplab_url.as_deref()).map(|base| campaign::url(base, id))
+        base.as_deref()
+            .or(self.looplab_url.as_deref())
+            .map(|base| campaign::url(base, id))
     }
 
     fn looplab_base_url(&self) -> Option<String> {
-        std::env::var("LOOPLAB_HARNESS_URL").ok().filter(|url| !url.is_empty())
+        std::env::var("LOOPLAB_HARNESS_URL")
+            .ok()
+            .filter(|url| !url.is_empty())
             .or_else(|| self.looplab_connection.url.clone())
     }
 
@@ -496,6 +592,26 @@ impl Training {
     }
 
     fn start(&mut self) -> Result<(), String> {
+        let local = self
+            .repo
+            .as_ref()
+            .ok_or("Папка проекта с scripts/ml-lab.py не найдена")?
+            .join(if cfg!(windows) {
+                ".venv-ml/Scripts/python.exe"
+            } else {
+                ".venv-ml/bin/python"
+            });
+        let python = std::env::var_os("RTS_ML_PYTHON").unwrap_or_else(|| {
+            if local.is_file() {
+                local.into_os_string()
+            } else {
+                OsString::from(if cfg!(windows) { "python" } else { "python3" })
+            }
+        });
+        self.start_with(&mut Command::new(python))
+    }
+
+    fn start_with(&mut self, command: &mut Command) -> Result<(), String> {
         if self.child.is_some() {
             return Err("Дождитесь окончания локального прогона или остановите его".into());
         }
@@ -515,19 +631,6 @@ impl Training {
             self.trainers[self.trainer].id,
             std::process::id()
         ));
-        let local = repo.join(if cfg!(windows) {
-            ".venv-ml/Scripts/python.exe"
-        } else {
-            ".venv-ml/bin/python"
-        });
-        let python = std::env::var_os("RTS_ML_PYTHON").unwrap_or_else(|| {
-            if local.is_file() {
-                local.into_os_string()
-            } else {
-                OsString::from(if cfg!(windows) { "python" } else { "python3" })
-            }
-        });
-        let mut command = Command::new(python);
         command
             .current_dir(repo)
             .arg(repo.join("scripts/ml-lab.py"))
@@ -558,14 +661,18 @@ impl Training {
                 .arg("--set")
                 .arg(format!("{name}={}", value.argument()));
         }
-        let child = hidden(&mut command).spawn().map_err(|e| {
+        let child = hidden(command).spawn().map_err(|e| {
             format!("Python не запустился: {e}. Проверьте .venv-ml или RTS_ML_PYTHON.")
         })?;
+        self.cancel_replay_load();
         self.reset_view(path.clone());
+        self.watch_node = None;
         self.tab = Tab::Curves;
         self.settings = false;
         self.child_trainer = Some(self.trainers[self.trainer].id.clone());
         self.child = Some((child, path));
+        self.watch_campaign = None;
+        self.auto_watch = self.should_auto_watch();
         self.stopping = false;
         self.stop_sent = false;
         self.last_history = None;
@@ -653,8 +760,11 @@ impl Training {
         let child = hidden(&mut command).spawn().map_err(|e| {
             format!("Loop Lab не запустился: {e}. Проверьте RTS_LOOPLAB_PYTHON и looplab[ui]")
         })?;
+        self.cancel_replay_load();
         self.looplab = Some((child, report));
-        self.auto_watch = self.trainers[self.trainer].id == "battle" && self.watch_interval() != 0;
+        self.watch_campaign = None;
+        self.watch_node = None;
+        self.auto_watch = self.should_auto_watch();
         self.notice = "Запускаю обучение в LoopLab…".into();
         Ok(())
     }
@@ -679,13 +789,12 @@ impl Training {
         match parsed {
             Ok(((url, message), run_id)) => {
                 self.looplab_url = url.or(self.looplab_url.take());
-                if let Some((id, path)) = run_id.filter(|_| status.success()).and_then(|id| {
-                    self.external_root.as_ref().map(|root| {
-                        let path = root.join(&id).join("nodes/node_0/ml-run");
-                        (id, path)
-                    })
-                }) {
-                    self.reset_view(path);
+                if let Some(id) =
+                    run_id.filter(|_| status.success() && self.external_root.is_some())
+                {
+                    self.reset_view(PathBuf::new());
+                    self.watch_node = None;
+                    self.watch_campaign = Some(id.clone());
                     self.campaign_id = Some(id);
                     self.campaign_details = None;
                     self.campaign_history = None;
@@ -706,7 +815,8 @@ impl Training {
             }
             Err(error) => {
                 self.auto_watch = false;
-                self.notice = format!("Loop Lab завершился ({status}): {error}. Подробности: out/looplab.");
+                self.notice =
+                    format!("Loop Lab завершился ({status}): {error}. Подробности: out/looplab.");
             }
         }
         true
@@ -753,6 +863,19 @@ impl Training {
     }
 
     fn poll(&mut self) -> bool {
+        let opened = self.file_open.get_mut().unwrap();
+        let mut file_notice = false;
+        match opened.as_ref().map(Receiver::try_recv) {
+            Some(Ok(result)) => {
+                *opened = None;
+                if let Err(error) = result {
+                    self.notice = error;
+                    file_notice = true;
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => *opened = None,
+            _ => {}
+        }
         let scan = self.scan.get_mut().unwrap();
         let update = match scan.as_ref().map(Receiver::try_recv) {
             Some(Ok(delta)) => {
@@ -767,7 +890,7 @@ impl Training {
         };
         let changed = update.is_some_and(|update| self.apply_scan(update));
         self.start_scan(Instant::now());
-        changed
+        changed || file_notice
     }
 
     fn start_scan(&mut self, now: Instant) {
@@ -779,7 +902,7 @@ impl Training {
         {
             self.last_poll = Some(now);
             let root = self.root.clone().filter(|_| {
-                !self.campaigns_open && self.last_history
+                self.last_history
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
             });
             if root.is_some() {
@@ -787,11 +910,12 @@ impl Training {
             }
             let external = self.external_root.clone();
             let campaign_root = external.clone().filter(|_| {
-                (self.campaigns_open || self.auto_watch && self.looplab.is_none())
+                (self.history_open || self.campaigns_open || self.watch_campaign.is_some())
                     && self
                         .last_campaign_scan
                         .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
             });
+            let watch_campaign = self.watch_campaign.clone();
             let campaign_id = self.campaign_id.clone();
             let requested_page = self.campaign_replay_page;
             let mut campaign_history = campaign_root.as_ref()
@@ -817,6 +941,11 @@ impl Training {
                 *scan = Some(receiver);
                 let with_log = self.tab == Tab::Reports;
                 std::thread::spawn(move || {
+                    let watch_node = watch_campaign.and_then(|id| {
+                        let root = external.as_ref()?.join(&id);
+                        let (number, path) = campaign::latest_run(&root)?;
+                        Some((id, number, path))
+                    });
                     let campaigns = campaign_root
                         .as_deref()
                         .map(|root| campaign::list(root, repo.as_deref()));
@@ -837,7 +966,8 @@ impl Training {
                     let _ = sender.send(Scan {
                         campaigns,
                         campaign_details,
-                        history: root.map(move |root| match external {
+                        watch_node,
+                        history: root.map(|root| match external {
                             Some(external) => data::history_with_external(&root, &external),
                             None => data::history(&root),
                         }),
@@ -855,6 +985,15 @@ impl Training {
 
     fn apply_scan(&mut self, update: Scan) -> bool {
         let mut changed = false;
+        if let Some((id, number, path)) = update.watch_node {
+            if self.watch_campaign.as_ref() == Some(&id)
+                && self.watch_node.is_none_or(|current| number > current)
+            {
+                self.watch_node = Some(number);
+                self.reset_view(path);
+                changed = true;
+            }
+        }
         if let Some(result) = update.campaigns {
             match result {
                 Ok(campaigns) => {
@@ -863,7 +1002,7 @@ impl Training {
                         self.campaigns = campaigns;
                         changed = true;
                     }
-                    if self.selected_campaign().is_none() {
+                    if self.campaign_id.is_none() {
                         self.campaign_id = self.campaigns.first().map(|item| item.id.clone());
                         self.campaign_details = None;
                         self.campaign_replay_page = 0;
@@ -902,7 +1041,7 @@ impl Training {
                 self.history = history;
                 self.history_page = self
                     .history_page
-                    .min(self.history.len().saturating_sub(1) / view::HISTORY_PAGE);
+                    .min(self.local_runs().count().saturating_sub(1) / view::HISTORY_PAGE);
                 changed = true;
                 if self.selected.path.as_os_str().is_empty() {
                     if let Some(entry) = self.history.first() {
@@ -1004,6 +1143,7 @@ impl Training {
 
     fn reset_parameters(&mut self) {
         self.number_edit = None;
+        self.number_error = None;
         self.budget = [None; 4];
         self.options.clear();
         self.settings_page = 0;
@@ -1014,37 +1154,58 @@ impl Training {
             return format!("{}│", edit.text);
         }
         match field {
-            NumberField::Budget(i) if i == 1 && self.budget[i].is_none() => {
-                self.budget_default().generations.iter().map(u32::to_string).collect::<Vec<_>>().join(" / ")
-            }
+            NumberField::Budget(i) if i == 1 && self.budget[i].is_none() => self
+                .budget_default()
+                .generations
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(" / "),
             NumberField::Budget(i) => self.budget_value(i).to_string(),
             NumberField::Parameter(i) => self.parameter_display(i),
         }
     }
 
     fn begin_number_edit(&mut self, field: NumberField) {
-        if self.number_edit.as_ref().is_some_and(|edit| edit.field == field) {
+        if self
+            .number_edit
+            .as_ref()
+            .is_some_and(|edit| edit.field == field)
+        {
             return;
         }
         let text = match field {
             NumberField::Budget(i) => self.budget_value(i).to_string(),
-            NumberField::Parameter(i) => self.parameter_value(i).map_or_else(String::new, |value| value.display()),
+            NumberField::Parameter(i) => self
+                .parameter_value(i)
+                .map_or_else(String::new, |value| value.display()),
         };
-        self.number_edit = Some(NumberEdit { field, text, replace: true });
+        self.number_error = None;
+        self.number_edit = Some(NumberEdit {
+            field,
+            text,
+            replace: true,
+        });
     }
 
     fn commit_number_edit(&mut self) -> Result<(), String> {
-        let Some(edit) = self.number_edit.as_ref() else { return Ok(()) };
+        let Some(edit) = self.number_edit.as_ref() else {
+            return Ok(());
+        };
         let raw = edit.text.trim().replace(',', ".");
         match edit.field {
             NumberField::Budget(i) => {
-                let min = [1, 0, 4, 1][i];
-                let max = [10_000, 10_000, 4_096, 4][i];
+                let data::BudgetLimit { min, max, .. } = self.budget_limit(i);
+                let (min, max) = (*min, *max);
                 self.budget[i] = if raw.is_empty() {
                     None
                 } else {
-                    Some(raw.parse::<u32>().ok().filter(|value| (min..=max).contains(value))
-                        .ok_or_else(|| format!("Введите целое число от {min} до {max}"))?)
+                    Some(
+                        raw.parse::<u32>()
+                            .ok()
+                            .filter(|value| (min..=max).contains(value))
+                            .ok_or_else(|| format!("Введите целое число от {min} до {max}"))?,
+                    )
                 };
             }
             NumberField::Parameter(i) => {
@@ -1054,9 +1215,13 @@ impl Training {
                 } else {
                     let min = parameter.min.unwrap_or(f64::MIN);
                     let max = parameter.max.unwrap_or(f64::MAX);
-                    let value = raw.parse::<f64>().ok()
+                    let value = raw
+                        .parse::<f64>()
+                        .ok()
                         .filter(|value| value.is_finite() && (min..=max).contains(value))
-                        .ok_or_else(|| format!("Значение поля «{}» от {min} до {max}", parameter.label))?;
+                        .ok_or_else(|| {
+                            format!("Значение поля «{}» от {min} до {max}", parameter.label)
+                        })?;
                     let value = if parameter.kind == "integer" {
                         data::Value::Integer(raw.parse().map_err(|_| "Введите целое число")?)
                     } else {
@@ -1067,34 +1232,162 @@ impl Training {
             }
         }
         self.number_edit = None;
-        self.notice.clear();
+        self.number_error = None;
         Ok(())
     }
 
-    fn number_input(&mut self, event: &KeyboardInput) -> bool {
-        let Some(edit) = self.number_edit.as_mut() else { return false };
-        if event.state != ButtonState::Pressed {
-            return false;
-        }
-        match event.key_code {
-            KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Tab => {
-                if let Err(error) = self.commit_number_edit() {
-                    self.notice = error;
+    fn budget_limit(&self, index: usize) -> &data::BudgetLimit {
+        &self.trainers[self.trainer].budget_limits[BUDGET_FIELDS[index]]
+    }
+
+    fn watch_field(&self) -> Option<NumberField> {
+        self.trainers[self.trainer]
+            .options
+            .iter()
+            .position(|option| option.id == "watch_every")
+            .map(NumberField::Parameter)
+    }
+
+    fn visible_numbers(&self) -> Vec<NumberField> {
+        let options = &self.trainers[self.trainer].options;
+        let mut fields = vec![NumberField::Budget(1), NumberField::Budget(2)];
+        fields.extend(self.watch_field());
+        if self.settings {
+            let start = self.settings_page * view::SETTINGS_PAGE;
+            for index in start..(start + view::SETTINGS_PAGE).min(4 + options.len()) {
+                let field = if index < 4 {
+                    NumberField::Budget(index)
+                } else if matches!(options[index - 4].kind.as_str(), "integer" | "number") {
+                    NumberField::Parameter(index - 4)
+                } else {
+                    continue;
+                };
+                if !fields.contains(&field) {
+                    fields.push(field);
                 }
             }
-            KeyCode::Escape => self.number_edit = None,
-            KeyCode::Backspace => {
-                if edit.replace {
+        }
+        fields
+    }
+
+    fn finish_number(&mut self, keep_invalid: bool) -> bool {
+        let Some(field) = self.number_edit.as_ref().map(|edit| edit.field) else {
+            return true;
+        };
+        match self.commit_number_edit() {
+            Ok(()) => true,
+            Err(error) => {
+                self.number_error = Some((field, error));
+                if !keep_invalid {
+                    self.number_edit = None;
+                }
+                false
+            }
+        }
+    }
+
+    fn step_number(&mut self, direction: f64) {
+        let edit = self.number_edit.as_ref().unwrap();
+        let (min, max, step, value, integer) = match edit.field {
+            NumberField::Budget(i) => {
+                let bounds = self.budget_limit(i);
+                (
+                    f64::from(bounds.min),
+                    f64::from(bounds.max),
+                    f64::from(bounds.step),
+                    Some(f64::from(self.budget_value(i))),
+                    true,
+                )
+            }
+            NumberField::Parameter(i) => {
+                let parameter = &self.trainers[self.trainer].options[i];
+                (
+                    parameter.min.unwrap_or(f64::MIN),
+                    parameter.max.unwrap_or(f64::MAX),
+                    parameter.step.unwrap_or(1.),
+                    self.parameter_value(i).and_then(|value| value.number()),
+                    parameter.kind == "integer",
+                )
+            }
+        };
+        let value = edit
+            .text
+            .replace(',', ".")
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .or(value)
+            .unwrap_or(min);
+        let next = (value + step * direction).clamp(min, max);
+        let edit = self.number_edit.as_mut().unwrap();
+        edit.text = if integer {
+            format!("{next:.0}")
+        } else {
+            format!("{next:.10}")
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .into()
+        };
+        edit.replace = true;
+        self.number_error = None;
+    }
+
+    fn number_input(&mut self, event: &KeyboardInput, shift: bool, ctrl: bool) -> bool {
+        let Some(edit) = self.number_edit.as_mut() else {
+            return false;
+        };
+        if event.state != ButtonState::Pressed {
+            return true;
+        }
+        match event.key_code {
+            KeyCode::Enter | KeyCode::NumpadEnter => {
+                self.finish_number(true);
+            }
+            KeyCode::Tab => {
+                let field = edit.field;
+                let visible = self.visible_numbers();
+                if let Some(index) = visible.iter().position(|&item| item == field) {
+                    self.finish_number(false);
+                    let next = if shift {
+                        index + visible.len() - 1
+                    } else {
+                        index + 1
+                    };
+                    let prior_error = self.number_error.take();
+                    self.begin_number_edit(visible[next % visible.len()]);
+                    self.number_error = prior_error;
+                }
+            }
+            KeyCode::Escape => {
+                self.number_edit = None;
+                self.number_error = None;
+            }
+            KeyCode::KeyA if ctrl => edit.replace = true,
+            KeyCode::ArrowUp | KeyCode::ArrowDown => {
+                let sign = if event.key_code == KeyCode::ArrowUp {
+                    1.
+                } else {
+                    -1.
+                };
+                self.step_number(sign * if shift { 10. } else { 1. });
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                if edit.replace || event.key_code == KeyCode::Delete {
                     edit.text.clear();
                     edit.replace = false;
                 } else {
                     edit.text.pop();
                 }
+                self.number_error = None;
             }
             _ => {
-                let Some(text) = &event.text else { return false };
-                if !text.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-')) {
-                    return false;
+                let Some(text) = &event.text else { return true };
+                if ctrl
+                    || !text
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
+                {
+                    return true;
                 }
                 if edit.replace {
                     edit.text.clear();
@@ -1103,6 +1396,7 @@ impl Training {
                 if edit.text.len() + text.len() <= 20 {
                     edit.text.push_str(text);
                 }
+                self.number_error = None;
             }
         }
         true
@@ -1315,10 +1609,13 @@ impl Training {
     }
 
     fn action(&mut self, action: Action) -> Result<(), String> {
-        if !matches!(action, Action::Close) && !matches!(action, Action::EditNumber(field)
+        let starting = matches!(action, Action::Start | Action::LoopLab);
+        if !matches!(action, Action::EditNumber(field)
             if self.number_edit.as_ref().is_some_and(|edit| edit.field == field))
+            && !self.finish_number(starting)
+            && starting
         {
-            self.commit_number_edit()?;
+            return Err(self.number_error.as_ref().unwrap().1.clone());
         }
         match action {
             Action::Close => {}
@@ -1341,10 +1638,19 @@ impl Training {
                 );
             }
             Action::BattleWatch(league) => {
-                let index = self.battle_samples(league).next().ok_or("Тренер ещё не записал бой")?;
+                self.auto_watch = false;
+                self.cancel_replay_load();
+                let index = self
+                    .battle_samples(league)
+                    .next()
+                    .ok_or("Тренер ещё не записал бой")?;
                 self.choose_battle_sample(index, true)?;
             }
-            Action::BattleSample(index) => self.choose_battle_sample(index, false)?,
+            Action::BattleSample(index) => {
+                self.auto_watch = false;
+                self.cancel_replay_load();
+                self.choose_battle_sample(index, false)?;
+            }
             Action::SpatialFollow(follow) => {
                 self.set_motion_follow(follow && self.can_follow_motion());
                 if self.spatial_follow && self.spatial.ready()
@@ -1375,12 +1681,17 @@ impl Training {
             Action::History(show) => {
                 self.history_open = show;
                 self.campaigns_open = false;
-                self.auto_watch = false;
+                self.last_campaign_scan = None;
             }
-            Action::Details(show) => self.details_open = show,
-            Action::WatchInterval(interval) => {
-                self.options.insert("watch_every".into(), data::Value::Integer(i64::from(interval)));
+            Action::Details(show) => {
+                self.details_open = show;
+                if show {
+                    self.history_open = false;
+                    self.campaigns_open = false;
+                }
             }
+            Action::UseLoopLab(enabled) => self.use_looplab = enabled,
+            Action::RunFilter(filter) => self.run_filter = filter,
             Action::SettingsPage(direction) => {
                 let total = 4 + self.trainers[self.trainer].options.len();
                 self.settings_page = self
@@ -1414,9 +1725,16 @@ impl Training {
                     .min(self.campaigns.len().saturating_sub(1) / view::CAMPAIGN_PAGE);
             }
             Action::CampaignSelect(index) => {
-                if let Some(item) = self.campaigns.get(index)
-                    .filter(|item| self.campaign_id.as_ref() != Some(&item.id)) {
+                if let Some(item) = self
+                    .campaigns
+                    .get(index)
+                    .filter(|item| self.watch_campaign.as_ref() != Some(&item.id))
+                {
                     self.campaign_id = Some(item.id.clone());
+                    self.watch_campaign = self.campaign_id.clone();
+                    self.watch_node = None;
+                    self.auto_watch = item.status != "Завершена";
+                    self.reset_view(PathBuf::new());
                     self.campaign_replay_page = 0;
                     self.cancel_replay_load();
                     self.notice.clear();
@@ -1456,18 +1774,29 @@ impl Training {
                 if self.replay_load.is_some() {
                     return Ok(());
                 }
-                let recording = self.visible_replay_page()
-                    .and_then(|details| details.replays.get(index))
+                let recording = self
+                    .visible_replay_page()
+                    .and_then(|details| {
+                        details
+                            .replays
+                            .get(index + details.replay_page * campaign::REPLAYS_PER_PAGE)
+                    })
+                    .cloned()
                     .ok_or("Запись боя больше не доступна")?;
-                self.pending_replay = Some(ReplaySource::Campaign(recording.clone()));
+                self.auto_watch = false;
+                self.pending_replay = Some(ReplaySource::Campaign(recording));
             }
             Action::Stop => {
+                self.auto_watch = false;
                 if self.child.is_some() {
                     self.stopping = true;
                     self.notice.clear();
                 }
             }
             Action::Browse(i) => {
+                self.auto_watch = false;
+                self.watch_campaign = None;
+                self.watch_node = None;
                 if let Some(entry) = self.history.get(i) {
                     self.browse(entry.path.clone());
                     self.history_open = false;
@@ -1477,7 +1806,7 @@ impl Training {
                 self.history_page = self
                     .history_page
                     .saturating_add_signed(delta as isize)
-                    .min(self.history.len().saturating_sub(1) / view::HISTORY_PAGE)
+                    .min(self.local_runs().count().saturating_sub(1) / view::HISTORY_PAGE)
             }
             Action::Pin => {
                 if self
@@ -1716,13 +2045,22 @@ impl Training {
             }
             Action::Open(i) => {
                 if let Some((path, ..)) = self.selected.artifacts.get(i) {
-                    open_run_file(&self.selected.path, path)?;
+                    self.open_file(path.clone());
                 }
             }
             Action::Folder => open(&self.selected.path)?,
-            Action::Log => open_run_file(&self.selected.path, Path::new("trainer.log"))?,
+            Action::Log => self.open_file(PathBuf::from("trainer.log")),
         }
         Ok(())
+    }
+
+    fn open_file(&mut self, file: PathBuf) {
+        let path = self.selected.path.clone();
+        let (sender, receiver) = mpsc::channel();
+        *self.file_open.get_mut().unwrap() = Some(receiver);
+        std::thread::spawn(move || {
+            let _ = sender.send(open_run_file(&path, &file));
+        });
     }
 
     fn browse(&mut self, path: PathBuf) {
@@ -1738,6 +2076,14 @@ impl Training {
             self.pinned = Some(Run { path, ..default() });
             self.last_poll = None;
         }
+    }
+
+    fn local_runs(&self) -> impl Iterator<Item = (usize, &Entry)> {
+        self.history.iter().enumerate().filter(|(_, entry)| {
+            self.external_root
+                .as_ref()
+                .is_none_or(|root| !entry.path.starts_with(root))
+        })
     }
 
     fn manifest_for<'a>(&'a self, run: &'a Run) -> Option<&'a data::Manifest> {
@@ -1793,27 +2139,81 @@ impl Training {
         }
     }
 
+    fn summary_signature(&self) -> (String, Option<&'static str>, bool, bool, Option<u64>) {
+        let terminal = self
+            .selected
+            .status
+            .as_ref()
+            .map(|(status, _)| match status.as_str() {
+                "complete" => "complete",
+                "cancelled" => "cancelled",
+                _ => "failed",
+            });
+        (
+            self.watch_phase(),
+            terminal,
+            self.battle_samples(false).next().is_some(),
+            self.battle_samples(true).next().is_some(),
+            self.watch_node,
+        )
+    }
+
+    fn should_auto_watch(&self) -> bool {
+        matches!(
+            self.trainers[self.trainer].id.as_str(),
+            "battle" | "walking" | "navigation"
+        )
+    }
+
     fn open_first_attempt(&mut self) -> Result<bool, String> {
-        if !self.auto_watch || self.history_open || self.campaigns_open || self.settings
-            || self.looplab.is_some() || self.replay_load.is_some()
+        if !self.auto_watch
+            || self.looplab.is_some()
+            || self.replay_load.is_some()
+            || self.pending_replay.is_some()
         {
             return Ok(false);
         }
-        let Some(index) = self.battle_samples(false).next() else {
-            if let Some(status @ ("Ошибка оценки кандидата" | "Кампания завершена")) =
-                self.campaign_details.as_ref().and_then(|details| details.last_event)
+        if matches!(
+            self.trainer_for(&self.selected),
+            Some("walking" | "navigation")
+        ) && self.motion_checkpoint(&self.selected, None).is_some()
+        {
+            self.open_spatial(None)?;
+            self.auto_watch = false;
+            return Ok(true);
+        }
+        let Some(index) = self
+            .battle_samples(false)
+            .find(|&index| self.selected.artifacts[index].4 == "battle-attempt")
+            .or_else(|| {
+                (self
+                    .manifest_for(&self.selected)
+                    .and_then(|manifest| manifest.parameters.watch_every)
+                    .unwrap_or_else(|| self.watch_interval())
+                    == 0
+                    || self.selected.status.is_some())
+                .then(|| self.battle_samples(false).next())
+                .flatten()
+            })
+        else {
+            if let Some(status @ ("Ошибка оценки кандидата" | "Кампания завершена")) = self
+                .campaign_details
+                .as_ref()
+                .and_then(|details| details.last_event)
             {
                 self.notice = status.into();
                 self.auto_watch = false;
                 return Ok(true);
             }
-            if self.selected.status.is_some() && self.selected.caught_up {
+            if self.watch_campaign.is_none()
+                && self.selected.status.is_some()
+                && self.selected.caught_up
+            {
                 self.auto_watch = false;
                 return Ok(true);
             }
             return Ok(false);
         };
-        self.auto_watch = false;
         self.choose_battle_sample(index, true)?;
         Ok(true)
     }
@@ -1909,10 +2309,9 @@ impl Training {
                 .find(|artifact| artifact.0 == Path::new("model.ron"))
                 .or_else(|| run.artifacts.iter().rev().find(checkpoint))?
         };
-        let root = run.path.canonicalize().ok()?;
-        let weights = run.path.join(&artifact.0).canonicalize().ok()?;
+        let weights = run.checkpoints.get(&artifact.0)?.clone();
         let follow = index.is_none() && self.live_battle_run();
-        (weights.starts_with(root) && weights.is_file()).then(|| BattleRequest {
+        Some(BattleRequest {
             run: run.path.clone(),
             weights,
             label: format!(
@@ -1941,9 +2340,8 @@ impl Training {
         if artifact.4 != "checkpoint" {
             return None;
         }
-        let root = run.path.canonicalize().ok()?;
-        let weights = run.path.join(&artifact.0).canonicalize().ok()?;
-        (weights.starts_with(root) && weights.is_file()).then(|| spatial::Input {
+        let weights = run.checkpoints.get(&artifact.0)?.clone();
+        Some(spatial::Input {
             weights: Some(weights),
             label: format!("{model} · {} · {}", artifact.1, artifact.0.display()),
         })
@@ -2057,6 +2455,10 @@ fn apply(run: &mut Run, delta: Delta, with_log: bool) -> bool {
     if let Some(manifest) = delta.manifest {
         run.manifest = Some(manifest);
     }
+    run.checkpoints.extend(delta.checkpoints);
+    if let Some(floor) = delta.attempt_floor {
+        run.attempt_floor = Some(floor);
+    }
     run.cursor = delta.cursor;
     run.caught_up = delta.caught_up;
     run.activity = delta.activity;
@@ -2101,9 +2503,7 @@ fn looplab_launch(text: &str) -> Result<(Option<String>, String), String> {
         .and_then(|value| value.as_str())
         .unwrap_or("");
     let message = match status {
-        "submitted" if !failed => {
-            "Кандидат в очереди LoopLab".into()
-        }
+        "submitted" if !failed => "Кандидат в очереди LoopLab".into(),
         "started" if !failed => "Loop Lab запущен и ждёт решения внешнего агента.".into(),
         "validated" if !failed => "Loop Lab: задача проверена, запуск не выполнялся.".into(),
         _ if detail.is_empty() => "Loop Lab: запуск или отправка кандидата не завершились.".into(),
@@ -2114,15 +2514,19 @@ fn looplab_launch(text: &str) -> Result<(Option<String>, String), String> {
 
 fn submitted_run_id(text: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    if value["status"].as_str()? != "submitted" || !value["launch"]["ok"].as_bool()?
+    if value["status"].as_str()? != "submitted"
+        || !value["launch"]["ok"].as_bool()?
         || !value["submission"]["ok"].as_bool()?
     {
         return None;
     }
     let id = value["launch"]["run_id"].as_str()?;
-    (!id.is_empty() && id.len() <= 128
-        && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
-        .then(|| id.to_owned())
+    (!id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
+    .then(|| id.to_owned())
 }
 
 fn open_url(url: &str) -> Result<(), String> {
@@ -2176,12 +2580,60 @@ impl Training {
             .filter(|details| !details.loading && details.replay_page == self.campaign_replay_page)
     }
 
+    fn drive_first_replay(&mut self, lab: &mut Laboratory) -> bool {
+        let mut changed = match self.open_first_attempt() {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.notice = error;
+                self.auto_watch = false;
+                true
+            }
+        };
+        if changed && self.spatial.open {
+            lab.training_open = true;
+        }
+        if self.pending_replay.is_some() {
+            let seek_to_end = lab.training_capture
+                && !lab.training_capture_play()
+                && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some();
+            if let Err(error) = self.start_replay_load(seek_to_end, ReplayLoadOrigin::Training) {
+                self.notice = error;
+                self.auto_watch = false;
+            }
+            changed = true;
+        }
+        if self
+            .replay_load
+            .as_ref()
+            .is_some_and(|load| load.origin == ReplayLoadOrigin::Training)
+        {
+            if let Some(result) = self.poll_replay_load() {
+                self.notice.clear();
+                self.auto_watch = false;
+                match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
+                    Err(error) => self.notice = error,
+                    Ok(())
+                        if lab.training_capture
+                            && std::env::var_os("RTS_ML_CAPTURE_WATCH_SHEET").is_some() =>
+                    {
+                        lab.training_open = true;
+                    }
+                    Ok(()) => {}
+                }
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn cancel_replay_load(&mut self) {
         self.pending_replay = None;
-        if let Some(load) = &mut self.replay_load {
-            if load.recording.take().is_some() {
-                self.notice.clear();
-            }
+        if self
+            .replay_load
+            .take()
+            .is_some_and(|load| load.origin == ReplayLoadOrigin::Training)
+        {
+            self.notice.clear();
         }
     }
 
@@ -2203,7 +2655,9 @@ impl Training {
             receiver: Mutex::new(receiver),
             origin,
         });
-        self.notice = "Проверка и загрузка записи боя…".into();
+        if origin == ReplayLoadOrigin::Training {
+            self.notice = "Проверка и загрузка записи боя…".into();
+        }
         Ok(())
     }
 
@@ -2216,11 +2670,20 @@ impl Training {
         };
         let recording = self.replay_load.take()?.recording?;
         let sample = match recording {
-            ReplaySource::Campaign(recording) => self.visible_replay_page()
+            ReplaySource::Campaign(recording) => self
+                .campaign_details
+                .as_ref()
                 .and_then(|details| details.replays.iter().position(|item| item == &recording))
-                .and_then(|index| self.campaign_sample(index)).map(Some)?,
-            ReplaySource::Battle(recording) if self.battle_sample(recording.index, recording.follow)
-                .as_ref() == Some(&recording) => Some(recording),
+                .and_then(|index| self.campaign_sample(index))
+                .map(Some)?,
+            ReplaySource::Battle(recording)
+                if self
+                    .battle_sample(recording.index, recording.follow)
+                    .as_ref()
+                    == Some(&recording) =>
+            {
+                Some(recording)
+            }
             _ => return Some(Err("Запись боя больше не доступна".into())),
         };
         Some(result.map(|replay| (replay, sample)))
@@ -2238,120 +2701,418 @@ impl Training {
         if self.selected.activity == data::Activity::Stale {
             return "Пока нет свежих данных от тренера".into();
         }
-        let Some(stage) = self.selected.stages.iter().find(|stage| stage.id == self.selected.active_stage) else {
-            return "Жду данные обучения".into();
-        };
-        let name = view::stage_name(&stage.id);
-        let step = self.selected.generations.keys()
-            .filter(|(id, _)| *id == stage.id)
-            .map(|(_, step)| *step)
-            .max()
-            .unwrap_or(stage.progress);
-        if stage.total == 0 {
-            format!("Тренер · {name}")
-        } else {
-            format!("Тренер · {name} {step}/{}", stage.total)
-        }
+        self.stage_progress()
+            .unwrap_or_else(|| "Жду данные обучения".into())
     }
 
-    fn fail_watch(lab: &mut Laboratory, error: String) {
-        lab.training_watch.error = error;
+    fn stage_progress(&self) -> Option<String> {
+        let stage = self
+            .selected
+            .stages
+            .iter()
+            .find(|stage| stage.id == self.selected.active_stage)?;
+        let name = view::stage_name(&stage.id);
+        let step = self
+            .selected
+            .generations
+            .range((stage.id.clone(), 0)..=(stage.id.clone(), u32::MAX))
+            .next_back()
+            .map_or(stage.progress, |((_, step), _)| *step);
+        Some(if stage.total == 0 {
+            format!("Этап · {name}")
+        } else {
+            format!("Этап · {name} {step}/{}", stage.total)
+        })
+    }
+
+    fn cadence_indexes(&self, cadence: WatchCadence) -> impl Iterator<Item = usize> + '_ {
+        self.selected
+            .artifacts
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, artifact)| {
+                let kind = artifact.4.as_str();
+                let matches = match cadence {
+                    WatchCadence::All => matches!(kind, "battle-attempt" | "battle-preview"),
+                    WatchCadence::Every(every) => {
+                        kind == "battle-preview"
+                            || kind == "battle-attempt"
+                                && attempt_ordinal(&artifact.0).is_some_and(|ordinal| {
+                                    ordinal == 1 || every > 0 && ordinal % every as usize == 0
+                                })
+                    }
+                    WatchCadence::Leaders => kind == "battle-preview",
+                    WatchCadence::League => kind == "battle-league",
+                    WatchCadence::Checks => false,
+                };
+                (matches && self.selected.retains_attempt(&artifact.0)).then_some(index)
+            })
+    }
+
+    fn live_target(&self, after: Option<usize>, status: &WatchControls) -> Option<(usize, usize)> {
+        let mut waiting = self
+            .cadence_indexes(status.cadence.unwrap_or(WatchCadence::All))
+            .filter(|&index| {
+                after.is_none_or(|current| index > current) && !status.skipped_bad.contains(&index)
+            });
+        let next = waiting.next()?;
+        let mut newest = next;
+        let mut count = 0;
+        for index in waiting {
+            count += 1;
+            newest = index;
+        }
+        Some(if count > 1 {
+            (newest, count)
+        } else {
+            (next, 0)
+        })
+    }
+
+    fn fail_watch(lab: &mut Laboratory, error: String, automatic: Option<usize>) {
+        let status = &mut lab.training_watch;
+        status.error = error;
+        if let Some(index) = automatic {
+            status.skipped_bad.insert(index);
+            status.failures += 1;
+            if status.failures < 3 {
+                return;
+            }
+        }
         if let Some(sample) = &mut lab.training_sample {
             sample.follow = false;
         }
     }
 
+    fn refresh_ticks(&self, sample: &BattleSample, status: &mut WatchControls) {
+        use crate::panel::theme;
+        let archive = self
+            .campaign_details
+            .as_ref()
+            .map_or(&[][..], |details| details.replays.as_slice());
+        let key = (
+            self.selected.cursor,
+            sample.run.clone(),
+            sample.index,
+            sample.archived(),
+            archive.len(),
+        );
+        if status.tick_key.as_ref() == Some(&key) {
+            return;
+        }
+        status.tick_key = Some(key);
+        status.has_league = self.battle_samples(true).next().is_some();
+        status.has_checks = !archive.is_empty();
+        let entries: Vec<_> = if sample.archived() {
+            archive
+                .iter()
+                .enumerate()
+                .map(|(index, replay)| (index, replay.label.as_str()))
+                .collect()
+        } else {
+            self.selected
+                .artifacts
+                .iter()
+                .enumerate()
+                .filter(|(_, artifact)| {
+                    matches!(
+                        artifact.4.as_str(),
+                        "battle-attempt" | "battle-preview" | "battle-league"
+                    ) && self.selected.retains_attempt(&artifact.0)
+                })
+                .map(|(index, artifact)| (index, artifact.1.as_str()))
+                .collect()
+        };
+        status.current = entries
+            .iter()
+            .position(|(index, _)| *index == sample.index)
+            .map_or(0, |i| i + 1);
+        status.total = entries.len();
+        let slots = entries.len().min(ATTEMPT_TICKS);
+        status.ticks.clear();
+        for slot in 0..slots {
+            let length = entries.len();
+            let bucket = &entries[slot * length / slots..(slot + 1) * length / slots];
+            let &(index, label) = bucket
+                .iter()
+                .find(|(index, _)| *index == sample.index)
+                .unwrap_or_else(|| bucket.last().unwrap());
+            let color = if index == sample.index {
+                theme::TEXT
+            } else if label.contains("· победа") {
+                theme::CYAN
+            } else if label.contains("· поражение") {
+                theme::DANGER
+            } else if label.contains("· ничья") {
+                theme::INSTRUMENT
+            } else {
+                theme::MUTED
+            };
+            status.ticks.push((index, color));
+        }
+    }
+
     fn advance_battle_watch(&mut self, lab: &mut Laboratory) {
-        self.poll();
-        let Some(sample) = lab.training_sample.as_mut() else { return };
+        let Some(mut sample) = lab.training_sample.clone() else {
+            return;
+        };
         let status = &mut lab.training_watch;
+        if let Some(recording) = &sample.campaign {
+            if let Some(index) = self
+                .campaign_details
+                .as_ref()
+                .and_then(|details| details.replays.iter().position(|item| item == recording))
+            {
+                sample.index = index;
+                lab.training_sample.as_mut().unwrap().index = index;
+            }
+        }
         let archived = sample.archived();
-        let current_matches = if archived {
-            self.selected_campaign().is_some_and(|campaign| campaign.path == sample.run)
-                && self.campaign_details.as_ref().and_then(|details| details.replays.get(sample.index))
+        let same_run = sample.run == self.selected.path;
+        let handoff = !archived
+            && sample.follow
+            && !same_run
+            && self.watch_campaign.is_some()
+            && self
+                .selected
+                .path
+                .ancestors()
+                .nth(3)
+                .is_some_and(|campaign| sample.run.starts_with(campaign));
+        let associated = if archived {
+            self.selected_campaign()
+                .is_some_and(|campaign| campaign.path == sample.run)
+                && self
+                    .campaign_details
+                    .as_ref()
+                    .and_then(|details| details.replays.get(sample.index))
                     == sample.campaign.as_ref()
         } else {
-            self.battle_sample(sample.index, sample.follow).as_ref() == Some(sample)
+            same_run || handoff
         };
-        if !current_matches {
-            sample.follow = false;
-            *status = WatchControls { error: "Запись осталась на экране. Выбран другой прогон или его журнал изменился.".into(), ..default() };
-            self.cancel_replay_load();
-            self.poll_replay_load();
-            return;
+        if status.target_run != self.selected.path {
+            status.target_run.clone_from(&self.selected.path);
+            status.target = None;
+            status.skipped_bad.clear();
+            status.failures = 0;
         }
         status.archived = archived;
-        if archived {
-            status.current = sample.index + 1;
-            status.total = self.visible_replay_page().map_or(0, |details| details.replays.len());
-            status.phase = "Запись проверки LoopLab".into();
+        status.cadence.get_or_insert(if archived {
+            WatchCadence::Checks
+        } else if sample.league {
+            WatchCadence::League
         } else {
-            let mut indexes = self.battle_samples(sample.league);
-            status.current = indexes.position(|index| index == sample.index).map_or(0, |index| index + 1);
-            status.total = status.current + indexes.count();
-            status.phase = self.watch_phase();
+            WatchCadence::All
+        });
+        if associated && !handoff {
+            self.refresh_ticks(&sample, status);
         }
+        status.phase = if archived {
+            "Запись проверки LoopLab".into()
+        } else if let Some(node) = self.watch_node {
+            format!("Узел LoopLab №{node} · {}", self.watch_phase())
+        } else {
+            self.watch_phase()
+        };
         status.waiting = false;
-        let done = lab.training_sample_done.is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
-            && !status.scrubbing && !lab.replay.playing && lab.replay.target.is_none();
-        let mut target = None;
+        let done = lab
+            .training_sample_done
+            .is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
+            && !status.scrubbing
+            && !lab.replay.playing
+            && lab.replay.target.is_none();
+        let near_end =
+            !status.scrubbing
+                && lab.replay.playing
+                && lab.replay.target.is_none()
+                && lab.replay.bounds().zip(lab.replay.position).is_some_and(
+                    |((start, end), pos)| {
+                        let elapsed = u64::from(pos.saturating_sub(start));
+                        elapsed * 5 >= u64::from(end.saturating_sub(start)) * 4
+                    },
+                );
+
+        let mut manual = None;
         if let Some(command) = status.command.take() {
-            if command == WatchAction::Follow && !archived {
-                sample.follow = !sample.follow;
-                status.error.clear();
-                if sample.follow && lab.replay.target.is_none()
-                    && lab.replay.bounds().is_some_and(|(_, end)| lab.replay.position == Some(end))
-                {
-                    lab.training_sample_done = Some(Instant::now());
-                }
-            } else if self.replay_load.is_none() {
-                target = self.adjacent_battle_sample(sample, command).map(|index| (index, ReplayLoadOrigin::Watch));
-                if target.is_some() {
-                    sample.follow = false;
+            match command {
+                WatchAction::Follow if !archived => {
+                    sample.follow = !sample.follow;
                     status.error.clear();
+                    status.failures = 0;
+                    if sample.follow
+                        && lab
+                            .replay
+                            .bounds()
+                            .is_some_and(|(_, end)| lab.replay.position == Some(end))
+                    {
+                        lab.training_sample_done = Some(Instant::now());
+                    }
                 }
+                WatchAction::Cadence(cadence) => {
+                    status.cadence = Some(cadence);
+                    status.error.clear();
+                    if cadence == WatchCadence::Checks && !archived {
+                        manual = self
+                            .campaign_sample(0)
+                            .and_then(|sample| sample.campaign.map(ReplaySource::Campaign));
+                    } else if archived && cadence != WatchCadence::Checks {
+                        manual = self
+                            .cadence_indexes(cadence)
+                            .last()
+                            .and_then(|index| self.battle_sample(index, true))
+                            .map(ReplaySource::Battle);
+                    }
+                }
+                WatchAction::Tick(slot) if associated && !handoff => {
+                    manual = status
+                        .ticks
+                        .get(slot)
+                        .and_then(|(index, _)| self.sample_source(&sample, *index));
+                }
+                WatchAction::Previous | WatchAction::Next | WatchAction::Latest if associated => {
+                    if command == WatchAction::Latest && !archived {
+                        sample.follow = true;
+                        status.failures = 0;
+                    }
+                    let index = if archived {
+                        self.adjacent_battle_sample(&sample, command)
+                    } else {
+                        let cadence = status.cadence.unwrap_or(WatchCadence::All);
+                        let mut indexes = self.cadence_indexes(cadence);
+                        match command {
+                            WatchAction::Previous => {
+                                indexes.take_while(|&index| index < sample.index).last()
+                            }
+                            WatchAction::Next => indexes.find(|&index| index > sample.index),
+                            _ => indexes
+                                .last()
+                                .filter(|&index| !same_run || index != sample.index),
+                        }
+                    };
+                    manual = index.and_then(|index| self.sample_source(&sample, index));
+                }
+                _ => {}
+            }
+            if manual.is_some() {
+                if let Some(ReplaySource::Battle(next)) = &mut manual {
+                    next.follow = matches!(command, WatchAction::Latest | WatchAction::Cadence(_));
+                }
+                sample.follow = false;
+                status.error.clear();
+                status.failures = 0;
             }
         }
+        lab.training_sample.as_mut().unwrap().follow = sample.follow;
+        let wanted = if sample.follow && associated && (done || near_end) {
+            let key = WatchTargetKey {
+                artifact_count: self.selected.artifacts.len(),
+                attempt_floor: self.selected.attempt_floor,
+                cadence: status.cadence,
+                after: same_run.then_some(sample.index),
+                bad_count: status.skipped_bad.len(),
+            };
+            if status
+                .target
+                .as_ref()
+                .is_none_or(|(previous, _)| *previous != key)
+            {
+                let desired = self.live_target(key.after, status);
+                status.target = Some((key, desired));
+            }
+            status.target.as_ref().and_then(|(_, desired)| *desired)
+        } else {
+            None
+        };
 
         if let Some(load) = &self.replay_load {
-            let follow = sample.follow;
-            if load.origin == ReplayLoadOrigin::Autoplay && (!sample.follow || !done) {
+            if load.origin == ReplayLoadOrigin::Training {
+                return;
+            }
+            let automatic = matches!(
+                load.origin,
+                ReplayLoadOrigin::Autoplay | ReplayLoadOrigin::Prefetch
+            );
+            let loading_index = match &load.recording {
+                Some(ReplaySource::Battle(recording)) if recording.run == self.selected.path => {
+                    Some(recording.index)
+                }
+                _ => None,
+            };
+            if manual.is_some()
+                || !associated
+                || automatic
+                    && (!sample.follow || done && wanted.map(|(index, _)| index) != loading_index)
+            {
                 self.cancel_replay_load();
+            } else if load.origin == ReplayLoadOrigin::Prefetch && !done {
+                return;
             }
             if let Some(result) = self.poll_replay_load() {
-                if let Err(error) = result.and_then(|(replay, mut sample)| {
-                    if let Some(sample) = &mut sample {
-                        sample.follow = follow;
+                let mut controls = std::mem::take(&mut lab.training_watch);
+                let sheet_open = lab.training_open;
+                let opened =
+                    result.and_then(|(replay, next)| lab.open_training_replay(replay, next));
+                if opened.is_ok() {
+                    lab.training_open = sheet_open;
+                    controls.tick_key = None;
+                    controls.error.clear();
+                    controls.failures = 0;
+                    if automatic {
+                        controls.skipped += wanted.map_or(0, |(_, skipped)| skipped);
                     }
-                    lab.open_training_replay(replay, sample)
-                }) {
-                    Self::fail_watch(lab, error);
                 }
-                self.notice.clear();
+                lab.training_watch = controls;
+                if let Err(error) = opened {
+                    Self::fail_watch(lab, error, loading_index.filter(|_| automatic));
+                }
+                lab.training_watch.loading = false;
+                return;
             }
-            lab.training_watch.loading = self.replay_load.is_some();
-            return;
+            if self.replay_load.is_some() && manual.is_none() {
+                lab.training_watch.loading = done || !automatic;
+                return;
+            }
         }
 
-        if target.is_none() && sample.follow && done {
-            target = self.adjacent_battle_sample(sample, WatchAction::Next).map(|index| (index, ReplayLoadOrigin::Autoplay));
-            if target.is_none() {
-                if self.selected.caught_up && self.selected.status.is_some() {
-                    if lab.training_capture {
-                        lab.training_capture_ready = true;
-                    }
+        let target = manual
+            .map(|source| (source, ReplayLoadOrigin::Watch))
+            .or_else(|| {
+                let (index, _) = wanted?;
+                let origin = if done {
+                    ReplayLoadOrigin::Autoplay
                 } else {
-                    status.waiting = true;
-                }
-            }
-        }
-        if let Some((index, origin)) = target {
-            self.pending_replay = self.sample_source(sample, index);
+                    ReplayLoadOrigin::Prefetch
+                };
+                self.battle_sample(index, true)
+                    .map(|sample| (ReplaySource::Battle(sample), origin))
+            });
+        if let Some((source, origin)) = target {
+            let index = match &source {
+                ReplaySource::Battle(next) => Some(next.index),
+                _ => None,
+            };
+            self.pending_replay = Some(source);
             if let Err(error) = self.start_replay_load(false, origin) {
-                Self::fail_watch(lab, error);
+                Self::fail_watch(
+                    lab,
+                    error,
+                    index.filter(|_| origin != ReplayLoadOrigin::Watch),
+                );
+            }
+            lab.training_watch.loading =
+                origin != ReplayLoadOrigin::Prefetch && self.replay_load.is_some();
+        } else if sample.follow && done && associated {
+            if self.selected.caught_up
+                && self.selected.status.is_some()
+                && self.watch_campaign.is_none()
+            {
+                if lab.training_capture {
+                    lab.training_capture_ready = true;
+                }
+            } else {
+                lab.training_watch.waiting = true;
             }
         }
-        lab.training_watch.loading = self.replay_load.is_some();
     }
 
 }
@@ -2383,10 +3144,109 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
         Sheet,
         UiTargetCamera(camera),
         GlobalZIndex(150),
-        panel::HitIsland,
-        bevy::ui::RelativeCursorPosition::default(),
+        panel::LayoutOnly,
+        Pickable::IGNORE,
+        BackgroundColor(Color::NONE),
         view::root(),
     ));
+}
+
+pub fn keyboard(
+    lab: Res<Laboratory>,
+    mut training: Option<ResMut<Training>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut keyboard: MessageReader<KeyboardInput>,
+) {
+    let Some(training) = training
+        .as_deref_mut()
+        .filter(|training| lab.active() && lab.training_open && training.number_edit.is_some())
+    else {
+        keyboard.clear();
+        return;
+    };
+    training.capture_number_keys(&mut keys, keyboard.read());
+}
+
+impl Training {
+    fn capture_number_keys<'a>(
+        &mut self,
+        keys: &mut ButtonInput<KeyCode>,
+        events: impl Iterator<Item = &'a KeyboardInput>,
+    ) {
+        let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        for event in events {
+            self.number_input(event, shift, ctrl);
+        }
+        let consumed: Vec<_> = keys
+            .get_pressed()
+            .copied()
+            .filter(|code| {
+                !matches!(
+                    code,
+                    KeyCode::ShiftLeft
+                        | KeyCode::ShiftRight
+                        | KeyCode::ControlLeft
+                        | KeyCode::ControlRight
+                )
+            })
+            .collect();
+        for code in consumed {
+            keys.reset(code);
+        }
+        keys.clear();
+    }
+}
+
+pub fn sync_numbers(
+    training: Option<Res<Training>>,
+    mut inputs: Query<(&view::NumberText, &mut Text), Without<view::NumberError>>,
+    mut borders: Query<(&view::NumberBorder, &mut BorderColor)>,
+    mut errors: Query<(&view::NumberError, &mut Text, &mut Node)>,
+) {
+    let Some(training) = training else { return };
+    for (view::NumberText(field), mut text) in &mut inputs {
+        if matches!(field, NumberField::Parameter(i) if *i >= training.trainers[training.trainer].options.len())
+        {
+            continue;
+        }
+        text.set_if_neq(Text::new(training.number_label(*field)));
+    }
+    for (view::NumberBorder(field), mut border) in &mut borders {
+        let color = if training
+            .number_error
+            .as_ref()
+            .is_some_and(|(bad, _)| bad == field)
+        {
+            panel::theme::DANGER
+        } else if training
+            .number_edit
+            .as_ref()
+            .is_some_and(|edit| edit.field == *field)
+        {
+            panel::theme::CYAN
+        } else {
+            panel::theme::FRAME
+        };
+        border.set_if_neq(BorderColor::all(color));
+    }
+    for (view::NumberError(field), mut text, mut node) in &mut errors {
+        let error = training
+            .number_error
+            .as_ref()
+            .filter(|(bad, _)| bad == field);
+        let display = if error.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        if let Some((_, error)) = error {
+            text.set_if_neq(Text::new(error));
+        }
+    }
 }
 
 pub fn update(
@@ -2406,9 +3266,9 @@ pub fn update(
     >,
     sizes: Query<&ComputedNode>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut keyboard: MessageReader<KeyboardInput>,
     menu: Option<Res<frontend::Menu>>,
     window: Query<&Window>,
+    scale: Res<UiScale>,
     mut rendered: Local<Option<(bool, bool)>>,
     mut ready_frames: Local<u8>,
 ) {
@@ -2420,19 +3280,19 @@ pub fn update(
     };
     let mut dirty = training.tick_child() | training.tick_looplab();
     let lab_visible = lab.active() && !menu.is_some_and(|menu| menu.shown());
-    let active = lab_visible && lab.training_open;
-    if !active {
-        keyboard.clear();
-        if lab_visible && !lab.training_open
-            && lab.training_sample.is_some()
-        {
+    if !lab_visible {
+        training.cancel_replay_load();
+    }
+    if !lab_visible || !lab.training_open {
+        if lab_visible {
+            if training.number_edit.is_some() {
+                training.finish_number(false);
+            }
+            training.poll();
+            training.drive_first_replay(&mut lab);
             training.advance_battle_watch(&mut lab);
-        } else {
-            training.cancel_replay_load();
-            training.poll_replay_load();
         }
         if let Some(follow) = lab.training_battle_follow.take() {
-            training.poll();
             let (keep, next) = training.battle_follow_step(follow);
             lab.training_battle_follow = keep;
             if let Some(request) = next {
@@ -2446,15 +3306,6 @@ pub fn update(
         return;
     }
     let editing_number = training.number_edit.is_some();
-    for event in keyboard.read() {
-        if training.number_input(event) {
-            keys.reset(event.key_code);
-            dirty = true;
-        }
-    }
-    if training.replay_load.as_ref().is_some_and(|load| load.origin != ReplayLoadOrigin::Training) {
-        training.cancel_replay_load();
-    }
     if keys.just_pressed(KeyCode::Escape) && training.spatial.open {
         keys.reset(KeyCode::Escape);
         training
@@ -2483,7 +3334,7 @@ pub fn update(
         })
     {
         keys.reset(KeyCode::Escape);
-        training.auto_watch = false;
+        let _ = training.action(Action::Close);
         lab.training_open = false;
         node.display = Display::None;
         *rendered = None;
@@ -2551,38 +3402,34 @@ pub fn update(
     }
     for (action, interaction) in &buttons {
         if *interaction == Interaction::Pressed {
-            if let Err(e) = training.action(*action) {
-                training.notice = e;
+            if let Err(error) = training.action(*action) {
+                if training
+                    .number_error
+                    .as_ref()
+                    .is_none_or(|(_, field_error)| *field_error != error)
+                {
+                    training.notice = error;
+                }
             }
-            dirty = true;
+            dirty |= !matches!(action, Action::EditNumber(_));
         }
     }
-    dirty |= training.poll();
-    match training.open_first_attempt() {
-        Ok(opened) => dirty |= opened,
-        Err(error) => {
-            training.notice = error;
-            dirty = true;
-        }
+    let run_signature = training.summary_signature();
+    let data_changed = training.poll();
+    dirty |= data_changed
+        && (training.details_open
+            || training.history_open
+            || training.campaigns_open
+            || training.spatial.open
+            || training.fixture
+            || run_signature != training.summary_signature());
+    dirty |= training.drive_first_replay(&mut lab);
+    if !lab.training_open {
+        node.display = Display::None;
+        *rendered = None;
+        return;
     }
-    if training.pending_replay.is_some() {
-        let seek_to_end = lab.training_capture && !lab.training_capture_play()
-            && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some();
-        if let Err(error) = training.start_replay_load(seek_to_end, ReplayLoadOrigin::Training) {
-            training.notice = error;
-        }
-        dirty = true;
-    }
-    if let Some(result) = training.poll_replay_load() {
-        training.notice.clear();
-        match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
-            Ok(()) => return,
-            Err(error) => {
-                training.notice = error;
-                dirty = true;
-            }
-        }
-    }
+    training.advance_battle_watch(&mut lab);
     if let Some(request) = training.pending_battle.take() {
         lab.training_battle = Some(request);
         lab.training_open = false;
@@ -2599,7 +3446,11 @@ pub fn update(
                 training.spatial.control(control, training.repo.as_deref());
             }
         }
-    } else if !editing_number && training.tab == Tab::Curves && !training.settings && !training.campaigns_open {
+    } else if !editing_number
+        && training.tab == Tab::Curves
+        && !training.settings
+        && !training.campaigns_open
+    {
         for (key, direction) in [(KeyCode::ArrowLeft, -1), (KeyCode::ArrowRight, 1)] {
             if keys.just_pressed(key) {
                 keys.reset(key);
@@ -2644,7 +3495,10 @@ pub fn update(
             training.fixture_focus = true;
             training.options.extend([
                 ("policy_version".into(), data::Value::Integer(18)),
-                ("start_ron".into(), data::Value::Text("data/battle-ai-ml.ron".into())),
+                (
+                    "start_ron".into(),
+                    data::Value::Text("data/battle-ai-ml.ron".into()),
+                ),
                 ("arena_seed".into(), data::Value::Integer(20264903)),
                 ("arena_family".into(), data::Value::Text("open".into())),
                 ("evolve".into(), data::Value::Text("tactics".into())),
@@ -2656,8 +3510,11 @@ pub fn update(
             }
             dirty = true;
         } else if training.campaigns_open {
-            let capture_page = std::env::var("RTS_ML_CAPTURE_REPLAY_PAGE").ok()
-                .and_then(|value| value.parse::<usize>().ok()).unwrap_or(1).saturating_sub(1);
+            let capture_page = std::env::var("RTS_ML_CAPTURE_REPLAY_PAGE")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(1)
+                .saturating_sub(1);
             if let Some(details) = training.visible_replay_page() {
                 if details.replay_page < capture_page && details.more_replays {
                     let _ = training.action(Action::CampaignReplayPage(1));
@@ -2747,7 +3604,7 @@ pub fn update(
                                         .map(|(row, (index, _))| {
                                             let short = window
                                                 .single()
-                                                .is_ok_and(|window| window.height() < 670.);
+                                                .is_ok_and(|window| window.height() / scale.0 < 780.);
                                             (row / view::match_rows(short, generation), index)
                                         })
                                 });
@@ -2778,15 +3635,16 @@ pub fn update(
         }
         dirty = true;
     }
-    let compact = window.single().is_ok_and(|window| window.width() < 1140.);
-    let short = window.single().is_ok_and(|window| window.height() < 670.);
+    let (compact, short) = window.single().map_or((false, false), |window| {
+        let short = window.height() / scale.0 < 780.;
+        (window.width() / scale.0 < 1400. || short, short)
+    });
     if *rendered != Some((compact, short)) || dirty {
         *ready_frames = 0;
         *rendered = Some((compact, short));
         node.display = Display::Flex;
         commands
             .entity(entity)
-            .insert(BackgroundColor(view::BACKGROUND))
             .despawn_related::<Children>()
             .with_children(|parent| {
                 view::draw(parent, training, compact, short);
@@ -2798,6 +3656,7 @@ pub fn update(
         *ready_frames = ready_frames.saturating_add(1);
     }
     if lab.training_capture
+        && std::env::var_os("RTS_ML_CAPTURE_WATCH_TICK").is_none()
         && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() != Ok(CAPTURE_LOOPLAB_LIVE)
         && training.fixture_focus
         && training.replay_load.is_none()
@@ -2830,6 +3689,7 @@ mod tests {
         let scan = |requested_page| Scan {
             history: None,
             campaigns: None,
+            watch_node: None,
             campaign_details: Some(CampaignScan {
                 id: "fixture".into(),
                 requested_page,
@@ -3076,6 +3936,10 @@ mod tests {
             fs::write(path.join(file), "model").unwrap();
             training.selected.artifacts.push((file.into(), file.into(), "arena".into(), 0, "checkpoint".into()));
         }
+        training.selected.checkpoints = data::resolve_checkpoints(
+            &path,
+            training.selected.artifacts.iter().map(|item| &item.0),
+        );
         training.action(Action::SpatialOpen(None)).unwrap();
         assert_eq!(training.spatial_versions, [Some(2), Some(0)]);
         training.action(Action::MotionVersion(0, -1)).unwrap();
@@ -3097,7 +3961,14 @@ mod tests {
         training.pinned = Some(Run {
             path: pinned.clone(),
             manifest: training.selected.manifest.clone(),
-            artifacts: vec![("reference.ron".into(), "Эталон".into(), "arena".into(), 0, "checkpoint".into())],
+            checkpoints: data::resolve_checkpoints(&pinned, [&PathBuf::from("reference.ron")]),
+            artifacts: vec![(
+                "reference.ron".into(),
+                "Эталон".into(),
+                "arena".into(),
+                0,
+                "checkpoint".into(),
+            )],
             ..default()
         });
         training.action(Action::SpatialOpen(None)).unwrap();
@@ -3152,15 +4023,19 @@ mod tests {
             lab.constructor.action(LabAction::BeginVoxelEdit, &lab.definition, &mut lab.recipe).unwrap();
             orbit::frame(lab);
             assert!(lab.flying());
-            lab.open_training_replay(Replay::default(), Some(BattleSample {
-                run: "training".into(),
-                path: "start.rtsr".into(),
-                index: 0,
-                label: "До обучения".into(),
-                league: false,
-                follow: true,
-                campaign: None,
-            })).unwrap();
+            lab.open_training_replay(
+                Replay::default(),
+                Some(BattleSample {
+                    run: "training".into(),
+                    path: "start.rtsr".into(),
+                    index: 0,
+                    label: "До обучения".into(),
+                    league: false,
+                    follow: true,
+                    campaign: None,
+                }),
+            )
+            .unwrap();
             assert!(lab.editor_camera());
             assert!(!lab.flying());
         }
@@ -3189,6 +4064,8 @@ mod tests {
         training.selected.add(serde_json::from_str(
             r#"{"type":"artifact","path":"model.ron","label":"Итог","stage":"league","step":1,"kind":"checkpoint"}"#,
         ).unwrap());
+        training.selected.checkpoints =
+            data::resolve_checkpoints(&path, [&PathBuf::from("model.ron")]);
         training.action(Action::BattleOpen(None)).unwrap();
         let request = training.pending_battle.take().unwrap();
         assert_eq!(request.weights, path.join("model.ron").canonicalize().unwrap());
@@ -3216,6 +4093,10 @@ mod tests {
             training.selected.add(serde_json::from_str(&format!(
                 "{{\"type\":\"artifact\",\"path\":\"{file}\",\"label\":\"Веса\",\"stage\":\"league\",\"step\":1,\"kind\":\"checkpoint\"}}"
             )).unwrap());
+            training
+                .selected
+                .checkpoints
+                .extend(data::resolve_checkpoints(&path, [&PathBuf::from(file)]));
         };
         add(&mut training, "checkpoint-0000.ron");
         let follow = BattleFollow {
@@ -3386,15 +4267,225 @@ mod tests {
         training.reset_view("rts-live-1/nodes/node_0/ml-run".into());
         training.auto_watch = true;
         assert!(!training.open_first_attempt().unwrap());
-        training.selected.artifacts.push(("attempt-00000001.rtsr".into(), "Попытка 1".into(),
-            "league".into(), 1, "battle-attempt".into()));
+        training.selected.artifacts.push((
+            "attempt-00000001.rtsr".into(),
+            "Попытка 1".into(),
+            "league".into(),
+            1,
+            "battle-attempt".into(),
+        ));
         assert!(training.open_first_attempt().unwrap());
         let Some(ReplaySource::Battle(sample)) = training.pending_replay.take() else {
             panic!("expected the newly recorded attempt");
         };
         assert_eq!(sample.run, training.selected.path);
         assert!(sample.follow);
-        assert!(!training.open_first_attempt().unwrap());
+        assert!(training.auto_watch);
+    }
+
+    #[test]
+    fn local_launch_arms_the_first_attempt_with_the_sheet_closed() {
+        let temp = std::env::temp_dir().join(format!("rts-training-launch-{}", std::process::id()));
+        let mut training = Training::new(TextFont::default());
+        training.repo = Some(std::env::current_dir().unwrap());
+        training.root = Some(temp.clone());
+        // Start a real child without running QAT or requiring a GPU.
+        let mut command = if cfg!(windows) {
+            Command::new("cmd")
+        } else {
+            Command::new("sh")
+        };
+        if cfg!(windows) {
+            command.args(["/C", "exit", "0"]);
+        } else {
+            command.args(["-c", "exit 0"]);
+        }
+        training.start_with(&mut command).unwrap();
+        let mut lab = Laboratory::new(false);
+        assert!(!lab.training_open);
+        assert!(training.auto_watch);
+        training.action(Action::Close).unwrap();
+        training.selected.artifacts.push((
+            "attempt-00000001.rtsr".into(),
+            "Попытка 1".into(),
+            "league".into(),
+            1,
+            "battle-attempt".into(),
+        ));
+        assert!(training.drive_first_replay(&mut lab));
+        assert!(training.replay_load.is_some());
+        assert!(training.auto_watch);
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(Replay::default())).unwrap();
+        *training
+            .replay_load
+            .as_mut()
+            .unwrap()
+            .receiver
+            .get_mut()
+            .unwrap() = receiver;
+        assert!(training.drive_first_replay(&mut lab));
+        assert!(lab.training_sample.is_some());
+        assert!(!training.auto_watch);
+        training.child.take().unwrap().0.wait().unwrap();
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    fn key(code: KeyCode) -> KeyboardInput {
+        KeyboardInput {
+            key_code: code,
+            logical_key: bevy::input::keyboard::Key::Space,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        }
+    }
+
+    #[test]
+    fn invalid_number_blur_keeps_stop_available_and_tab_steps_visible_fields() {
+        let mut training = Training::new(TextFont::default());
+        training.auto_watch = true;
+        training.begin_number_edit(NumberField::Budget(2));
+        training.number_edit.as_mut().unwrap().text = "3".into();
+        assert!(training.action(Action::Start).is_err());
+        assert!(training.number_edit.is_some());
+        training.action(Action::Stop).unwrap();
+        assert!(!training.auto_watch);
+        assert!(training.number_edit.is_none());
+        assert!(training.number_error.is_some());
+        training.begin_number_edit(NumberField::Budget(1));
+        assert!(training.number_input(&key(KeyCode::ArrowUp), true, false));
+        assert_eq!(
+            training.number_edit.as_ref().unwrap().text,
+            (training.budget_value(1) + 10).to_string()
+        );
+        assert!(training.number_input(&key(KeyCode::ArrowDown), false, false));
+        assert!(training.number_input(&key(KeyCode::Tab), false, false));
+        assert!(training.number_edit.as_ref().unwrap().field == NumberField::Budget(2));
+        let events = [
+            KeyCode::Space,
+            KeyCode::F9,
+            KeyCode::ArrowLeft,
+            KeyCode::KeyX,
+            KeyCode::Delete,
+        ]
+        .map(key);
+        let mut keys = ButtonInput::default();
+        for event in &events {
+            keys.press(event.key_code);
+        }
+        training.capture_number_keys(&mut keys, events.iter());
+        for event in events {
+            assert!(!keys.pressed(event.key_code));
+            assert!(!keys.just_pressed(event.key_code));
+        }
+        assert!(training.number_input(&key(KeyCode::Tab), true, false));
+        assert!(training.number_edit.as_ref().unwrap().field == NumberField::Budget(1));
+    }
+
+    #[test]
+    fn cadence_jumps_to_live_edge_and_autoplay_skips_a_missing_tape() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("nonexistent-run".into());
+        for ordinal in 1..=30 {
+            training.selected.artifacts.push((
+                format!("attempt-{ordinal:08}.rtsr").into(),
+                format!("Попытка {ordinal}"),
+                "league".into(),
+                1,
+                "battle-attempt".into(),
+            ));
+        }
+        training.selected.artifacts.push((
+            "leader.rtsr".into(),
+            "Лидер".into(),
+            "league".into(),
+            1,
+            "battle-preview".into(),
+        ));
+        assert_eq!(training.cadence_indexes(WatchCadence::All).count(), 31);
+        assert_eq!(
+            training
+                .cadence_indexes(WatchCadence::Every(10))
+                .collect::<Vec<_>>(),
+            [0, 9, 19, 29, 30]
+        );
+        assert_eq!(
+            training
+                .cadence_indexes(WatchCadence::Leaders)
+                .collect::<Vec<_>>(),
+            [30]
+        );
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = training.battle_sample(0, true);
+        lab.training_watch.cadence = Some(WatchCadence::Every(10));
+        assert_eq!(
+            training.live_target(Some(0), &lab.training_watch),
+            Some((30, 3))
+        );
+        lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
+        training.advance_battle_watch(&mut lab);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while lab.training_watch.failures == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            training.advance_battle_watch(&mut lab);
+        }
+        assert_eq!(lab.training_watch.failures, 1);
+        assert!(lab.training_watch.skipped_bad.contains(&30));
+        assert!(lab.training_sample.as_ref().unwrap().follow);
+        assert_eq!(
+            training.live_target(Some(0), &lab.training_watch),
+            Some((29, 2))
+        );
+        training.advance_battle_watch(&mut lab);
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(Replay::default())).unwrap();
+        *training
+            .replay_load
+            .as_mut()
+            .unwrap()
+            .receiver
+            .get_mut()
+            .unwrap() = receiver;
+        training.advance_battle_watch(&mut lab);
+        assert_eq!(lab.training_sample.as_ref().unwrap().index, 29);
+        assert_eq!(lab.training_watch.skipped, 2);
+    }
+
+    #[test]
+    fn looplab_follow_switches_only_to_newer_numeric_nodes() {
+        let root = std::env::temp_dir().join(format!("rts-looplab-nodes-{}", std::process::id()));
+        let campaign_dir = root.join("campaign");
+        let mut training = Training::new(TextFont::default());
+        training.watch_campaign = Some("campaign".into());
+        let make_node = |node| {
+            let path = campaign_dir.join(format!("nodes/node_{node}/ml-run"));
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("run.json"), "{}").unwrap();
+            path
+        };
+        let scan = || {
+            let (number, path) = campaign::latest_run(&campaign_dir).unwrap();
+            Scan {
+                history: None,
+                campaigns: None,
+                campaign_details: None,
+                watch_node: Some(("campaign".into(), number, path)),
+                selected: None,
+                pinned: None,
+            }
+        };
+        for node in [0, 3, 10] {
+            let path = make_node(node);
+            assert!(training.apply_scan(scan()));
+            assert_eq!(training.watch_node, Some(node));
+            assert_eq!(training.selected.path, path);
+        }
+        make_node(9);
+        assert!(!training.apply_scan(scan()));
+        assert_eq!(training.watch_node, Some(10));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

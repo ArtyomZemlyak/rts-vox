@@ -67,6 +67,12 @@ pub struct Icon(&'static str);
 #[derive(Component,Clone,Copy)]
 pub(crate) struct Dock(pub u8);
 pub(crate) const WATCH_DOCK: u8 = 12;
+
+#[derive(Component)]
+pub(crate) struct AttemptTick(pub usize);
+
+#[derive(Component)]
+pub(crate) struct OptionalCadence(pub training::WatchCadence);
 #[derive(Component)]
 pub(crate) struct CompactStrip;
 #[derive(Component)]
@@ -259,9 +265,10 @@ fn heading(p: &mut ChildSpawnerCommands, f: &TextFont, text: &str) {
         },
     ));
 }
-fn icon(p: &mut ChildSpawnerCommands, name: &'static str) {
+pub(super) fn icon(p: &mut ChildSpawnerCommands, name: &'static str) {
     p.spawn((
         Icon(name),
+        Pickable::IGNORE,
         ImageNode::default(),
         Node {
             width: px(19),
@@ -1072,30 +1079,105 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
         }
     });
     let mut watch = panel_node();
-    watch.left = px(12);
-    watch.right = px(12);
+    watch.left = px(16);
+    watch.right = px(16);
     watch.bottom = px(10);
-    watch.padding = UiRect::axes(px(12), px(8));
-    watch.row_gap = px(4);
-    commands.spawn((root(watch, camera), Dock(WATCH_DOCK), panel::HitIsland)).with_children(|p| {
-        use training::WatchAction::*;
-        label(p, &font(&f, 16.), "", Some(46));
-        label(p, &font(&f, 13.), "", Some(47));
-        replay::timeline_track(p);
-        label(p, &font(&f, 13.), "", Some(48));
-        controls(p, &font(&f, 13.), &[
-            ("Предыдущий", "chevron-left", LabAction::Watch(Previous)),
-            ("Следующий", "chevron-right", LabAction::Watch(Next)),
-            ("Новый бой", "chevron-right", LabAction::Watch(Latest)),
-            ("Следить", "", LabAction::Watch(Follow)),
-            ("Пауза", "pause", LabAction::Pause),
-            ("С начала", "undo-2", LabAction::ReplayJump(i32::MIN)),
-            ("1×", "", LabAction::TimeScale(1000)),
-            ("2×", "", LabAction::TimeScale(2000)),
-            ("Общий вид", "camera", LabAction::Frame),
-            ("К обучению · F9", "activity", LabAction::Training),
-        ]);
-    });
+    watch.padding = UiRect::axes(px(10), px(6));
+    watch.row_gap = px(3);
+    commands
+        .spawn((root(watch, camera), Dock(WATCH_DOCK), panel::HitIsland))
+        .insert(BackgroundColor(panel::theme::PANEL_SHEET))
+        .with_children(|p| {
+            use training::{WatchAction::*, WatchCadence::*};
+            label(p, &font(&f, 16.), "", Some(46));
+            p.spawn(Node {
+                column_gap: px(12),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })
+            .with_children(|p| {
+                label(p, &font(&f, 12.), "", Some(47));
+                label(p, &font(&f, 12.), "", Some(48));
+            });
+            p.spawn(Node {
+                height: px(8),
+                column_gap: px(1),
+                ..default()
+            })
+            .with_children(|p| {
+                for slot in 0..training::ATTEMPT_TICKS {
+                    p.spawn((
+                        AttemptTick(slot),
+                        Button,
+                        LabAction::Watch(Tick(slot)),
+                        BackgroundColor(Color::NONE),
+                        Node {
+                            flex_basis: px(0),
+                            flex_grow: 1.,
+                            min_width: px(0),
+                            ..default()
+                        },
+                        BorderColor::all(Color::NONE),
+                    ));
+                }
+            });
+            replay::timeline_track(p);
+            p.spawn(Node {
+                column_gap: px(3),
+                row_gap: px(3),
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            })
+            .with_children(|p| {
+                for (title, action) in [
+                    ("‹", LabAction::Watch(Previous)),
+                    ("›", LabAction::Watch(Next)),
+                    ("К свежему", LabAction::Watch(Latest)),
+                    ("Вживую", LabAction::Watch(Follow)),
+                    ("Пауза", LabAction::Pause),
+                    ("С начала", LabAction::ReplayJump(i32::MIN)),
+                    ("1×", LabAction::TimeScale(1000)),
+                    ("2×", LabAction::TimeScale(2000)),
+                    ("4×", LabAction::TimeScale(4000)),
+                    ("Общий вид", LabAction::Frame),
+                    ("Обучение · F9", LabAction::Training),
+                    ("Все", LabAction::Watch(Cadence(All))),
+                    ("10-я", LabAction::Watch(Cadence(Every(10)))),
+                    ("Лучшие", LabAction::Watch(Cadence(Leaders))),
+                    ("Лига", LabAction::Watch(Cadence(League))),
+                    ("Проверки", LabAction::Watch(Cadence(Checks))),
+                ] {
+                    let mut button = p.spawn((
+                        Button,
+                        action,
+                        Node {
+                            min_height: px(25),
+                            align_items: AlignItems::Center,
+                            padding: UiRect::axes(px(7), px(2)),
+                            border: UiRect::bottom(px(1)),
+                            border_radius: BorderRadius::ZERO,
+                            ..default()
+                        },
+                        BackgroundColor(theme::BUTTON),
+                        BorderColor::all(theme::FRAME),
+                    ));
+                    if let LabAction::Watch(Cadence(cadence @ (League | Checks))) = action {
+                        button.insert(OptionalCadence(cadence));
+                    }
+                    button.with_children(|p| {
+                        let mut text = p.spawn((
+                            Text::new(title),
+                            font(&f, 14.),
+                            TextColor(theme::TEXT),
+                            Pickable::IGNORE,
+                        ));
+                        if action == LabAction::Pause {
+                            text.insert(parameters::Info::Pause);
+                        }
+                    });
+                }
+            });
+        });
     let mut browser = panel_node();
     browser.left = px(12);
     browser.right = px(354);
@@ -1212,6 +1294,15 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
 }
 
 pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
+    if let LabAction::Watch(training::WatchAction::Cadence(cadence)) = a {
+        return lab.training_watch.cadence == Some(cadence);
+    }
+    if a == LabAction::Watch(training::WatchAction::Follow) {
+        return lab
+            .training_sample
+            .as_ref()
+            .is_some_and(|sample| sample.follow);
+    }
     let c = &lab.constructor;
     match a {
         LabAction::ScenarioInput(i) => lab.ui.scenario_input == i,
@@ -1369,6 +1460,7 @@ fn icon_bytes(name: &str) -> &'static [u8] {
         "layers",
         "chevron-left",
         "chevron-right",
+        "chevron-down",
         "x",
         "circle-help",
         "hammer",
@@ -1738,13 +1830,25 @@ pub fn sync(
 pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
     let Some(sample) = &lab.training_sample else { return String::new() };
     let state = &lab.training_watch;
+    if label == 47 {
+        let detail = if !state.error.is_empty() {
+            state.error.clone()
+        } else if state.loading {
+            format!("{} · Загружаю запись…", state.phase)
+        } else if state.waiting {
+            format!("{} · Жду следующую запись…", state.phase)
+        } else {
+            state.phase.clone()
+        };
+        return if state.skipped > 0 {
+            format!("{detail} · пропущено +{}", state.skipped)
+        } else {
+            detail
+        };
+    }
     match label {
         46 if state.current > 0 => format!("Бой {} / {} · {}", state.current, state.total, sample.label),
         46 => sample.label.clone(),
-        47 if !state.error.is_empty() => state.error.clone(),
-        47 if state.loading => format!("{} · Загружаю запись…", state.phase),
-        47 if state.waiting => format!("{} · Жду следующую запись…", state.phase),
-        47 => state.phase.clone(),
         48 => lab.replay.text(lab.replay.position.unwrap_or(0)),
         _ => String::new(),
     }
@@ -1775,7 +1879,21 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
     let Ok(case) = std::env::var("RTS_LAB_CAPTURE_CASE") else {
         return false;
     };
-    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-battle-watch" | "ml-training-looplab" | "ml-training-looplab-replay" | training::CAPTURE_LOOPLAB_LIVE) {
+    if matches!(
+        case.as_str(),
+        "ml-training"
+            | "ml-training-population"
+            | "ml-training-matches"
+            | "ml-training-reports"
+            | "ml-training-compare"
+            | "ml-training-spatial"
+            | "ml-training-settings"
+            | "ml-training-battle-live"
+            | "ml-training-battle-watch"
+            | "ml-training-looplab"
+            | "ml-training-looplab-replay"
+            | training::CAPTURE_LOOPLAB_LIVE
+    ) {
         lab.training_capture = true;
         lab.training_open = true;
         return true;

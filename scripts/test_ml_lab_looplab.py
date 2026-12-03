@@ -242,7 +242,8 @@ class LoopLabSidecarTests(unittest.TestCase):
 class LoopLabFitTests(unittest.TestCase):
     def test_named_editable_fits_with_the_workspace_worker_and_publishes_to_the_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
+            root = (Path(temporary) / "campaign" / "nodes" / "node_10").resolve()
+            root.mkdir(parents=True)
             repo = root / bridge.EDITABLE_NAME
             repo.mkdir()
             config = repo / bridge.EXPERIMENT_FILE
@@ -251,8 +252,10 @@ class LoopLabFitTests(unittest.TestCase):
             worker = bridge.worker_path(root, engine.load_catalog()["battle"])
             worker.write_text("fixed worker")
 
-            def fake_run(command, cwd, check):
+            def fake_run(command, cwd, check, env=None):
                 self.assertEqual(cwd, repo)
+                metadata = json.loads(env["RTS_ML_LOOPLAB_METADATA"])
+                self.assertEqual((metadata["campaign"], metadata["node"]), ("campaign", 10))
                 self.assertEqual(Path(command[1]), repo / "scripts" / "ml-lab.py")
                 self.assertEqual(Path(command[command.index("--worker") + 1]), worker)
                 run_dir = Path(command[command.index("--run-dir") + 1])
@@ -274,7 +277,7 @@ class LoopLabFitTests(unittest.TestCase):
             config.write_text(json.dumps({"trainer": "battle", "parameters": {"generations": 0}}))
             args = argparse.Namespace(experiment=config, worker=Path("worker.exe"))
 
-            def fake_run(command, cwd, check):
+            def fake_run(command, cwd, check, env=None):
                 self.assertFalse(check)
                 self.assertEqual(Path(cwd), root)
                 run = root / "ml-run"
@@ -303,7 +306,7 @@ class LoopLabFitTests(unittest.TestCase):
             worker.parent.mkdir(parents=True)
             worker.write_text("local worker")
 
-            def fake_run(command, cwd, check):
+            def fake_run(command, cwd, check, env=None):
                 self.assertEqual(Path(command[command.index("--worker") + 1]), worker)
                 (root / "ml-run").mkdir()
                 (root / "ml-run" / "model.ron").write_text("model")

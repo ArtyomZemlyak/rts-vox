@@ -33,6 +33,7 @@ def cargo_local_command():
 
 
 SUITES = {
+    "ml-ui": [("render", "bin:blast", ["training::"])],
     "ui-animation": [("render", "bin:blast", ["ui_motion::", "optical_ui::tests::",
                        "construction::production_hud::tests::"])],
     "walking-render": [("render", "lib", ["gait::tests::"]),
@@ -255,7 +256,8 @@ def pure_test_selection(package, target, names):
 
 def background_environment():
     env = os.environ.copy()
-    env.update(CARGO_BUILD_JOBS="2", RAYON_NUM_THREADS="1", RUST_TEST_THREADS="1")
+    env.setdefault("CARGO_BUILD_JOBS", "2")
+    env.update(RAYON_NUM_THREADS="1", RUST_TEST_THREADS="1")
     if os.name == "nt":
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.GetCurrentProcess.restype = ctypes.c_void_p

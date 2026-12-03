@@ -1278,7 +1278,13 @@ fn serve_loop(base_ron_path: &str, watch_every: Option<&str>) {
 
 fn main() {
     rayon::ThreadPoolBuilder::new()
-        .num_threads(std::env::var("RTS_ML_THREADS").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(4).clamp(1, 4))
+        .num_threads(
+            std::env::var("RTS_ML_THREADS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(4)
+                .clamp(1, 64),
+        )
         .build_global()
         .ok();
     let args: Vec<String> = std::env::args().collect();

@@ -7,6 +7,12 @@
     "script": "train_walking_ml.py",
     "worker": "train_walking_ml",
     "seed": 20261121,
+    "budget_limits": {
+      "epochs": {"min": 1, "max": 10000, "step": 1},
+      "generations": {"min": 0, "max": 10000, "step": 1},
+      "population": {"min": 4, "max": 4096, "step": 1},
+      "threads": {"min": 1, "max": 64, "step": 1}
+    },
     "quick": {"epochs": 12, "generations": [1, 1, 1], "population": 4},
     "full": {"epochs": 650, "generations": [10, 10, 6], "population": 16},
     "cli": {
@@ -36,6 +42,12 @@
     "script": "train_walking_v5.py",
     "worker": "train_walking_v5",
     "seed": 20261123,
+    "budget_limits": {
+      "epochs": {"min": 1, "max": 10000, "step": 1},
+      "generations": {"min": 0, "max": 10000, "step": 1},
+      "population": {"min": 4, "max": 4096, "step": 1},
+      "threads": {"min": 1, "max": 64, "step": 1}
+    },
     "quick": {"epochs": 12, "generations": [1], "population": 4},
     "full": {"epochs": 260, "generations": [20], "population": 16},
     "cli": {
@@ -60,6 +72,12 @@
     "script": "train_battle_ai_ml.py",
     "worker": "train_battle_ai_ml",
     "seed": 20261123,
+    "budget_limits": {
+      "epochs": {"min": 1, "max": 10000, "step": 1},
+      "generations": {"min": 0, "max": 10000, "step": 1},
+      "population": {"min": 4, "max": 4096, "step": 1},
+      "threads": {"min": 1, "max": 64, "step": 1}
+    },
     "quick": {"epochs": 12, "generations": [1], "population": 4},
     "full": {"epochs": 280, "generations": [16], "population": 12},
     "cli": {
@@ -84,7 +102,7 @@
       {"id": "deployment", "label": "Начальное развёртывание", "description": "Близкая расстановка, дальний подход или обе дистанции одновременно.", "kind": "choice", "flag": "--deployment", "choices": ["close", "approach", "both"], "choice_labels": {"close": "Близко", "approach": "С подходом", "both": "Обе дистанции"}, "default": "close"},
       {"id": "variants_per_family", "label": "Вариантов в семействе", "description": "Число дополнительных арен одного сгенерированного семейства.", "kind": "integer", "flag": "--variants-per-family", "default": 1, "min": 1, "max": 8, "step": 1},
       {"id": "arena_family", "label": "Одно семейство арен", "description": "Необязательное ограничение обучения семейством ridge, shield, crossing, spider или open.", "kind": "choice", "flag": "--arena-family", "choices": ["ridge", "shield", "crossing", "spider", "open"]},
-      {"id": "watch_every", "label": "Запись попыток", "description": "Первая и каждая N-я попытка в 3D. Ноль отключает запись попыток.", "kind": "integer", "flag": "--watch-every", "default": 10, "min": 0, "max": 1000, "step": 1},
+      {"id": "watch_every", "label": "Запись попыток", "description": "Первая и каждая N-я попытка в 3D. Ноль сохраняет только контрольные бои и лидеров.", "kind": "integer", "flag": "--watch-every", "default": 10, "min": 0, "max": 1000, "step": 1},
       {"id": "fit_only", "label": "Только дообучение без лиги", "description": "Экспорт fitted weights без CMA-ES; требует ноль поколений.", "kind": "boolean", "flag": "--fit-only", "default": false},
       {"id": "target_pairs", "label": "Наборы парных предпочтений", "description": "Список TSV для дообучения TargetHead; требует start_ron. Пути задаются через JSON или --set.", "kind": "path_list", "flag": "--target-pairs"},
       {"id": "maneuver_trials", "label": "Наборы манёвренных исходов", "description": "Список TSV для дообучения выходов движения; требует start_ron.", "kind": "path_list", "flag": "--maneuver-trials"},

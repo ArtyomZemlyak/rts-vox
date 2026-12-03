@@ -66,7 +66,8 @@ def run(args):
     os.environ["PYTHONIOENCODING"] = "utf-8"
 
     suffix = ".exe" if os.name == "nt" else ""
-    worker = (args.worker or ROOT / "target/sim-test" / (entry["worker"] + suffix)).resolve()
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    worker = (args.worker or target / "sim-test" / (entry["worker"] + suffix)).resolve()
     source_base = args.base_ron or (ROOT / "data/walking-ml.ron" if args.trainer == "navigation" else None)
     base = directory / "base.ron" if source_base else None
     cmd = make_command(args, entry, directory, worker, base)
@@ -74,6 +75,8 @@ def run(args):
             "started_at": now.isoformat(), "seed": args.resolved["parameters"].get("seed", entry["seed"]),
             "threads": args.threads, "python": sys.version.split()[0], "command": cmd,
             "parameters": args.resolved["parameters"], "experiment": args.resolved, "base_sha256": None}
+    if looplab := os.environ.get("RTS_ML_LOOPLAB_METADATA"):
+        manifest(directory / "looplab.json", json.loads(looplab))
     manifest(directory / "run.json", info)
     stage("prepare", "Подготовка Python и симулятора")
     process = None
@@ -141,7 +144,8 @@ def dry_run(args):
     runs = Path(os.environ.get("RTS_ML_RUNS", ROOT / "out/ml-lab"))
     directory = (args.run_dir or runs / f"dry-run-{args.trainer}").resolve()
     suffix = ".exe" if os.name == "nt" else ""
-    worker = (args.worker or ROOT / "target/sim-test" / (entry["worker"] + suffix)).resolve()
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    worker = (args.worker or target / "sim-test" / (entry["worker"] + suffix)).resolve()
     source_base = args.base_ron or (ROOT / "data/walking-ml.ron" if args.trainer == "navigation" else None)
     base = directory / "base.ron" if source_base else None
     command = make_command(args, entry, directory, worker, base)

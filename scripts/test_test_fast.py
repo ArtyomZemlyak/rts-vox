@@ -66,8 +66,10 @@ class SelectionTests(unittest.TestCase):
             self.assertIn("Tests failed", report["error"])
 
     def test_suite_merge_builds_each_target_once_and_keeps_all_filters(self):
-        entries = fast.suite_entries(["movement-quick", "smoke", "movement-quick"])
-        self.assertEqual(len(entries), 4)
+        entries = fast.suite_entries(["movement-quick", "smoke", "ml-ui", "movement-quick"])
+        targets = [(package, target) for package, target, _ in entries]
+        self.assertEqual(len(targets), len(set(targets)))
+        self.assertIn("training::", dict(zip(targets, (filters for _, _, filters in entries)))[("render", "bin:blast")])
         self.assertEqual(entries[0][0:2], ("sim-core", "lib"))
         self.assertEqual(entries[0][2].count("gait::tests::"), 1)
         self.assertIn("walkers_keep_moving_across_small_reclaim_and_a_new_crater", entries[0][2])

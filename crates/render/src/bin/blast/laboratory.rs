@@ -35,8 +35,12 @@ mod sources;
 pub(super) mod tools;
 #[path = "laboratory/training.rs"]
 mod training;
-pub use training::{register_spatial as training_spatial_register, spatial_draw as training_spatial_draw};
-pub use training::update as training_ui;
+pub use training::{
+    keyboard as training_keyboard, sync_numbers as sync_training_numbers, update as training_ui,
+};
+pub use training::{
+    register_spatial as training_spatial_register, spatial_draw as training_spatial_draw,
+};
 #[path = "laboratory/ui.rs"]
 mod ui;
 #[path = "laboratory/visuals.rs"]
@@ -115,7 +119,16 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
             println!("REPLAY_COMPLETE tick={} state_hash={}", scene.sim.tick, scene.sim.state_hash());
             true
         }
-        Ok(false) => false,
+        Ok(false) => {
+            if lab.training_capture && !lab.training_capture_ready && lab.training_sample.is_some()
+            {
+                lab.training_capture_ready = std::env::var("RTS_ML_CAPTURE_WATCH_TICK")
+                    .ok()
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .is_some_and(|tick| scene.sim.tick >= tick);
+            }
+            false
+        }
         Err(e) => {
             eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
             scene.paused = true;
@@ -1605,15 +1618,19 @@ pub fn actions(
     }
     if lab_navigation == Some(LabAction::Back) {
         lab.training_open = false;
-    } else if lab.training_open {
-        return;
     } else if keys.just_pressed(KeyCode::F9)
-        || (lab.training_sample.is_some() && keys.just_pressed(KeyCode::Escape))
-        || inputs.iter().any(|(action, interaction)| *action == LabAction::Training && *interaction == Interaction::Pressed)
+        || (!lab.training_open
+            && lab.training_sample.is_some()
+            && keys.just_pressed(KeyCode::Escape))
+        || inputs.iter().any(|(action, interaction)| {
+            *action == LabAction::Training && *interaction == Interaction::Pressed
+        })
     {
         keys.reset(KeyCode::F9);
         keys.reset(KeyCode::Escape);
-        lab.training_open = true;
+        lab.training_open = !lab.training_open;
+        return;
+    } else if lab.training_open && lab.training_sample.is_none() {
         return;
     }
     let mut replay_effects = None;
@@ -1643,10 +1660,12 @@ pub fn actions(
                     if let Some(sample) = &lab.training_sample {
                         println!("TRAINING_DUEL {}", sample.label);
                     }
-                    let capture_paused = lab.training_capture && !lab.training_capture_play()
+                    let capture_paused = lab.training_capture
+                        && !lab.training_capture_play()
                         && lab.training_sample.as_ref().is_some_and(|sample| {
-                            sample.archived() || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref()
-                                == Ok(training::CAPTURE_LOOPLAB_LIVE)
+                            sample.archived()
+                                || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref()
+                                    == Ok(training::CAPTURE_LOOPLAB_LIVE)
                         });
                     if capture_paused {
                         lab.training_capture_ready = true;
@@ -1667,7 +1686,9 @@ pub fn actions(
             lab.report_replay_error(e);
         }
     }
-    parameters::keyboard(&mut lab, &mut keys);
+    if !lab.training_open {
+        parameters::keyboard(&mut lab, &mut keys);
+    }
     let mut actions = std::mem::take(&mut lab.constructor.pending);
     actions.extend(lab_navigation);
     actions.extend(
@@ -1772,9 +1793,17 @@ pub fn actions(
         KeyCode::KeyP,
         KeyCode::Enter,
     ] {
-        keys.reset(key);
+        if key != KeyCode::Escape || !lab.training_open {
+            keys.reset(key);
+        }
     }
     for action in actions {
+        if lab.training_open
+            && !lab.watch_playback_action(action)
+            && !matches!(action, LabAction::Watch(_))
+        {
+            continue;
+        }
         if !ui::enabled(&lab, action) {
             continue;
         }
@@ -3033,6 +3062,32 @@ fn load_scene(lab: &mut Laboratory) -> Result<(), String> {
 }
 
 #[allow(clippy::type_complexity)]
+pub fn refresh_attempt_ticks(
+    lab: Res<Laboratory>,
+    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor)>,
+    mut chips: Query<(&ui::OptionalCadence, &mut Node)>,
+) {
+    for (tick, mut color) in &mut ticks {
+        let item = lab.training_watch.ticks.get(tick.0);
+        color.set_if_neq(BackgroundColor(
+            item.map_or(Color::NONE, |(_, color)| *color),
+        ));
+    }
+    for (chip, mut node) in &mut chips {
+        let display = if lab
+            .training_watch
+            .allows(training::WatchAction::Cadence(chip.0))
+        {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
 pub fn refresh(
     mut lab: ResMut<Laboratory>,
     scene: Res<Scene>,
@@ -3042,7 +3097,17 @@ pub fn refresh(
     >,
     mut chrome: Query<(Entity, &mut Node), (With<panel::PanelRoot>, Without<Root>)>,
     mut labels: Query<(&Label, &mut Text)>,
-    mut buttons: Query<(&LabAction, &Interaction, &mut BackgroundColor, Option<&mut BorderColor>, Has<ui::Card>, Option<&ui::GroupChoice>)>,
+    mut buttons: Query<
+        (
+            &LabAction,
+            &Interaction,
+            &mut BackgroundColor,
+            Option<&mut BorderColor>,
+            Has<ui::Card>,
+            Option<&ui::GroupChoice>,
+        ),
+        Without<ui::AttemptTick>,
+    >,
 ) {
     let active = lab.active();
     let decisions = battle_ai::active(&lab) && lab.ui.tab == battle_ai::DECISIONS;
@@ -3050,10 +3115,10 @@ pub fn refresh(
     for (mut n, menu, help, dock) in &mut roots {
         let value = if active
             && !first_person::immersive(&lab)
-            && (if watching {
-                !lab.training_open && matches!(dock, Some(ui::Dock(ui::WATCH_DOCK)))
+            && (if matches!(dock, Some(ui::Dock(ui::WATCH_DOCK))) {
+                watching
             } else {
-                !matches!(dock, Some(ui::Dock(ui::WATCH_DOCK)))
+                !watching && !lab.training_open
             })
             && (menu.is_none() || lab.browser)
             && (help.is_none() || lab.ui.help)

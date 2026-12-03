@@ -249,7 +249,18 @@ def fit(args, repo_root: Path | None = None) -> dict:
         "--worker",
         str(worker),
     ]
-    result = subprocess.run(command, cwd=workdir, check=False)
+    node_dir = next((path for path in (workspace, *workspace.parents)
+                     if path.parent.name == "nodes" and path.name.removeprefix("node_").isdigit()
+                     and path.name.startswith("node_")), None)
+    metadata = {}
+    if node_dir is not None:
+        metadata.update(campaign=node_dir.parent.parent.name, node=int(node_dir.name[5:]))
+    if value := os.environ.get("LOOPLAB_EVAL_WORKDIR"):
+        metadata["eval_workdir"] = value
+    env = dict(os.environ)
+    if metadata:
+        env["RTS_ML_LOOPLAB_METADATA"] = json.dumps(metadata)
+    result = subprocess.run(command, cwd=workdir, env=env, check=False)
     if result.returncode != 0:
         raise RuntimeError(f"Тренер завершился с кодом {result.returncode}; см. ml-run/trainer.log")
     model = run_dir / "model.ron"

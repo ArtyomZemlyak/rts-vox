@@ -519,7 +519,7 @@ pub fn input(
     mut drag: Local<Option<(Entity, u32)>>,
 ) {
     lab.training_watch.scrubbing = false;
-    if !lab.active() || lab.training_open {
+    if !lab.active() || lab.training_open && lab.training_sample.is_none() {
         *drag = None;
         return;
     }

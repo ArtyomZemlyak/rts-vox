@@ -10,12 +10,20 @@ pub(super) struct Trainer {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub budget_limits: BTreeMap<String, BudgetLimit>,
     pub quick: Profile,
     pub full: Profile,
     #[serde(default)]
     pub options: Vec<Parameter>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct BudgetLimit {
+    pub min: u32,
+    pub max: u32,
+    pub step: u32,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +164,13 @@ pub(super) struct Manifest {
     pub base_sha256: Option<String>,
     #[serde(default)]
     pub worker_sha256: Option<String>,
+    #[serde(default)]
+    pub parameters: RunParameters,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub(super) struct RunParameters {
+    pub watch_every: Option<i64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -299,11 +314,21 @@ pub(super) struct Run {
     pub generations: BTreeMap<(String, u32), Generation>,
     pub evaluations: Vec<(String, u32, String, String, Values)>,
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
+    pub checkpoints: BTreeMap<PathBuf, PathBuf>,
+    pub attempt_floor: Option<usize>,
     pub leagues: Vec<(String, u32, Vec<String>)>,
     pub gates: Vec<(String, bool, String)>,
     pub status: Option<(String, String)>,
     pub log: Vec<String>,
     pub error: Option<String>,
+}
+
+impl Run {
+    pub fn retains_attempt(&self, path: &Path) -> bool {
+        self.attempt_floor
+            .zip(super::attempt_ordinal(path))
+            .is_none_or(|(floor, ordinal)| ordinal == 1 || ordinal >= floor)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -574,6 +599,8 @@ pub(super) struct Delta {
     pub caught_up: bool,
     pub activity: Activity,
     pub events: Vec<Event>,
+    pub checkpoints: BTreeMap<PathBuf, PathBuf>,
+    pub attempt_floor: Option<usize>,
     pub log: Option<Vec<String>>,
     pub error: Option<String>,
 }
@@ -598,6 +625,8 @@ pub(super) fn read_delta(
         caught_up: true,
         activity: Activity::Unknown,
         events: Vec::new(),
+        checkpoints: BTreeMap::new(),
+        attempt_floor: None,
         log: None,
         error: None,
     };
@@ -626,10 +655,54 @@ pub(super) fn read_delta(
     if need_manifest || delta.restarted {
         delta.manifest = manifest_entry(delta.path.clone()).map(|entry| entry.manifest);
     }
+    let mut checkpoints = delta
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Artifact { path, kind, .. } if kind == "checkpoint" => Some(path),
+            _ => None,
+        })
+        .peekable();
+    if checkpoints.peek().is_some() {
+        delta.checkpoints = resolve_checkpoints(&delta.path, checkpoints);
+    }
+    if delta
+        .events
+        .iter()
+        .any(|event| matches!(event, Event::Artifact { kind, .. } if kind == "battle-attempt"))
+    {
+        delta.attempt_floor =
+            fs::read_dir(delta.path.join("battle-attempts"))
+                .ok()
+                .map(|directory| {
+                    directory
+                        .flatten()
+                        .filter_map(|entry| super::attempt_ordinal(&entry.path()))
+                        .filter(|&ordinal| ordinal > 1)
+                        .min()
+                        .unwrap_or(usize::MAX)
+                });
+    }
     if with_log {
         delta.log = Some(log_tail(&delta.path.join("trainer.log")).unwrap_or_default());
     }
     delta
+}
+
+pub(super) fn resolve_checkpoints<'a>(
+    run: &Path,
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+) -> BTreeMap<PathBuf, PathBuf> {
+    let Ok(root) = run.canonicalize() else {
+        return BTreeMap::new();
+    };
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let weights = root.join(path).canonicalize().ok()?;
+            (weights.starts_with(&root) && weights.is_file()).then(|| (path.clone(), weights))
+        })
+        .collect()
 }
 
 fn read_events(delta: &mut Delta) -> io::Result<()> {

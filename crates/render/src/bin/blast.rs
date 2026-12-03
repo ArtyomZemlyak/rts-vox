@@ -1326,6 +1326,10 @@ fn main() {
         ))
         .add_systems(Startup, (setup, workbench::setup, panel::setup))
         .add_systems(
+            PreUpdate,
+            laboratory::training_keyboard.after(bevy::input::InputSystems),
+        )
+        .add_systems(
             Update,
             (
                 frontend::input,
@@ -1415,6 +1419,8 @@ fn main() {
                             laboratory::sync_ui,
                             laboratory::replay_input.run_if(frontend::in_session),
                             laboratory::training_ui,
+                            laboratory::sync_training_numbers,
+                            laboratory::refresh_attempt_ticks,
                             laboratory::training_spatial_draw,
                             laboratory::responsive_ui,
                             laboratory::sync_parameters,

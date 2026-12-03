@@ -3,18 +3,19 @@ use super::data::{JournalCursor, read_journal};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
-const REPLAYS_PER_PAGE: usize = 4;
+pub(super) const REPLAYS_PER_PAGE: usize = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Campaign {
     pub id: String,
     pub path: PathBuf,
     pub goal: String,
+    pub status: &'static str,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -46,6 +47,10 @@ pub(super) struct ReplayArtifact {
 }
 
 impl ReplayArtifact {
+    pub fn relative_path(&self) -> &Path {
+        &self.relative_path
+    }
+
     pub fn path(&self) -> Option<PathBuf> {
         (self.root.canonicalize().ok()? == self.root).then_some(())?;
         artifact_file(&self.root, &self.relative_path)
@@ -204,11 +209,34 @@ fn campaign(path: PathBuf, repo: Option<&Path>) -> Option<Campaign> {
         || repo
             .zip(task.editable_path.as_deref())
             .is_some_and(|(repo, path)| path.starts_with(repo));
-    is_rts.then_some(Campaign {
+    is_rts.then(|| Campaign {
         id,
+        status: campaign_status(&path),
         path,
         goal: text(&task.goal, 520),
     })
+}
+
+fn campaign_status(path: &Path) -> &'static str {
+    let read = || -> Option<&'static str> {
+        let mut file = regular_file(&path.join("events.jsonl")).ok()?;
+        let length = file.metadata().ok()?.len();
+        let start = length.saturating_sub(16 * 1024);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = Vec::new();
+        file.take(length - start).read_to_end(&mut tail).ok()?;
+        tail.split(|&byte| byte == b'\n').rev().find_map(|line| {
+            let event: Event = serde_json::from_slice(line).ok()?;
+            match event.kind.as_str() {
+                "run_finished" => Some("Завершена"),
+                "run_reopened" | "run_started" | "node_created" | "node_reset" => Some("В работе"),
+                "node_evaluated" => Some("Есть оценённый кандидат"),
+                "node_failed" => Some("Ошибка оценки"),
+                _ => None,
+            }
+        })
+    };
+    read().unwrap_or("Статус уточняется")
 }
 
 pub(super) fn list(root: &Path, repo: Option<&Path>) -> io::Result<Vec<Campaign>> {
@@ -239,6 +267,42 @@ pub(super) fn list(root: &Path, repo: Option<&Path>) -> io::Result<Vec<Campaign>
         .into_iter()
         .map(|(_, campaign)| campaign)
         .collect())
+}
+
+pub(super) fn latest_run(root: &Path) -> Option<(u64, PathBuf)> {
+    fs::read_dir(root.join("nodes"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let number = entry
+                .file_name()
+                .to_str()?
+                .strip_prefix("node_")?
+                .parse::<u64>()
+                .ok()?;
+            let path = entry.path().join("ml-run");
+            if !path.symlink_metadata().ok()?.is_dir() {
+                return None;
+            }
+            // Every started fit publishes run.json before writing its first sample.
+            Some((number, path)).filter(|(_, path)| path.join("run.json").is_file())
+        })
+        .max_by_key(|(number, path)| {
+            let recent = ["runner.heartbeat", "events.jsonl"]
+                .into_iter()
+                .any(|file| {
+                    path.join(file)
+                        .metadata()
+                        .and_then(|meta| meta.modified())
+                        .ok()
+                        .and_then(|stamp| stamp.elapsed().ok())
+                        .is_some_and(|age| age.as_secs() < 15)
+                });
+            (recent, *number)
+        })
 }
 
 #[derive(Deserialize)]
@@ -430,21 +494,13 @@ impl History {
             report: self.report.clone(),
             ..Details::default()
         };
-        let replays = evaluated
+        details.replays = evaluated
             .into_iter()
-            .flat_map(|(id, entry)| node_replays(&campaign.path, id, entry));
-        for (index, replay) in replays.enumerate() {
-            let page = index / REPLAYS_PER_PAGE;
-            if page > requested_page {
-                details.more_replays = true;
-                break;
-            }
-            if page != details.replay_page {
-                details.replay_page = page;
-                details.replays.clear();
-            }
-            details.replays.push(replay);
-        }
+            .flat_map(|(id, entry)| node_replays(&campaign.path, id, entry))
+            .collect();
+        let pages = details.replays.len().div_ceil(REPLAYS_PER_PAGE);
+        details.replay_page = requested_page.min(pages.saturating_sub(1));
+        details.more_replays = details.replay_page + 1 < pages;
         details
     }
 }
@@ -545,6 +601,7 @@ mod tests {
             id: "fixture".into(),
             path: run.clone(),
             goal: String::new(),
+            status: "В работе",
         };
         assert!(history.scan(&campaign, 0).loading);
         let state = history.scan(&campaign, 0);
@@ -617,22 +674,44 @@ mod tests {
         }).collect::<Vec<_>>().join("\n");
         journal.push('\n');
         fs::write(&events, &journal).unwrap();
-        let campaign = Campaign { id: "fixture".into(), path: run.clone(), goal: String::new() };
+        let campaign = Campaign {
+            id: "fixture".into(),
+            path: run.clone(),
+            goal: String::new(),
+            status: "В работе",
+        };
         let mut history = History::default();
         let newest = history.scan(&campaign, 0);
         assert!(newest.more_replays);
-        assert_eq!(newest.replays.len(), REPLAYS_PER_PAGE);
+        assert_eq!(newest.replays.len(), 2 * REPLAYS_PER_PAGE);
         assert_eq!(newest.replays[0].label, "№1 · Реплей 0");
         let older = history.scan(&campaign, 1);
         assert_eq!(older.replay_page, 1);
         assert!(!older.more_replays);
-        assert_eq!(older.replays.len(), REPLAYS_PER_PAGE);
-        assert_eq!(older.replays[0].label, "№0 · Реплей 0");
+        assert_eq!(older.replays.len(), 2 * REPLAYS_PER_PAGE);
+        assert_eq!(older.replays[REPLAYS_PER_PAGE].label, "№0 · Реплей 0");
 
         journal.push_str("{\"type\":\"node_tombstoned\",\"data\":{\"node_ids\":[0]}}\n");
         fs::write(&events, &journal).unwrap();
         let remaining = history.scan(&campaign, 1);
-        assert_eq!(remaining, Details { last_event: newest.last_event, more_replays: false, ..newest });
+        assert!(!remaining.more_replays);
+        assert_eq!(remaining.replay_page, 0);
+        assert_eq!(remaining.replays, newest.replays[..REPLAYS_PER_PAGE]);
+        let mut training = super::super::Training::new(bevy::prelude::TextFont::default());
+        training.campaign_id = Some(campaign.id.clone());
+        training.campaigns.push(campaign);
+        training.campaign_details = Some(newest);
+        let before = training.campaign_sample(REPLAYS_PER_PAGE - 1).unwrap();
+        let after = training.campaign_sample(REPLAYS_PER_PAGE).unwrap();
+        use super::super::WatchAction;
+        assert_eq!(
+            training.adjacent_battle_sample(&before, WatchAction::Next),
+            Some(REPLAYS_PER_PAGE)
+        );
+        assert_eq!(
+            training.adjacent_battle_sample(&after, WatchAction::Previous),
+            Some(REPLAYS_PER_PAGE - 1)
+        );
         fs::remove_dir_all(run).unwrap();
     }
 
