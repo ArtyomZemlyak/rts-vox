@@ -133,7 +133,24 @@ def select(preview, context, pairs):
     return decisions
 
 
-def run(job, paths, ranks, coefficients):
+def resolved_outcomes(preview, decisions):
+    observed = {}
+    for key, decision in decisions.items():
+        for action in set(decision["actions"]):
+            trace = json.loads(preview[(*key, action)]["phase_trace"])
+            outcome = fresh.extension.resolved(trace[fresh.LATE])
+            if outcome is not None:
+                observed[(*key, action)] = outcome
+    return observed
+
+
+def remaining_actions(decisions, known):
+    # The current worker expects at least one requested action for each arena side.
+    return {key: tuple(a for a in set(d["actions"]) if (*key, a) not in known) or (absolute.BASELINE,)
+            for key, d in decisions.items()}
+
+
+def run(job, paths, ranks, coefficients, reuse_preview=False):
     seed, mixed = job
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
     descriptors, features = execute(seed, mixed, paths, "features", ("--meta-order-features", "--meta-order-context"))
@@ -146,16 +163,33 @@ def run(job, paths, ranks, coefficients):
                                      f"--meta-order-checkpoints={checkpoints}", f"--meta-order-plan={preview_plan}"))
     decisions = select(preview, context, pairs)
     terminal_plan = plan(Path(f"terminal-{prefix}.tsv"), {key: d["actions"] for key, d in decisions.items()})
-    expect = {(*key, a) for key, d in decisions.items() for a in d["actions"]}
+    known = resolved_outcomes(preview, decisions)
     tables = {"features": features, "preview": observations}
     cases = {}
     for opponent in OPPONENTS:
+        requested = {key: d["actions"] for key, d in decisions.items()}
+        schedule = terminal_plan
+        if reuse_preview and opponent == "v18":
+            requested = remaining_actions(decisions, known)
+            schedule = plan(Path(f"terminal-{prefix}-unresolved.tsv"), requested)
+            tables["unresolved_plan"] = dict(table=schedule.name, sha256=transfer.digest(schedule))
         terminal, tables[opponent] = execute(seed, mixed, paths, opponent,
-                                           ("--meta-action-table", f"--meta-order-plan={terminal_plan}"), opponent)
+                                           ("--meta-action-table", f"--meta-order-plan={schedule}"), opponent)
+        expect = {(*key, a) for key, actions in requested.items() for a in actions}
         assert terminal.keys() == expect
         for (arena, side), d in decisions.items():
-            native = [terminal[arena, side, a] for a in d["actions"]]
-            assert all(json.loads(row["features"]) == context[arena, side] for row in native)
+            outcomes = {}
+            for action in set(d["actions"]):
+                key = arena, side, action
+                if key in terminal:
+                    row = terminal[key]
+                    assert json.loads(row["features"]) == context[arena, side]
+                    outcomes[action] = int(row["win"])
+                    if opponent == "v18" and key in known:
+                        assert outcomes[action] == known[key]
+                else:
+                    assert reuse_preview and opponent == "v18"
+                    outcomes[action] = known[key]
             deployment, family, _ = transfer.ARENA.fullmatch(arena).groups()
             key = arena, opponent
             case = cases.setdefault(key, dict(
@@ -163,16 +197,13 @@ def run(job, paths, ranks, coefficients):
                 generation_seed=seed, mixed=mixed, arena=arena, roster=absolute.ROSTERS[mixed],
                 deployment="approach" if deployment == "approach" else "close", family=family,
                 opponent=opponent, states=[]))
-            y = [int(row["win"]) for row in native]
+            y = [outcomes[a] for a in d["actions"]]
             assert all(value in (-1, 0, 1) for value in y)
-            if opponent == "v18":
-                for a, wdl in zip(d["actions"], y, strict=True):
-                    observed = fresh.extension.resolved(json.loads(preview[arena, side, a]["phase_trace"])[fresh.LATE])
-                    assert observed is None or observed == wdl
             case["states"].append(dict(side=side, **d, outcomes=y))
     tables["preview_plan"] = dict(table=preview_plan.name, sha256=transfer.digest(preview_plan))
     tables["terminal_plan"] = dict(table=terminal_plan.name, sha256=transfer.digest(terminal_plan))
-    print(json.dumps(dict(seed=seed, mixed=mixed, preview_rows=len(preview), terminal_rows=len(expect),
+    print(json.dumps(dict(seed=seed, mixed=mixed, preview_rows=len(preview),
+                          terminal_rows={name: tables[name]["rows"] for name in OPPONENTS},
                           cpu_seconds=sum(t.get("cpu_seconds", 0) for t in tables.values()))), flush=True)
     return dict(seed=seed, mixed=mixed, tables=tables, cases=list(cases.values()))
 
@@ -207,8 +238,11 @@ def main():
     ranks, coefficients = pair.frozen_controls()
     assert set(SEEDS).isdisjoint((*corpus.SEEDS, *fresh.SEEDS))
     paths = create_controls()
+    options = sys.argv[2:]
+    assert options in ([], ["--reuse-preview-wdl"]), options
+    reuse = bool(options)
     with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = list(pool.map(lambda job: run(job, paths, ranks, coefficients),
+        jobs = list(pool.map(lambda job: run(job, paths, ranks, coefficients, reuse),
                              [(seed, mixed) for seed in SEEDS for mixed in (False, True)]))
     report = summarize(jobs)
     result = dict(assets=frozen, seeds=SEEDS, modes=MODES, opponents=OPPONENTS, jobs=jobs, report=report)

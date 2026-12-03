@@ -1,0 +1,774 @@
+{
+  "run": "rts-vox-followup-delayed-menu-v1",
+  "generation": "5d8f520a1bfce7169433dc7787874bbe9accba58cdbf7ea2a484d572d794c21f",
+  "report_version": 30,
+  "raw_sha256": "3894e6a2f640fd89eae7883dbe8492e6acdee42e22e9b51482b55db86927f81f",
+  "tables_checked": 20,
+  "assets": {
+    "scorer": "22bf311eb8dddd41bcf23fb2e08aa5a4574b5204be93ff61faf619e529b2d103",
+    "source": "310b805edb252746208a6ac9626d810ad5bec85ba4b813d3f94cb493e8153112",
+    "calibration": "73a410a6d920cfc777d9a6318f1d6996b5a1ec2f9dfa6706751a19ed3a0a4166",
+    "timing_reader": "ecaaba14b6309f988ecae2468076695bc17cc69c55d4b6be4e143bc70598aa88",
+    "extension": "5d9514b273c86201440a8ed35dd9ce8b6594db924cf374fa86a463615d884102",
+    "worker": "739c997db142ce1500fe76ae9c7b2936992d88afc9efd969016be75efe6c010e",
+    "stock": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "selection": "9172f469e1a8c28b6ced64fc58d468f59d5a5abb04b8c886f230a4281bf8ecb0",
+    "plan_reader": "a00cf27c966daf707c78cf16c7f89df0048fb04a9ff5bd5f6653609d2630869b",
+    "delayed_index": "68473c8ae01155a6a581755997aa1933dbb864dc61a05913ec4cb758cbf5bed0",
+    "transfer_reader": "1cb9e21c904fb2200e0683ac00589f7ccba54b4d5921eccf89655342026206cc",
+    "interaction_reader": "75a0bec6a007e6f08dc4e24f15e94546fa3ee7c44986bf8276ccef994f5e9609",
+    "expanded_reader": "bc39ead9849364cc5167322c5e32c444544d4b394b4f18107ece2ffb81f2acd7",
+    "prior": "cac51ef01cf6614065ae205d2763c486d2af1e9eb962319db95c85a40537ff3f"
+  },
+  "modes": [
+    "fixed-3",
+    "target",
+    "route",
+    "target-route",
+    "two-routes",
+    "same-budget-oracle"
+  ],
+  "points": {
+    "fixed-3": 0.85,
+    "target": 0.85,
+    "route": 0.85,
+    "target-route": 0.85,
+    "two-routes": 0.85,
+    "same-budget-oracle": 0.85
+  },
+  "work": {
+    "fixed-3": 20912,
+    "target": 20591,
+    "route": 21257,
+    "target-route": 21328,
+    "two-routes": 21133,
+    "same-budget-oracle": 20912
+  },
+  "comparisons": {
+    "target": {
+      "delta_points": 0.0,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "target": 0.85,
+        "fixed-3": 0.85
+      },
+      "forecast_ticks": {
+        "target": 20591,
+        "fixed-3": 20912
+      },
+      "p_holm": 1.0
+    },
+    "route": {
+      "delta_points": 0.0,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "route": 0.85,
+        "fixed-3": 0.85
+      },
+      "forecast_ticks": {
+        "route": 21257,
+        "fixed-3": 20912
+      },
+      "p_holm": 1.0
+    },
+    "target-route": {
+      "delta_points": 0.0,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "target-route": 0.85,
+        "fixed-3": 0.85
+      },
+      "forecast_ticks": {
+        "target-route": 21328,
+        "fixed-3": 20912
+      },
+      "p_holm": 1.0
+    },
+    "two-routes": {
+      "delta_points": 0.0,
+      "seeds": 10,
+      "exact_one_sided_p": 1.0,
+      "games": 40,
+      "decisive_seeds": 0,
+      "minimum_attainable_p": 1.0,
+      "improved_games": 0,
+      "regressed_games": 0,
+      "points": {
+        "two-routes": 0.85,
+        "fixed-3": 0.85
+      },
+      "forecast_ticks": {
+        "two-routes": 21133,
+        "fixed-3": 20912
+      },
+      "p_holm": 1.0
+    }
+  },
+  "interactions": {
+    "summary": {
+      "games": 40,
+      "starts": 10,
+      "points": {
+        "continue_order": 0.825,
+        "target": 0.825,
+        "route": 0.8625,
+        "singles": 0.8625,
+        "full": 0.8625
+      },
+      "gain_from_pairs": 0.0,
+      "raised_games": 0,
+      "raised_starts": 0,
+      "strict_games": 0,
+      "strict_starts": 0,
+      "pairs": {
+        "target-and-route": {
+          "offered": 56,
+          "matched": 56,
+          "positive_contrast": 8,
+          "below_best_component": 10,
+          "negative_contrast": 4
+        },
+        "two-routes": {
+          "offered": 217,
+          "matched": 217,
+          "negative_contrast": 11,
+          "below_best_component": 25,
+          "positive_contrast": 16
+        }
+      }
+    },
+    "fit_pair_model": false,
+    "strata": {
+      "cohort": {
+        "delay-120": {
+          "games": 40,
+          "starts": 10,
+          "points": {
+            "continue_order": 0.825,
+            "target": 0.825,
+            "route": 0.8625,
+            "singles": 0.8625,
+            "full": 0.8625
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 56,
+              "matched": 56,
+              "positive_contrast": 8,
+              "below_best_component": 10,
+              "negative_contrast": 4
+            },
+            "two-routes": {
+              "offered": 217,
+              "matched": 217,
+              "negative_contrast": 11,
+              "below_best_component": 25,
+              "positive_contrast": 16
+            }
+          }
+        }
+      },
+      "family": {
+        "crossing": {
+          "games": 8,
+          "starts": 2,
+          "points": {
+            "continue_order": 0.75,
+            "target": 0.75,
+            "route": 0.8125,
+            "singles": 0.8125,
+            "full": 0.8125
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 6,
+              "matched": 6
+            },
+            "two-routes": {
+              "offered": 43,
+              "matched": 43
+            }
+          }
+        },
+        "open": {
+          "games": 8,
+          "starts": 2,
+          "points": {
+            "continue_order": 1.0,
+            "target": 1.0,
+            "route": 1.0,
+            "singles": 1.0,
+            "full": 1.0
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 16,
+              "matched": 16,
+              "positive_contrast": 3,
+              "below_best_component": 3,
+              "negative_contrast": 2
+            },
+            "two-routes": {
+              "offered": 58,
+              "matched": 58,
+              "positive_contrast": 4,
+              "below_best_component": 15,
+              "negative_contrast": 5
+            }
+          }
+        },
+        "ridge": {
+          "games": 8,
+          "starts": 2,
+          "points": {
+            "continue_order": 0.75,
+            "target": 0.75,
+            "route": 0.75,
+            "singles": 0.75,
+            "full": 0.75
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 12,
+              "matched": 12,
+              "positive_contrast": 2,
+              "below_best_component": 2
+            },
+            "two-routes": {
+              "offered": 39,
+              "matched": 39,
+              "negative_contrast": 2,
+              "below_best_component": 2,
+              "positive_contrast": 2
+            }
+          }
+        },
+        "shield": {
+          "games": 8,
+          "starts": 2,
+          "points": {
+            "continue_order": 0.75,
+            "target": 0.75,
+            "route": 0.75,
+            "singles": 0.75,
+            "full": 0.75
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 8,
+              "matched": 8,
+              "below_best_component": 2,
+              "negative_contrast": 1
+            },
+            "two-routes": {
+              "offered": 30,
+              "matched": 30,
+              "positive_contrast": 4,
+              "negative_contrast": 2,
+              "below_best_component": 2
+            }
+          }
+        },
+        "spider": {
+          "games": 8,
+          "starts": 2,
+          "points": {
+            "continue_order": 0.875,
+            "target": 0.875,
+            "route": 1.0,
+            "singles": 1.0,
+            "full": 1.0
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 14,
+              "matched": 14,
+              "below_best_component": 3,
+              "positive_contrast": 3,
+              "negative_contrast": 1
+            },
+            "two-routes": {
+              "offered": 47,
+              "matched": 47,
+              "positive_contrast": 6,
+              "below_best_component": 6,
+              "negative_contrast": 2
+            }
+          }
+        }
+      },
+      "opponent": {
+        "rules": {
+          "games": 20,
+          "starts": 10,
+          "points": {
+            "continue_order": 0.85,
+            "target": 0.85,
+            "route": 0.85,
+            "singles": 0.85,
+            "full": 0.85
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 28,
+              "matched": 28,
+              "positive_contrast": 7,
+              "below_best_component": 7,
+              "negative_contrast": 2
+            },
+            "two-routes": {
+              "offered": 101,
+              "matched": 101,
+              "negative_contrast": 3,
+              "below_best_component": 14,
+              "positive_contrast": 13
+            }
+          }
+        },
+        "v18": {
+          "games": 20,
+          "starts": 10,
+          "points": {
+            "continue_order": 0.8,
+            "target": 0.8,
+            "route": 0.875,
+            "singles": 0.875,
+            "full": 0.875
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 28,
+              "matched": 28,
+              "positive_contrast": 1,
+              "below_best_component": 3,
+              "negative_contrast": 2
+            },
+            "two-routes": {
+              "offered": 116,
+              "matched": 116,
+              "negative_contrast": 8,
+              "below_best_component": 11,
+              "positive_contrast": 3
+            }
+          }
+        }
+      },
+      "deployment": {
+        "approach": {
+          "games": 20,
+          "starts": 5,
+          "points": {
+            "continue_order": 0.75,
+            "target": 0.75,
+            "route": 0.825,
+            "singles": 0.825,
+            "full": 0.825
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 30,
+              "matched": 30,
+              "positive_contrast": 6,
+              "below_best_component": 5,
+              "negative_contrast": 2
+            },
+            "two-routes": {
+              "offered": 111,
+              "matched": 111,
+              "positive_contrast": 12,
+              "below_best_component": 15,
+              "negative_contrast": 6
+            }
+          }
+        },
+        "close": {
+          "games": 20,
+          "starts": 5,
+          "points": {
+            "continue_order": 0.9,
+            "target": 0.9,
+            "route": 0.9,
+            "singles": 0.9,
+            "full": 0.9
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 26,
+              "matched": 26,
+              "positive_contrast": 2,
+              "below_best_component": 5,
+              "negative_contrast": 2
+            },
+            "two-routes": {
+              "offered": 106,
+              "matched": 106,
+              "negative_contrast": 5,
+              "below_best_component": 10,
+              "positive_contrast": 4
+            }
+          }
+        }
+      },
+      "mixed": {
+        "False": {
+          "games": 20,
+          "starts": 5,
+          "points": {
+            "continue_order": 1.0,
+            "target": 1.0,
+            "route": 1.0,
+            "singles": 1.0,
+            "full": 1.0
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 34,
+              "matched": 34,
+              "positive_contrast": 5,
+              "below_best_component": 6,
+              "negative_contrast": 1
+            },
+            "two-routes": {
+              "offered": 138,
+              "matched": 138,
+              "negative_contrast": 6,
+              "below_best_component": 15,
+              "positive_contrast": 10
+            }
+          }
+        },
+        "True": {
+          "games": 20,
+          "starts": 5,
+          "points": {
+            "continue_order": 0.65,
+            "target": 0.65,
+            "route": 0.725,
+            "singles": 0.725,
+            "full": 0.725
+          },
+          "gain_from_pairs": 0.0,
+          "raised_games": 0,
+          "raised_starts": 0,
+          "strict_games": 0,
+          "strict_starts": 0,
+          "pairs": {
+            "target-and-route": {
+              "offered": 22,
+              "matched": 22,
+              "negative_contrast": 3,
+              "below_best_component": 4,
+              "positive_contrast": 3
+            },
+            "two-routes": {
+              "offered": 79,
+              "matched": 79,
+              "negative_contrast": 5,
+              "below_best_component": 10,
+              "positive_contrast": 6
+            }
+          }
+        }
+      }
+    },
+    "informative_cases": []
+  },
+  "tables": [
+    {
+      "family": "crossing",
+      "seed": 20264302,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delayed-menu-20264302-rules.tsv",
+      "sha256": "a9a966981f11ce4265859fc7aa8b26bf1d47bb9435fe83e4c247c0fb1e7db426",
+      "prior_sha256": "099befa8584008fc38bcc4c52ef8535e07b567ee81b8ec5923a5a2a289fe85ea",
+      "cpu_seconds": 72.21875
+    },
+    {
+      "family": "crossing",
+      "seed": 20264302,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delayed-menu-20264302-v18.tsv",
+      "sha256": "87d879599f0a9f9767638c2addfd2c5ffdb94c59d2c325f82aa45e17fa8d3978",
+      "prior_sha256": "099befa8584008fc38bcc4c52ef8535e07b567ee81b8ec5923a5a2a289fe85ea",
+      "cpu_seconds": 72.234375
+    },
+    {
+      "family": "ridge",
+      "seed": 20264303,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delayed-menu-20264303-rules.tsv",
+      "sha256": "3b6ee485c9002d9867b32e4a92fc51a0171c1a9626dd87ee34fb57845617af3b",
+      "prior_sha256": "50b7cb9da56a6b6cb7e8c39ae31e8bfb166e582eadb6ed1240ed6d0976658736",
+      "cpu_seconds": 53.15625
+    },
+    {
+      "family": "ridge",
+      "seed": 20264303,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delayed-menu-20264303-v18.tsv",
+      "sha256": "43578171a81f9a7dd7d1e07ed24cd110bdf34188cdeb4eb1ea31e0b2f8ee14e3",
+      "prior_sha256": "ff80306e9527798bec41faa611bf55b6c3d76d045e189dc9ab8f79fc527580e9",
+      "cpu_seconds": 50.125
+    },
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delayed-menu-20264305-rules.tsv",
+      "sha256": "d1793c2315d7e8297ad69abce73ecd208f7a347062ec4c4edd01f13dba54fccb",
+      "prior_sha256": "3d54c18452dcc261006467530d847c7fbdf4370ac583d65cbc60a0869465fd98",
+      "cpu_seconds": 186.203125
+    },
+    {
+      "family": "spider",
+      "seed": 20264305,
+      "deployment": "close",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delayed-menu-20264305-v18.tsv",
+      "sha256": "0bba9b1b6b509ed4d4677c84dc06c8f6e5e4d4bf70cbe918ff61b0f23580a46f",
+      "prior_sha256": "7b1800d8fc2118819bcd62be6d6ecd9277735bcb1ea1d00728f98c57eb3b1654",
+      "cpu_seconds": 157.828125
+    },
+    {
+      "family": "open",
+      "seed": 20264306,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delayed-menu-20264306-rules.tsv",
+      "sha256": "f1feccac9eb7aee4126ce5b49da5d8ada0be42f09b838fdea0f50e5cb1f4bc67",
+      "prior_sha256": "55d9b6b5c17f9a572d9e55509ffbd4772c387582634c3b7bd17df3e94c99217b",
+      "cpu_seconds": 60.953125
+    },
+    {
+      "family": "open",
+      "seed": 20264306,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delayed-menu-20264306-v18.tsv",
+      "sha256": "b38d1676535897454fb3c7d7b8078161fc620664ce966685bf975f34e7b38f1c",
+      "prior_sha256": "7e5855d556c10d938d64afc41dccd4ba259b877ee83206c7e018c224f4920d96",
+      "cpu_seconds": 52.234375
+    },
+    {
+      "family": "shield",
+      "seed": 20264309,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "rules",
+      "table": "delayed-menu-20264309-rules.tsv",
+      "sha256": "06c60e3a6cb7d69bdbe92ce04e6ba0bf71cadfb6252e537dbfa6a81eadae9ed7",
+      "prior_sha256": "73801f0407ea5d18a40512f6cfc88d9109c3c4bab6f1b0f0f4ab6cc83a86418a",
+      "cpu_seconds": 155.96875
+    },
+    {
+      "family": "shield",
+      "seed": 20264309,
+      "deployment": "approach",
+      "mixed": false,
+      "opponent": "v18",
+      "table": "delayed-menu-20264309-v18.tsv",
+      "sha256": "86a0c0c63a39ae82ff5eef81442ed070225304be09c4990bc63c40e6842f3671",
+      "prior_sha256": "b5871d565d1a0866234af85e38cfe0b700f6825087c19c54268fc0936fe1c364",
+      "cpu_seconds": 143.3125
+    },
+    {
+      "family": "open",
+      "seed": 20264311,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delayed-menu-20264311-rules.tsv",
+      "sha256": "da18d50ef5b97fa8e60d8666ce887f60ab3743b64f3574782ebb35755a2cfb77",
+      "prior_sha256": "315048b88fb06f7efd692860361865c7d619bce05e55c4397646c79ce1897ea8",
+      "cpu_seconds": 33.03125
+    },
+    {
+      "family": "open",
+      "seed": 20264311,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delayed-menu-20264311-v18.tsv",
+      "sha256": "b448efb0a632d8535ec72aec34fc53dd257486345924ec42aca004ed10de2fa7",
+      "prior_sha256": "3975c58e81b18bde7513b1edc5d7152fc11e7d9e514621e3f74e0d7858f1aae3",
+      "cpu_seconds": 33.859375
+    },
+    {
+      "family": "shield",
+      "seed": 20264314,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delayed-menu-20264314-rules.tsv",
+      "sha256": "8fb161146f0eea16f46f60756e7aad1ba0ef74c83133d234d0b24844feb1b9a0",
+      "prior_sha256": "8fb161146f0eea16f46f60756e7aad1ba0ef74c83133d234d0b24844feb1b9a0",
+      "cpu_seconds": 6.390625
+    },
+    {
+      "family": "shield",
+      "seed": 20264314,
+      "deployment": "close",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delayed-menu-20264314-v18.tsv",
+      "sha256": "fd1280f03e704fb0f3d6e9c8223339a62cb53d5b2a8b4af8ad050a9eddf8888a",
+      "prior_sha256": "fd1280f03e704fb0f3d6e9c8223339a62cb53d5b2a8b4af8ad050a9eddf8888a",
+      "cpu_seconds": 5.734375
+    },
+    {
+      "family": "crossing",
+      "seed": 20264317,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delayed-menu-20264317-rules.tsv",
+      "sha256": "2a87b4479ba5fa54b9a7823bd73058cf1ccaeeb5495deac5c67ba25649bf895d",
+      "prior_sha256": "0f8a9aa9dd7ecab968a200bae70d3ebf30dd7faca0eb741c6b304d760af7b711",
+      "cpu_seconds": 48.75
+    },
+    {
+      "family": "crossing",
+      "seed": 20264317,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delayed-menu-20264317-v18.tsv",
+      "sha256": "90bf9c35134ae85d5d07c11ee3138308cbd38d47e01fd742fd4c061cfa88dec7",
+      "prior_sha256": "ae64a04af7d5225db06f05600154699ed14d495d4010c11933581755a62af01f",
+      "cpu_seconds": 44.21875
+    },
+    {
+      "family": "ridge",
+      "seed": 20264318,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delayed-menu-20264318-rules.tsv",
+      "sha256": "360dcb687cf8dcb3098a29f3a3b4e3a396aca7fd8409e4b8be4a591cb239b1f3",
+      "prior_sha256": "2735041f3deab5ff958bc81b69b0a23001936c1b25bd0f6b80a58086bbbbe3d5",
+      "cpu_seconds": 19.6875
+    },
+    {
+      "family": "ridge",
+      "seed": 20264318,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delayed-menu-20264318-v18.tsv",
+      "sha256": "d9b5adfecfeab70bd771a0c6cba93ccae7f6dd4ba2fe4d23093e985af0ff828f",
+      "prior_sha256": "bc8a873950c365c6cd9618854e1b6de81636b3bc456556b29ec7d9b711139b01",
+      "cpu_seconds": 96.03125
+    },
+    {
+      "family": "spider",
+      "seed": 20264320,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "rules",
+      "table": "delayed-menu-20264320-rules.tsv",
+      "sha256": "f8e9b392548a2c5a5bfd391df4a57314c26dcc2537e6e04855b7952724957e97",
+      "prior_sha256": "e2a547d358c4ac0a8eaa8ccab7ad92c1a7e9867f023d401f2dd632bf6243364d",
+      "cpu_seconds": 80.53125
+    },
+    {
+      "family": "spider",
+      "seed": 20264320,
+      "deployment": "approach",
+      "mixed": true,
+      "opponent": "v18",
+      "table": "delayed-menu-20264320-v18.tsv",
+      "sha256": "990ab9a6530d76dcdf08b1c346e80321f29226f58ef5e9af01687a51410ee1c5",
+      "prior_sha256": "7aaf92db16fe40e0899ac9d4d0fc3b34ffdabb490cb5b112537e068569c430f9",
+      "cpu_seconds": 75.09375
+    }
+  ],
+  "cpu_seconds": 1447.5625,
+  "games": 40
+}
