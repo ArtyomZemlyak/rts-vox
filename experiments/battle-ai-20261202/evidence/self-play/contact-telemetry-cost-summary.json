@@ -1,0 +1,36 @@
+{
+  "worker": "84f44187a8bdb0710deac20c3fedffb9099fd79d1aab123318407bd893bc9921",
+  "case": "Shield 20264075 approach Rules",
+  "checkpoints": [
+    40,
+    80,
+    160
+  ],
+  "same_rows": 5,
+  "runs": [
+    {
+      "instrumented": false,
+      "cpu_seconds": 6.890625,
+      "sha256": "ba35f72f9cb23ddbdebb3fa2e80a30e2f0840abe9fb58e791df2b7233a2dfed0"
+    },
+    {
+      "instrumented": true,
+      "cpu_seconds": 6.796875,
+      "sha256": "f259fc323bb4887892a448a805a97d78fabb9212135d19028983f9ad3dc1d754"
+    },
+    {
+      "instrumented": true,
+      "cpu_seconds": 6.921875,
+      "sha256": "f259fc323bb4887892a448a805a97d78fabb9212135d19028983f9ad3dc1d754"
+    },
+    {
+      "instrumented": false,
+      "cpu_seconds": 6.75,
+      "sha256": "ba35f72f9cb23ddbdebb3fa2e80a30e2f0840abe9fb58e791df2b7233a2dfed0"
+    }
+  ],
+  "median_cpu_seconds": {
+    "False": 6.8203125,
+    "True": 6.859375
+  }
+}

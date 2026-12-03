@@ -1,0 +1,1011 @@
+{
+  "run": "rts-vox-contact-telemetry-fit-v1",
+  "report_version": 31,
+  "index_sha256": "4e726e3b677bf1fb8c2dcad92f01b6281a26b9550658eea3783e51e55fa4a6fc",
+  "assets": {
+    "scorer": "1ddbf3b37f8cc0d6f83614233a30555baa221ba4f3ad45fdf7fa6c2084caacfe",
+    "corpus": "9d195e75b4aee1e6482c402a2be22ce6fab7a1faf91b7980f12091ede591bc52",
+    "after": "4fba5b5bc56f1f39a9fbe45e6319c0143ae05b45741e57e3b331ddff1de87437",
+    "exchange": "d1f0b3031036fe37abec62d6b21d75eb41ad46a7859e1e889f6cd458bc8d5847",
+    "history": "ec413ca28d51c7c6b507827d24f98dc460a38539f9d9816f414a2925f03dbc69",
+    "ridge": "ee794cf0c62801c19b550127c3c9fcbd111820745553b8499ff93a4a974892a9",
+    "pair-fit": "c3e9d098c25f98e5edd14fafd4f9c926148f0609132729744aa543e07d9ab220"
+  },
+  "states": 72,
+  "weights": {
+    "score-only": [
+      0,
+      216,
+      54,
+      166,
+      113,
+      -184,
+      -116,
+      85,
+      775,
+      194,
+      364,
+      179,
+      -474,
+      -151,
+      316,
+      2516,
+      479,
+      656,
+      -111,
+      -965,
+      -122,
+      941
+    ],
+    "with-exchange": [
+      0,
+      185,
+      46,
+      146,
+      100,
+      -157,
+      -104,
+      72,
+      826,
+      207,
+      346,
+      139,
+      -443,
+      -103,
+      338,
+      2403,
+      496,
+      619,
+      -148,
+      -914,
+      -76,
+      937,
+      163,
+      -58,
+      -9,
+      165,
+      84,
+      -145,
+      -194,
+      23,
+      -352,
+      -361,
+      0,
+      0,
+      58,
+      1179,
+      -119,
+      -84,
+      -80,
+      123,
+      34,
+      -14,
+      254,
+      504,
+      0,
+      0,
+      -80,
+      -693,
+      -146,
+      255,
+      50,
+      -150,
+      358,
+      330,
+      -561,
+      193,
+      0,
+      222
+    ],
+    "with-maneuver": [
+      0,
+      117,
+      29,
+      130,
+      100,
+      -140,
+      -104,
+      46,
+      811,
+      203,
+      330,
+      129,
+      -425,
+      -94,
+      331,
+      2379,
+      475,
+      549,
+      -187,
+      -826,
+      -27,
+      906,
+      149,
+      -68,
+      -6,
+      173,
+      105,
+      -171,
+      -182,
+      18,
+      -345,
+      -318,
+      0,
+      0,
+      12,
+      1154,
+      -98,
+      -77,
+      -71,
+      111,
+      35,
+      -8,
+      238,
+      530,
+      0,
+      0,
+      -116,
+      -703,
+      -133,
+      269,
+      76,
+      -80,
+      337,
+      340,
+      -556,
+      202,
+      0,
+      223,
+      462,
+      0,
+      145,
+      43,
+      -48,
+      -8,
+      66,
+      34,
+      18,
+      0,
+      0,
+      33,
+      77,
+      -56,
+      23,
+      -74,
+      392,
+      -4,
+      -39,
+      110,
+      93,
+      63,
+      109,
+      -113,
+      47,
+      -52,
+      -196,
+      43,
+      -76,
+      68,
+      95,
+      220,
+      -141,
+      0,
+      -300,
+      189,
+      254,
+      64,
+      -73,
+      -136,
+      80,
+      9,
+      82,
+      -134,
+      62,
+      -230,
+      46,
+      139
+    ]
+  },
+  "timing": {
+    "device": "cuda",
+    "warmed_median_ms": {
+      "cpu": 6.15684999502264,
+      "cuda": 2.1209999977145344
+    },
+    "coefficient_parity": true,
+    "comparisons": 390,
+    "informative": 142
+  },
+  "reports": {
+    "family": {
+      "fixed-three": {
+        "policies": {
+          "heuristic": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "with-exchange": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 3
+          },
+          "with-maneuver": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          }
+        },
+        "oracle": 0.6875,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 40,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5694444444444444
+          },
+          "with-exchange": {
+            "direction_correct": 42,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5833333333333334
+          },
+          "with-maneuver": {
+            "direction_correct": 41,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5694444444444444
+          }
+        }
+      },
+      "ridge-slate": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7152777777777778,
+            "improved": 0,
+            "regressed": 2,
+            "changes": 4
+          },
+          "with-maneuver": {
+            "points": 0.7152777777777778,
+            "improved": 0,
+            "regressed": 2,
+            "changes": 4
+          }
+        },
+        "oracle": 0.75,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 39,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6944444444444444
+          },
+          "with-exchange": {
+            "direction_correct": 41,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6736111111111112
+          },
+          "with-maneuver": {
+            "direction_correct": 42,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6458333333333334
+          }
+        }
+      },
+      "expanded-refit": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 3
+          },
+          "with-maneuver": {
+            "points": 0.7152777777777778,
+            "improved": 0,
+            "regressed": 2,
+            "changes": 4
+          }
+        },
+        "oracle": 0.7847222222222222,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 49,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6666666666666666
+          },
+          "with-exchange": {
+            "direction_correct": 54,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6736111111111112
+          },
+          "with-maneuver": {
+            "direction_correct": 54,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6597222222222222
+          }
+        }
+      }
+    },
+    "deployment": {
+      "fixed-three": {
+        "policies": {
+          "heuristic": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          },
+          "with-maneuver": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          }
+        },
+        "oracle": 0.6875,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 40,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5625
+          },
+          "with-exchange": {
+            "direction_correct": 43,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5972222222222222
+          },
+          "with-maneuver": {
+            "direction_correct": 42,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5902777777777778
+          }
+        }
+      },
+      "ridge-slate": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7083333333333334,
+            "improved": 0,
+            "regressed": 2,
+            "changes": 3
+          },
+          "with-exchange": {
+            "points": 0.7083333333333334,
+            "improved": 0,
+            "regressed": 2,
+            "changes": 3
+          },
+          "with-maneuver": {
+            "points": 0.7083333333333334,
+            "improved": 0,
+            "regressed": 2,
+            "changes": 3
+          }
+        },
+        "oracle": 0.75,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 39,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6666666666666666
+          },
+          "with-exchange": {
+            "direction_correct": 45,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6666666666666666
+          },
+          "with-maneuver": {
+            "direction_correct": 46,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6597222222222222
+          }
+        }
+      },
+      "expanded-refit": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7013888888888888,
+            "improved": 0,
+            "regressed": 3,
+            "changes": 4
+          },
+          "with-exchange": {
+            "points": 0.7013888888888888,
+            "improved": 0,
+            "regressed": 3,
+            "changes": 6
+          },
+          "with-maneuver": {
+            "points": 0.7013888888888888,
+            "improved": 0,
+            "regressed": 3,
+            "changes": 6
+          }
+        },
+        "oracle": 0.7847222222222222,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 49,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6666666666666666
+          },
+          "with-exchange": {
+            "direction_correct": 56,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6458333333333334
+          },
+          "with-maneuver": {
+            "direction_correct": 58,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6736111111111112
+          }
+        }
+      }
+    },
+    "opponent": {
+      "fixed-three": {
+        "policies": {
+          "heuristic": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "with-maneuver": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          }
+        },
+        "oracle": 0.6875,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 40,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5625
+          },
+          "with-exchange": {
+            "direction_correct": 43,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6041666666666666
+          },
+          "with-maneuver": {
+            "direction_correct": 43,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6041666666666666
+          }
+        }
+      },
+      "ridge-slate": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7152777777777778,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "with-maneuver": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          }
+        },
+        "oracle": 0.75,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 39,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6736111111111112
+          },
+          "with-exchange": {
+            "direction_correct": 43,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6805555555555556
+          },
+          "with-maneuver": {
+            "direction_correct": 45,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6805555555555556
+          }
+        }
+      },
+      "expanded-refit": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 3
+          },
+          "with-maneuver": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          }
+        },
+        "oracle": 0.7847222222222222,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 50,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6805555555555556
+          },
+          "with-exchange": {
+            "direction_correct": 56,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6805555555555556
+          },
+          "with-maneuver": {
+            "direction_correct": 59,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6944444444444444
+          }
+        }
+      }
+    },
+    "mixed": {
+      "fixed-three": {
+        "policies": {
+          "heuristic": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "with-exchange": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          },
+          "with-maneuver": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          }
+        },
+        "oracle": 0.6875,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 37,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5555555555555556
+          },
+          "with-exchange": {
+            "direction_correct": 39,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5902777777777778
+          },
+          "with-maneuver": {
+            "direction_correct": 40,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6111111111111112
+          }
+        }
+      },
+      "ridge-slate": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 3
+          },
+          "with-maneuver": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          }
+        },
+        "oracle": 0.75,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 38,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6527777777777778
+          },
+          "with-exchange": {
+            "direction_correct": 41,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.625
+          },
+          "with-maneuver": {
+            "direction_correct": 41,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6527777777777778
+          }
+        }
+      },
+      "expanded-refit": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-maneuver": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          }
+        },
+        "oracle": 0.7847222222222222,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 48,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6388888888888888
+          },
+          "with-exchange": {
+            "direction_correct": 53,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6666666666666666
+          },
+          "with-maneuver": {
+            "direction_correct": 53,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6666666666666666
+          }
+        }
+      }
+    },
+    "seed-group": {
+      "fixed-three": {
+        "policies": {
+          "heuristic": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 2
+          },
+          "with-maneuver": {
+            "points": 0.6319444444444444,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 3
+          }
+        },
+        "oracle": 0.6875,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 41,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5694444444444444
+          },
+          "with-exchange": {
+            "direction_correct": 42,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5902777777777778
+          },
+          "with-maneuver": {
+            "direction_correct": 41,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.5902777777777778
+          }
+        }
+      },
+      "ridge-slate": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7291666666666666,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7152777777777778,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 3
+          },
+          "with-maneuver": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 3
+          }
+        },
+        "oracle": 0.75,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 38,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6805555555555556
+          },
+          "with-exchange": {
+            "direction_correct": 42,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6527777777777778
+          },
+          "with-maneuver": {
+            "direction_correct": 43,
+            "different_terminal_outcomes": 54,
+            "no_margin_points": 0.6597222222222222
+          }
+        }
+      },
+      "expanded-refit": {
+        "policies": {
+          "heuristic": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 0
+          },
+          "terminal-rule": {
+            "points": 0.7361111111111112,
+            "improved": 0,
+            "regressed": 0,
+            "changes": 1
+          },
+          "score-only": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-exchange": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          },
+          "with-maneuver": {
+            "points": 0.7222222222222222,
+            "improved": 0,
+            "regressed": 1,
+            "changes": 2
+          }
+        },
+        "oracle": 0.7847222222222222,
+        "ranking_diagnostics": {
+          "score-only": {
+            "direction_correct": 48,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6527777777777778
+          },
+          "with-exchange": {
+            "direction_correct": 53,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6388888888888888
+          },
+          "with-maneuver": {
+            "direction_correct": 54,
+            "different_terminal_outcomes": 68,
+            "no_margin_points": 0.6458333333333334
+          }
+        }
+      }
+    }
+  }
+}

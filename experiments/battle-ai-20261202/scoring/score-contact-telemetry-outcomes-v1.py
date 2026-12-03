@@ -111,19 +111,25 @@ def score(row, weights):
     for name, slate in row["traces"].items():
         old, current = slate["heuristic"], slate["current"]
         picked = {"heuristic": old, "terminal-rule": current}
+        ranks = {}
         for i, method in enumerate(MODELS):
             picked[method] = current
             if current in row["known"]:
+                ranks[method] = dict(best=current, correct=0, ambiguous=0)
                 continue
             # A predicted gain compares two orders in the same position, using only observations by tick 160.
             origin = row["inputs"][current][i]
             scores = {a: float((row["inputs"][a][i] - origin) @ weights[i] / forecast.phase.WEIGHT_SCALE)
                       for a in slate["options"] if a not in row["known"]}
             best = min(scores, key=lambda a: (-scores[a], a != current, a))
+            different = {a: value for a, value in scores.items() if row["actual"][a] != row["actual"][current]}
+            correct = sum(value * (row["actual"][a] - row["actual"][current]) > 0 for a, value in different.items())
+            ranks[method] = dict(best=best, correct=correct, ambiguous=len(different))
             if scores[best] >= CHANGE_MARGIN:
                 picked[method] = best
         result[name] = dict(orders=picked, points={k: row["actual"][a] for k, a in picked.items()},
-                            oracle=max(row["actual"][a] for a in slate["options"]))
+                            oracle=max(row["actual"][a] for a in slate["options"]), ranks=ranks,
+                            no_margin_points={method: row["actual"][rank["best"]] for method, rank in ranks.items()})
     return {**{field: row[field] for field in ("seed", "family", "deployment", "opponent", "mixed", "side")},
             "slates": result}
 
@@ -139,6 +145,11 @@ def summarize(rows, *, matched=False):
                                     regressed=sum(row["points"][method] < row["points"]["heuristic"] for row in samples),
                                     changes=sum(row["orders"][method] != row["orders"]["heuristic"] for row in samples))
         report = dict(policies=policies, oracle=mean(row["oracle"] for row in samples))
+        report["ranking_diagnostics"] = {method: {
+            "direction_correct": sum(row["ranks"][method]["correct"] for row in samples),
+            "different_terminal_outcomes": sum(row["ranks"][method]["ambiguous"] for row in samples),
+            "no_margin_points": mean(row["no_margin_points"][method] for row in samples),
+        } for method in MODELS}
         if matched:
             blocks = defaultdict(list)
             for game, outcome in zip(rows, samples, strict=True):
