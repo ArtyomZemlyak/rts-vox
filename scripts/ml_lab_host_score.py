@@ -15,10 +15,12 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import uuid
 
 
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def training_python() -> str:
@@ -70,20 +72,42 @@ def run_checked(
 
 def publish_replays(
     workspace: Path, staging: Path, report: Path, producer: dict, arena_seed: int | None
-) -> bool:
+) -> str | None:
     rows = read_rows(report)
     holdout = next((row for row in rows if row["split"].startswith("HOLDOUT")), None)
-    if holdout is None or not all((staging / f"{side}.rtsr").is_file() for side in ("Allied", "Enemy")):
-        return False
+    if holdout is None:
+        return None
     arena = holdout["arena"]
+    pairs = []
+    for side in ("Allied", "Enemy"):
+        matches = [row for row in rows if row["arena"] == arena and row["side"] == side]
+        recording = staging / f"{side}.rtsr"
+        if len(matches) != 1 or not recording.is_file() or recording.stat().st_size < 36:
+            return None
+        row = matches[0]
+        try:
+            score, win = float(row["score"]), int(row["win"])
+        except (KeyError, ValueError):
+            return None
+        if not math.isfinite(score) or win not in (-1, 0, 1):
+            return None
+        with recording.open("rb") as stream:
+            if stream.read(8) != b"RTSLAB01":
+                return None
+            stream.seek(-8, os.SEEK_END)
+            wire_checksum = int.from_bytes(stream.read(8), "little")
+        pairs.append((side, row["split"], score, win, recording, wire_checksum))
+
     output_dir = workspace / "replays"
     output_dir.mkdir(exist_ok=True)
+    manifests = output_dir / "manifests"
     if output_dir.resolve() != output_dir:
         raise OSError("Replay directory is outside the evaluation workspace")
+    manifests.mkdir(exist_ok=True)
+    if manifests.resolve() != manifests:
+        raise OSError("Replay manifest directory is outside the evaluation workspace")
     artifacts = []
-    for side in ("Allied", "Enemy"):
-        row = next(row for row in rows if row["arena"] == arena and row["side"] == side)
-        recording = staging / f"{side}.rtsr"
+    for side, split, score, win, recording, wire_checksum in pairs:
         sha256 = digest(recording)
         artifact = Path("replays") / f"{sha256}.rtsr"
         target = workspace / artifact
@@ -99,15 +123,20 @@ def publish_replays(
             "format": "rts-vox/rtslab01",
             "label": f"{arena} · {side}",
             "sha256": sha256,
+            "wire_checksum": f"{wire_checksum:016x}",
             "scope": {"arena": arena, "side": side, "opponent": "Rules", "seed": arena_seed,
-                      "split": row["split"]},
-            "metrics": {"score": float(row["score"]), "win": int(row["win"])},
+                      "split": split},
+            "metrics": {"score": score, "win": win},
         })
-    manifest = staging / "looplab-artifacts.json"
-    manifest.write_text(json.dumps({"schema": 1, "producer": producer, "artifacts": artifacts},
-                                   ensure_ascii=False, allow_nan=False, indent=2) + "\n", encoding="utf-8")
-    manifest.replace(workspace / manifest.name)
-    return True
+    publication_id = uuid.uuid4().hex
+    payload = json.dumps({"schema": 1, "publication_id": publication_id,
+                          "producer": producer, "artifacts": artifacts},
+                         ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    for destination in (manifests / f"{publication_id}.json", workspace / "looplab-artifacts.json"):
+        pending = staging / destination.name
+        pending.write_text(payload, encoding="utf-8")
+        pending.replace(destination)
+    return publication_id
 
 
 def score(args) -> dict:
@@ -158,16 +187,18 @@ def score(args) -> dict:
     }
     workspace = Path.cwd()
     capture = args.trainer == "battle" and args.publish_replays
+    staging = nullcontext()
     if capture:
         try:
             (workspace / "looplab-artifacts.json").unlink(missing_ok=True)
+            staging = TemporaryDirectory(prefix="rts-replays-", dir=workspace)
         except OSError as error:
             print(f"Запись боёв недоступна: {error}", file=sys.stderr)
-            capture = False
-    with TemporaryDirectory(prefix="rts-replays-", dir=workspace) if capture else nullcontext() as staging:
-        if staging:
-            env["RTS_ML_REPLAY_DIR"] = str(Path(staging).resolve())
-        return measure(args, command, env, workspace, model, worker, report, staging)
+    env.pop("RTS_ML_REPLAY_DIR", None)
+    with staging as directory:
+        if directory:
+            env["RTS_ML_REPLAY_DIR"] = str(Path(directory).resolve())
+        return measure(args, command, env, workspace, model, worker, report, directory)
 
 
 def measure(args, command, env, workspace, model, worker, report, staging) -> dict:
@@ -216,8 +247,10 @@ def measure(args, command, env, workspace, model, worker, report, staging) -> di
     if staging:
         producer = {"worker_sha256": result["worker_sha256"], "model_sha256": result["model_sha256"]}
         try:
-            if publish_replays(workspace, Path(staging), report, producer, args.arena_seed):
+            publication_id = publish_replays(workspace, Path(staging), report, producer, args.arena_seed)
+            if publication_id:
                 result["artifact_manifest"] = "looplab-artifacts.json"
+                result["artifact_manifest_id"] = publication_id
         except OSError as error:
             print(f"Записи боёв не опубликованы: {error}", file=sys.stderr)
     return result

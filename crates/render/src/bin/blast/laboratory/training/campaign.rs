@@ -1,12 +1,12 @@
+use super::data::{read_journal, JournalCursor};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 const MAX_SNAPSHOT_BYTES: u64 = 256 * 1024;
-const EVENT_TAIL_BYTES: u64 = 128 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Campaign {
@@ -17,12 +17,13 @@ pub(super) struct Campaign {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Details {
+    pub loading: bool,
     pub last_event: Option<&'static str>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
 }
 
-#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub(super) struct Report {
     pub headline: String,
@@ -30,15 +31,25 @@ pub(super) struct Report {
     pub summary: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReplayArtifact {
     pub label: String,
-    pub path: PathBuf,
+    pub wire_checksum: Option<u64>,
+    root: PathBuf,
+    relative_path: PathBuf,
+}
+
+impl ReplayArtifact {
+    pub fn path(&self) -> Option<PathBuf> {
+        (self.root.canonicalize().ok()? == self.root).then_some(())?;
+        artifact_file(&self.root, &self.relative_path)
+    }
 }
 
 #[derive(Deserialize)]
 struct ArtifactManifest {
     schema: u32,
+    publication_id: Option<String>,
     artifacts: Vec<Artifact>,
 }
 
@@ -48,6 +59,7 @@ struct Artifact {
     format: String,
     path: PathBuf,
     label: String,
+    wire_checksum: Option<String>,
 }
 
 fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -57,12 +69,9 @@ fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
         full.push(component);
         let kind = full.symlink_metadata().ok()?.file_type();
         if parts.peek().is_none() {
-            return (kind.is_file()
-                && full
-                    .canonicalize()
-                    .ok()?
-                    .starts_with(root.canonicalize().ok()?))
-            .then_some(full);
+            let resolved = full.canonicalize().ok()?;
+            return (kind.is_file() && resolved.starts_with(root.canonicalize().ok()?))
+                .then_some(resolved);
         }
         if !kind.is_dir() {
             return None;
@@ -71,7 +80,11 @@ fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
     None
 }
 
-fn node_replays(run: &Path, node: u64) -> impl Iterator<Item = ReplayArtifact> {
+fn node_replays(
+    run: &Path,
+    node: u64,
+    evaluated: &Evaluated,
+) -> impl Iterator<Item = ReplayArtifact> {
     let nodes = run.join("nodes");
     let root = nodes.join(format!("node_{node}"));
     let manifest = (|| {
@@ -84,11 +97,19 @@ fn node_replays(run: &Path, node: u64) -> impl Iterator<Item = ReplayArtifact> {
         {
             return None;
         }
-        let file = regular_file(&root.join("looplab-artifacts.json")).ok()?;
+        let relative = match evaluated.publication_id.as_deref() {
+            Some(id) => PathBuf::from(format!("replays/manifests/{id}.json")),
+            // Legacy indexes are mutable and have no receipt to identify a re-evaluation.
+            None if evaluated.attempt == 0 => PathBuf::from("looplab-artifacts.json"),
+            None => return None,
+        };
+        let file = regular_file(&artifact_file(&root, &relative)?).ok()?;
         let manifest: ArtifactManifest =
             serde_json::from_reader(file.take(MAX_SNAPSHOT_BYTES)).ok()?;
-        (manifest.schema == 1).then_some(manifest)
+        (manifest.schema == 1 && manifest.publication_id == evaluated.publication_id)
+            .then_some(manifest)
     })();
+    let sealed = evaluated.publication_id.is_some();
     manifest
         .into_iter()
         .flat_map(|manifest| manifest.artifacts)
@@ -99,9 +120,17 @@ fn node_replays(run: &Path, node: u64) -> impl Iterator<Item = ReplayArtifact> {
             {
                 return None;
             }
+            let wire_checksum = match artifact.wire_checksum.as_deref() {
+                Some(hex) if hex.len() == 16 => Some(u64::from_str_radix(hex, 16).ok()?),
+                None if !sealed => None,
+                _ => return None,
+            };
+            artifact_file(&root, &artifact.path)?;
             Some(ReplayArtifact {
-                label: text(&artifact.label, 100),
-                path: artifact_file(&root, &artifact.path)?,
+                label: format!("№{node} · {}", text(&artifact.label, 100)),
+                root: root.canonicalize().ok()?,
+                relative_path: artifact.path,
+                wire_checksum,
             })
         })
 }
@@ -187,97 +216,182 @@ pub(super) fn list(root: &Path, repo: Option<&Path>) -> io::Result<Vec<Campaign>
 }
 
 #[derive(Deserialize)]
-struct Event<'a> {
+struct Event {
     #[serde(rename = "type")]
-    kind: &'a str,
+    kind: String,
     data: Option<EventData>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct EventData {
     content: Option<Report>,
     node_id: Option<u64>,
+    node_ids: Vec<u64>,
+    generation: Option<u64>,
+    attempt: Option<u64>,
+    metric: Option<f64>,
+    stdout_tail: Option<String>,
 }
 
-pub(super) fn details(campaign: &Campaign) -> Details {
-    read_details(&campaign.path.join("events.jsonl")).unwrap_or_default()
+#[derive(Deserialize)]
+struct Publication {
+    artifact_manifest_id: String,
 }
 
-fn read_details(path: &Path) -> io::Result<Details> {
-    let mut file = regular_file(path)?;
-    let start = file.metadata()?.len().saturating_sub(EVENT_TAIL_BYTES);
-    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
-    let mut tail = Vec::new();
-    file.take(EVENT_TAIL_BYTES + 1).read_to_end(&mut tail)?;
-    let mut lines = tail.split(|byte| *byte == b'\n');
-    if start > 0 {
-        lines.next(); // The first fragment can start halfway through an event.
-    }
-    let mut details = Details::default();
-    let mut seen_nodes = BTreeSet::new();
-    let mut current_run = true;
-    let run = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    // The writer can be appending. Only consider complete newline-terminated events.
-    for line in lines.rev().skip(1) {
-        let Ok(event) = serde_json::from_slice::<Event>(line) else {
-            continue;
-        };
-        if matches!(
-            event.kind,
-            "node_evaluated"
-                | "node_failed"
-                | "node_eval_started"
-                | "node_reset"
-                | "node_abort"
-                | "node_tombstoned"
-        ) {
-            if let Some(node) = event.data.as_ref().and_then(|data| data.node_id) {
-                if details.replays.len() < 4
-                    && seen_nodes.insert(node)
-                    && event.kind == "node_evaluated"
-                {
-                    details
-                        .replays
-                        .extend(node_replays(run, node).take(4 - details.replays.len()));
-                }
+struct Evaluated {
+    attempt: u64,
+    order: u64,
+    publication_id: Option<String>,
+}
+
+#[derive(Default)]
+struct Node {
+    attempt: u64,
+    terminal: bool,
+    aborted: bool,
+    tombstoned: bool,
+    evaluated: Option<Evaluated>,
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    path: PathBuf,
+    cursor: JournalCursor,
+    nodes: BTreeMap<u64, Node>,
+    last_event: Option<&'static str>,
+    report: Option<Report>,
+    order: u64,
+}
+
+impl History {
+    fn fold(&mut self, event: Event) {
+        let data = event.data.unwrap_or_default();
+        self.order = self.order.saturating_add(1);
+        match event.kind.as_str() {
+            "run_started" => {
+                self.nodes.clear();
+                self.report = None;
+                self.last_event = Some("Кампания открыта");
             }
-        }
-        if !current_run {
-            continue;
-        }
-        let status = match event.kind {
-            "run_started" | "run_reopened" => {
-                details.last_event.get_or_insert("Кампания открыта");
-                current_run = false;
-                None
+            "run_reopened" => {
+                self.report = None;
+                self.last_event = Some("Кампания открыта");
             }
-            "run_finished" => Some("Кампания завершена"),
-            "node_evaluated" => Some("Есть оценённый кандидат"),
-            "node_failed" => Some("Ошибка оценки кандидата"),
+            "run_finished" => self.last_event = Some("Кампания завершена"),
             "report_generated" => {
-                if details.report.is_none() {
-                    details.report =
-                        event
-                            .data
-                            .and_then(|data| data.content)
-                            .map(|report| Report {
-                                headline: text(&report.headline, 200),
-                                verdict: text(&report.verdict, 620),
-                                summary: text(&report.summary, 620),
-                            });
+                if let Some(report) = data.content {
+                    self.report = Some(Report {
+                        headline: text(&report.headline, 200),
+                        verdict: text(&report.verdict, 620),
+                        summary: text(&report.summary, 620),
+                    });
                 }
-                None
             }
-            _ => None,
-        };
-        if details.last_event.is_none() {
-            details.last_event = status;
-        }
-        if details.last_event.is_some() && details.report.is_some() && details.replays.len() == 4 {
-            break;
+            "node_tombstoned" => {
+                for id in data.node_ids {
+                    if let Some(node) = self.nodes.get_mut(&id) {
+                        node.tombstoned = true;
+                        node.evaluated = None;
+                    }
+                }
+            }
+            "node_created" | "node_reset" | "node_abort" | "node_evaluated" | "node_failed" => {
+                let Some(id) = data.node_id else { return };
+                let stamped = data.generation.or(data.attempt);
+                let node = self.nodes.entry(id).or_default();
+                match event.kind.as_str() {
+                    "node_reset"
+                        if !node.tombstoned
+                            && stamped.is_none_or(|attempt| attempt == node.attempt) =>
+                    {
+                        *node = Node {
+                            attempt: node.attempt.saturating_add(1),
+                            ..Node::default()
+                        };
+                    }
+                    "node_abort" if stamped.is_none_or(|attempt| attempt == node.attempt) => {
+                        node.aborted = true;
+                        node.evaluated = None;
+                    }
+                    "node_evaluated" | "node_failed"
+                        if stamped.unwrap_or(0) == node.attempt
+                            && !node.terminal
+                            && !node.aborted
+                            && !node.tombstoned =>
+                    {
+                        node.terminal = true;
+                        if event.kind == "node_failed" {
+                            self.last_event = Some("Ошибка оценки кандидата");
+                        } else if data.metric.is_some_and(f64::is_finite) {
+                            self.last_event = Some("Есть оценённый кандидат");
+                            let publication_id = data.stdout_tail.as_deref().and_then(|stdout| {
+                                let receipt: Publication =
+                                    serde_json::from_str(stdout.lines().last()?).ok()?;
+                                let id = receipt.artifact_manifest_id;
+                                (id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+                                    .then_some(id)
+                            });
+                            node.evaluated = Some(Evaluated {
+                                attempt: node.attempt,
+                                order: self.order,
+                                publication_id,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
         }
     }
-    Ok(details)
+
+    pub fn scan(&mut self, campaign: &Campaign) -> Details {
+        let path = campaign.path.join("events.jsonl");
+        if self.path != path {
+            *self = Self {
+                path: path.clone(),
+                ..Self::default()
+            };
+        }
+        let Ok(batch) =
+            regular_file(&path).and_then(|mut file| read_journal(&mut file, self.cursor))
+        else {
+            return Details::default();
+        };
+        if batch.restarted {
+            *self = Self {
+                path,
+                ..Self::default()
+            };
+        }
+        self.cursor = batch.cursor;
+        for event in batch.events {
+            self.fold(event);
+        }
+        if !batch.caught_up {
+            return Details {
+                loading: true,
+                ..Details::default()
+            };
+        }
+        let mut evaluated: Vec<_> = self
+            .nodes
+            .iter()
+            .filter_map(|(&id, node)| Some((id, node.evaluated.as_ref()?)))
+            .collect();
+        evaluated.sort_unstable_by_key(|(_, entry)| std::cmp::Reverse(entry.order));
+        Details {
+            loading: false,
+            last_event: self.last_event,
+            report: self.report.clone(),
+            replays: evaluated
+                .into_iter()
+                .flat_map(|(id, entry)| node_replays(&campaign.path, id, entry))
+                .take(4)
+                .collect(),
+        }
+    }
 }
 
 fn text(value: &str, max_chars: usize) -> String {
@@ -319,7 +433,7 @@ mod tests {
         )
         .unwrap();
         let path = external.join("events.jsonl");
-        let mut journal = vec![b'x'; EVENT_TAIL_BYTES as usize + 64];
+        let mut journal = vec![b'x'; 128 * 1024 + 64];
         journal.extend_from_slice(br#"
 {"type":"run_started","data":{}}
 {"type":"node_evaluated","data":{"metric":0.73125}}
@@ -332,23 +446,25 @@ mod tests {
         assert_eq!(campaigns.len(), 1);
         assert_eq!(campaigns[0].id, "external-rts");
         assert_eq!(campaigns[0].goal, "Compare two openings");
-        let state = details(&campaigns[0]);
+        let mut history = History::default();
+        let state = history.scan(&campaigns[0]);
         assert_eq!(state.last_event, Some("Кампания завершена"));
         assert_eq!(state.report.unwrap().verdict, "Same score on new maps");
 
         journal.push(b'\n');
         fs::write(&path, journal).unwrap();
-        let state = details(&campaigns[0]);
+        let state = history.scan(&campaigns[0]);
         assert_eq!(state.last_event, Some("Кампания открыта"));
         assert!(state.report.is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
-    fn replays_are_listed_only_for_evaluated_attempts_and_within_the_node() {
+    fn replay_history_keeps_old_results_and_rejects_late_attempts_and_tombstones() {
         let run = std::env::temp_dir().join(format!("rts-artifacts-{}", std::process::id()));
         let node = run.join("nodes/node_0");
-        fs::create_dir_all(&node).unwrap();
+        let manifests = node.join("replays/manifests");
+        fs::create_dir_all(&manifests).unwrap();
         fs::write(node.join("game.rtsr"), b"fixture").unwrap();
         fs::write(run.join("nodes/other.rtsr"), b"fixture").unwrap();
         fs::write(
@@ -360,19 +476,55 @@ mod tests {
         )
         .unwrap();
         let events = run.join("events.jsonl");
-        let evaluated = r#"{"type":"node_evaluated","data":{"node_id":0}}"#;
-        fs::write(&events, format!("{evaluated}\n")).unwrap();
-        let state = read_details(&events).unwrap();
-        assert_eq!(
-            state.replays,
-            [ReplayArtifact {
-                label: "Allied".into(),
-                path: node.join("game.rtsr")
-            }]
+        let evaluated =
+            r#"{"type":"node_evaluated","data":{"node_id":0,"generation":0,"metric":1}}"#;
+        let mut journal = format!("{evaluated}\n");
+        let noise = format!(
+            "{{\"type\":\"log\",\"data\":{{\"msg\":\"{}\"}}}}\n",
+            "x".repeat(4096)
         );
-        let retry = r#"{"type":"node_eval_started","data":{"node_id":0}}"#;
-        fs::write(&events, format!("{evaluated}\n{retry}\n")).unwrap();
-        assert!(read_details(&events).unwrap().replays.is_empty());
+        journal.push_str(&noise.repeat(160));
+        fs::write(&events, &journal).unwrap();
+        let mut history = History::default();
+        let campaign = Campaign {
+            id: "fixture".into(),
+            path: run.clone(),
+            goal: String::new(),
+        };
+        assert!(history.scan(&campaign).loading);
+        let state = history.scan(&campaign);
+        assert_eq!(state.replays.len(), 1);
+        assert_eq!(
+            state.replays[0].path(),
+            Some(node.join("game.rtsr").canonicalize().unwrap())
+        );
+
+        let retry = r#"{"type":"node_reset","data":{"node_id":0,"generation":0}}"#;
+        journal.push_str(&format!("{retry}\n{evaluated}\n"));
+        fs::write(&events, &journal).unwrap();
+        assert!(history.scan(&campaign).replays.is_empty());
+
+        let id = "0011223344556677889900aabbccddee";
+        let selected = serde_json::json!({"schema":1,"publication_id":id,"artifacts":[{
+            "format":"rts-vox/rtslab01", "kind":"replay", "label":"Retry", "path":"game.rtsr",
+            "wire_checksum":"0011223344556677"
+        }]});
+        fs::write(manifests.join(format!("{id}.json")), selected.to_string()).unwrap();
+        let receipt = serde_json::json!({"type":"node_evaluated","data":{
+            "node_id":0,"generation":1,"metric":1,
+            "stdout_tail":serde_json::json!({"artifact_manifest_id":id}).to_string()
+        }});
+        journal.push_str(&format!("{receipt}\n{evaluated}\n"));
+        fs::write(&events, &journal).unwrap();
+        let state = history.scan(&campaign);
+        assert_eq!(state.replays.len(), 1);
+        assert_eq!(state.replays[0].label, "№0 · Retry");
+        assert_eq!(state.replays[0].wire_checksum, Some(0x0011223344556677));
+
+        let tombstone = r#"{"type":"node_tombstoned","data":{"node_ids":[0]}}"#;
+        journal.push_str(&format!("{tombstone}\n{receipt}\n"));
+        fs::write(&events, &journal).unwrap();
+        assert!(history.scan(&campaign).replays.is_empty());
         fs::remove_dir_all(run).unwrap();
     }
 

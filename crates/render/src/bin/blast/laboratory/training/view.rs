@@ -690,6 +690,10 @@ fn campaigns(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: b
                 text(p, t, "Читаю журнал кампании…", 13., theme::MUTED);
                 return;
             };
+            if details.loading {
+                text(p, t, "Читаю журнал кампании…", 13., theme::MUTED);
+                return;
+            }
             if let Some(status) = details.last_event {
                 text(p, t, status, 13., theme::LAVENDER);
             }

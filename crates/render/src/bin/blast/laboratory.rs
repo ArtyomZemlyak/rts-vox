@@ -470,8 +470,8 @@ impl Laboratory {
     pub fn play_loaded_recording(&mut self, path: &str, sim: &BlastRange) -> Result<(), String> {
         self.replay.play_loaded(std::path::Path::new(path), sim)
     }
-    fn open_training_replay(&mut self, path: &std::path::Path) -> Result<(), String> {
-        self.replay.open_file(path)?;
+    fn open_training_replay(&mut self, path: &std::path::Path, checksum: Option<u64>) -> Result<(), String> {
+        self.replay.open_verified_file(path, checksum)?;
         let (start, end) = self.replay.bounds().ok_or("Запись недоступна")?;
         let tick = if self.training_capture && std::env::var_os("RTS_ML_CAPTURE_REPLAY_END").is_some() {
             end

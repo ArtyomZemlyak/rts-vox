@@ -110,7 +110,7 @@ pub(super) struct BattleFollow {
 struct Scan {
     history: Option<std::io::Result<Vec<Entry>>>,
     campaigns: Option<std::io::Result<Vec<campaign::Campaign>>>,
-    campaign_details: Option<(String, campaign::Details)>,
+    campaign_details: Option<(String, campaign::Details, campaign::History)>,
     selected: Option<Delta>,
     pinned: Option<Delta>,
 }
@@ -138,7 +138,7 @@ pub struct Training {
     spatial_follow: bool,
     spatial_loaded: Option<PathBuf>,
     pending_battle: Option<BattleRequest>,
-    pending_replay: Option<PathBuf>,
+    pending_replay: Option<campaign::ReplayArtifact>,
     child: Option<(Child, PathBuf)>,
     child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
@@ -149,6 +149,7 @@ pub struct Training {
     campaign_page: usize,
     campaign_id: Option<String>,
     campaign_details: Option<campaign::Details>,
+    campaign_history: Option<campaign::History>,
     last_campaign_scan: Option<Instant>,
     child_exits: BTreeMap<PathBuf, ExitStatus>,
     stopping: bool,
@@ -232,6 +233,7 @@ impl Training {
             campaign_page: 0,
             campaign_id: None,
             campaign_details: None,
+            campaign_history: None,
             last_campaign_scan: None,
             child_exits: BTreeMap::new(),
             stopping: false,
@@ -548,6 +550,9 @@ impl Training {
                         .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
             });
             let campaign_id = self.campaign_id.clone();
+            let mut campaign_history = campaign_root.as_ref()
+                .and_then(|_| self.campaign_history.take())
+                .unwrap_or_default();
             let repo = self.repo.clone();
             if campaign_root.is_some() {
                 self.last_campaign_scan = Some(now);
@@ -580,7 +585,7 @@ impl Training {
                                 .find(|item| Some(&item.id) == campaign_id.as_ref())
                                 .or_else(|| items.first())
                         })
-                        .map(|item| (item.id.clone(), campaign::details(item)));
+                        .map(|item| (item.id.clone(), campaign_history.scan(item), campaign_history));
                     let _ = sender.send(Scan {
                         campaigns,
                         campaign_details,
@@ -623,12 +628,16 @@ impl Training {
                 }
             }
         }
-        if let Some((id, details)) = update.campaign_details {
-            if self.campaign_id.as_ref() == Some(&id)
-                && self.campaign_details.as_ref() != Some(&details)
-            {
-                self.campaign_details = Some(details);
-                changed = true;
+        if let Some((id, details, history)) = update.campaign_details {
+            if self.campaign_id.as_ref() == Some(&id) {
+                self.campaign_history = Some(history);
+                if details.loading {
+                    self.last_campaign_scan = None;
+                }
+                if self.campaign_details.as_ref() != Some(&details) {
+                    self.campaign_details = Some(details);
+                    changed = true;
+                }
             }
         }
         match update.history {
@@ -1035,6 +1044,7 @@ impl Training {
                     .filter(|item| self.campaign_id.as_ref() != Some(&item.id)) {
                     self.campaign_id = Some(item.id.clone());
                     self.campaign_details = None;
+                    self.campaign_history = None;
                     self.last_campaign_scan = None;
                     self.last_poll = None;
                 }
@@ -1054,7 +1064,7 @@ impl Training {
                 let recording = self.campaign_details.as_ref()
                     .and_then(|details| details.replays.get(index))
                     .ok_or("Запись боя больше не доступна")?;
-                self.pending_replay = Some(recording.path.clone());
+                self.pending_replay = Some(recording.clone());
             }
             Action::Stop => {
                 if self.child.is_some() {
@@ -1826,8 +1836,10 @@ pub fn update(
             dirty = true;
         }
     }
-    if let Some(path) = training.pending_replay.take() {
-        match lab.open_training_replay(&path) {
+    if let Some(recording) = training.pending_replay.take() {
+        let opened = recording.path().ok_or_else(|| "Запись боя больше не доступна".to_string())
+            .and_then(|path| lab.open_training_replay(&path, recording.wire_checksum));
+        match opened {
             Ok(()) => return,
             Err(error) => {
                 training.notice = error;
@@ -1900,7 +1912,7 @@ pub fn update(
                     return;
                 }
             } else {
-                training.fixture_focus = training.campaign_details.is_some();
+                training.fixture_focus = training.campaign_details.as_ref().is_some_and(|details| !details.loading);
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
             if training.selected.caught_up && training.battle_checkpoint(None).is_some() {

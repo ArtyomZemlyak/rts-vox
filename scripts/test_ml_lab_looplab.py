@@ -357,10 +357,13 @@ class HostScoreTests(unittest.TestCase):
                 encoding="utf-8",
             )
             for side in ("Allied", "Enemy"):
-                (staging / f"{side}.rtsr").write_bytes(side.encode())
+                (staging / f"{side}.rtsr").write_bytes(b"RTSLAB01" + side.encode().ljust(40, b" ") + bytes(8))
             producer = {"worker_sha256": "worker", "model_sha256": "model"}
-            self.assertTrue(host.publish_replays(workspace, staging, report, producer, 42))
+            publication_id = host.publish_replays(workspace, staging, report, producer, 42)
+            self.assertIsNotNone(publication_id)
             payload = json.loads((workspace / "looplab-artifacts.json").read_bytes())
+            self.assertEqual(payload["publication_id"], publication_id)
+            self.assertEqual(json.loads((workspace / "replays" / "manifests" / f"{publication_id}.json").read_bytes()), payload)
             self.assertEqual(payload["producer"], producer)
             for entry, result in zip(payload["artifacts"], (1, -1)):
                 self.assertEqual(entry["format"], "rts-vox/rtslab01")
@@ -368,6 +371,20 @@ class HostScoreTests(unittest.TestCase):
                 self.assertEqual(entry["scope"]["seed"], 42)
                 self.assertEqual(entry["metrics"]["win"], result)
                 self.assertEqual(host.digest(workspace / entry["path"]), entry["sha256"])
+                self.assertEqual(entry["wire_checksum"], "0000000000000000")
+
+    def test_incomplete_replay_pair_does_not_publish_a_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            staging = workspace / "staging"
+            staging.mkdir()
+            report = workspace / "scores.csv"
+            report.write_text("split,arena,side,win,score\nHOLDOUT,Ridge,Allied,1,100.00\n", encoding="utf-8")
+            for side in ("Allied", "Enemy"):
+                (staging / f"{side}.rtsr").write_bytes(b"RTSLAB01" + bytes(40))
+            self.assertIsNone(host.publish_replays(workspace, staging, report, {}, 42))
+            self.assertFalse((workspace / "looplab-artifacts.json").exists())
+            self.assertTrue((staging / "Allied.rtsr").is_file())
 
     def test_walking_score_uses_only_finite_holdout_rows(self):
         with tempfile.TemporaryDirectory() as temporary:

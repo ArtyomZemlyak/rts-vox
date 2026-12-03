@@ -634,57 +634,72 @@ pub(super) fn read_delta(
 }
 
 fn read_events(delta: &mut Delta) -> io::Result<()> {
-    const BATCH_BYTES: usize = 512 * 1024;
-    const MAX_LINE_BYTES: usize = 128 * 1024;
     let mut file = File::open(delta.path.join("events.jsonl"))?;
+    let batch = read_journal(&mut file, delta.cursor)?;
+    delta.restarted = batch.restarted;
+    delta.cursor = batch.cursor;
+    delta.caught_up = batch.caught_up;
+    delta.events = batch.events;
+    delta.error = batch.error;
+    Ok(())
+}
+
+pub(super) struct JournalBatch<T> {
+    pub cursor: JournalCursor,
+    pub restarted: bool,
+    pub caught_up: bool,
+    pub events: Vec<T>,
+    pub error: Option<String>,
+}
+
+pub(super) fn read_journal<T: serde::de::DeserializeOwned>(
+    file: &mut File,
+    mut cursor: JournalCursor,
+) -> io::Result<JournalBatch<T>> {
+    const BATCH_BYTES: u64 = 512 * 1024;
+    const MAX_LINE_BYTES: usize = 128 * 1024;
     let original_size = file.metadata()?.len();
-    if original_size < delta.cursor.offset
-        || tail_at(&mut file, delta.cursor.offset)? != delta.cursor.tail
-    {
-        delta.restarted = true;
-        delta.cursor = JournalCursor::default();
+    let restarted = original_size < cursor.offset || tail_at(file, cursor.offset)? != cursor.tail;
+    if restarted {
+        cursor = JournalCursor::default();
     }
-    file.seek(SeekFrom::Start(delta.cursor.offset))?;
+    file.seek(SeekFrom::Start(cursor.offset))?;
     let mut bytes = Vec::new();
-    (&mut file)
-        .take(BATCH_BYTES as u64)
-        .read_to_end(&mut bytes)?;
+    (&mut *file).take(BATCH_BYTES).read_to_end(&mut bytes)?;
     let mut consumed = 0;
+    let mut events = Vec::new();
+    let mut error = None;
     for _ in 0..2_048 {
         let remaining = &bytes[consumed..];
         let newline = remaining.iter().position(|byte| *byte == b'\n');
-        if !delta.cursor.skipping && newline.is_none() && remaining.len() <= MAX_LINE_BYTES {
+        if !cursor.skipping && newline.is_none() && remaining.len() <= MAX_LINE_BYTES {
             break;
         }
         let len = newline.map_or(remaining.len(), |end| end + 1);
         if len == 0 {
             break;
         }
-        let position = delta.cursor.offset + consumed as u64;
-        if !delta.cursor.skipping {
+        let position = cursor.offset + consumed as u64;
+        if !cursor.skipping {
             if len > MAX_LINE_BYTES {
-                delta.error = Some(format!(
-                    "Пропущена слишком длинная запись на позиции {position}"
-                ));
+                error = Some(format!("Пропущена слишком длинная запись на позиции {position}"));
             } else {
                 match serde_json::from_slice(&remaining[..len]) {
-                    Ok(event) => delta.events.push(event),
+                    Ok(event) => events.push(event),
                     Err(_) => {
-                        delta.error = Some(format!(
-                            "Пропущена повреждённая запись на позиции {position}"
-                        ))
+                        error = Some(format!("Пропущена повреждённая запись на позиции {position}"));
                     }
                 }
             }
         }
-        delta.cursor.skipping = newline.is_none();
+        cursor.skipping = newline.is_none();
         consumed += len;
     }
-    delta.cursor.offset += consumed as u64;
-    delta.cursor.tail = tail_at(&mut file, delta.cursor.offset)?;
-    delta.caught_up = original_size <= delta.cursor.offset + (bytes.len() - consumed) as u64
+    cursor.offset += consumed as u64;
+    cursor.tail = tail_at(file, cursor.offset)?;
+    let caught_up = original_size <= cursor.offset + (bytes.len() - consumed) as u64
         && !bytes[consumed..].contains(&b'\n');
-    Ok(())
+    Ok(JournalBatch { cursor, restarted, caught_up, events, error })
 }
 
 fn tail_at(file: &mut File, offset: u64) -> io::Result<[u8; 32]> {

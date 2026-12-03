@@ -366,11 +366,17 @@ impl Replay {
         let path = paths.swap_remove(index);
         self.open_file(&path)
     }
-    pub(super) fn open_file(&mut self, path: &std::path::Path) -> Result<String, String> {
+    fn open_file(&mut self, path: &std::path::Path) -> Result<String, String> {
+        self.open_verified_file(path, None)
+    }
+    pub(super) fn open_verified_file(&mut self, path: &std::path::Path, checksum: Option<u64>) -> Result<String, String> {
         if self.recording {
             return Err("Сначала остановите запись".into());
         }
         let bytes = crate::snapshot_file::read_file(path, MAX_FILE).map_err(|e| e.to_string())?;
+        if checksum.is_some_and(|value| !bytes.ends_with(&value.to_le_bytes())) {
+            return Err("Файл записи не совпадает с опубликованным артефактом".into());
+        }
         let tape = Tape::decode(&bytes).ok_or("Файл записи повреждён или несовместим")?;
         self.cache_enabled = tape.snapshot.len() <= CACHE_BYTES;
         self.tape = Some(tape);
@@ -649,6 +655,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("rts-loaded-replay-{}.rtsr", std::process::id()));
         std::fs::write(&path, &bytes).unwrap();
         let mut replay = Replay::default();
+        let published = u64::from_le_bytes(bytes[bytes.len() - 8..].try_into().unwrap());
+        assert!(replay.open_verified_file(&path, Some(published ^ 1)).is_err());
+        assert!(replay.bounds().is_none());
+        replay.open_verified_file(&path, Some(published)).unwrap();
         assert!(replay.play_loaded(&path, &original).is_err(), "a different tick/world must be rejected");
         let mut loaded = BlastRange::restore(original.config, &initial).unwrap();
         loaded.set_navigation_workers(2);
