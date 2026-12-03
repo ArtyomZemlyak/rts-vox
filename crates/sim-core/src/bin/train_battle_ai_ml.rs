@@ -54,6 +54,7 @@
 //!   Add `--meta-order-resume=<dir>` to reuse those states in a terminal action table.
 //!   Add `--meta-order-end-hash` to report exact end-state hashes for action tables.
 //!   Add `--meta-order-context` to include initial policy features in the candidate descriptor table.
+//!   Add `--meta-contact-trials` with a sparse opening plan to label one replacement after firing.
 //!   Add `--meta-combined-orders` with `--meta-order-actions` to append four route-and-salvo choices.
 //!   Add `--meta-paired-flanks` with `--meta-combined-orders` to append two paired flank choices.
 //!   Add `--meta-reactive-flanks` with `--meta-combined-orders` to append four single-flank choices.
@@ -3755,7 +3756,12 @@ fn rollout_meta(args: &[String]) {
     let mut checkpoint_mode = None;
     let mut hash_end = false;
     let mut actor_trace = false;
+    let mut contact_trials = false;
     for path in &args[9..] {
+        if path == "--meta-contact-trials" {
+            contact_trials = true;
+            continue;
+        }
         if path == "--mixed-armies" {
             mixed_armies = true;
             continue;
@@ -3878,6 +3884,9 @@ fn rollout_meta(args: &[String]) {
     assert!(!partial_plan || action_plan.is_some(), "partial opening plans require --meta-order-plan");
     assert!(!preview || !checkpoints.is_empty(), "opening preview requires checkpoints");
     assert!(!actor_trace || preview, "opening actor traces require an opening preview");
+    assert!(!contact_trials || (action_table && action_plan.is_some() && checkpoints.is_empty()
+            && checkpoint_mode.is_none() && !hash_end),
+            "contact trials require an opening action plan and their own trace");
     assert!(!(hash_end || checkpoint_mode.is_some()) || (action_table && order_actions),
             "opening state hashes and saved checkpoints require an order action table");
     match checkpoint_mode.as_ref() {
@@ -3912,6 +3921,11 @@ fn rollout_meta(args: &[String]) {
     }
     if action_table {
         let plan = action_plan.map(|path| meta_opening_action_plan(path, &jobs, actions, partial_plan));
+        if contact_trials {
+            joint_actions::write_meta_contact_trials(&league, &jobs, trace_path, &plan.expect("opening plan"));
+            println!("META_CONTACT_TRIALS {} {actions}", jobs.len());
+            return;
+        }
         let store = checkpoint_mode.map(|mode| opening_checkpoints::Store::open(mode, args));
         write_meta_action_table(&league, &jobs, trace_path, &checkpoints, plan.as_deref(), preview, store.as_ref(), hash_end, actor_trace);
         return;

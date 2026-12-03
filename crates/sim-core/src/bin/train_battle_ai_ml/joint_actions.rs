@@ -7,6 +7,9 @@ mod context;
 mod forecast;
 #[path = "joint_contact_followup.rs"]
 mod followup;
+#[path = "meta_contact_trials.rs"]
+mod meta_contact_trials;
+pub(super) use meta_contact_trials::write_meta_contact_trials;
 
 const PAIRS_PER_STATE: usize = 4;
 const FEATURE_COUNT: usize = 4 + CONTACT_LINEAR_FEATURES + TGT_IN + 6;
