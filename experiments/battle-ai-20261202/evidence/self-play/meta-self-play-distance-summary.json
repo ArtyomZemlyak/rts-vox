@@ -1,0 +1,196 @@
+{
+  "run": "rts-vox-meta-self-play-distance-v1",
+  "generation": "e042f6a7f1422c404bac92fb72bc345ead5474a7a82b7e066c532d5ac736fa01",
+  "report": 30,
+  "raw_sha256": "4a715f561ef148f5248ce8b4fba17a514ad0cbd608fd30c22a536e95ca1dc4cc",
+  "tables_checked": 36,
+  "assets": {
+    "scorer": "ce9839d4548e52a8806f705afa8558fca687386503f5bf2d0a3b9c2f8da59bac",
+    "transfer_reader": "d2cc2af16ff0856243123a665134acc41853355a2c994a8c4dfdce6003f09a54",
+    "worker": "4e7ca6fafe056d16ceafb90a46b175201f90ab319226dfdc9a832a7125590902",
+    "policy": "3bf67c7832149de83aadf85deb024df8471b268009bc3110b19945c3f16d1f2a",
+    "archive": "a0f98ec09bd75060fa4101fb69ffff0b152412cf87ddc9b0563c93188d3cd594",
+    "runner": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "targets": "6b4d345dd3fef0c32590332a1ec7e39a7111a3ce6314a15e4dce7b5c4707a061",
+    "movement": "c6c5f622b96c60c0e301605241cbeb1d5820d25dd36cf47ad2f8af952a7bc78b",
+    "standoff": "d9da76a399c470a1ff9964bcc1eee7a6d00fa7fbf3dab21963e306d61648df70",
+    "opponent-salvo-v18-f3066975": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07"
+  },
+  "modes": [
+    "v18",
+    "distance-targets",
+    "distance-selfplay"
+  ],
+  "seeds": [
+    20264721,
+    20264722,
+    20264723
+  ],
+  "policy_files": {
+    "meta-distance-policy-v18.tsv": "d6386b191daa5e62bd56aafb3426aebcfe2a8ecaa2bc786b6862b94f84b1cbe9",
+    "meta-distance-policy-distance-targets.tsv": "be339b50742d3acb480691f0cbfb9a48eaeb05594c9114153fae6d6fb23ffdc3",
+    "meta-distance-policy-distance-selfplay.tsv": "ef565d39386c8a2d633505352333a5b6a0c7579624c8fdbd4666e2951389f887"
+  },
+  "summary": {
+    "games_per_arm": 120,
+    "points": {
+      "v18": 0.5,
+      "distance-targets": 0.45416666666666666,
+      "distance-selfplay": 0.45
+    },
+    "groups": {
+      "deployment": {
+        "approach": {
+          "v18": 0.5,
+          "distance-targets": 0.4083333333333333,
+          "distance-selfplay": 0.4
+        },
+        "close": {
+          "v18": 0.5,
+          "distance-targets": 0.5,
+          "distance-selfplay": 0.5
+        }
+      },
+      "family_deployment": {
+        "crossing/approach": {
+          "v18": 0.5,
+          "distance-targets": 0.4166666666666667,
+          "distance-selfplay": 0.4166666666666667
+        },
+        "crossing/close": {
+          "v18": 0.5,
+          "distance-targets": 0.5,
+          "distance-selfplay": 0.5
+        },
+        "open/approach": {
+          "v18": 0.5,
+          "distance-targets": 0.4166666666666667,
+          "distance-selfplay": 0.4166666666666667
+        },
+        "open/close": {
+          "v18": 0.5,
+          "distance-targets": 0.5,
+          "distance-selfplay": 0.5
+        },
+        "ridge/approach": {
+          "v18": 0.5,
+          "distance-targets": 0.4583333333333333,
+          "distance-selfplay": 0.4166666666666667
+        },
+        "ridge/close": {
+          "v18": 0.5,
+          "distance-targets": 0.5,
+          "distance-selfplay": 0.5
+        },
+        "shield/approach": {
+          "v18": 0.5,
+          "distance-targets": 0.4166666666666667,
+          "distance-selfplay": 0.4166666666666667
+        },
+        "shield/close": {
+          "v18": 0.5,
+          "distance-targets": 0.5,
+          "distance-selfplay": 0.5
+        },
+        "spider/approach": {
+          "v18": 0.5,
+          "distance-targets": 0.3333333333333333,
+          "distance-selfplay": 0.3333333333333333
+        },
+        "spider/close": {
+          "v18": 0.5,
+          "distance-targets": 0.5,
+          "distance-selfplay": 0.5
+        }
+      }
+    },
+    "comparisons": {
+      "all/distance-targets/v18": {
+        "delta_points": -0.04583333333333333,
+        "seeds": 15,
+        "exact_one_sided_p": 0.98046875,
+        "improved_games": 10,
+        "regressed_games": 17,
+        "p_holm": 1.0
+      },
+      "all/distance-selfplay/v18": {
+        "delta_points": -0.05,
+        "seeds": 15,
+        "exact_one_sided_p": 0.9892578125,
+        "improved_games": 10,
+        "regressed_games": 18,
+        "p_holm": 1.0
+      },
+      "all/distance-selfplay/distance-targets": {
+        "delta_points": -0.004166666666666667,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 1,
+        "p_holm": 1.0
+      },
+      "approach/distance-targets/v18": {
+        "delta_points": -0.09166666666666666,
+        "seeds": 15,
+        "exact_one_sided_p": 0.98046875,
+        "improved_games": 10,
+        "regressed_games": 17,
+        "p_holm": 1.0
+      },
+      "approach/distance-selfplay/v18": {
+        "delta_points": -0.1,
+        "seeds": 15,
+        "exact_one_sided_p": 0.9892578125,
+        "improved_games": 10,
+        "regressed_games": 18,
+        "p_holm": 1.0
+      },
+      "approach/distance-selfplay/distance-targets": {
+        "delta_points": -0.008333333333333333,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 1,
+        "p_holm": 1.0
+      },
+      "close/distance-targets/v18": {
+        "delta_points": 0.0,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "p_holm": 1.0
+      },
+      "close/distance-selfplay/v18": {
+        "delta_points": 0.0,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "p_holm": 1.0
+      },
+      "close/distance-selfplay/distance-targets": {
+        "delta_points": 0.0,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 0,
+        "regressed_games": 0,
+        "p_holm": 1.0
+      }
+    },
+    "selected_non_v18": {
+      "close": {
+        "v18": 0,
+        "distance-targets": 0,
+        "distance-selfplay": 0
+      },
+      "approach": {
+        "v18": 0,
+        "distance-targets": 60,
+        "distance-selfplay": 60
+      }
+    }
+  },
+  "cpu_seconds": 996.703125
+}

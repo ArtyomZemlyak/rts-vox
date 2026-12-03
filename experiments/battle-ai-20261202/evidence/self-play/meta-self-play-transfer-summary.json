@@ -1,0 +1,307 @@
+{
+  "run": "rts-vox-meta-self-play-transfer-v1",
+  "generation": "457879f6c76c2167ab2670ac6b3b0ec931a44c770923e21ccbae9f308ffb3b36",
+  "report": 30,
+  "raw_sha256": "ff7e312ee99674dc636d15709637476e4f276ea36ad6fb164b79688edc21a831",
+  "tables_checked": 72,
+  "assets": {
+    "scorer": "d2cc2af16ff0856243123a665134acc41853355a2c994a8c4dfdce6003f09a54",
+    "worker": "4e7ca6fafe056d16ceafb90a46b175201f90ab319226dfdc9a832a7125590902",
+    "policy": "3bf67c7832149de83aadf85deb024df8471b268009bc3110b19945c3f16d1f2a",
+    "archive": "a0f98ec09bd75060fa4101fb69ffff0b152412cf87ddc9b0563c93188d3cd594",
+    "runner": "15189c078e03e215400d0f3d32359a5f0a75eda023d16f44f7b193787eac805b",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199",
+    "targets": "6b4d345dd3fef0c32590332a1ec7e39a7111a3ce6314a15e4dce7b5c4707a061",
+    "movement": "c6c5f622b96c60c0e301605241cbeb1d5820d25dd36cf47ad2f8af952a7bc78b",
+    "standoff": "d9da76a399c470a1ff9964bcc1eee7a6d00fa7fbf3dab21963e306d61648df70",
+    "opponent-salvo-v18-f3066975": "cbc078aeed0e248ceec1438b7b05239c1bb5ba16d81b6e1d6757781e15543c07"
+  },
+  "modes": [
+    "rules-rules",
+    "v18-rules",
+    "selfplay-rules",
+    "v18-v18",
+    "selfplay-v18",
+    "committed-v18",
+    "rules-v18"
+  ],
+  "seeds": [
+    20264701,
+    20264702,
+    20264703
+  ],
+  "summary": {
+    "games_per_arm": 120,
+    "points": {
+      "rules-rules": 0.5,
+      "v18-rules": 0.5625,
+      "selfplay-rules": 0.44583333333333336,
+      "v18-v18": 0.5,
+      "selfplay-v18": 0.45,
+      "committed-v18": 0.5125,
+      "rules-v18": 0.4375
+    },
+    "groups": {
+      "deployment": {
+        "approach": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5916666666666667,
+          "selfplay-rules": 0.5166666666666667,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5166666666666667,
+          "committed-v18": 0.5333333333333333,
+          "rules-v18": 0.4083333333333333
+        },
+        "close": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5333333333333333,
+          "selfplay-rules": 0.375,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.38333333333333336,
+          "committed-v18": 0.49166666666666664,
+          "rules-v18": 0.4666666666666667
+        }
+      },
+      "family_deployment": {
+        "crossing/approach": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5416666666666666,
+          "selfplay-rules": 0.375,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.75,
+          "committed-v18": 0.8333333333333334,
+          "rules-v18": 0.4583333333333333
+        },
+        "crossing/close": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.625,
+          "selfplay-rules": 0.3333333333333333,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.375,
+          "committed-v18": 0.375,
+          "rules-v18": 0.375
+        },
+        "open/approach": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5833333333333334,
+          "selfplay-rules": 0.5,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5,
+          "committed-v18": 0.5,
+          "rules-v18": 0.4166666666666667
+        },
+        "open/close": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5,
+          "selfplay-rules": 0.4166666666666667,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.4166666666666667,
+          "committed-v18": 0.5,
+          "rules-v18": 0.5
+        },
+        "ridge/approach": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5,
+          "selfplay-rules": 0.5,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5,
+          "committed-v18": 0.5,
+          "rules-v18": 0.5
+        },
+        "ridge/close": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.4166666666666667,
+          "selfplay-rules": 0.3333333333333333,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.2916666666666667,
+          "committed-v18": 0.5833333333333334,
+          "rules-v18": 0.5833333333333334
+        },
+        "shield/approach": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.6666666666666666,
+          "selfplay-rules": 0.5833333333333334,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.4166666666666667,
+          "committed-v18": 0.4166666666666667,
+          "rules-v18": 0.3333333333333333
+        },
+        "shield/close": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.4583333333333333,
+          "selfplay-rules": 0.4583333333333333,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5,
+          "committed-v18": 0.5,
+          "rules-v18": 0.5416666666666666
+        },
+        "spider/approach": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.6666666666666666,
+          "selfplay-rules": 0.625,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.4166666666666667,
+          "committed-v18": 0.4166666666666667,
+          "rules-v18": 0.3333333333333333
+        },
+        "spider/close": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.6666666666666666,
+          "selfplay-rules": 0.3333333333333333,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.3333333333333333,
+          "committed-v18": 0.5,
+          "rules-v18": 0.3333333333333333
+        }
+      },
+      "composition": {
+        "standard": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.6083333333333333,
+          "selfplay-rules": 0.45,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.4,
+          "committed-v18": 0.5416666666666666,
+          "rules-v18": 0.39166666666666666
+        },
+        "mixed": {
+          "rules-rules": 0.5,
+          "v18-rules": 0.5166666666666667,
+          "selfplay-rules": 0.44166666666666665,
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5,
+          "committed-v18": 0.48333333333333334,
+          "rules-v18": 0.48333333333333334
+        }
+      }
+    },
+    "comparisons": {
+      "all/selfplay-rules/rules-rules": {
+        "delta_points": -0.05416666666666667,
+        "seeds": 15,
+        "exact_one_sided_p": 0.96435546875,
+        "improved_games": 15,
+        "regressed_games": 24,
+        "p_holm": 1.0
+      },
+      "all/selfplay-rules/v18-rules": {
+        "delta_points": -0.11666666666666667,
+        "seeds": 15,
+        "exact_one_sided_p": 0.995849609375,
+        "improved_games": 10,
+        "regressed_games": 26,
+        "p_holm": 1.0
+      },
+      "all/selfplay-v18/rules-v18": {
+        "delta_points": 0.0125,
+        "seeds": 15,
+        "exact_one_sided_p": 0.440673828125,
+        "improved_games": 17,
+        "regressed_games": 16,
+        "p_holm": 1.0
+      },
+      "all/selfplay-v18/v18-v18": {
+        "delta_points": -0.05,
+        "seeds": 15,
+        "exact_one_sided_p": 0.8822021484375,
+        "improved_games": 14,
+        "regressed_games": 19,
+        "p_holm": 1.0
+      },
+      "all/committed-v18/selfplay-v18": {
+        "delta_points": 0.0625,
+        "seeds": 15,
+        "exact_one_sided_p": 0.0380859375,
+        "improved_games": 12,
+        "regressed_games": 5,
+        "p_holm": 0.533203125
+      },
+      "approach/selfplay-rules/rules-rules": {
+        "delta_points": 0.016666666666666666,
+        "seeds": 15,
+        "exact_one_sided_p": 0.4267578125,
+        "improved_games": 12,
+        "regressed_games": 13,
+        "p_holm": 1.0
+      },
+      "approach/selfplay-rules/v18-rules": {
+        "delta_points": -0.075,
+        "seeds": 15,
+        "exact_one_sided_p": 0.9599609375,
+        "improved_games": 8,
+        "regressed_games": 14,
+        "p_holm": 1.0
+      },
+      "approach/selfplay-v18/rules-v18": {
+        "delta_points": 0.10833333333333334,
+        "seeds": 15,
+        "exact_one_sided_p": 0.111328125,
+        "improved_games": 14,
+        "regressed_games": 7,
+        "p_holm": 1.0
+      },
+      "approach/selfplay-v18/v18-v18": {
+        "delta_points": 0.016666666666666666,
+        "seeds": 15,
+        "exact_one_sided_p": 0.5,
+        "improved_games": 11,
+        "regressed_games": 10,
+        "p_holm": 1.0
+      },
+      "approach/committed-v18/selfplay-v18": {
+        "delta_points": 0.016666666666666666,
+        "seeds": 15,
+        "exact_one_sided_p": 0.5,
+        "improved_games": 4,
+        "regressed_games": 3,
+        "p_holm": 1.0
+      },
+      "close/selfplay-rules/rules-rules": {
+        "delta_points": -0.125,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 3,
+        "regressed_games": 11,
+        "p_holm": 1.0
+      },
+      "close/selfplay-rules/v18-rules": {
+        "delta_points": -0.15833333333333333,
+        "seeds": 15,
+        "exact_one_sided_p": 1.0,
+        "improved_games": 2,
+        "regressed_games": 12,
+        "p_holm": 1.0
+      },
+      "close/selfplay-v18/rules-v18": {
+        "delta_points": -0.08333333333333333,
+        "seeds": 15,
+        "exact_one_sided_p": 0.970703125,
+        "improved_games": 3,
+        "regressed_games": 9,
+        "p_holm": 1.0
+      },
+      "close/selfplay-v18/v18-v18": {
+        "delta_points": -0.11666666666666667,
+        "seeds": 15,
+        "exact_one_sided_p": 0.99609375,
+        "improved_games": 3,
+        "regressed_games": 9,
+        "p_holm": 1.0
+      },
+      "close/committed-v18/selfplay-v18": {
+        "delta_points": 0.10833333333333334,
+        "seeds": 15,
+        "exact_one_sided_p": 0.03125,
+        "improved_games": 8,
+        "regressed_games": 2,
+        "p_holm": 0.46875
+      }
+    }
+  },
+  "policy_files": {
+    "meta-transfer-policy-rules.tsv": "cb5fa04fa3a8c424dea8ae740f99b91e6e71631f228a45ed9dc1055b2000305f",
+    "meta-transfer-policy-v18.tsv": "d6386b191daa5e62bd56aafb3426aebcfe2a8ecaa2bc786b6862b94f84b1cbe9",
+    "meta-transfer-policy-selfplay.tsv": "d4f06e9bacb5ef799881f77eb31f7200f030e2ccbc652a535bc6dc1a584c36c0"
+  },
+  "cpu_seconds": 2093.640625
+}

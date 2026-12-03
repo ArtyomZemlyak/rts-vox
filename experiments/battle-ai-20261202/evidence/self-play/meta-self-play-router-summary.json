@@ -1,0 +1,353 @@
+{
+  "run": "rts-vox-meta-self-play-router-v1",
+  "generation": "d29851b5a936ff4b3bbcbfab54a7b4ac23ed290fdac7d0997e82de72c331cef6",
+  "report": 31,
+  "raw_sha256": "2bca1c5e0738d02b736d5ab546009ec2fe505750c5cce3aa3c910cdfa9da51ad",
+  "tables_checked": 0,
+  "assets": {
+    "scorer": "825aaf4964795a8a3bc1b3f943b4a9ded0ca33113e99437eaa524d1918d83c67",
+    "source": "ff7e312ee99674dc636d15709637476e4f276ea36ad6fb164b79688edc21a831",
+    "reader": "d2cc2af16ff0856243123a665134acc41853355a2c994a8c4dfdce6003f09a54",
+    "solver": "02748d66ba5072de0e27c1cf80093b7bddb08cb54a5aa5fb93a55f4222368232",
+    "audit": "daa967fbc880366c5d29ff7b37d00aaa208252815c7fd88b708d346379d74199"
+  },
+  "modes": [
+    "v18-v18",
+    "selfplay-v18",
+    "committed-v18",
+    "distance-gate",
+    "learned-net",
+    "learned-risk",
+    "oracle"
+  ],
+  "policies": [
+    "v18-v18",
+    "selfplay-v18",
+    "committed-v18"
+  ],
+  "timing": {
+    "timing": {
+      "device": "cpu",
+      "warmed_median_ms": {
+        "cpu": 0.20549999317154288,
+        "cuda": 1.5285000117728487
+      },
+      "coefficient_parity": true
+    },
+    "examples": 120,
+    "improvements": [
+      14,
+      15
+    ],
+    "regressions": [
+      19,
+      13
+    ]
+  },
+  "reports": {
+    "seed": {
+      "points": {
+        "v18-v18": 0.5,
+        "selfplay-v18": 0.45,
+        "committed-v18": 0.5125,
+        "distance-gate": 0.5166666666666667,
+        "learned-net": 0.48333333333333334,
+        "learned-risk": 0.5,
+        "oracle": 0.6166666666666667
+      },
+      "selected": {
+        "v18-v18": {
+          "v18-v18": 120,
+          "selfplay-v18": 0,
+          "committed-v18": 0
+        },
+        "selfplay-v18": {
+          "v18-v18": 0,
+          "selfplay-v18": 120,
+          "committed-v18": 0
+        },
+        "committed-v18": {
+          "v18-v18": 0,
+          "selfplay-v18": 0,
+          "committed-v18": 120
+        },
+        "distance-gate": {
+          "v18-v18": 60,
+          "selfplay-v18": 0,
+          "committed-v18": 60
+        },
+        "learned-net": {
+          "v18-v18": 67,
+          "selfplay-v18": 13,
+          "committed-v18": 40
+        },
+        "learned-risk": {
+          "v18-v18": 109,
+          "selfplay-v18": 1,
+          "committed-v18": 10
+        },
+        "oracle": {
+          "v18-v18": 102,
+          "selfplay-v18": 14,
+          "committed-v18": 4
+        }
+      },
+      "deployment": {
+        "approach": {
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5166666666666667,
+          "committed-v18": 0.5333333333333333,
+          "distance-gate": 0.5333333333333333,
+          "learned-net": 0.4666666666666667,
+          "learned-risk": 0.5,
+          "oracle": 0.6916666666666667
+        },
+        "close": {
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.38333333333333336,
+          "committed-v18": 0.49166666666666664,
+          "distance-gate": 0.5,
+          "learned-net": 0.5,
+          "learned-risk": 0.5,
+          "oracle": 0.5416666666666666
+        }
+      },
+      "comparisons": {
+        "learned-net/v18-v18": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 15,
+          "exact_one_sided_p": 0.84375,
+          "improved_games": 6,
+          "regressed_games": 8,
+          "p_holm": 1.0
+        },
+        "learned-net/distance-gate": {
+          "delta_points": -0.03333333333333333,
+          "seeds": 15,
+          "exact_one_sided_p": 0.96875,
+          "improved_games": 3,
+          "regressed_games": 7,
+          "p_holm": 1.0
+        },
+        "learned-risk/v18-v18": {
+          "delta_points": 0.0,
+          "seeds": 15,
+          "exact_one_sided_p": 0.75,
+          "improved_games": 1,
+          "regressed_games": 1,
+          "p_holm": 1.0
+        },
+        "learned-risk/distance-gate": {
+          "delta_points": -0.016666666666666666,
+          "seeds": 15,
+          "exact_one_sided_p": 0.84375,
+          "improved_games": 9,
+          "regressed_games": 12,
+          "p_holm": 1.0
+        }
+      }
+    },
+    "family": {
+      "points": {
+        "v18-v18": 0.5,
+        "selfplay-v18": 0.45,
+        "committed-v18": 0.5125,
+        "distance-gate": 0.5166666666666667,
+        "learned-net": 0.475,
+        "learned-risk": 0.49166666666666664,
+        "oracle": 0.6166666666666667
+      },
+      "selected": {
+        "v18-v18": {
+          "v18-v18": 120,
+          "selfplay-v18": 0,
+          "committed-v18": 0
+        },
+        "selfplay-v18": {
+          "v18-v18": 0,
+          "selfplay-v18": 120,
+          "committed-v18": 0
+        },
+        "committed-v18": {
+          "v18-v18": 0,
+          "selfplay-v18": 0,
+          "committed-v18": 120
+        },
+        "distance-gate": {
+          "v18-v18": 60,
+          "selfplay-v18": 0,
+          "committed-v18": 60
+        },
+        "learned-net": {
+          "v18-v18": 72,
+          "selfplay-v18": 20,
+          "committed-v18": 28
+        },
+        "learned-risk": {
+          "v18-v18": 104,
+          "selfplay-v18": 12,
+          "committed-v18": 4
+        },
+        "oracle": {
+          "v18-v18": 102,
+          "selfplay-v18": 14,
+          "committed-v18": 4
+        }
+      },
+      "deployment": {
+        "approach": {
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.5166666666666667,
+          "committed-v18": 0.5333333333333333,
+          "distance-gate": 0.5333333333333333,
+          "learned-net": 0.45,
+          "learned-risk": 0.48333333333333334,
+          "oracle": 0.6916666666666667
+        },
+        "close": {
+          "v18-v18": 0.5,
+          "selfplay-v18": 0.38333333333333336,
+          "committed-v18": 0.49166666666666664,
+          "distance-gate": 0.5,
+          "learned-net": 0.5,
+          "learned-risk": 0.5,
+          "oracle": 0.5416666666666666
+        }
+      },
+      "comparisons": {
+        "learned-net/v18-v18": {
+          "delta_points": -0.025,
+          "seeds": 15,
+          "exact_one_sided_p": 0.96875,
+          "improved_games": 7,
+          "regressed_games": 10,
+          "p_holm": 1.0
+        },
+        "learned-net/distance-gate": {
+          "delta_points": -0.041666666666666664,
+          "seeds": 15,
+          "exact_one_sided_p": 0.96875,
+          "improved_games": 2,
+          "regressed_games": 7,
+          "p_holm": 1.0
+        },
+        "learned-risk/v18-v18": {
+          "delta_points": -0.008333333333333333,
+          "seeds": 15,
+          "exact_one_sided_p": 1.0,
+          "improved_games": 2,
+          "regressed_games": 3,
+          "p_holm": 1.0
+        },
+        "learned-risk/distance-gate": {
+          "delta_points": -0.025,
+          "seeds": 15,
+          "exact_one_sided_p": 0.859375,
+          "improved_games": 8,
+          "regressed_games": 12,
+          "p_holm": 1.0
+        }
+      }
+    }
+  },
+  "weights": [
+    [
+      -237,
+      -155,
+      294,
+      -155,
+      294,
+      0,
+      0,
+      -193,
+      -530,
+      -1011,
+      -1023,
+      236,
+      854,
+      130
+    ],
+    [
+      346,
+      249,
+      378,
+      249,
+      378,
+      0,
+      0,
+      -349,
+      -394,
+      -649,
+      -848,
+      497,
+      492,
+      -206
+    ],
+    [
+      583,
+      404,
+      84,
+      404,
+      84,
+      0,
+      0,
+      -156,
+      136,
+      362,
+      175,
+      261,
+      -362,
+      -336
+    ],
+    [
+      15,
+      180,
+      166,
+      180,
+      166,
+      0,
+      0,
+      -266,
+      -349,
+      -518,
+      -330,
+      25,
+      743,
+      -706
+    ],
+    [
+      328,
+      377,
+      273,
+      377,
+      273,
+      0,
+      0,
+      -213,
+      -285,
+      -782,
+      -883,
+      658,
+      783,
+      -282
+    ],
+    [
+      313,
+      196,
+      106,
+      196,
+      106,
+      0,
+      0,
+      53,
+      65,
+      -264,
+      -553,
+      633,
+      40,
+      424
+    ]
+  ],
+  "threshold": 0.03,
+  "harm_cost": 1.5
+}
