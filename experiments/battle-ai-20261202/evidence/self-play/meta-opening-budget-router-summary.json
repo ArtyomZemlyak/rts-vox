@@ -1,0 +1,1006 @@
+{
+  "master_commit": "a559233701025ebc02c335bb459ce8b55a6f068c",
+  "looplab": {
+    "labels": {
+      "run_id": "rts-vox-meta-budget-labels-v1",
+      "generation": "5ed17476709831549f12e48459e0207d91a7ed121a72c5d3fa530520f4d482de",
+      "inject": {
+        "command_id": "cmd_67ec9f27870dbbc15a75104eeea1864c",
+        "event_seq": 8
+      },
+      "final_report_seq": 30,
+      "report_http_status": 200,
+      "raw_index": "meta-opening-budget-labels-index.json",
+      "raw_sha256": "7e714ea532f40974c7caa2e357b63c3ea4e06393f2aa1af7025fc380afa8bde5",
+      "verified_tables": 162
+    },
+    "audit": {
+      "run_id": "rts-vox-meta-budget-replay-audit-v1",
+      "generation": "927249cee2e243012d13e06bf99143ab74f1f276f88cd33ea8f449da189a5316",
+      "inject": {
+        "command_id": "cmd_52258736f281d509bcbaa3ae173a027e",
+        "event_seq": 8
+      },
+      "final_report_seq": 30,
+      "report_http_status": 200,
+      "raw_index": "meta-opening-budget-replay-audit-index.json",
+      "raw_sha256": "fdde2b96e2328b28ae4decb8e0c838a9f21a9ab64b8b1438aef8d9bc3f9e2b91",
+      "verified_tables": 38
+    },
+    "fit": {
+      "run_id": "rts-vox-meta-budget-router-v1",
+      "generation": "4793993551e279b118ed1f8d92f0709ec24a3740978dc7dcbc63a07a8041b220",
+      "inject": {
+        "command_id": "cmd_9962b79e12d8387df61e5cc19da1fbdf",
+        "event_seq": 8
+      },
+      "final_report_seq": 31,
+      "report_http_status": 200,
+      "raw_index": "meta-opening-budget-router-index.json",
+      "raw_sha256": "92041c60e7b6f5a7a52cc4a2c1413ce95d59855158c21f546f2c14df76eee2cb",
+      "verified_tables": 0
+    }
+  },
+  "label_coverage": {
+    "already_resolved_previews": 637,
+    "simulated_previews": 659,
+    "archived_previews": 144,
+    "v18/prior": 648,
+    "v18/resolved": 13,
+    "v18/simulated": 32,
+    "reused_ticks": 12800,
+    "salvo/prior": 648,
+    "salvo/simulated": 45,
+    "salvo-or-pressure/prior": 643,
+    "salvo-or-pressure/same-policy": 22,
+    "salvo-or-pressure/simulated": 28
+  },
+  "cpu_label_seconds": 1428.765625,
+  "checkpoint_audit": {
+    "verified_rows": 32,
+    "outcome_changes": 0,
+    "different_scores": 0
+  },
+  "checkpoint_guard": {
+    "smoke_sha256": "7668acb9a9a266d10956de12b4f93b6d7ae1e68b60794b8a0b4022dfff96a52e",
+    "tests_sha256": "2a93c01d327c122a28ba154b1e8da264ee78000a83f4ec04398889f5987c6e66",
+    "worker_sha256": "a35acdcaa2c1a634fab5d03050aafc8d539719b7852a07e913cc3bed3d07e950",
+    "cases": [
+      {
+        "family": "shield",
+        "matched_hashes": 2,
+        "checkpoint": 400,
+        "manifest_aliases": 0,
+        "preview": {
+          "table": "sparse-opening-20264761-standard-shield-preview.tsv",
+          "sha256": "bca3ae7d103467cf7866d3e414b4ede1bfce82b2e2d84d8713eb450e0509697b",
+          "rows": 2,
+          "cpu_seconds": 6.484375,
+          "wall_seconds": 5.332165600004373,
+          "checkpoint_ticks_reused": 0
+        },
+        "plain": {
+          "table": "sparse-opening-20264761-standard-shield-plain.tsv",
+          "sha256": "14e809cc7d67c3a67b4cf7a52f5db578fde2f2ec6b8294662d5f6bc228760fb7",
+          "rows": 2,
+          "cpu_seconds": 8.40625,
+          "wall_seconds": 7.301365599996643
+        },
+        "resumed": {
+          "table": "sparse-opening-20264761-standard-shield-resume.tsv",
+          "sha256": "14e809cc7d67c3a67b4cf7a52f5db578fde2f2ec6b8294662d5f6bc228760fb7",
+          "rows": 2,
+          "cpu_seconds": 8.46875,
+          "wall_seconds": 7.310128699988127,
+          "checkpoint_ticks_reused": 0
+        }
+      },
+      {
+        "family": "open",
+        "matched_hashes": 2,
+        "checkpoint": 100,
+        "manifest_aliases": 2,
+        "preview": {
+          "table": "sparse-opening-20264761-standard-open-preview.tsv",
+          "sha256": "69a297272bba83a7ed42ec1b593ef7b73b0bae6dfcbff5f7a010aeb19d8f0022",
+          "rows": 2,
+          "cpu_seconds": 1.265625,
+          "wall_seconds": 0.3661361999984365,
+          "checkpoint_ticks_reused": 0
+        },
+        "plain": {
+          "table": "sparse-opening-20264761-standard-open-plain.tsv",
+          "sha256": "f3fee74bd12a25448edd94a3deac0240e44a86d72bdad656e6fd827fb4ee1f7e",
+          "rows": 2,
+          "cpu_seconds": 1.5,
+          "wall_seconds": 0.5522708000207786
+        },
+        "resumed": {
+          "table": "sparse-opening-20264761-standard-open-resume.tsv",
+          "sha256": "f3fee74bd12a25448edd94a3deac0240e44a86d72bdad656e6fd827fb4ee1f7e",
+          "rows": 2,
+          "cpu_seconds": 2.203125,
+          "wall_seconds": 0.6435783999913838,
+          "checkpoint_ticks_reused": 100
+        }
+      }
+    ]
+  },
+  "checkpoint_drift": {
+    "seed": 20264761,
+    "arena": "approach_shield_20264761_00",
+    "side": "Allied",
+    "action": 3,
+    "saved_at": 400,
+    "first_difference_tick": 406,
+    "first_section": "matter",
+    "uninterrupted_end_hash": "2ff1e264ebea6593",
+    "restored_end_hash": "ebac34dca5787157"
+  },
+  "source_sha256": "440f15e1c0ce7324af9759403411cd39f93763f06ae9fe8bf6e4aeca981e390c",
+  "worker_sha256": "c38f7fa15aeeddc23a571557f44de22140d851cb42d927d565a4a6014aa84f99",
+  "timing": {
+    "device": "cpu",
+    "warmed_median_ms": {
+      "cpu": 1.6529500135220587,
+      "cuda": 1.6730499919503927
+    },
+    "coefficient_parity": true
+  },
+  "train": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.7430555555555556,
+          "fixed-160-400": 0.7118055555555556,
+          "learned-branch": 0.7291666666666666,
+          "learned-budget": 0.7430555555555556,
+          "oracle": 0.8090277777777778
+        },
+        "open": {
+          "fixed-320": 0.6875,
+          "fixed-160-400": 0.6631944444444444,
+          "learned-branch": 0.6493055555555556,
+          "learned-budget": 0.6875,
+          "oracle": 0.6979166666666666
+        },
+        "ridge": {
+          "fixed-320": 0.6666666666666666,
+          "fixed-160-400": 0.6319444444444444,
+          "learned-branch": 0.6180555555555556,
+          "learned-budget": 0.6631944444444444,
+          "oracle": 0.6875
+        },
+        "shield": {
+          "fixed-320": 0.6666666666666666,
+          "fixed-160-400": 0.6006944444444444,
+          "learned-branch": 0.6006944444444444,
+          "learned-budget": 0.65625,
+          "oracle": 0.6701388888888888
+        },
+        "spider": {
+          "fixed-320": 0.5104166666666666,
+          "fixed-160-400": 0.5173611111111112,
+          "learned-branch": 0.5208333333333334,
+          "learned-budget": 0.5104166666666666,
+          "oracle": 0.5416666666666666
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.6666666666666666,
+          "fixed-160-400": 0.6354166666666666,
+          "learned-branch": 0.6270833333333333,
+          "learned-budget": 0.6604166666666667,
+          "oracle": 0.7041666666666667
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.6229166666666667,
+          "fixed-160-400": 0.6,
+          "learned-branch": 0.60625,
+          "learned-budget": 0.63125,
+          "oracle": 0.65625
+        },
+        "v18": {
+          "fixed-320": 0.675,
+          "fixed-160-400": 0.6395833333333333,
+          "learned-branch": 0.6375,
+          "learned-budget": 0.6645833333333333,
+          "oracle": 0.6833333333333333
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.5972222222222222,
+          "fixed-160-400": 0.5527777777777778,
+          "learned-branch": 0.5513888888888889,
+          "learned-budget": 0.5902777777777778,
+          "oracle": 0.6180555555555556
+        },
+        "generated": {
+          "fixed-320": 0.7125,
+          "fixed-160-400": 0.6972222222222222,
+          "learned-branch": 0.6958333333333333,
+          "learned-budget": 0.7138888888888889,
+          "oracle": 0.7444444444444445
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.5875,
+          "fixed-160-400": 0.5708333333333333,
+          "learned-branch": 0.5791666666666667,
+          "learned-budget": 0.5902777777777778,
+          "oracle": 0.6180555555555556
+        },
+        "standard": {
+          "fixed-320": 0.7222222222222222,
+          "fixed-160-400": 0.6791666666666667,
+          "learned-branch": 0.6680555555555555,
+          "learned-budget": 0.7138888888888889,
+          "oracle": 0.7444444444444445
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": -0.03125,
+            "seeds": 6,
+            "exact_one_sided_p": 0.984375
+          },
+          "fixed-160-400": {
+            "delta_points": -0.001388888888888889,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": -0.002777777777777778,
+            "seeds": 6,
+            "exact_one_sided_p": 0.703125
+          },
+          "fixed-160-400": {
+            "delta_points": 0.027083333333333334,
+            "seeds": 6,
+            "exact_one_sided_p": 0.03125
+          }
+        }
+      },
+      "crossing": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": -0.013888888888888888,
+            "seeds": 6,
+            "exact_one_sided_p": 0.875
+          },
+          "fixed-160-400": {
+            "delta_points": 0.017361111111111112,
+            "seeds": 6,
+            "exact_one_sided_p": 0.3125
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 0.625
+          },
+          "fixed-160-400": {
+            "delta_points": 0.03125,
+            "seeds": 6,
+            "exact_one_sided_p": 0.25
+          }
+        }
+      },
+      "open": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": -0.03819444444444445,
+            "seeds": 6,
+            "exact_one_sided_p": 0.875
+          },
+          "fixed-160-400": {
+            "delta_points": -0.013888888888888888,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          },
+          "fixed-160-400": {
+            "delta_points": 0.024305555555555556,
+            "seeds": 6,
+            "exact_one_sided_p": 0.5
+          }
+        }
+      },
+      "ridge": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": -0.04861111111111111,
+            "seeds": 6,
+            "exact_one_sided_p": 0.9375
+          },
+          "fixed-160-400": {
+            "delta_points": -0.013888888888888888,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": -0.003472222222222222,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": 0.03125,
+            "seeds": 6,
+            "exact_one_sided_p": 0.125
+          }
+        }
+      },
+      "shield": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": -0.06597222222222222,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": -0.010416666666666666,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": 0.05555555555555555,
+            "seeds": 6,
+            "exact_one_sided_p": 0.125
+          }
+        }
+      },
+      "spider": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.010416666666666666,
+            "seeds": 6,
+            "exact_one_sided_p": 0.375
+          },
+          "fixed-160-400": {
+            "delta_points": 0.003472222222222222,
+            "seeds": 6,
+            "exact_one_sided_p": 0.5
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 0.625
+          },
+          "fixed-160-400": {
+            "delta_points": -0.006944444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 193276,
+      "fixed-160-400": 181622,
+      "learned-branch": 182034,
+      "learned-budget": 186386,
+      "oracle": 181614
+    },
+    "schedules": {
+      "fixed-320/full": 240,
+      "fixed-160-400/main": 240,
+      "learned-branch/main": 180,
+      "learned-budget/main": 109,
+      "oracle/main": 211,
+      "learned-budget/full": 99,
+      "oracle/swap": 23,
+      "learned-branch/swap": 60,
+      "learned-budget/swap": 32,
+      "oracle/full": 6
+    },
+    "improvements": {
+      "fixed-320/+0": 211,
+      "fixed-160-400/+0": 240,
+      "learned-branch/+0": 232,
+      "learned-budget/+0": 223,
+      "oracle/+0": 211,
+      "fixed-320/+1": 19,
+      "learned-budget/+1": 12,
+      "oracle/+1": 29,
+      "learned-branch/-1": 4,
+      "learned-branch/+1": 4,
+      "fixed-320/-1": 10,
+      "learned-budget/-1": 5
+    },
+    "points": {
+      "fixed-320": 0.6548611111111111,
+      "fixed-160-400": 0.625,
+      "learned-branch": 0.6236111111111111,
+      "learned-budget": 0.6520833333333333,
+      "oracle": 0.68125
+    }
+  },
+  "transfer": {
+    "groups": {
+      "family": {
+        "crossing": {
+          "fixed-320": 0.6736111111111112,
+          "fixed-160-400": 0.6736111111111112,
+          "learned-branch": 0.6736111111111112,
+          "learned-budget": 0.6736111111111112,
+          "oracle": 0.6840277777777778
+        },
+        "open": {
+          "fixed-320": 0.6701388888888888,
+          "fixed-160-400": 0.6770833333333334,
+          "learned-branch": 0.6701388888888888,
+          "learned-budget": 0.6701388888888888,
+          "oracle": 0.7013888888888888
+        },
+        "ridge": {
+          "fixed-320": 0.5763888888888888,
+          "fixed-160-400": 0.6284722222222222,
+          "learned-branch": 0.6215277777777778,
+          "learned-budget": 0.5972222222222222,
+          "oracle": 0.7048611111111112
+        },
+        "shield": {
+          "fixed-320": 0.6423611111111112,
+          "fixed-160-400": 0.6458333333333334,
+          "learned-branch": 0.6527777777777778,
+          "learned-budget": 0.6423611111111112,
+          "oracle": 0.6597222222222222
+        },
+        "spider": {
+          "fixed-320": 0.6111111111111112,
+          "fixed-160-400": 0.6423611111111112,
+          "learned-branch": 0.6284722222222222,
+          "learned-budget": 0.6180555555555556,
+          "oracle": 0.6423611111111112
+        }
+      },
+      "opponent": {
+        "salvo": {
+          "fixed-320": 0.6291666666666667,
+          "fixed-160-400": 0.65625,
+          "learned-branch": 0.6583333333333333,
+          "learned-budget": 0.6375,
+          "oracle": 0.6854166666666667
+        },
+        "salvo-or-pressure": {
+          "fixed-320": 0.6145833333333334,
+          "fixed-160-400": 0.6354166666666666,
+          "learned-branch": 0.6333333333333333,
+          "learned-budget": 0.61875,
+          "oracle": 0.66875
+        },
+        "v18": {
+          "fixed-320": 0.6604166666666667,
+          "fixed-160-400": 0.66875,
+          "learned-branch": 0.65625,
+          "learned-budget": 0.6645833333333333,
+          "oracle": 0.68125
+        }
+      },
+      "deployment": {
+        "approach": {
+          "fixed-320": 0.5888888888888889,
+          "fixed-160-400": 0.6166666666666667,
+          "learned-branch": 0.6083333333333333,
+          "learned-budget": 0.6,
+          "oracle": 0.6527777777777778
+        },
+        "generated": {
+          "fixed-320": 0.6805555555555556,
+          "fixed-160-400": 0.6902777777777778,
+          "learned-branch": 0.6902777777777778,
+          "learned-budget": 0.6805555555555556,
+          "oracle": 0.7041666666666667
+        }
+      },
+      "roster": {
+        "mixed": {
+          "fixed-320": 0.5430555555555555,
+          "fixed-160-400": 0.5541666666666667,
+          "learned-branch": 0.5583333333333333,
+          "learned-budget": 0.5430555555555555,
+          "oracle": 0.5638888888888889
+        },
+        "standard": {
+          "fixed-320": 0.7263888888888889,
+          "fixed-160-400": 0.7527777777777778,
+          "learned-branch": 0.7402777777777778,
+          "learned-budget": 0.7375,
+          "oracle": 0.7930555555555555
+        }
+      }
+    },
+    "comparison": {
+      "pooled": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.014583333333333334,
+            "seeds": 6,
+            "exact_one_sided_p": 0.125
+          },
+          "fixed-160-400": {
+            "delta_points": -0.004166666666666667,
+            "seeds": 6,
+            "exact_one_sided_p": 0.8125
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.005555555555555556,
+            "seeds": 6,
+            "exact_one_sided_p": 0.375
+          },
+          "fixed-160-400": {
+            "delta_points": -0.013194444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "crossing": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      },
+      "open": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": -0.006944444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          },
+          "fixed-160-400": {
+            "delta_points": -0.006944444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          }
+        }
+      },
+      "ridge": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.04513888888888889,
+            "seeds": 6,
+            "exact_one_sided_p": 0.25
+          },
+          "fixed-160-400": {
+            "delta_points": -0.006944444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.020833333333333332,
+            "seeds": 6,
+            "exact_one_sided_p": 0.5
+          },
+          "fixed-160-400": {
+            "delta_points": -0.03125,
+            "seeds": 6,
+            "exact_one_sided_p": 0.9375
+          }
+        }
+      },
+      "shield": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.010416666666666666,
+            "seeds": 6,
+            "exact_one_sided_p": 0.3125
+          },
+          "fixed-160-400": {
+            "delta_points": 0.006944444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 0.5
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.0,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          },
+          "fixed-160-400": {
+            "delta_points": -0.003472222222222222,
+            "seeds": 6,
+            "exact_one_sided_p": 0.75
+          }
+        }
+      },
+      "spider": {
+        "learned-branch": {
+          "fixed-320": {
+            "delta_points": 0.017361111111111112,
+            "seeds": 6,
+            "exact_one_sided_p": 0.25
+          },
+          "fixed-160-400": {
+            "delta_points": -0.013888888888888888,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        },
+        "learned-budget": {
+          "fixed-320": {
+            "delta_points": 0.006944444444444444,
+            "seeds": 6,
+            "exact_one_sided_p": 0.5
+          },
+          "fixed-160-400": {
+            "delta_points": -0.024305555555555556,
+            "seeds": 6,
+            "exact_one_sided_p": 1.0
+          }
+        }
+      }
+    },
+    "forecast_ticks": {
+      "fixed-320": 191524,
+      "fixed-160-400": 181098,
+      "learned-branch": 181487,
+      "learned-budget": 187376,
+      "oracle": 181201
+    },
+    "schedules": {
+      "fixed-320/full": 240,
+      "fixed-160-400/main": 240,
+      "learned-branch/main": 176,
+      "learned-budget/full": 102,
+      "oracle/main": 225,
+      "learned-budget/main": 99,
+      "learned-branch/swap": 64,
+      "oracle/swap": 14,
+      "learned-budget/swap": 39,
+      "oracle/full": 1
+    },
+    "improvements": {
+      "fixed-320/+0": 223,
+      "fixed-160-400/+0": 240,
+      "learned-branch/+0": 232,
+      "learned-budget/+0": 225,
+      "oracle/+0": 225,
+      "fixed-320/-1": 12,
+      "learned-budget/-1": 10,
+      "oracle/+1": 15,
+      "fixed-320/+1": 5,
+      "learned-branch/+1": 4,
+      "learned-budget/+1": 5,
+      "learned-branch/-1": 4
+    },
+    "points": {
+      "fixed-320": 0.6347222222222222,
+      "fixed-160-400": 0.6534722222222222,
+      "learned-branch": 0.6493055555555556,
+      "learned-budget": 0.6402777777777777,
+      "oracle": 0.6784722222222223
+    }
+  },
+  "fixed_staged_vs_320": {
+    "train": {
+      "pooled": {
+        "delta_points": -0.029861111111111113,
+        "seeds": 6,
+        "exact_one_sided_p": 0.984375
+      },
+      "crossing": {
+        "delta_points": -0.03125,
+        "seeds": 6,
+        "exact_one_sided_p": 0.875
+      },
+      "open": {
+        "delta_points": -0.024305555555555556,
+        "seeds": 6,
+        "exact_one_sided_p": 0.875
+      },
+      "ridge": {
+        "delta_points": -0.034722222222222224,
+        "seeds": 6,
+        "exact_one_sided_p": 0.9375
+      },
+      "shield": {
+        "delta_points": -0.06597222222222222,
+        "seeds": 6,
+        "exact_one_sided_p": 1.0
+      },
+      "spider": {
+        "delta_points": 0.006944444444444444,
+        "seeds": 6,
+        "exact_one_sided_p": 0.375
+      }
+    },
+    "held": {
+      "pooled": {
+        "delta_points": 0.01875,
+        "seeds": 6,
+        "exact_one_sided_p": 0.046875
+      },
+      "crossing": {
+        "delta_points": 0.0,
+        "seeds": 6,
+        "exact_one_sided_p": 1.0
+      },
+      "open": {
+        "delta_points": 0.006944444444444444,
+        "seeds": 6,
+        "exact_one_sided_p": 0.5
+      },
+      "ridge": {
+        "delta_points": 0.052083333333333336,
+        "seeds": 6,
+        "exact_one_sided_p": 0.125
+      },
+      "shield": {
+        "delta_points": 0.003472222222222222,
+        "seeds": 6,
+        "exact_one_sided_p": 0.5
+      },
+      "spider": {
+        "delta_points": 0.03125,
+        "seeds": 6,
+        "exact_one_sided_p": 0.125
+      }
+    }
+  },
+  "informative": {
+    "swap": {
+      "ridge": 9,
+      "shield": 14,
+      "crossing": 20,
+      "spider": 7,
+      "open": 12
+    },
+    "full": {
+      "ridge": 7,
+      "shield": 5,
+      "crossing": 9,
+      "spider": 4,
+      "open": 4
+    }
+  },
+  "weights": [
+    [
+      274,
+      -321,
+      -39,
+      497,
+      166,
+      -268,
+      -198,
+      137,
+      -88,
+      20,
+      -333,
+      -2,
+      -239,
+      -162,
+      -239,
+      -261,
+      -32,
+      75,
+      447,
+      -632,
+      -194,
+      4,
+      -68,
+      -532,
+      -613,
+      137,
+      153,
+      -18,
+      229,
+      432,
+      531,
+      -108,
+      -403,
+      381,
+      -241,
+      -372,
+      -615,
+      273,
+      542,
+      170,
+      -119,
+      0,
+      158,
+      293,
+      10,
+      267,
+      -311,
+      -111,
+      -311,
+      0,
+      0,
+      0,
+      0,
+      718,
+      137,
+      -160,
+      363,
+      -300,
+      94,
+      391,
+      -321,
+      0,
+      0,
+      0,
+      0,
+      494,
+      59,
+      37,
+      374,
+      7,
+      574,
+      -262,
+      209
+    ],
+    [
+      400,
+      -22,
+      -297,
+      99,
+      321,
+      -478,
+      -72,
+      200,
+      -25,
+      164,
+      -308,
+      -16,
+      65,
+      -80,
+      65,
+      103,
+      -5,
+      199,
+      -211,
+      85,
+      -63,
+      -34,
+      71,
+      -445,
+      -45,
+      223,
+      176,
+      115,
+      141,
+      401,
+      125,
+      264,
+      -202,
+      60,
+      -70,
+      -217,
+      -190,
+      168,
+      341,
+      226,
+      -21,
+      0,
+      90,
+      -172,
+      -1,
+      -127,
+      -116,
+      -68,
+      -116,
+      0,
+      0,
+      0,
+      0,
+      138,
+      205,
+      188,
+      252,
+      96,
+      78,
+      -6,
+      184,
+      0,
+      0,
+      0,
+      0,
+      -105,
+      -48,
+      276,
+      146,
+      13,
+      150,
+      75,
+      -222,
+      -226,
+      -116,
+      0,
+      -30,
+      83,
+      -408,
+      170,
+      -152,
+      -5,
+      -152,
+      0,
+      0,
+      0,
+      0,
+      -138,
+      549,
+      139,
+      535,
+      113,
+      -79,
+      6,
+      -184,
+      0,
+      0,
+      0,
+      0,
+      -393,
+      389,
+      226,
+      230,
+      371,
+      -78,
+      -107,
+      -402
+    ]
+  ]
+}

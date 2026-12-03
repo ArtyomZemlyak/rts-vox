@@ -94,6 +94,13 @@ impl Store {
         if !self.saving {
             return None;
         }
+        // The settled support cache is rebuilt on restore. A match with
+        // resting debris has diverged after restoring identical bytes.
+        // Keep those trials on the uninterrupted path.
+        let debris = &world.matter.debris;
+        if debris.fragments.iter().chain(debris.corpses.values()).any(|piece| piece.resting) {
+            return None;
+        }
         let bytes = world.snapshot();
         let trial = SavedTrial {
             arena_index,
