@@ -9,7 +9,6 @@ use std::time::Duration;
 pub(super) struct Trainer {
     pub id: String,
     pub name: String,
-    pub heads: String,
     pub description: String,
     pub quick: Profile,
     pub full: Profile,

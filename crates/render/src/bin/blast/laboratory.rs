@@ -1643,7 +1643,14 @@ pub fn actions(
                     if let Some(sample) = &lab.training_sample {
                         println!("TRAINING_DUEL {}", sample.label);
                     }
-                    if lab.training_capture_play() || lab.training_sample.is_some() {
+                    let capture_paused = lab.training_capture && !lab.training_capture_play()
+                        && lab.training_sample.as_ref().is_some_and(|sample| {
+                            sample.archived() || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref()
+                                == Ok(training::CAPTURE_LOOPLAB_LIVE)
+                        });
+                    if capture_paused {
+                        lab.training_capture_ready = true;
+                    } else if lab.training_capture_play() || lab.training_sample.is_some() {
                         lab.replay_motion(&mut scene, LabAction::ReplayPlay);
                     } else if lab.training_capture {
                         lab.training_capture_ready = true;

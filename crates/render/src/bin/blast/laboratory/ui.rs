@@ -1084,15 +1084,14 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
         replay::timeline_track(p);
         label(p, &font(&f, 13.), "", Some(48));
         controls(p, &font(&f, 13.), &[
-            ("‹ Бой", "chevron-left", LabAction::Watch(Previous)),
-            ("Бой ›", "chevron-right", LabAction::Watch(Next)),
-            ("К свежему", "chevron-right", LabAction::Watch(Latest)),
-            ("Автопереход", "", LabAction::Watch(Follow)),
+            ("Предыдущий", "chevron-left", LabAction::Watch(Previous)),
+            ("Следующий", "chevron-right", LabAction::Watch(Next)),
+            ("Новый бой", "chevron-right", LabAction::Watch(Latest)),
+            ("Следить", "", LabAction::Watch(Follow)),
             ("Пауза", "pause", LabAction::Pause),
             ("С начала", "undo-2", LabAction::ReplayJump(i32::MIN)),
             ("1×", "", LabAction::TimeScale(1000)),
             ("2×", "", LabAction::TimeScale(2000)),
-            ("4×", "", LabAction::TimeScale(4000)),
             ("Общий вид", "camera", LabAction::Frame),
             ("К обучению · F9", "activity", LabAction::Training),
         ]);
@@ -1776,7 +1775,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
     let Ok(case) = std::env::var("RTS_LAB_CAPTURE_CASE") else {
         return false;
     };
-    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-battle-watch" | "ml-training-looplab" | "ml-training-looplab-replay") {
+    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-battle-watch" | "ml-training-looplab" | "ml-training-looplab-replay" | training::CAPTURE_LOOPLAB_LIVE) {
         lab.training_capture = true;
         lab.training_open = true;
         return true;

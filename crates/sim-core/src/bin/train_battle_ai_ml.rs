@@ -485,7 +485,7 @@ mod tests {
             })
             .collect();
         let layout = base_skirmish_layout([1152, 144, 1024], units, vec![], vec![], vec![]);
-        let arena = snapshot_arena("replay-test".into(), Split::Holdout, layout, 80);
+        let mut arena = snapshot_arena("replay-test".into(), Split::Holdout, layout, 80);
         let model = Arc::new(Tuning::from_ron(include_str!("../../../../data/battle-ai-ml.ron")).unwrap());
         let rules = Arc::new(Tuning::disabled_zero());
         let path = std::env::temp_dir().join(format!("rts-benchmark-{}.rtsr", std::process::id()));
@@ -504,6 +504,31 @@ mod tests {
             assert_eq!((actual.win, actual.score), (expected.win, expected.score));
         }
         fs::remove_file(path).unwrap();
+
+        arena.split = Split::Train;
+        let directory = std::env::temp_dir().join(format!("rts-attempts-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let mut watch = AttemptWatch { directory: directory.clone(), interval: 2, completed: 0 };
+        let ordinary = eval_candidate_train(std::slice::from_ref(&arena), model.clone(),
+            std::slice::from_ref(&rules), None, |_, _, _, _, _| {});
+        let recorded = eval_candidate_train(std::slice::from_ref(&arena), model,
+            std::slice::from_ref(&rules), Some(&mut watch), |_, _, allied, expected, sample| {
+                let path = directory.join(format!("attempt-{:08}.rtsr", sample.unwrap()));
+                let tape = Tape::decode(&fs::read(&path).unwrap()).unwrap();
+                let mut range = BlastRange::restore(tape.config, &tape.snapshot).unwrap();
+                range.set_physics_workers(1);
+                range.set_navigation_workers(1);
+                while range.tick < tape.end {
+                    range.step();
+                }
+                let actual = assess_match(&range, allied);
+                assert_eq!(range.state_hash(), tape.end_hash);
+                assert_eq!((actual.win, actual.score), (expected.win, expected.score));
+                fs::remove_file(path).unwrap();
+            });
+        assert_eq!(ordinary, recorded);
+        assert_eq!(watch.completed, 2);
+        fs::remove_dir(directory).unwrap();
     }
 
     #[test]
@@ -1181,11 +1206,31 @@ fn assess_match(r: &BlastRange, cand_is_allied: bool) -> MatchOutcome {
     }
 }
 
+struct AttemptWatch {
+    directory: std::path::PathBuf,
+    interval: usize,
+    completed: usize,
+}
+
+impl AttemptWatch {
+    fn from_env() -> Option<Self> {
+        let directory = std::env::var_os("RTS_ML_ATTEMPT_DIR")?.into();
+        let interval = std::env::var("RTS_ML_ATTEMPT_EVERY").ok()?.parse().ok()?;
+        (interval > 0).then_some(Self { directory, interval, completed: 0 })
+    }
+
+    fn recording(&self, ordinal: usize) -> Option<std::path::PathBuf> {
+        (ordinal == 1 || ordinal % self.interval == 0)
+            .then(|| self.directory.join(format!("attempt-{ordinal:08}.rtsr")))
+    }
+}
+
 fn eval_candidate_train(
     arenas: &[SkirmishArena],
     cand: Arc<Tuning>,
     opponents: &[Arc<Tuning>],
-    mut trace: impl FnMut(&str, usize, bool, &MatchOutcome),
+    mut watch: Option<&mut AttemptWatch>,
+    mut trace: impl FnMut(&str, usize, bool, &MatchOutcome, Option<usize>),
 ) -> (f64, f64) {
     let train_arenas: Vec<&SkirmishArena> =
         arenas.iter().filter(|a| a.split == Split::Train).collect();
@@ -1202,13 +1247,24 @@ fn eval_candidate_train(
             }
         }
     }
-    let results: Vec<MatchOutcome> = jobs
-        .par_iter()
-        .map(|(arena, opp, _, side)| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                eval_match(arena, cand.clone(), Arc::clone(opp), *side)
-            }))
-            .unwrap_or(MatchOutcome {
+    let mut results = Vec::with_capacity(jobs.len());
+    let mut start = 0;
+    while start < jobs.len() {
+        let width = watch.as_ref().map_or(jobs.len(), |watch| {
+            let first = watch.completed + start;
+            if first == 0 { 1 } else { (watch.interval - first % watch.interval).min(8) }
+        });
+        let end = (start + width).min(jobs.len());
+        let batch: Vec<_> = jobs[start..end].par_iter().enumerate().map(|(index, (arena, opp, _, side))| {
+            let ordinal = watch.as_ref().map_or(0, |watch| watch.completed + start + index + 1);
+            let recording = watch.as_ref().and_then(|watch| watch.recording(ordinal));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(path) = &recording {
+                    benchmark_match(arena, &cand, opp, *side, false, Some(path)).0
+                } else {
+                    eval_match(arena, cand.clone(), Arc::clone(opp), *side)
+                }
+            })).unwrap_or(MatchOutcome {
                 score: -600.0,
                 own_alive: 0,
                 opp_alive: 3,
@@ -1219,11 +1275,18 @@ fn eval_candidate_train(
                 win: -1,
                 score_parts: [0.0; 4],
                 failed: true,
-            })
-        })
-        .collect();
-    for ((arena, _, opponent, side), result) in jobs.iter().zip(&results) {
-        trace(&arena.name, *opponent, *side, result);
+            });
+            let saved = !result.failed && recording.as_ref().is_some_and(|path| path.is_file());
+            (result, saved.then_some(ordinal))
+        }).collect();
+        for ((arena, _, opponent, side), (result, sample)) in jobs[start..end].iter().zip(batch) {
+            trace(&arena.name, *opponent, *side, &result, sample);
+            results.push(result);
+        }
+        start = end;
+    }
+    if let Some(watch) = &mut watch {
+        watch.completed += jobs.len();
     }
     let n = results.len().max(1) as f64;
     let mean_score = results.iter().map(|r| r.score).sum::<f64>() / n;
@@ -4193,13 +4256,14 @@ fn main() {
 
     // Persistent `--serve` mode for PyTorch QAT + League Self-Play `sep-CMA-ES`
     let mut opponents: Vec<Arc<Tuning>> = vec![Arc::new(Tuning::disabled_zero())];
+    let mut attempt_watch = AttemptWatch::from_env();
     let watch_arenas = std::cell::OnceCell::new();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     writeln!(
         out,
-        "READY arenas={} param_dim={} match_trace={} watch_replay=1",
+        "READY arenas={} param_dim={} match_trace={} watch_replay=1 watch_attempts=1",
         arenas.len(),
         PARAM_DIM,
         u8::from(!weights_only),
@@ -4255,13 +4319,19 @@ fn main() {
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    let score = eval_candidate_train(&arenas, c.clone(), &opponents, |arena, opponent, allied, result| {
+                    let watch = attempt_watch.as_mut().filter(|_| trace);
+                    let score = eval_candidate_train(&arenas, c.clone(), &opponents, watch, |arena, opponent, allied, result, sample| {
                         if !trace { return; }
                         let [alive, armed, damage, outcome] = result.score_parts;
                         writeln!(out, "MATCH\t{i}\t{opponent}\t{arena}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{alive:.3}\t{armed:.3}\t{damage:.3}\t{outcome:.3}\t{}",
                             if allied { "Allied" } else { "Enemy" }, result.win, result.score,
                             result.own_alive, result.opp_alive, result.own_armed, result.opp_armed,
                             result.own_dmg_pct, result.opp_dmg_pct, u8::from(result.failed)).unwrap();
+                        if let Some(ordinal) = sample {
+                            writeln!(out, "WATCH_SAMPLE\t{ordinal}\t{i}\t{opponent}\t{arena}\t{}\t{}",
+                                if allied { "Allied" } else { "Enemy" }, result.win).unwrap();
+                            out.flush().unwrap();
+                        }
                     });
                     if trace {
                         out.flush().unwrap();

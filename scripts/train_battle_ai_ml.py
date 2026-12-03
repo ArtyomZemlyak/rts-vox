@@ -551,6 +551,8 @@ def main() -> None:
     )
     parser.add_argument("--arena-seed", type=int)
     parser.add_argument("--arena-family", choices=PROCEDURAL_FAMILIES)
+    parser.add_argument("--watch-every", type=int, default=10,
+                        help="Record the first and every Nth evaluated battle in 3D (0 disables)")
     parser.add_argument("--deployment", choices=("close", "approach", "both"), default="close")
     parser.add_argument("--variants-per-family", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--rust-bin", type=Path)
@@ -567,6 +569,8 @@ def main() -> None:
         parser.error("--target-pairs requires --start-ron and positive --pair-epochs")
     if args.maneuver_trials and (args.start_ron is None or args.maneuver_epochs <= 0):
         parser.error("--maneuver-trials requires --start-ron and positive --maneuver-epochs")
+    if not 0 <= args.watch_every <= 1000:
+        parser.error("--watch-every must be between 0 and 1000")
     if (args.pair_distill_maneuvers or args.pair_runtime_costs) and not args.target_pairs:
         parser.error("Pair training options require --target-pairs")
     if args.arena_seed is None and (
@@ -601,6 +605,15 @@ def main() -> None:
         if args.arena_family is not None:
             serve_command[1] = "--serve-family"
             serve_command.extend((args.arena_family, args.deployment))
+    preview_dir = lab.run_directory()
+    worker_env = {**os.environ, "RTS_ML_BATTLE_POLICY_VERSION": str(args.policy_version)}
+    worker_env.pop("RTS_ML_ATTEMPT_DIR", None)
+    worker_env.pop("RTS_ML_ATTEMPT_EVERY", None)
+    attempts = None
+    if preview_dir is not None and args.watch_every and not args.fit_only:
+        attempts = preview_dir.resolve() / "battle-attempts"
+        attempts.mkdir(exist_ok=True)
+        worker_env.update(RTS_ML_ATTEMPT_DIR=str(attempts), RTS_ML_ATTEMPT_EVERY=str(args.watch_every))
     proc = subprocess.Popen(
         serve_command,
         cwd=str(repo),
@@ -609,7 +622,7 @@ def main() -> None:
         text=True,
         encoding="utf-8",
         bufsize=1,
-        env={**os.environ, "RTS_ML_BATTLE_POLICY_VERSION": str(args.policy_version)},
+        env=worker_env,
     )
     assert proc.stdin is not None and proc.stdout is not None
     ready = proc.stdout.readline().strip()
@@ -620,12 +633,12 @@ def main() -> None:
     def wire_weights(values):
         return ",".join(str(int(round(value))) for value in values)
 
-    preview_dir = lab.run_directory()
     enabled = preview_dir is not None and "watch_replay=1" in ready.split()
+    watching_attempts = "RTS_ML_ATTEMPT_DIR" in worker_env and "watch_attempts=1" in ready.split()
     reference = None
 
     def capture_duel(weights, stage, step, name, measured=None):
-        if not enabled:
+        if not enabled or watching_attempts:
             return
         try:
             prefix = "match-" if measured is not None else ""
@@ -744,7 +757,19 @@ def main() -> None:
         resp = proc.stdout.readline().strip()
         rules_matches = [[] for _ in vecs]
         first_matches.clear()
-        while resp.startswith("MATCH\t"):
+        while resp.startswith(("MATCH\t", "WATCH_SAMPLE\t")):
+            if resp.startswith("WATCH_SAMPLE\t"):
+                _, ordinal, _, opponent, arena, side, outcome = resp.split("\t")
+                number = int(ordinal)
+                result = {"1": "победа", "0": "ничья", "-1": "поражение"}[outcome]
+                team = "синие" if side == "Allied" else "красные"
+                rival = opponents[int(opponent)]
+                rival = "правила" if rival == "Rules" else rival
+                label = f"Попытка {number} · {team} против «{rival}» · {result}"
+                if attempts is not None:
+                    lab.artifact(attempts / f"attempt-{number:08}.rtsr", label, phase, generation, "battle-attempt")
+                resp = proc.stdout.readline().strip()
+                continue
             _, index, opponent, arena, side, outcome, score, *detail = resp.split("\t")
             if enabled:
                 first_matches.setdefault((int(index), int(opponent)), (side, arena, outcome, score))
@@ -791,7 +816,8 @@ def main() -> None:
     initial_name = "Чекпоинт" if args.start_ron is not None else "QAT"
     lab.stage("arena", "Начальная проверка против Rules")
     init_sc, init_wr, init_league = eval_batch([x0_int.astype(np.float64)], candidate=initial_name, phase="arena")[0]
-    capture_league(x0_int, 0, "arena", 0, initial_name)
+    if not watching_attempts:
+        capture_league(x0_int, 0, "arena", 0, initial_name)
     lab.metrics("arena", 0, score=init_league, selection_score=init_sc, win_rate=100 * init_wr)
     print(
         f"[init] {initial_name} vs Rules: score={init_league:+.2f} selection={init_sc:+.4f} match_points={init_wr*100:.1f}%",
@@ -848,7 +874,7 @@ def main() -> None:
 
         lab.population("league", gen, scores, win_rate=[100 * w for w in wrs], league_score=[r[2] for r in res])
         lab.metrics("league", gen, champion=best_score, win_rate=100 * best_wr)
-        if gen in (1, args.gens) or gen % sample_every == 0:
+        if not watching_attempts and (gen in (1, args.gens) or gen % sample_every == 0):
             capture_duel(cands[bi], "league", gen, f"Лучший в поколении {gen}")
             capture_league(cands[bi], bi, "league", gen, f"Поколение {gen}")
 

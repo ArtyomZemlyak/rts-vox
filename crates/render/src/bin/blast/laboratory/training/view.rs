@@ -1,7 +1,7 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, Entry, Generation, Stage};
 use super::spatial::{self, Control as Motion};
-use super::{Action, Tab, Training};
+use super::{Action, NumberField, Tab, Training};
 use crate::panel::theme;
 use bevy::prelude::*;
 use std::collections::BTreeMap;
@@ -109,9 +109,11 @@ fn button(
         },
         Node {
             min_height: px(26),
+            min_width: if matches!(action, Action::EditNumber(_)) { px(84) } else { px(0) },
             padding: UiRect::axes(px(8), px(3)),
             align_items: AlignItems::Center,
-            border: UiRect::bottom(px(1)),
+            border: if matches!(action, Action::EditNumber(_)) { UiRect::all(px(1)) }
+                else { UiRect::bottom(px(1)) },
             ..default()
         },
         BackgroundColor(color),
@@ -168,158 +170,101 @@ fn trainer_name<'a>(t: &'a Training, id: &'a str) -> &'a str {
 }
 
 fn title(p: &mut ChildSpawnerCommands, t: &Training) {
-    p.spawn(Node {
-        justify_content: JustifyContent::SpaceBetween,
-        width: percent(100),
-        ..row()
-    })
-    .with_children(|p| {
-        p.spawn(column(1.)).with_children(|p| {
-            text(p, t, "Обучение ML", 29., theme::TEXT);
-            text(p, t, "Лаборатория  /  Прогоны моделей", 13., theme::MUTED);
-        });
-        if t.campaigns_open {
-            button(p, t, "К обучению · Esc", Action::Campaigns(false), false, true);
-        } else if t.trainer_for(&t.selected) == Some("battle") {
-            let available = t.battle_checkpoint(None).is_some();
-            button(p, t, "3D бой", Action::BattleOpen(None), false, available);
-            button(p, t, "Смотреть обучение", Action::BattleWatch(false), false, t.battle_samples(false).next().is_some());
-            if t.battle_samples(true).next().is_some() {
-                button(p, t, "Матчи лиги", Action::BattleWatch(true), false, true);
-            }
-        } else {
-            button(p, t, "3D попытки", Action::SpatialOpen(None), false, true);
+    p.spawn(row()).with_children(|p| {
+        text(p, t, "Обучение моделей", 28., theme::TEXT);
+        spacer(p);
+        if t.campaigns_open || t.history_open {
+            button(p, t, "К обучению", Action::History(false), false, true);
+        } else if t.details_open {
+            button(p, t, "К обучению", Action::Details(false), false, true);
+        } else if !t.settings {
+            button(p, t, "История", Action::History(true), false, true);
         }
-        let close = if t.campaigns_open { "В лабораторию" } else { "В лабораторию · Esc" };
-        button(p, t, close, Action::Close, false, true);
+        button(p, t, "Закрыть · Esc", Action::Close, false, true);
     });
 }
 
-fn sidebar(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: bool) {
-    p.spawn((
-        Node {
-            width: px(if compact { 206 } else { 274 }),
-            flex_shrink: 0.,
-            ..box_node(if short { 5. } else { 8. }, 10.)
-        },
-        BackgroundColor(SURFACE),
-        BorderColor::all(GRID),
-    ))
-    .with_children(|p| {
-        heading(p, t, "Новый прогон");
+fn number_box(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField, label: &str) {
+    p.spawn(Node { min_width: px(96), ..column(4.) }).with_children(|p| {
+        text(p, t, label, 13., theme::MUTED);
+        button(
+            p, t, t.number_label(field), Action::EditNumber(field),
+            t.number_edit.as_ref().is_some_and(|edit| edit.field == field), true,
+        );
+    });
+}
+
+fn launch_card(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: bool) {
+    heading(p, t, "Новый запуск");
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, ..row() }).with_children(|p| {
         for (i, trainer) in t.trainers.iter().enumerate() {
-            button(
-                p,
-                t,
-                &trainer.name,
-                Action::Trainer(i),
-                t.trainer == i,
-                true,
-            );
+            button(p, t, &trainer.name, Action::Trainer(i), t.trainer == i, true);
         }
-        let trainer = &t.trainers[t.trainer];
-        text(p, t, &trainer.heads, 12., theme::CYAN);
-        if !short {
-            text(p, t, &trainer.description, 13., theme::MUTED);
+    });
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, ..row() }).with_children(|p| {
+        button(p, t, "Быстрый", Action::Full(false), !t.full, true);
+        button(p, t, "Полный", Action::Full(true), t.full, true);
+        button(p, t, "Параметры", Action::Settings(true), false, true);
+    });
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, ..row() }).with_children(|p| {
+        number_box(p, t, NumberField::Budget(1), "Поколения");
+        number_box(p, t, NumberField::Budget(2), "Кандидаты");
+    });
+    if t.trainers[t.trainer].id == "battle" {
+        if !compact && !short {
+            text(p, t, "Какие бои показывать в 3D", 13., theme::MUTED);
         }
-        p.spawn(row()).with_children(|p| {
-            button(p, t, "Быстрый", Action::Full(false), !t.full, true);
-            button(p, t, "Полный", Action::Full(true), t.full, true);
+        p.spawn(Node { flex_wrap: FlexWrap::Wrap, ..row() }).with_children(|p| {
+            button(p, t, "Каждая 10-я попытка", Action::WatchInterval(10), t.watch_interval() == 10, true);
+            button(p, t, "Все попытки", Action::WatchInterval(1), t.watch_interval() == 1, true);
         });
-        if trainer.id == "navigation" {
-            button(
-                p,
-                t,
-                if t.motor {
-                    "NavHead + MotorHead"
-                } else {
-                    "Только NavHead"
-                },
-                Action::Motor(!t.motor),
-                t.motor,
-                true,
-            );
+    }
+    button(
+        p, t, if t.looplab.is_some() { "Запускаю…" } else { "Запустить в LoopLab" },
+        Action::LoopLab, true, t.repo.is_some() && t.looplab.is_none(),
+    );
+}
+
+fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
+    heading(p, t, "Текущий прогон");
+    if t.selected.path.as_os_str().is_empty() {
+        text(p, t, "Обучение ещё не запущено", 21., theme::MUTED);
+        return;
+    }
+    let battle = t.trainer_for(&t.selected) == Some("battle");
+    if let Some(trainer) = t.trainer_for(&t.selected) {
+        text(p, t, trainer_name(t, trainer), 22., theme::TEXT);
+    }
+    let (state, color) = status(t);
+    text(p, t, state, 14., color);
+    if t.selected.status.is_none() && t.selected.activity != Activity::Unknown {
+        text(p, t, t.watch_phase(), 15., theme::MUTED);
+    }
+    p.spawn(Node { flex_wrap: FlexWrap::Wrap, ..row() }).with_children(|p| {
+        if battle || t.auto_watch {
+            let native = t.battle_samples(false).next().is_some();
+            let league = t.battle_samples(true).next().is_some();
+            button(p, t, if native || league { "Смотреть бои в 3D" } else { "Жду первый бой" },
+                Action::BattleWatch(!native), true, native || league);
+        } else if t.trainer_for(&t.selected).is_some() {
+            button(p, t, "Смотреть попытки", Action::SpatialOpen(None), true, true);
         }
-        if !short {
-            text(
-                p,
-                t,
-                if t.budget.iter().any(Option::is_some) || !t.options.is_empty() {
-                    "Настроен свой бюджет обучения."
-                } else if t.full {
-                    "Все эпохи, поколения и проверочные сценарии."
-                } else {
-                    "12 эпох и 4 кандидата на поколение. Для проверки конвейера."
-                },
-                12.,
-                theme::MUTED,
-            );
-        }
-        p.spawn(row()).with_children(|p| {
-            button(
-                p,
-                t,
-                "Настройка",
-                Action::Settings(!t.settings),
-                t.settings,
-                true,
-            );
-            if t.child.is_none() {
-                button(
-                    p,
-                    t,
-                    if compact {
-                        "Запустить"
-                    } else {
-                        "Запустить обучение"
-                    },
-                    Action::Start,
-                    true,
-                    t.repo.is_some(),
-                );
-            } else if t
-                .child
-                .as_ref()
-                .is_some_and(|(_, path)| *path != t.selected.path)
-            {
-                button(p, t, "К активному прогону", Action::ActiveRun, true, true);
-            } else {
-                button(
-                    p,
-                    t,
-                    if t.stopping {
-                        "Останавливается…"
-                    } else {
-                        "Остановить"
-                    },
-                    Action::Stop,
-                    false,
-                    !t.stopping,
-                );
-            }
-        });
-        p.spawn(row()).with_children(|p| {
-            button(
-                p,
-                t,
-                if t.looplab.is_some() { "Запуск Loop Lab…" } else { "Запустить в Loop Lab" },
-                Action::LoopLab,
-                t.looplab_url.is_some(),
-                t.repo.is_some() && t.looplab.is_none(),
-            );
-            if t.looplab_url.is_some() {
-                button(p, t, "Открыть UI", Action::LoopLabOpen, false, true);
-            }
-            button(p, t, "Кампании Loop Lab", Action::Campaigns(true), false, true);
-        });
-        p.spawn((
-            Node {
-                height: px(1),
-                margin: UiRect::vertical(px(3)),
-                ..default()
-            },
-            BackgroundColor(GRID),
-        ));
+        button(p, t, "Графики и данные", Action::Details(true), false, true);
+    });
+    if t.auto_watch {
+        text(p, t, "3D откроется, когда закончится первый записанный бой.", 13., theme::MUTED);
+    }
+    if t.child.as_ref().is_some_and(|(_, path)| *path == t.selected.path) {
+        button(p, t, "Остановить локальный прогон", Action::Stop, false, !t.stopping);
+    }
+    if t.looplab_url.is_some() {
+        button(p, t, "Кампания в LoopLab", Action::LoopLabOpen, false, true);
+    }
+}
+
+fn history(p: &mut ChildSpawnerCommands, t: &Training) {
+    p.spawn((box_node(8., 12.), BackgroundColor(SURFACE), BorderColor::all(GRID))).with_children(|p| {
+        button(p, t, "Кампании LoopLab", Action::Campaigns(true), false, true);
         p.spawn(row()).with_children(|p| {
             heading(p, t, "История прогонов");
             spacer(p);
@@ -552,24 +497,35 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, sh
             campaigns(p, t, compact, short);
             return;
         }
+        if t.history_open && !t.settings && !t.details_open {
+            history(p, t);
+            return;
+        }
+        if t.settings || t.details_open || t.fixture && t.tab != Tab::Curves {
+            p.spawn((box_node(8., 12.), BackgroundColor(SURFACE), BorderColor::all(GRID)))
+                .with_children(|p| workspace(p, t, short));
+            return;
+        }
+        if !t.notice.is_empty() {
+            text(p, t, &t.notice, 14., theme::MUTED);
+        }
         p.spawn(Node {
-            flex_grow: 1.,
             min_height: px(0),
+            flex_wrap: FlexWrap::Wrap,
             column_gap: px(12),
+            row_gap: px(10),
             ..default()
-        })
-        .with_children(|p| {
-            sidebar(p, t, compact, short);
-            p.spawn((
-                Node {
-                    flex_grow: 1.,
-                    flex_basis: px(0),
-                    ..box_node(if short { 5. } else { 9. }, if short { 9. } else { 14. })
-                },
-                BackgroundColor(SURFACE),
-                BorderColor::all(GRID),
-            ))
-            .with_children(|p| workspace(p, t, short));
+        }).with_children(|p| {
+            for is_launch in [true, false] {
+                p.spawn((
+                    Node { flex_grow: 1., flex_basis: if compact { percent(100) } else { px(340) },
+                        ..box_node(8., 14.) },
+                    BackgroundColor(SURFACE),
+                    BorderColor::all(GRID),
+                )).with_children(|p| {
+                    if is_launch { launch_card(p, t, compact, short) } else { current_run(p, t) }
+                });
+            }
         });
     });
 }
@@ -702,7 +658,7 @@ fn campaigns(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: b
                 text(p, t, status, 13., theme::LAVENDER);
             }
             if !details.replays.is_empty() {
-                heading(p, t, "Записи боёв · 3D");
+                heading(p, t, "Бои проверки");
                 let ready = t.visible_replay_page().is_some();
                 if details.replay_page > 0 || details.more_replays {
                     p.spawn(row()).with_children(|p| {
@@ -1448,7 +1404,7 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         text(
             p,
             t,
-            "Запустите модель или откройте прогон из списка слева.",
+            "Откройте прогон в истории.",
             14.,
             theme::CYAN,
         );
@@ -2247,8 +2203,15 @@ fn budget(p: &mut ChildSpawnerCommands, t: &Training) {
             Action::ResetBudget,
             false,
             t.budget.iter().any(Option::is_some) || !t.options.is_empty(),
-        )
+        );
+        if t.trainers[t.trainer].id == "navigation" {
+            button(p, t, "Обучать MotorHead", Action::Motor(!t.motor), t.motor, true);
+        }
+        button(p, t, "Локальный запуск", Action::Start, false, t.repo.is_some() && t.child.is_none());
     });
+    if !t.notice.is_empty() {
+        text(p, t, &t.notice, 13., theme::MUTED);
+    }
 }
 
 fn core_budget_row(p: &mut ChildSpawnerCommands, t: &Training, i: usize) {
@@ -2260,17 +2223,13 @@ fn core_budget_row(p: &mut ChildSpawnerCommands, t: &Training, i: usize) {
         ("Кандидаты", "Число вариантов на поколение. Больше вариантов — дольше проверка."),
         ("Потоки CPU", "Число потоков PyTorch и симулятора для одного прогона."),
     ][i];
-    let value = t.budget_value(i);
-    let label = if i == 1 && multi_phase && t.budget[i].is_none() {
-        profile.generations.iter().map(u32::to_string).collect::<Vec<_>>().join(" / ")
-    } else { value.to_string() };
     p.spawn((box_node(3., 8.), BackgroundColor(BACKGROUND), BorderColor::all(GRID))).with_children(|p| {
         p.spawn(row()).with_children(|p| {
             heading(p, t, title);
             spacer(p);
-            button(p, t, "−", Action::Adjust(i, -1), false, value > [1, 0, 4, 1][i]);
-            text(p, t, label, 16., theme::CYAN);
-            button(p, t, "+", Action::Adjust(i, 1), false, value < [10_000, 10_000, 4_096, 4][i]);
+            let field = NumberField::Budget(i);
+            button(p, t, t.number_label(field), Action::EditNumber(field),
+                t.number_edit.as_ref().is_some_and(|edit| edit.field == field), true);
         });
         text(p, t, detail, 12., theme::MUTED);
     });
@@ -2291,7 +2250,11 @@ fn parameter_row(p: &mut ChildSpawnerCommands, t: &Training, index: usize) {
             if parameter.kind == "boolean" {
                 let selected = t.parameter_value(index) == Some(super::data::Value::Bool(true));
                 button(p, t, t.parameter_display(index), Action::Option(index, 1), selected, true);
-            } else if matches!(parameter.kind.as_str(), "integer" | "number" | "choice") {
+            } else if matches!(parameter.kind.as_str(), "integer" | "number") {
+                let field = NumberField::Parameter(index);
+                button(p, t, t.number_label(field), Action::EditNumber(field),
+                    t.number_edit.as_ref().is_some_and(|edit| edit.field == field), true);
+            } else if parameter.kind == "choice" {
                 let (minus, plus) = t.parameter_can_adjust(index);
                 button(p, t, "−", Action::Option(index, -1), false, minus);
                 text(p, t, t.parameter_display(index), 16., theme::CYAN);
@@ -3489,7 +3452,7 @@ fn reports(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 if let Some((label, action)) = preview {
                     button(p, t, label, action, false, true);
                 }
-            } else if matches!(kind.as_str(), "battle-preview" | "battle-league") {
+            } else if matches!(kind.as_str(), "battle-preview" | "battle-league" | "battle-attempt") {
                 button(p, t, "Смотреть запись", Action::BattleSample(i), false, true);
             }
             let step = if *step > 0 {
