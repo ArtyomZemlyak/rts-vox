@@ -47,6 +47,7 @@ def vectors(row, base, arm):
 
 def compile_rows(rows):
     for row in rows:
+        row["behavior"] = "salvo" if row["reused"] else row["opponent"]
         base = trials.baseline(row)
         row["base"] = base
         row["fixed"] = [trials.fixed(row, phase) for phase in range(2)]
@@ -55,7 +56,7 @@ def compile_rows(rows):
 
 def fit(rows):
     splits = [("all", np.ones(len(rows), dtype=bool))]
-    for field in ("seed", "family", "opponent"):
+    for field in ("seed", "family", "behavior"):
         for value in sorted({row[field] for row in rows}):
             splits.append((f"{field}/{value}", np.asarray([row[field] != value for row in rows])))
     examples = [(i, vector, (arm["win"] - row["base"]["win"]) / 2, 1 / len(row["candidates"]))
@@ -146,7 +147,7 @@ def main():
     result = dict(assets=frozen, timing=timing, training_examples=examples, weights=bank["all"],
                   training=evaluate(training, bank, lambda row: f"seed/{row['seed']}"),
                   held=validation, unseen_family=evaluate(held, bank, lambda row: f"family/{row['family']}"),
-                  unseen_opponent=evaluate(held, bank, lambda row: f"opponent/{row['opponent']}"))
+                  unseen_behavior=evaluate(held, bank, lambda row: f"behavior/{row['behavior']}"))
     Path(OUTPUT).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(dict(objective=validation["points"]["preview-160"] - validation["points"]["fixed-160"],
                           held=validation["points"], timing=timing, examples=examples)), flush=True)
