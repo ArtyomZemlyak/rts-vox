@@ -1,3 +1,5 @@
+#[path = "training/campaign.rs"]
+mod campaign;
 #[path = "training/comparison.rs"]
 mod comparison;
 #[path = "training/data.rs"]
@@ -40,6 +42,11 @@ pub(crate) enum Action {
     Start,
     LoopLab,
     LoopLabOpen,
+    Campaigns(bool),
+    CampaignPage(i8),
+    CampaignSelect(usize),
+    CampaignFolder,
+    CampaignOpen,
     Stop,
     ActiveRun,
     Browse(usize),
@@ -101,6 +108,8 @@ pub(super) struct BattleFollow {
 
 struct Scan {
     history: Option<std::io::Result<Vec<Entry>>>,
+    campaigns: Option<std::io::Result<Vec<campaign::Campaign>>>,
+    campaign_details: Option<(String, campaign::Details)>,
     selected: Option<Delta>,
     pinned: Option<Delta>,
 }
@@ -132,6 +141,13 @@ pub struct Training {
     child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
     looplab_url: Option<String>,
+    campaigns_open: bool,
+    campaigns: Vec<campaign::Campaign>,
+    campaigns_error: Option<String>,
+    campaign_page: usize,
+    campaign_id: Option<String>,
+    campaign_details: Option<campaign::Details>,
+    last_campaign_scan: Option<Instant>,
     child_exits: BTreeMap<PathBuf, ExitStatus>,
     stopping: bool,
     stop_sent: bool,
@@ -176,6 +192,8 @@ impl Training {
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .or_else(|| repo.as_ref().map(|repo| repo.join("out/ml-lab")));
         let external_root = std::env::var_os("RTS_LOOPLAB_RUNS")
+            .filter(|value| !value.is_empty())
+            .or_else(|| std::env::var_os("LOOPLAB_RUN_ROOT").filter(|value| !value.is_empty()))
             .map(PathBuf::from)
             .map(|path| std::path::absolute(&path).unwrap_or(path))
             .or_else(|| repo.as_ref().map(|repo| repo.join("out/looplab/runs")));
@@ -205,6 +223,13 @@ impl Training {
             child_trainer: None,
             looplab: None,
             looplab_url: None,
+            campaigns_open: false,
+            campaigns: Vec::new(),
+            campaigns_error: None,
+            campaign_page: 0,
+            campaign_id: None,
+            campaign_details: None,
+            last_campaign_scan: None,
             child_exits: BTreeMap::new(),
             stopping: false,
             stop_sent: false,
@@ -225,6 +250,17 @@ impl Training {
             fixture: false,
             fixture_focus: false,
         }
+    }
+
+    fn selected_campaign(&self) -> Option<&campaign::Campaign> {
+        self.campaigns
+            .iter()
+            .find(|campaign| Some(&campaign.id) == self.campaign_id.as_ref())
+    }
+
+    fn campaign_url(&self, id: &str) -> Option<String> {
+        let base = std::env::var("LOOPLAB_HARNESS_URL").ok().filter(|url| !url.is_empty());
+        base.as_deref().or(self.looplab_url.as_deref()).map(|base| campaign::url(base, id))
     }
 
     fn reset_view(&mut self, path: PathBuf) {
@@ -495,13 +531,24 @@ impl Training {
         {
             self.last_poll = Some(now);
             let root = self.root.clone().filter(|_| {
-                self.last_history
+                !self.campaigns_open && self.last_history
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
             });
             if root.is_some() {
                 self.last_history = Some(now);
             }
             let external = self.external_root.clone();
+            let campaign_root = external.clone().filter(|_| {
+                self.campaigns_open
+                    && self
+                        .last_campaign_scan
+                        .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(2))
+            });
+            let campaign_id = self.campaign_id.clone();
+            let repo = self.repo.clone();
+            if campaign_root.is_some() {
+                self.last_campaign_scan = Some(now);
+            }
             let selected = (!self.selected.path.as_os_str().is_empty()).then(|| {
                 (
                     self.selected.path.clone(),
@@ -513,12 +560,27 @@ impl Training {
                 .pinned
                 .as_ref()
                 .map(|run| (run.path.clone(), run.cursor, run.manifest.is_none()));
-            if root.is_some() || selected.is_some() || pinned.is_some() {
+            if root.is_some() || selected.is_some() || pinned.is_some() || campaign_root.is_some() {
                 let (sender, receiver) = mpsc::channel();
                 *scan = Some(receiver);
                 let with_log = self.tab == Tab::Reports;
                 std::thread::spawn(move || {
+                    let campaigns = campaign_root
+                        .as_deref()
+                        .map(|root| campaign::list(root, repo.as_deref()));
+                    let campaign_details = campaigns
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .and_then(|items| {
+                            items
+                                .iter()
+                                .find(|item| Some(&item.id) == campaign_id.as_ref())
+                                .or_else(|| items.first())
+                        })
+                        .map(|item| (item.id.clone(), campaign::details(item)));
                     let _ = sender.send(Scan {
+                        campaigns,
+                        campaign_details,
                         history: root.map(move |root| match external {
                             Some(external) => data::history_with_external(&root, &external),
                             None => data::history(&root),
@@ -535,6 +597,37 @@ impl Training {
         }
         let Some(update) = update else { return false };
         let mut changed = false;
+        if let Some(result) = update.campaigns {
+            match result {
+                Ok(campaigns) => {
+                    changed |= self.campaigns_error.take().is_some();
+                    if self.campaigns != campaigns {
+                        self.campaigns = campaigns;
+                        changed = true;
+                    }
+                    if self.selected_campaign().is_none() {
+                        self.campaign_id = self.campaigns.first().map(|item| item.id.clone());
+                        self.campaign_details = None;
+                    }
+                    self.campaign_page = self
+                        .campaign_page
+                        .min(self.campaigns.len().saturating_sub(1) / view::CAMPAIGN_PAGE);
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    changed |= self.campaigns_error.as_ref() != Some(&message);
+                    self.campaigns_error = Some(message);
+                }
+            }
+        }
+        if let Some((id, details)) = update.campaign_details {
+            if self.campaign_id.as_ref() == Some(&id)
+                && self.campaign_details.as_ref() != Some(&details)
+            {
+                self.campaign_details = Some(details);
+                changed = true;
+            }
+        }
         match update.history {
             Some(Ok(history)) if history != self.history => {
                 self.history = history;
@@ -920,6 +1013,38 @@ impl Training {
             Action::LoopLab => self.start_looplab()?,
             Action::LoopLabOpen => {
                 let url = self.looplab_url.clone().ok_or("Loop Lab ещё не запущен")?;
+                open_url(&url)?;
+            }
+            Action::Campaigns(show) => {
+                self.campaigns_open = show;
+                self.notice.clear();
+                self.last_poll = None;
+                self.last_campaign_scan = None;
+            }
+            Action::CampaignPage(delta) => {
+                self.campaign_page = self
+                    .campaign_page
+                    .saturating_add_signed(delta as isize)
+                    .min(self.campaigns.len().saturating_sub(1) / view::CAMPAIGN_PAGE);
+            }
+            Action::CampaignSelect(index) => {
+                if let Some(item) = self.campaigns.get(index)
+                    .filter(|item| self.campaign_id.as_ref() != Some(&item.id)) {
+                    self.campaign_id = Some(item.id.clone());
+                    self.campaign_details = None;
+                    self.last_campaign_scan = None;
+                    self.last_poll = None;
+                }
+            }
+            Action::CampaignFolder => {
+                let campaign = self.selected_campaign().ok_or("Кампания не выбрана")?;
+                open(&campaign.path)?;
+            }
+            Action::CampaignOpen => {
+                let campaign = self.selected_campaign().ok_or("Кампания не выбрана")?;
+                let url = self
+                    .campaign_url(&campaign.id)
+                    .ok_or("Укажите LOOPLAB_HARNESS_URL")?;
                 open_url(&url)?;
             }
             Action::Stop => {
@@ -1599,6 +1724,13 @@ pub fn update(
         dirty = true;
     }
     if keys.just_pressed(KeyCode::Escape)
+        && training.campaigns_open
+    {
+        keys.reset(KeyCode::Escape);
+        let _ = training.action(Action::Campaigns(false));
+        dirty = true;
+    }
+    if keys.just_pressed(KeyCode::Escape)
         && training.tab == Tab::Comparison
         && training.comparison.source.is_some()
     {
@@ -1625,6 +1757,11 @@ pub fn update(
         }
         training.tab = match std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() {
             Ok("ml-training-battle-live") => Tab::Curves,
+            Ok("ml-training-looplab") => {
+                training.campaigns_open = true;
+                training.campaign_id = std::env::var("RTS_ML_CAPTURE_CAMPAIGN").ok();
+                Tab::Curves
+            }
             Ok("ml-training-settings") => {
                 if let Some(index) = std::env::var("RTS_ML_CAPTURE_TRAINER")
                     .ok()
@@ -1696,7 +1833,7 @@ pub fn update(
                 training.spatial.control(control, training.repo.as_deref());
             }
         }
-    } else if training.tab == Tab::Curves && !training.settings {
+    } else if training.tab == Tab::Curves && !training.settings && !training.campaigns_open {
         for (key, direction) in [(KeyCode::ArrowLeft, -1), (KeyCode::ArrowRight, 1)] {
             if keys.just_pressed(key) {
                 keys.reset(key);
@@ -1738,7 +1875,9 @@ pub fn update(
     }
     dirty |= training.poll();
     if training.fixture && !training.fixture_focus {
-        if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
+        if training.campaigns_open {
+            training.fixture_focus = training.campaign_details.is_some();
+        } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-live") {
             if training.selected.caught_up && training.battle_checkpoint(None).is_some() {
                 training.action(Action::BattleOpen(None)).unwrap();
                 lab.training_battle = training.pending_battle.take();

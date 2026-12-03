@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -77,6 +79,7 @@ def build_task(
     validation_seed: int | None = None,
     host_dir: Path | None = None,
     score_only: bool = False,
+    freeze_inputs: bool = False,
 ) -> dict:
     trainer = resolved["trainer"]
     if trainer not in {"walking", "navigation", "battle"}:
@@ -86,10 +89,25 @@ def build_task(
     entry = catalog[trainer]
     workers = (worker_root or repo / "target" / "sim-test").resolve()
     worker = worker_path(workers, entry)
+    host = host_directory(repo, host_dir)
     python = python_for_training()
+    if freeze_inputs:
+        if host.is_relative_to(repo.resolve()):
+            raise engine.ExperimentError("host-scorer LoopLab должен находиться вне репозитория игры")
+        if not worker.is_file():
+            raise RuntimeError(
+                f"Не найден собранный Rust-воркер {worker.name} в {worker.parent}; "
+                f"соберите его через scripts/cargo-local.ps1 build --jobs 2 --profile sim-test -p sim-core --bin {worker.stem}"
+            )
+        if not score_only and Path(shutil.which(python) or python).resolve().is_relative_to(repo.resolve()):
+            raise RuntimeError(
+                "Укажите в RTS_ML_PYTHON интерпретатор с torch, numpy и cma вне репозитория игры. "
+                "Loop Lab закрывает кандидатам чтение исходного дерева, включая локальное .venv-ml."
+            )
+        worker = freeze_input(host, worker)
     score = [
         python,
-        str(host_directory(repo, host_dir) / "ml_lab_host_score.py"),
+        str(host / "ml_lab_host_score.py"),
         "%subject%",
         "--trainer",
         trainer,
@@ -97,11 +115,10 @@ def build_task(
         str(worker),
     ]
     if trainer == "navigation":
-        base = resolved["parameters"].get("base_ron", "data/walking-ml.ron")
-        score.extend(["--base-ron", str((repo / base).resolve())])
+        base = (repo / resolved["parameters"].get("base_ron", "data/walking-ml.ron")).resolve()
+        score.extend(["--base-ron", str(freeze_input(host, base) if freeze_inputs else base)])
     if validation_seed is not None:
         score.extend(["--arena-seed", str(validation_seed)])
-    needs_gpu = resolved["parameters"].get("qat_device") == "cuda"
     fit_stage = {
         "name": "fit",
         "role": "training",
@@ -116,7 +133,6 @@ def build_task(
         ],
         "timeout": 7200,
         "expect": {"files": ["ml-run/model.ron"]},
-        "gpus": 1 if needs_gpu else 0,
     }
     if score_only:
         goal = f"Compare ready-made {trainer} models with the fixed RTS scorer."
@@ -260,14 +276,45 @@ def materialize_host(repo: Path, configured: Path | None = None) -> Path:
     directory = host_directory(repo, configured)
     if directory.is_relative_to(repo.resolve()):
         raise engine.ExperimentError("host-scorer LoopLab должен находиться вне репозитория игры")
-    directory.mkdir(parents=True, exist_ok=True)
-    for name in ("ml_lab_host_score.py", "score_battle_ai_ml.py"):
-        source = repo / "scripts" / name
-        target = directory / name
-        temporary = directory / (name + ".tmp")
-        temporary.write_bytes(source.read_bytes())
-        temporary.replace(target)
-    return directory
+    scripts = {name: (repo / "scripts" / name).read_bytes() for name in (
+        "ml_lab_host_score.py", "score_battle_ai_ml.py"
+    )}
+    identity = hashlib.sha256()
+    for contents in scripts.values():
+        identity.update(hashlib.sha256(contents).digest())
+    snapshot = directory / identity.hexdigest()
+    for name, contents in scripts.items():
+        write_frozen(snapshot / name, contents)
+    return snapshot
+
+
+def freeze_input(host: Path, source: Path) -> Path:
+    contents = source.read_bytes()
+    frozen = host / "inputs" / hashlib.sha256(contents).hexdigest() / source.name
+    write_frozen(frozen, contents, executable=bool(source.stat().st_mode & stat.S_IXUSR))
+    return frozen
+
+
+def write_frozen(path: Path, contents: bytes, *, executable: bool = False) -> None:
+    if path.exists():
+        if path.read_bytes() != contents or executable and not os.access(path, os.X_OK):
+            raise RuntimeError(f"Изменилась зафиксированная копия Loop Lab: {path}")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(contents)
+        if executable and os.name != "nt":
+            temporary.chmod(0o700)
+        temporary.replace(path)
+    except PermissionError:
+        if not path.is_file() or path.read_bytes() != contents or executable and not os.access(path, os.X_OK):
+            raise
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def import_looplab():
@@ -425,13 +472,8 @@ def start(args) -> tuple[dict, int]:
         validation_seed=args.validation_seed,
         host_dir=host,
         score_only=args.score_only,
+        freeze_inputs=not args.dry_run,
     )
-    worker_exe = Path(task["references"][0]["path"])
-    if not args.dry_run and not worker_exe.is_file():
-        raise RuntimeError(
-            f"Не найден собранный Rust-воркер {worker_exe.name} в {worker_exe.parent}; "
-            f"соберите его через scripts/cargo-local.ps1 build --jobs 2 --profile sim-test -p sim-core --bin {worker_exe.stem}"
-        )
     key = f"rts-vox:{resolved['trainer']}:{uuid.uuid4().hex}"
     api = looplab_api(args)
     from looplab.harness import composite
@@ -452,10 +494,13 @@ def start(args) -> tuple[dict, int]:
             launched["run_id"],
             launched["generation"],
             key=f"{key}:initial",
-            idea={"operator": "improve", "rationale": "Начальная постановка из ML-панели rts-vox"},
+            idea={
+                "operator": "improve",
+                "rationale": "Начальная постановка из ML-панели rts-vox",
+                "footprint": {"gpus": 1 if needs_gpu else 0},
+            },
             files={f"{EDITABLE_NAME}/{EXPERIMENT_FILE}": json.dumps(portable_experiment(resolved), ensure_ascii=False, indent=2)},
             job_role="fit",
-            resources={"gpus": 1 if needs_gpu else 0},
         )
         result["submission"] = submitted
         result["status"] = "submitted" if submitted.get("ok") else "started"
@@ -476,7 +521,12 @@ def write_json(path: Path, data: dict) -> None:
 
 def add_connection_options(parser):
     parser.add_argument("--url")
-    parser.add_argument("--run-root", type=Path, default=ROOT / "out" / "looplab" / "runs")
+    configured_root = os.environ.get("RTS_LOOPLAB_RUNS") or os.environ.get("LOOPLAB_RUN_ROOT")
+    parser.add_argument(
+        "--run-root",
+        type=Path,
+        default=Path(configured_root) if configured_root else ROOT / "out" / "looplab" / "runs",
+    )
     parser.add_argument("--request-dir", type=Path, default=ROOT / "out" / "looplab" / "harness-requests")
 
 
@@ -571,14 +621,16 @@ def main() -> int:
     try:
         if args.command == "task":
             resolved = resolve_experiment(args)
+            repo = args.repo.resolve()
             task = build_task(
                 resolved,
                 engine.load_catalog(),
-                repo=args.repo.resolve(),
+                repo=repo,
                 worker_root=args.worker_root,
                 validation_seed=args.validation_seed,
-                host_dir=args.host_dir,
+                host_dir=materialize_host(repo, args.host_dir),
                 score_only=args.score_only,
+                freeze_inputs=True,
             )
             result, code = {"task": task, "experiment": portable_experiment(resolved)}, 0
             if args.out:

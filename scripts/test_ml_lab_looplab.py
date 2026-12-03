@@ -51,7 +51,7 @@ class LoopLabTaskTests(unittest.TestCase):
         self.assertEqual(task["cmd"]["host_scorer"]["env"]["RTS_ML_BATTLE_POLICY_VERSION"], "18")
         self.assertEqual(task["cmd"]["metric"]["subject_glob"], ["ml-run/model.ron"])
         self.assertEqual(task["cmd"]["stages"][0]["role"], "training")
-        self.assertEqual(task["cmd"]["stages"][0]["gpus"], 0)
+        self.assertNotIn("gpus", task["cmd"]["stages"][0])
         self.assertEqual(task["cmd"]["stages"][0]["command"][1], "rts-vox/scripts/ml_lab_looplab.py")
         reference = task["references"][0]
         self.assertTrue(reference["mount"])
@@ -68,6 +68,32 @@ class LoopLabTaskTests(unittest.TestCase):
             Path(command[command.index("--base-ron") + 1]),
             ROOT / "data" / "walking-ml.ron",
         )
+
+    def test_external_task_pins_worker_and_navigation_base_outside_source_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            workers = repo / "workers"
+            workers.mkdir(parents=True)
+            worker = bridge.worker_path(workers, self.catalog["navigation"])
+            worker.write_bytes(b"first worker")
+            base = repo / "data" / "walking-ml.ron"
+            base.parent.mkdir()
+            base.write_bytes(b"first base")
+            options = dict(repo=repo, worker_root=workers, host_dir=root / "host", freeze_inputs=True)
+            task = bridge.build_task(self.resolved("navigation"), self.catalog, **options)
+            command = task["cmd"]["host_scorer"]["command"]
+            mounted = Path(task["references"][0]["path"])
+            self.assertEqual(Path(command[command.index("--worker") + 1]), mounted)
+            base_snapshot = Path(command[command.index("--base-ron") + 1])
+            worker.write_bytes(b"second worker")
+            base.write_bytes(b"second base")
+            self.assertFalse(mounted.is_relative_to(repo))
+            self.assertFalse(base_snapshot.is_relative_to(repo))
+            self.assertEqual(mounted.read_bytes(), b"first worker")
+            self.assertEqual(base_snapshot.read_bytes(), b"first base")
+            updated = bridge.build_task(self.resolved("navigation"), self.catalog, **options)
+            self.assertNotEqual(updated["references"][0]["path"], str(mounted))
 
     def test_score_only_task_has_a_writable_model_subject_and_no_fit_stage(self):
         task = bridge.build_task(self.resolved(), self.catalog, score_only=True)
@@ -92,8 +118,9 @@ class LoopLabTaskTests(unittest.TestCase):
 
     def test_host_materialization_writes_only_the_two_scoring_modules(self):
         with tempfile.TemporaryDirectory() as temporary:
-            target = Path(temporary) / "host"
-            bridge.materialize_host(ROOT, target)
+            host = Path(temporary) / "host"
+            target = bridge.materialize_host(ROOT, host)
+            self.assertEqual(bridge.materialize_host(ROOT, host), target)
             self.assertEqual(
                 sorted(path.name for path in target.iterdir()),
                 ["ml_lab_host_score.py", "score_battle_ai_ml.py"],

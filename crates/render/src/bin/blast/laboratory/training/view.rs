@@ -13,6 +13,7 @@ const SELECTED: Color = Color::srgb(0.102, 0.211, 0.245);
 const GRID: Color = Color::srgb(0.115, 0.155, 0.180);
 const GREEN: Color = Color::srgb(0.55, 0.83, 0.66);
 pub(super) const HISTORY_PAGE: usize = 4;
+pub(super) const CAMPAIGN_PAGE: usize = 8;
 
 pub(super) fn match_rows(short: bool, generation: &Generation) -> usize {
     if !short {
@@ -177,13 +178,16 @@ fn title(p: &mut ChildSpawnerCommands, t: &Training) {
             text(p, t, "Обучение ML", 29., theme::TEXT);
             text(p, t, "Лаборатория  /  Прогоны моделей", 13., theme::MUTED);
         });
-        if t.trainer_for(&t.selected) == Some("battle") {
+        if t.campaigns_open {
+            button(p, t, "К обучению · Esc", Action::Campaigns(false), false, true);
+        } else if t.trainer_for(&t.selected) == Some("battle") {
             let available = t.battle_checkpoint(None).is_some();
             button(p, t, "3D бой", Action::BattleOpen(None), false, available);
         } else {
             button(p, t, "3D попытки", Action::SpatialOpen(None), false, true);
         }
-        button(p, t, "В лабораторию · Esc", Action::Close, false, true);
+        let close = if t.campaigns_open { "В лабораторию" } else { "В лабораторию · Esc" };
+        button(p, t, close, Action::Close, false, true);
     });
 }
 
@@ -294,7 +298,7 @@ fn sidebar(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: boo
             button(
                 p,
                 t,
-                if t.looplab.is_some() { "Loop Lab…" } else { "Loop Lab" },
+                if t.looplab.is_some() { "Запуск Loop Lab…" } else { "Запустить в Loop Lab" },
                 Action::LoopLab,
                 t.looplab_url.is_some(),
                 t.repo.is_some() && t.looplab.is_none(),
@@ -302,16 +306,8 @@ fn sidebar(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: boo
             if t.looplab_url.is_some() {
                 button(p, t, "Открыть UI", Action::LoopLabOpen, false, true);
             }
+            button(p, t, "Кампании Loop Lab", Action::Campaigns(true), false, true);
         });
-        if !short {
-            text(
-                p,
-                t,
-                "Loop Lab: внешний агент, изолированные кандидаты и проверка готовой модели.",
-                12.,
-                theme::MUTED,
-            );
-        }
         p.spawn((
             Node {
                 height: px(1),
@@ -548,6 +544,10 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, sh
     })
     .with_children(|p| {
         title(p, t);
+        if t.campaigns_open {
+            campaigns(p, t, compact, short);
+            return;
+        }
         p.spawn(Node {
             flex_grow: 1.,
             min_height: px(0),
@@ -566,6 +566,160 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, sh
                 BorderColor::all(GRID),
             ))
             .with_children(|p| workspace(p, t, short));
+        });
+    });
+}
+
+fn campaigns(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: bool) {
+    p.spawn(Node {
+        flex_grow: 1.,
+        min_height: px(0),
+        column_gap: px(12),
+        ..default()
+    })
+    .with_children(|p| {
+        p.spawn((
+            Node {
+                width: percent(if compact { 43 } else { 35 }),
+                flex_shrink: 0.,
+                ..box_node(if short { 4. } else { 7. }, 10.)
+            },
+            BackgroundColor(SURFACE),
+            BorderColor::all(GRID),
+        ))
+        .with_children(|p| {
+            heading(p, t, "Кампании Loop Lab");
+            if t.campaigns.len() > CAMPAIGN_PAGE {
+                p.spawn(row()).with_children(|p| {
+                    button(
+                        p,
+                        t,
+                        "‹",
+                        Action::CampaignPage(-1),
+                        false,
+                        t.campaign_page > 0,
+                    );
+                    text(
+                        p,
+                        t,
+                        format!(
+                            "{} / {}",
+                            t.campaign_page + 1,
+                            t.campaigns.len().div_ceil(CAMPAIGN_PAGE)
+                        ),
+                        13.,
+                        theme::MUTED,
+                    );
+                    button(
+                        p,
+                        t,
+                        "›",
+                        Action::CampaignPage(1),
+                        false,
+                        (t.campaign_page + 1) * CAMPAIGN_PAGE < t.campaigns.len(),
+                    );
+                });
+            }
+            for (i, item) in t
+                .campaigns
+                .iter()
+                .enumerate()
+                .skip(t.campaign_page * CAMPAIGN_PAGE)
+                .take(CAMPAIGN_PAGE)
+            {
+                button(
+                    p,
+                    t,
+                    item.id.as_str(),
+                    Action::CampaignSelect(i),
+                    t.campaign_id.as_ref() == Some(&item.id),
+                    true,
+                );
+            }
+        });
+        p.spawn((
+            Node {
+                flex_grow: 1.,
+                flex_basis: px(0),
+                ..box_node(9., 14.)
+            },
+            BackgroundColor(SURFACE),
+            BorderColor::all(GRID),
+        ))
+        .with_children(|p| {
+            if let Some(error) = &t.campaigns_error {
+                text(
+                    p,
+                    t,
+                    format!("Не удалось прочитать папку кампаний. {error}"),
+                    13.,
+                    theme::MUTED,
+                );
+            }
+            let Some(item) = t.selected_campaign() else {
+                heading(p, t, "Нет доступных кампаний");
+                text(
+                    p,
+                    t,
+                    "Укажите папку запусков Loop Lab в RTS_LOOPLAB_RUNS.",
+                    13.,
+                    theme::MUTED,
+                );
+                return;
+            };
+            heading(p, t, item.id.as_str());
+            text(p, t, item.goal.as_str(), 15., theme::TEXT);
+            let url = t.campaign_url(&item.id).is_some();
+            p.spawn(row()).with_children(|p| {
+                button(p, t, "Папка кампании", Action::CampaignFolder, false, true);
+                button(p, t, "Открыть в Loop Lab", Action::CampaignOpen, false, url);
+            });
+            if !url {
+                text(
+                    p,
+                    t,
+                    "Для открытия в браузере укажите LOOPLAB_HARNESS_URL.",
+                    12.,
+                    theme::MUTED,
+                );
+            }
+            if !t.notice.is_empty() {
+                text(p, t, t.notice.as_str(), 13., theme::MUTED);
+            }
+            let Some(details) = &t.campaign_details else {
+                text(p, t, "Читаю журнал кампании…", 13., theme::MUTED);
+                return;
+            };
+            if let Some(status) = details.last_event {
+                text(p, t, status, 13., theme::LAVENDER);
+            }
+            if let Some(report) = &details.report {
+                heading(
+                    p,
+                    t,
+                    if report.headline.is_empty() {
+                        "Отчёт Loop Lab"
+                    } else {
+                        &report.headline
+                    },
+                );
+                let verdict = if report.verdict.is_empty() {
+                    &report.summary
+                } else {
+                    &report.verdict
+                };
+                if !verdict.is_empty() {
+                    text(p, t, verdict.as_str(), 15., theme::TEXT);
+                }
+            } else {
+                text(
+                    p,
+                    t,
+                    "В последних событиях нет опубликованного отчёта.",
+                    13.,
+                    theme::MUTED,
+                );
+            }
         });
     });
 }

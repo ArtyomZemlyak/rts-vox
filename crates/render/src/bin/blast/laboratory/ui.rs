@@ -1725,7 +1725,7 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
     let Ok(case) = std::env::var("RTS_LAB_CAPTURE_CASE") else {
         return false;
     };
-    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live") {
+    if matches!(case.as_str(), "ml-training" | "ml-training-population" | "ml-training-matches" | "ml-training-reports" | "ml-training-compare" | "ml-training-spatial" | "ml-training-settings" | "ml-training-battle-live" | "ml-training-looplab") {
         lab.training_capture = true;
         lab.training_open = true;
         return true;
