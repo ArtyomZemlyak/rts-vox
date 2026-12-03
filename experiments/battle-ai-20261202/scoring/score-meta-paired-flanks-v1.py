@@ -43,9 +43,9 @@ def create_controls(action_count=ACTION_COUNT):
     return controls
 
 
-def archive(job, name):
+def archive(job, name, directory=SOURCE.parent):
     table = job["tables"][name]
-    path = SOURCE.parent / table["table"]
+    path = directory / table["table"]
     assert transfer.digest(path) == table["sha256"]
     return sparse.load_rows(path)
 
@@ -101,7 +101,8 @@ def source_jobs(seeds):
     return [job for job in json.loads(SOURCE.read_bytes())["jobs"] if job["seed"] in seeds]
 
 
-def collect(job, controls, weights=None, family=None, *, study=PAIRED_STUDY):
+def collect(job, controls, weights=None, family=None, *, study=PAIRED_STUDY, archive_root=SOURCE.parent,
+            auxiliary=None):
     seed, mixed = job["seed"], job["mixed"]
     prefix = f"{seed}-{absolute.ROSTERS[mixed]}"
     artifacts = {}
@@ -122,10 +123,16 @@ def collect(job, controls, weights=None, family=None, *, study=PAIRED_STUDY):
         return rows
 
     described = execute("features", ("--meta-order-features", "--meta-order-context"))
-    older = archive(job, "features")
-    assert all(older[key] == row for key, row in described.items() if key[-1] < combined.ACTION_COUNT)
+    older = archive(job, "features", archive_root)
+    assert all(older[key] == row for key, row in described.items() if key[-1] < combined.ACTION_COUNT or key in older)
     states, preview_requests = {}, {}
-    old_traces = {key: json.loads(row["phase_trace"]) for key, row in archive(job, "preview").items()}
+    old_traces = {key: json.loads(row["phase_trace"]) for key, row in archive(job, "preview", archive_root).items()}
+    if auxiliary is not None:
+        extra, directory = auxiliary
+        for key, row in archive(extra, "flank-preview", directory).items():
+            assert row["features"] == older[(*key[:2], BASELINE)]["features"]
+            trace = json.loads(row["phase_trace"])
+            assert old_traces.setdefault(key, trace) == trace
     for case in job["cases"]:
         if case["opponent"] != "v18" or (family is not None and case["family"] != family):
             continue
@@ -142,7 +149,7 @@ def collect(job, controls, weights=None, family=None, *, study=PAIRED_STUDY):
             states[key] = dict(context=context, geometry=geo, pairs=pairs, fixed=fixed, learned=learned,
                                tested=trial, old_actions=state["actions"], old_work=state["work"],
                                deployment=case["deployment"], family=case["family"])
-            preview_requests[key] = {a for i in trial for a in pairs[i] if a in study.new_actions}
+            preview_requests[key] = {a for i in trial for a in pairs[i] if (*key, a) not in old_traces}
     assert len(states) == (4 if family else 20)
     checkpoints = ",".join(map(str, sparse.CHECKPOINTS))
     preview = replay("flank-preview", preview_requests, ("--meta-order-preview", f"--meta-order-checkpoints={checkpoints}"))
@@ -159,7 +166,11 @@ def collect(job, controls, weights=None, family=None, *, study=PAIRED_STUDY):
 
     outcomes = {}
     for opponent in OPPONENTS:
-        known = {key: int(r["win"]) for key, r in archive(job, opponent).items()}
+        known = {key: int(r["win"]) for key, r in archive(job, opponent, archive_root).items()}
+        if auxiliary is not None:
+            for key, row in archive(extra, f"flank-{opponent}", directory).items():
+                assert row["features"] == older[(*key[:2], BASELINE)]["features"]
+                assert known.setdefault(key, int(row["win"])) == int(row["win"])
         for case in job["cases"]:
             if case["opponent"] == opponent:
                 for state in case["states"]:
