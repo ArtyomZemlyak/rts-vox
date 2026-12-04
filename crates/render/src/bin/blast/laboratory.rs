@@ -125,6 +125,10 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
             true
         }
         Ok(false) => {
+            if lab.replay.live_waiting() {
+                scene.paused = true;
+                return true;
+            }
             if lab.training_capture && !lab.training_capture_ready && lab.training_sample.is_some()
             {
                 lab.training_capture_ready = std::env::var("RTS_ML_CAPTURE_WATCH_TICK")
@@ -637,9 +641,11 @@ impl Laboratory {
         }
     }
     fn replay_motion(&mut self, scene: &mut Scene, action: LabAction) {
-        let pause = action == LabAction::Pause && !scene.paused;
+        let pause = action == LabAction::Pause && (!scene.paused || self.replay.live_waiting());
         let step = action == LabAction::Step;
-        if !self.replay.playing {
+        if pause {
+            self.replay.pause_live();
+        } else if !self.replay.playing {
             if let Err(error) = self.replay.play(&scene.sim) {
                 self.report_replay_error(error);
                 return;
@@ -651,7 +657,7 @@ impl Laboratory {
         self.observing = false;
         self.tools.live_target = None;
         self.step_requested = step;
-        scene.paused = pause || step;
+        scene.paused = pause || step || self.replay.live_waiting();
         scene.acc = 0.0;
         self.notice = if scene.paused {
             format!("Показан тик {}", scene.sim.tick)
@@ -1733,6 +1739,11 @@ pub fn actions(
         lab.cancel_training_battle();
     }
     let defer_seek = lab.replay.target.is_some() && replay_action;
+    if !replay_action && !menu.as_ref().is_some_and(|m| m.shown())
+        && lab.replay.live_waiting() && lab.replay.can_play()
+    {
+        lab.replay_motion(&mut scene, LabAction::ReplayPlay);
+    }
     match if defer_seek || menu.as_ref().is_some_and(|m| m.shown()) { Ok(None) } else { lab.replay.advance() } {
         Ok(Some((sim, restored_effects))) => {
             if scene.generation < u64::MAX - 1 {

@@ -228,8 +228,51 @@ pub struct Replay {
     pub position: Option<u32>,
     pub target: Option<u32>,
     opened: Option<std::path::PathBuf>,
+    live: Option<LivePlayback>,
 }
+
+#[derive(Default)]
+struct LivePlayback {
+    waiting: bool,
+    sealed: bool,
+}
+
 impl Replay {
+    pub(super) fn begin_live(&mut self) {
+        self.live = Some(LivePlayback::default());
+    }
+
+    pub(super) fn live_progress(&mut self, tick: u32, end_hash: Option<u64>) {
+        let Some(live) = self.live.as_mut().filter(|live| !live.sealed) else {
+            return;
+        };
+        let Some(tape) = self.tape.as_mut().and_then(Arc::get_mut) else {
+            return;
+        };
+        if tick < tape.end {
+            return;
+        }
+        tape.end = tick;
+        if let Some(hash) = end_hash {
+            tape.end_hash = hash;
+            live.sealed = true;
+        }
+    }
+
+    pub(super) fn live_waiting(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.waiting)
+    }
+
+    pub(super) fn live_unsealed(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| !live.sealed)
+    }
+
+    pub(super) fn pause_live(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.waiting = false;
+        }
+    }
+
     pub fn observe_tick(&mut self, tick: u32) {
         if self.recording {
             if let Some(t) = self.tape.as_mut().and_then(Arc::get_mut) {
@@ -262,6 +305,7 @@ impl Replay {
         self.position = None;
         self.target = None;
         self.opened = None;
+        self.live = None;
         Ok(())
     }
     pub fn stop(&mut self, sim: &mut BlastRange) -> Result<(), String> {
@@ -308,6 +352,9 @@ impl Replay {
             && self.bounds().zip(self.position).is_some_and(|((_, end), at)| at < end)
     }
     pub fn seek(&mut self, tick: u32) -> Result<(), String> {
+        if self.live_unsealed() {
+            return Err("Перемотка доступна после завершения боя".into());
+        }
         if self.recording {
             return Err("Сначала остановите запись".into());
         }
@@ -392,6 +439,7 @@ impl Replay {
         self.cancel();
         self.playing = false;
         self.position = None;
+        self.live = None;
     }
     pub fn play(&mut self, sim: &BlastRange) -> Result<(), String> {
         if self.recording || self.target.is_some() {
@@ -402,9 +450,15 @@ impl Replay {
             return Err("Сначала выберите тик записи ползунком".into());
         }
         if sim.tick >= tape.end {
+            if let Some(live) = self.live.as_mut().filter(|live| !live.sealed) {
+                live.waiting = true;
+                self.playing = false;
+                return Ok(());
+            }
             return Err("Достигнут конец записи: выберите более ранний тик".into());
         }
         self.play_next = tape.records.partition_point(|r| r.assigned_tick < sim.tick);
+        self.pause_live();
         self.playing = true;
         Ok(())
     }
@@ -430,8 +484,14 @@ impl Replay {
         if sim.tick < end {
             return Ok(false);
         }
+        if let Some(live) = self.live.as_mut().filter(|live| !live.sealed) {
+            live.waiting = true;
+            self.playing = false;
+            return Ok(false);
+        }
         self.before_tick(sim)?;
         self.playing = false;
+        self.live = None;
         if sim.state_hash() != self.tape.as_ref().unwrap().end_hash {
             return Err("Состояние последнего тика не совпало с записью".into());
         }
@@ -441,6 +501,9 @@ impl Replay {
         self.save_in(std::path::Path::new("out/material-lab/recordings"))
     }
     fn save_in(&mut self, dir: &std::path::Path) -> Result<String, String> {
+        if self.live_unsealed() {
+            return Err("Сохранение доступно после завершения боя".into());
+        }
         if self.recording {
             return Err("Сначала остановите запись".into());
         }
@@ -555,6 +618,7 @@ impl Replay {
         self.target = None;
         let label = file.path.display().to_string();
         self.opened = Some(file.path);
+        self.live = None;
         Ok(label)
     }
     /// Play the existing tape on a matching loaded world, using the normal
@@ -680,8 +744,11 @@ pub fn input(
         lab.training_watch.command = Some(super::training::WatchAction::Latest);
     }
     let mut scrubbing = false;
+    if lab.replay.live_unsealed() {
+        *drag = None;
+    }
     let width = if let Some((a, b)) = lab.replay.bounds() {
-        if drag.is_none() && mouse.just_pressed(MouseButton::Left) {
+        if !lab.replay.live_unsealed() && drag.is_none() && mouse.just_pressed(MouseButton::Left) {
             *drag = tracks.iter().find_map(|(entity, interaction, cursor)| {
                 if *interaction != Interaction::Pressed {
                     return None;
@@ -734,6 +801,42 @@ pub fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_replay_waits_at_the_worker_tick_and_verifies_the_seal() {
+        let mut world = sim();
+        let start = world.tick;
+        let mut replay = Replay {
+            tape: Some(Arc::new(Tape {
+                config: world.config, snapshot: world.snapshot(), start, end: start,
+                records: Vec::new(), end_hash: world.state_hash(),
+            })),
+            position: Some(start),
+            ..Replay::default()
+        };
+        replay.begin_live();
+        replay.play(&world).unwrap();
+        assert!(replay.live_waiting() && !replay.playing);
+        assert!(replay.seek(start).is_err());
+        assert!(replay.save_in(std::path::Path::new("unused")).is_err());
+
+        replay.live_progress(start + 1, None);
+        assert!(replay.live_waiting() && replay.can_play());
+        replay.play(&world).unwrap();
+        world.step();
+        assert!(!replay.after_tick(&mut world).unwrap());
+        assert!(replay.live_waiting() && !replay.playing);
+
+        let mut final_world = BlastRange::restore(world.config, &world.snapshot()).unwrap();
+        final_world.step();
+        replay.live_progress(start + 2, Some(final_world.state_hash()));
+        replay.play(&world).unwrap();
+        world.step();
+        assert!(replay.after_tick(&mut world).unwrap());
+        assert!(!replay.live_unsealed());
+        assert_eq!(world.state_hash(), final_world.state_hash());
+    }
+
     fn sim() -> BlastRange {
         let config =
             ExplosionConfig::from_ron(include_str!("../../../../../../data/explosion.ron"))

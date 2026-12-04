@@ -589,7 +589,11 @@ pub fn sync(
     for (role, mut text, mut colour) in &mut infos {
         let value = match role {
             Info::Trigger=>if sources::active(&lab).is_some_and(|s|s.detonate) {"Взрыв в точке заряда. Полёт и время зарядки не используются."}else{"Выстрел из источника по цели. T — выбрать цель."}.into(),
-            Info::Pause => if scene.paused { "Продолжить" } else { "Пауза" }.into(),
+            Info::Pause => if scene.paused && !lab.replay.live_waiting() {
+                "Продолжить"
+            } else {
+                "Пауза"
+            }.into(),
             Info::Source => sources::active(&lab).map_or(lab.constructor.experiment.as_ref().map_or("Выберите воздействие в библиотеке снизу".into(),|p|format!("Готовый опыт: {}",p.name)), |s| format!("Выбран: {}\n{}", s.name, if scene.sim.ready() { "Готов к пуску · F" } else { "Воздействие идёт · дождитесь или сбросьте" })),
             Info::Binding => sources::active(&lab).map_or(String::new(), |s| {
                 let position = sources::position(&lab, s, &scene.sim);

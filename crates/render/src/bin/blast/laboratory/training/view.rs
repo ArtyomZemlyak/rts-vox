@@ -449,6 +449,9 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
     p.spawn(row()).with_children(|p| {
         let native = t.battle_samples(false).next().is_some();
         let league = t.battle_samples(true).next().is_some();
+        if t.current_live_sample().is_some() {
+            button(p, t, "Текущий бой", Action::BattleLive, false, true);
+        }
         if native || league {
             button(
                 p,
@@ -2893,7 +2896,13 @@ fn curves(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         text(
             p,
             t,
-            "Здесь появятся значения, как только тренер закончит первый замер.",
+            if matches!(stage.id.as_str(), "arena" | "league")
+                && t.trainer_for(&t.selected) == Some("battle")
+            {
+                "График обновится после оценки. Баллы отдельных боёв видны под записью."
+            } else {
+                "Здесь появятся значения, как только тренер закончит первый замер."
+            },
             14.,
             theme::MUTED,
         );

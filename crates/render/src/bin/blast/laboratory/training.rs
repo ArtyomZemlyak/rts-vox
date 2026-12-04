@@ -38,6 +38,7 @@ pub(crate) enum Action {
     SpatialFollow(bool),
     BattleOpen(Option<usize>),
     BattleWatch(bool),
+    BattleLive,
     BattleSample(usize),
     Spatial(spatial::Control),
     Trainer(usize),
@@ -178,6 +179,7 @@ pub(super) struct BattleSample {
     index: usize,
     path: PathBuf,
     sha256: Option<String>,
+    live: Option<usize>,
     pub label: String,
     pub league: bool,
     pub follow: bool,
@@ -191,6 +193,10 @@ impl BattleSample {
 
     pub fn archived(&self) -> bool {
         self.campaign.is_some()
+    }
+
+    pub fn live(&self) -> bool {
+        self.live.is_some()
     }
 }
 
@@ -513,11 +519,40 @@ impl Training {
             index,
             path: artifact.0.clone(),
             sha256: self.selected.attempts.get(&artifact.0).map(|metadata| metadata.sha256.clone()),
+            live: None,
             label: artifact.1.clone(),
             league: artifact.4 == "battle-league",
             follow,
             campaign: None,
         })
+    }
+
+    fn live_sample(&self, ordinal: usize, follow: bool) -> Option<BattleSample> {
+        let progress = self.selected.live_battles.get(&ordinal)?;
+        Some(BattleSample {
+            run: self.selected.path.clone(),
+            attempt: self.watch_node,
+            index: usize::MAX,
+            path: format!("battle-attempts/attempt-{ordinal:08}.live.rtsr").into(),
+            sha256: None,
+            live: Some(ordinal),
+            label: progress.label.clone(),
+            league: false,
+            follow,
+            campaign: None,
+        })
+    }
+
+    fn current_live_sample(&self) -> Option<BattleSample> {
+        if self.selected.status.is_some() || self.selected.activity == data::Activity::Stale {
+            return None;
+        }
+        let (&ordinal, progress) = self.selected.live_battles.last_key_value()?;
+        if progress.end_hash.is_some() {
+            return None;
+        }
+        let sample = self.live_sample(ordinal, true)?;
+        (!self.bad_first_attempts.contains(&sample.path)).then_some(sample)
     }
 
     fn campaign_sample(&self, index: usize) -> Option<BattleSample> {
@@ -529,6 +564,7 @@ impl Training {
             index,
             path: artifact.relative_path().into(),
             sha256: None,
+            live: None,
             label: artifact.label.clone(),
             league: false,
             follow: false,
@@ -1886,6 +1922,12 @@ impl Training {
                     .ok_or("Тренер ещё не записал бой")?;
                 self.choose_battle_sample(index, true)?;
             }
+            Action::BattleLive => {
+                let sample = self.current_live_sample().ok_or("Сейчас нет трансляции боя")?;
+                self.auto_watch = false;
+                self.cancel_replay_load();
+                self.pending_replay = Some(ReplaySource::Battle(sample));
+            }
             Action::BattleSample(index) => {
                 self.auto_watch = false;
                 self.cancel_replay_load();
@@ -2452,6 +2494,10 @@ impl Training {
             || self.pending_replay.is_some()
         {
             return Ok(false);
+        }
+        if let Some(sample) = self.current_live_sample() {
+            self.pending_replay = Some(ReplaySource::Battle(sample));
+            return Ok(true);
         }
         let effective_watch_every = self
             .manifest_for(&self.selected)
@@ -3130,6 +3176,9 @@ impl Training {
                     sample
                 })
                 .map(Some)?,
+            ReplaySource::Battle(recording) if recording.live.is_some_and(|ordinal| {
+                self.live_sample(ordinal, recording.follow).as_ref() == Some(&recording)
+            }) => Some(recording),
             ReplaySource::Battle(recording)
                 if self
                     .battle_sample(recording.index, recording.follow)
@@ -3140,7 +3189,15 @@ impl Training {
             }
             _ => return Some(Err("Запись боя больше не доступна".into())),
         };
-        Some(result.map(|replay| (replay, sample)))
+        Some(result.map(|mut replay| {
+            if let Some(progress) = sample.as_ref().and_then(|sample| sample.live)
+                .and_then(|ordinal| self.selected.live_battles.get(&ordinal))
+            {
+                replay.begin_live();
+                replay.live_progress(progress.tick, progress.end_hash);
+            }
+            (replay, sample)
+        }))
     }
 
     fn watch_phase(&self) -> String {
@@ -3355,6 +3412,23 @@ impl Training {
             return;
         };
         let status = &mut lab.training_watch;
+        if let Some(ordinal) = sample.live.filter(|_| sample.run == self.selected.path
+            && sample.attempt == self.watch_node)
+        {
+            if let Some(progress) = self.selected.live_battles.get(&ordinal) {
+                lab.replay.live_progress(progress.tick, progress.end_hash);
+                if progress.end_hash.is_some() && lab.replay.position == Some(progress.tick)
+                    && !lab.replay.playing && lab.replay.target.is_none()
+                {
+                    if let Some(sealed) = self.battle_samples(false)
+                        .find(|&index| attempt_ordinal(&self.selected.artifacts[index].0) == Some(ordinal))
+                        .and_then(|index| self.battle_sample(index, sample.follow))
+                    {
+                        *sample = sealed;
+                    }
+                }
+            }
+        }
         if let Some(recording) = &sample.campaign {
             if let Some(index) = self
                 .campaign_details
@@ -3421,7 +3495,15 @@ impl Training {
         if associated && !handoff {
             self.refresh_ticks(sample, status);
         }
-        status.phase = if archived {
+        status.phase = if sample.live() && !lab.replay.live_unsealed() {
+            "Бой рассчитан · Досматриваем".into()
+        } else if sample.live() && same_run && self.selected.status.is_some() {
+            self.watch_phase()
+        } else if sample.live() && lab.replay.live_waiting() {
+            "Жду следующий кадр симуляции".into()
+        } else if sample.live() {
+            format!("Идёт бой · {}", self.watch_phase())
+        } else if archived {
             "Запись проверки LoopLab".into()
         } else if let Some(attempt) = sample.attempt {
             let phase = if handoff { "Доигрываю предыдущую запись".into() } else { self.watch_phase() };
@@ -3649,8 +3731,18 @@ impl Training {
         } else {
             None
         };
+        let next_live = if done && sample.follow && same_run && !sample.live()
+            && matches!(lab.training_watch.cadence, Some(WatchCadence::All | WatchCadence::Every(_)))
+        {
+            self.current_live_sample()
+                .filter(|next| next.live > attempt_ordinal(&sample.path))
+                .map(ReplaySource::Battle)
+        } else {
+            None
+        };
         let target = manual
             .map(|source| (source, ReplayLoadOrigin::Watch))
+            .or_else(|| next_live.map(|source| (source, ReplayLoadOrigin::Autoplay)))
             .or_else(|| {
                 let (index, _) = wanted?;
                 let origin = if done {
@@ -3714,7 +3806,11 @@ impl ReplaySource {
             }
             Self::Battle(sample) => {
                 let run = sample.run.canonicalize().map_err(|error| error.to_string())?;
-                let path = run.join(&sample.path).canonicalize().map_err(|error| error.to_string())?;
+                let path = match (run.join(&sample.path).canonicalize(), sample.live) {
+                    (Err(error), Some(ordinal)) if error.kind() == std::io::ErrorKind::NotFound =>
+                        run.join(format!("battle-attempts/attempt-{ordinal:08}.rtsr")).canonicalize(),
+                    (resolved, _) => resolved,
+                }.map_err(|error| error.to_string())?;
                 if !path.starts_with(run) || path.extension().and_then(|ext| ext.to_str()) != Some("rtsr") {
                     return Err("Запись боя находится вне папки прогона или имеет неизвестный формат".into());
                 }
@@ -4273,7 +4369,12 @@ pub fn update(
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-battle-watch") {
             let league = std::env::var_os("RTS_ML_CAPTURE_WATCH_LEAGUE").is_some();
-            if training.action(Action::BattleWatch(league)).is_ok() {
+            let action = if std::env::var_os("RTS_ML_CAPTURE_WATCH_LIVE").is_some() {
+                Action::BattleLive
+            } else {
+                Action::BattleWatch(league)
+            };
+            if training.action(action).is_ok() {
                 training.fixture_focus = true;
                 return;
             }
@@ -4495,6 +4596,7 @@ mod tests {
             index: 0,
             path: PathBuf::from("fixture.rtsr"),
             sha256: None,
+            live: None,
             label: String::new(),
             league: false,
             follow: false,
@@ -4964,6 +5066,7 @@ mod tests {
                     attempt: None,
                     path: "start.rtsr".into(),
                     sha256: None,
+                    live: None,
                     index: 0,
                     label: "До обучения".into(),
                     league: false,

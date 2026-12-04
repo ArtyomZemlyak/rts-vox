@@ -1894,7 +1894,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             state.phase.clone()
         };
-        let detail = if sample.archived() || !state.live_run || !state.error.is_empty() {
+        let detail = if sample.live() || sample.archived() || !state.live_run || !state.error.is_empty() {
             detail
         } else if sample.follow {
             format!("Следим за новыми записями · {detail}")
@@ -1908,6 +1908,7 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         };
     }
     match label {
+        46 if sample.live() => format!("Трансляция · {}", training::clean_watch_label(&sample.label)),
         46 if state.current > 0 => format!(
             "{} {} / {} · {}",
             if sample.archived() { "Проверка" } else if sample.league { "Матч лиги" } else { "Учебная запись" },
@@ -1921,6 +1922,12 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
             if state.metric.is_empty() { legend.into() } else { format!("{}   |   {legend}", state.metric) }
         }
         49 => state.metric.clone(),
+        48 if sample.live() && lab.replay.live_unsealed() => {
+            lab.replay.bounds().map_or_else(String::new, |(start, available)| {
+                let current = lab.replay.position.unwrap_or(start).saturating_sub(start);
+                format!("Тик {current} · рассчитано до {}", available.saturating_sub(start))
+            })
+        }
         48 => match (lab.replay.target, lab.replay.bounds()) {
             (None, Some((start, end))) if !lab.replay.recording => {
                 format!(
@@ -2491,13 +2498,15 @@ pub fn enabled(lab: &Laboratory, a: LabAction) -> bool {
         LabAction::Tab(battle_ai::TAB | battle_ai::DECISIONS) => battle_ai::active(lab),
         LabAction::ReplayStart => !lab.replay.recording,
         LabAction::ReplayStop => lab.replay.recording,
-        LabAction::ReplaySave => lab.replay.bounds().is_some(),
+        LabAction::ReplaySave => lab.replay.bounds().is_some() && !lab.replay.live_unsealed(),
         LabAction::ReplayOpen => !lab.replay.recording,
         LabAction::ReplayBrowse(_) => !lab.replay.recording,
         LabAction::ReplayPlay => lab.replay.can_play(),
+        LabAction::Pause if lab.replay.live_waiting() => true,
         LabAction::Pause | LabAction::Step if lab.replay.position.is_some() => lab.replay.can_play(),
         LabAction::ReplayLeave => lab.replay.position.is_some() || lab.replay.target.is_some(),
-        LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) => lab.replay.bounds().is_some(),
+        LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) =>
+            lab.replay.bounds().is_some() && !lab.replay.live_unsealed(),
         LabAction::LiveTool(_)
         | LabAction::LivePoint
         | LabAction::LivePower(_)

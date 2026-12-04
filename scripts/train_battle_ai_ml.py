@@ -765,13 +765,20 @@ def main() -> None:
     def eval_batch(vecs: list[np.ndarray], generation=0, candidate=None, phase="league") -> list[tuple[float, float, float]]:
         candidates = [wire_weights(vec) for vec in vecs]
         payload = ";".join(candidates)
-        command = "EVAL_BATCH_TRACE" if trace else "EVAL_BATCH"
+        live = trace and attempts is not None and "live_battle=1" in ready.split()
+        command = "EVAL_BATCH_LIVE" if live else "EVAL_BATCH_TRACE" if trace else "EVAL_BATCH"
         proc.stdin.write(f"{command} {payload}\n")
         proc.stdin.flush()
         resp = proc.stdout.readline().strip()
         rules_matches = [[] for _ in vecs]
         first_matches.clear()
-        while resp.startswith(("MATCH\t", "WATCH_SAMPLE\t")):
+        while resp.startswith(("MATCH\t", "WATCH_SAMPLE\t", "LIVE_BATTLE\t")):
+            if resp.startswith("LIVE_BATTLE\t"):
+                _, number, arena, side, tick, end_hash = resp.split("\t")
+                lab.emit("live_battle", ordinal=int(number), label=f"{side} · {arena}", tick=int(tick),
+                         end_hash=None if end_hash == "-" else int(end_hash))
+                resp = proc.stdout.readline().strip()
+                continue
             if resp.startswith("WATCH_SAMPLE\t"):
                 number, label = watch_sample_label(resp, generation, opponents)
                 if attempts is not None:
@@ -781,6 +788,11 @@ def main() -> None:
                                 ordinal=number, candidate=candidate or f"g{generation:04d}-{index + 1:04d}",
                                 score=float(score[0]) if score else None, outcome=int(outcome),
                                 weights=candidates[index])
+                    if live:
+                        try:
+                            (attempts / f"attempt-{number:08d}.live.rtsr").unlink(missing_ok=True)
+                        except OSError:
+                            pass
                 resp = proc.stdout.readline().strip()
                 continue
             _, index, opponent, arena, side, outcome, score, *detail = resp.split("\t")

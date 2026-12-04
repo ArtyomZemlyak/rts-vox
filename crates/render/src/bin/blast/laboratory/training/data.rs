@@ -274,6 +274,12 @@ pub(super) enum Event {
         #[serde(flatten)]
         metadata: AttemptMetadata,
     },
+    LiveBattle {
+        ordinal: usize,
+        label: String,
+        tick: u32,
+        end_hash: Option<u64>,
+    },
     League {
         stage: String,
         step: u32,
@@ -375,6 +381,7 @@ pub(super) struct Run {
     pub evaluations: Vec<(String, u32, String, String, Values)>,
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
     pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
+    pub live_battles: BTreeMap<usize, LiveBattle>,
     pub checkpoints: BTreeMap<PathBuf, PathBuf>,
     pub attempt_floor: Option<usize>,
     pub leagues: Vec<(String, u32, Vec<String>)>,
@@ -382,6 +389,12 @@ pub(super) struct Run {
     pub status: Option<(String, String)>,
     pub log: Vec<String>,
     pub error: Option<String>,
+}
+
+pub(super) struct LiveBattle {
+    pub label: String,
+    pub tick: u32,
+    pub end_hash: Option<u64>,
 }
 
 impl Run {
@@ -555,6 +568,16 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
+            Event::LiveBattle { ordinal, label, tick, end_hash } => {
+                if self.live_battles.get(&ordinal)
+                    .is_none_or(|previous| previous.end_hash.is_none() && tick >= previous.tick)
+                {
+                    self.live_battles.insert(ordinal, LiveBattle { label, tick, end_hash });
+                    if self.live_battles.len() > 64 {
+                        self.live_battles.pop_first();
+                    }
+                }
+            }
             Event::Gate {
                 stage,
                 passed,
