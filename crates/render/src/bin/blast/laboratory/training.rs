@@ -3194,7 +3194,7 @@ impl Training {
     }
 
     fn advance_battle_watch(&mut self, lab: &mut Laboratory) {
-        let Some(mut sample) = lab.training_sample.clone() else {
+        let Some(sample) = lab.training_sample.as_mut() else {
             return;
         };
         let status = &mut lab.training_watch;
@@ -3205,7 +3205,6 @@ impl Training {
                 .and_then(|details| details.replays.iter().position(|item| item == recording))
             {
                 sample.index = index;
-                lab.training_sample.as_mut().unwrap().index = index;
             }
         }
         let archived = sample.archived();
@@ -3240,7 +3239,7 @@ impl Training {
             status.failures = 0;
         }
         status.archived = archived;
-        status.cadence.get_or_insert(if archived && !sample.follow {
+        status.cadence.get_or_insert_with(|| if archived && !sample.follow {
             WatchCadence::Checks
         } else if sample.league {
             WatchCadence::League
@@ -3252,7 +3251,7 @@ impl Training {
             }
         });
         if associated && !handoff {
-            self.refresh_ticks(&sample, status);
+            self.refresh_ticks(sample, status);
         }
         status.phase = if archived {
             "Запись проверки LoopLab".into()
@@ -3294,7 +3293,7 @@ impl Training {
                             .last()
                             .filter(|&index| !same_run || index > sample.index)
                         {
-                            manual = self.sample_source(&sample, latest);
+                            manual = self.sample_source(sample, latest);
                         } else if lab
                             .replay
                             .bounds()
@@ -3323,7 +3322,7 @@ impl Training {
                     manual = status
                         .ticks
                         .get(slot)
-                        .and_then(|(index, _)| self.sample_source(&sample, *index));
+                        .and_then(|(index, _)| self.sample_source(sample, *index));
                 }
                 WatchAction::Previous | WatchAction::Next | WatchAction::Latest if associated => {
                     if command == WatchAction::Latest && !archived {
@@ -3335,7 +3334,7 @@ impl Training {
                         }
                     }
                     let index = if archived {
-                        self.adjacent_battle_sample(&sample, command)
+                        self.adjacent_battle_sample(sample, command)
                     } else {
                         let cadence = status.cadence.unwrap_or(WatchCadence::All);
                         let mut indexes = self.cadence_indexes(cadence);
@@ -3349,7 +3348,7 @@ impl Training {
                                 .filter(|&index| !same_run || index != sample.index),
                         }
                     };
-                    manual = index.and_then(|index| self.sample_source(&sample, index));
+                    manual = index.and_then(|index| self.sample_source(sample, index));
                 }
                 _ => {}
             }
@@ -3365,7 +3364,6 @@ impl Training {
                 status.failures = 0;
             }
         }
-        lab.training_sample.as_mut().unwrap().follow = sample.follow;
         let wanted = if sample.follow && associated && (!archived || newer_attempt) && (done || near_end) {
             let key = WatchTargetKey {
                 artifact_count: self.selected.artifacts.len(),

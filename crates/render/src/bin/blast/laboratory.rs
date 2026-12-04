@@ -3114,6 +3114,7 @@ pub fn refresh(
             Option<&mut BorderColor>,
             Has<ui::Card>,
             Option<&ui::GroupChoice>,
+            Has<ui::WatchButton>,
         ),
         Without<ui::AttemptTick>,
     >,
@@ -3159,7 +3160,12 @@ pub fn refresh(
         }
         return;
     }
-    for (action, interaction, mut background, border, card, group) in &mut buttons {
+    let standard_controls = !watching && !lab.training_open;
+    for (action, interaction, mut background, border, card, group, watch_button) in &mut buttons {
+        let visible = if watch_button { watching } else { standard_controls };
+        if !visible {
+            continue;
+        }
         let enabled = ui::enabled(&lab, *action);
         let selected = enabled && group.map_or_else(|| ui::selected(&lab, *action), |g| ui::inspector_group(lab.ui.tab) == g.0);
         let input = if enabled { *interaction } else { Interaction::None };
@@ -3193,10 +3199,13 @@ pub fn refresh(
     if active {
         tools::inspector::refresh(&mut lab, &scene);
     }
-    let material_name = lab.constructor.material_name(&lab.definition, lab.recipe);
     for (Label(kind), mut text) in &mut labels {
+        let visible = if matches!(*kind, 46..=48) { watching } else { standard_controls };
+        if !visible {
+            continue;
+        }
         let value = match kind {
-            0 => format!("Выбрано: {}", material_name),
+            0 => format!("Выбрано: {}", lab.constructor.material_name(&lab.definition, lab.recipe)),
             1 => lab.definition.forms[lab.recipe.form].name.clone(),
             2 => format!(
                 "Толщина плиты: {} мм\nПрочность: {:.2}×",
@@ -3301,9 +3310,7 @@ pub fn refresh(
             12..=20 => ui::text(&lab, *kind),
             _ => constructor::text(&lab, *kind),
         };
-        if text.0 != value {
-            **text = value;
-        }
+        text.set_if_neq(Text::new(value));
     }
 }
 

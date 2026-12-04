@@ -69,6 +69,9 @@ pub(crate) struct Dock(pub u8);
 pub(crate) const WATCH_DOCK: u8 = 12;
 
 #[derive(Component)]
+pub(crate) struct WatchButton;
+
+#[derive(Component)]
 pub(crate) struct AttemptTick(pub usize);
 
 #[derive(Component)]
@@ -1166,6 +1169,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         for &(title, action) in *group {
                             let mut button = p.spawn((
                                 Button,
+                                WatchButton,
                                 action,
                                 Node {
                                     min_height: px(26),
