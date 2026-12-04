@@ -111,6 +111,16 @@ class LoopLabTaskTests(unittest.TestCase):
         with self.assertRaises(engine.ExperimentError):
             bridge.build_task(self.resolved(), self.catalog, validation_seed=-1)
 
+    def test_tanks10_has_its_own_validation_arenas(self):
+        resolved = self.resolved(arena_seed=42, arena_family="tanks10")
+        task = bridge.build_task(resolved, self.catalog)
+        command = task["cmd"]["host_scorer"]["command"]
+        self.assertEqual(command[command.index("--arena-family") + 1], "tanks10")
+        self.assertEqual(command[command.index("--variants") + 1], "2")
+        self.assertEqual(command[command.index("--arena-seed") + 1], str(42 ^ (1 << 30)))
+        with self.assertRaises(engine.ExperimentError):
+            bridge.build_task(resolved, self.catalog, validation_seed=42)
+
     def test_host_materialization_refuses_the_editable_repo(self):
         with self.assertRaises(engine.ExperimentError):
             bridge.materialize_host(ROOT, ROOT / "out" / "host")

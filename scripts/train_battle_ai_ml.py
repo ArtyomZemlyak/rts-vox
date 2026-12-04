@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ml_lab_events as lab
-from score_battle_ai_ml import PROCEDURAL_FAMILIES, paired_results, summarize
+from score_battle_ai_ml import SELECTABLE_FAMILIES, paired_results, summarize
 
 TGT_IN, TGT_HID, TGT_OUT = 24, 20, 4
 LAYER_SIZES = (TGT_HID * TGT_IN, TGT_HID, TGT_OUT * TGT_HID, TGT_OUT)
@@ -562,7 +562,7 @@ def main() -> None:
         default="weakest-arena",
     )
     parser.add_argument("--arena-seed", type=int)
-    parser.add_argument("--arena-family", choices=PROCEDURAL_FAMILIES)
+    parser.add_argument("--arena-family", choices=SELECTABLE_FAMILIES)
     parser.add_argument("--watch-every", type=int, default=10,
                         help="Record the first and every Nth evaluated battle in 3D (0 disables)")
     parser.add_argument("--deployment", choices=("close", "approach", "both"), default="close")

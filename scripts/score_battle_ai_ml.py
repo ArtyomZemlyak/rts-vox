@@ -14,7 +14,9 @@ from statistics import mean
 
 
 PROCEDURAL_FAMILIES = ("ridge", "shield", "crossing", "spider", "open")
-PROCEDURAL_ARENA = re.compile(r"(generated|approach)_([a-z]+)_(\d+)_(\d{2})")
+TANK_BATTLE_FAMILY = "tanks10"
+SELECTABLE_FAMILIES = (*PROCEDURAL_FAMILIES, TANK_BATTLE_FAMILY)
+PROCEDURAL_ARENA = re.compile(r"(generated|approach)_([a-z][a-z0-9]*)_(\d+)_(\d{2})")
 
 
 def paired_results(rows):
@@ -49,7 +51,7 @@ def summarize(rows):
     families = defaultdict(list)
     for (_, arena), value in arena_rates.items():
         layout = PROCEDURAL_ARENA.fullmatch(arena)
-        if layout is not None and layout[2] in PROCEDURAL_FAMILIES:
+        if layout is not None and layout[2] in SELECTABLE_FAMILIES:
             families[layout[1], layout[2]].append(value)
     family_floor = min(map(mean, families.values())) if families else None
     family_floor_score = None
@@ -121,7 +123,7 @@ def main():
     parser.add_argument("--report", type=Path, default=Path("battle-results.csv"))
     parser.add_argument("--expected-arenas", type=int, required=True)
     parser.add_argument("--arena-seed", type=int)
-    parser.add_argument("--arena-family", choices=PROCEDURAL_FAMILIES)
+    parser.add_argument("--arena-family", choices=SELECTABLE_FAMILIES)
     parser.add_argument("--deployment", choices=("close", "approach"), default="close")
     parser.add_argument("--variants-per-family", type=int, choices=range(1, 9), default=1)
     parser.add_argument("--joint-approach-seed", type=int, help="Add a second seeded suite of distant deployments")
@@ -166,6 +168,14 @@ def main():
     score = summarize(rows)
     if score["wins"] + score["draws"] + score["losses"] != 2 * args.expected_arenas:
         raise ValueError("Benchmark produced an unexpected number of arena pairs")
+    if args.arena_family:
+        prefix = "approach" if args.deployment == "approach" else "generated"
+        expected = {
+            ("HOLDOUT", f"{prefix}_{args.arena_family}_{args.arena_seed}_{variant:02d}")
+            for variant in range(args.variants_per_family)
+        }
+        if {(row["split"], row["arena"]) for row in rows} != expected:
+            raise ValueError("Benchmark produced unexpected arenas for the selected family")
     if args.verify_families:
         score.update(verify_families(rows, args.arena_seed, args.variants_per_family, args.deployment))
     print(json.dumps(score, allow_nan=False))

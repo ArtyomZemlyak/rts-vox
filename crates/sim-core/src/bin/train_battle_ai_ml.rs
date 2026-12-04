@@ -327,6 +327,9 @@ fn procedural_arenas_with_rosters(
     family_filter: Option<&str>,
     mixed_armies: bool,
 ) -> Vec<SkirmishArena> {
+    if family_filter == Some("tanks10") {
+        return tank_company_arenas(seed, variants, split, deployment);
+    }
     let (size, ticks, prefix) = match deployment {
         Deployment::Close => ([1152, 144, 1024], 440, "generated"),
         Deployment::Approach => ([2048, 144, 1280], 720, "approach"),
@@ -408,6 +411,62 @@ fn procedural_arenas_with_rosters(
     arenas
 }
 
+fn tank_company_arenas(
+    seed: u64,
+    variants: usize,
+    split: Split,
+    deployment: Deployment,
+) -> Vec<SkirmishArena> {
+    let (size, ticks, prefix) = match deployment {
+        Deployment::Close => ([1280, 144, 1280], 540, "generated"),
+        Deployment::Approach => ([1920, 144, 1280], 800, "approach"),
+    };
+    (0..variants)
+        .map(|variant| {
+            let mut rng = Rng::new(seed, variant as u64);
+            let center = size[2] as i32 / 2;
+            let spacing = rng.range(168, 204);
+            let front = rng.range(352, 408);
+            let rear = front - rng.range(132, 172);
+            let mut units = Vec::with_capacity(20);
+            for allied in [true, false] {
+                for rank in [front, rear] {
+                    for lane in -2..=2 {
+                        let x = rank + rng.range(-16, 16);
+                        let z = center + lane * spacing + rng.range(-20, 20);
+                        units.push(RangeUnitDef {
+                            kind: RangeUnitKind::Tank,
+                            at: [if allied { x } else { size[0] as i32 - x }, FLOOR, z],
+                            allied,
+                            weapon: None,
+                        });
+                    }
+                }
+            }
+            let mid_x = size[0] as i32 / 2;
+            let cover_offset = rng.range(110, 260);
+            let blocks = [-cover_offset, cover_offset]
+                .map(|offset| {
+                    let z = center + offset;
+                    let width = rng.range(44, 80);
+                    RangeBlock {
+                        min: [mid_x - 20, FLOOR, z - width],
+                        max: [mid_x + 20, FLOOR + rng.range(26, 48), z + width],
+                        material: 1,
+                    }
+                })
+                .to_vec();
+            let layout = base_skirmish_layout(size, units, blocks, vec![], vec![]);
+            snapshot_arena(
+                format!("{prefix}_tanks10_{seed}_{variant:02}"),
+                split,
+                layout,
+                ticks,
+            )
+        })
+        .collect()
+}
+
 fn vary_layout(layout: &mut RangeLayout, center: i32, rng: &mut Rng) {
     let mid_x = layout.size[0] as i32 / 2;
     let offset = rng.range(138, 190);
@@ -472,6 +531,28 @@ fn vary_formation(units: &mut Vec<RangeUnitDef>, size: [u32; 3], rng: &mut Rng) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tank_company_has_ten_tanks_per_side_and_varied_deployments() {
+        for deployment in [Deployment::Close, Deployment::Approach] {
+            let arenas = procedural_arenas_for(42, 2, Split::Holdout, deployment, Some("tanks10"));
+            assert_eq!(arenas.len(), 2);
+            let rosters: Vec<_> = arenas
+                .iter()
+                .map(|arena| {
+                    let range = BlastRange::restore(config(), &arena.snapshot).unwrap();
+                    assert_eq!(range.units.len(), 20);
+                    assert!(range.units.iter().all(|unit| unit.kind == RangeUnitKind::Tank));
+                    assert_eq!(
+                        (0..range.units.len()).filter(|&id| range.allied(id)).count(),
+                        10
+                    );
+                    range.units.iter().map(|unit| unit.at).collect::<Vec<_>>()
+                })
+                .collect();
+            assert_ne!(rosters[0], rosters[1]);
+        }
+    }
 
     #[test]
     fn attempt_retention_resumes_after_the_highest_ordinal() {

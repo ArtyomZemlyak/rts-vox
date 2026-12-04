@@ -155,6 +155,9 @@ def publish_replay_artifacts(
 
 
 def score(args) -> dict:
+    arena_family = getattr(args, "arena_family", None)
+    if arena_family and (args.trainer != "battle" or args.arena_seed is None):
+        raise ValueError("--arena-family требует scorer battle с отдельным --arena-seed")
     model = args.model.resolve()
     worker = args.worker.resolve()
     if not model.is_file() or model.stat().st_size == 0 or not worker.is_file():
@@ -185,7 +188,7 @@ def score(args) -> dict:
             "--report",
             str(report),
             "--expected-arenas",
-            str(5 * args.variants),
+            str(args.variants if arena_family else 5 * args.variants),
             "--arena-seed",
             str(args.arena_seed),
             "--variants-per-family",
@@ -193,6 +196,8 @@ def score(args) -> dict:
             "--threads",
             str(args.threads),
         ]
+        if arena_family:
+            command.extend(["--arena-family", arena_family])
     else:
         raise ValueError(f"Неизвестный тренер: {args.trainer}")
     env = {
@@ -213,7 +218,10 @@ def score(args) -> dict:
     with staging as directory:
         if directory:
             env["RTS_ML_REPLAY_DIR"] = str(Path(directory).resolve())
-        return measure(args, command, env, workspace, model, worker, report, directory)
+        result = measure(args, command, env, workspace, model, worker, report, directory)
+    if arena_family:
+        result["arena_family"] = arena_family
+    return result
 
 
 def measure(args, command, env, workspace, model, worker, report, staging) -> dict:
@@ -280,6 +288,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--publish-replays", action="store_true", help="Publish evaluated battle tapes in the current node directory")
     result.add_argument("--base-ron", type=Path)
     result.add_argument("--arena-seed", type=int)
+    result.add_argument("--arena-family", choices=("tanks10",))
     result.add_argument("--variants", type=int, choices=range(1, 9), default=1)
     result.add_argument("--threads", type=int, choices=range(1, 5), default=2)
     return result

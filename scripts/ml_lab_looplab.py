@@ -120,6 +120,14 @@ def build_task(
         score.extend(["--base-ron", str(freeze_input(host, base) if freeze_inputs else base)])
     if trainer == "battle":
         score.append("--publish-replays")
+        parameters = resolved["parameters"]
+        if parameters.get("arena_family") == "tanks10":
+            training_seed = parameters["arena_seed"]
+            if validation_seed is None:
+                validation_seed = training_seed ^ (1 << 30)
+            if validation_seed == training_seed:
+                raise engine.ExperimentError("Для проверки 10×10 нужен seed, отличный от обучающего")
+            score.extend(["--arena-family", "tanks10", "--variants", "2"])
     if validation_seed is not None:
         score.extend(["--arena-seed", str(validation_seed)])
     fit_stage = {
@@ -703,6 +711,7 @@ def main() -> int:
     score_parser.add_argument("--publish-replays", action="store_true")
     score_parser.add_argument("--base-ron", type=Path)
     score_parser.add_argument("--arena-seed", type=int)
+    score_parser.add_argument("--arena-family", choices=("tanks10",))
     score_parser.add_argument("--variants", type=int, choices=range(1, 9), default=1)
     score_parser.add_argument("--threads", type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
