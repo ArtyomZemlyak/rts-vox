@@ -335,6 +335,19 @@ struct LoopLabReply {
 
 type PendingLoopLab = Mutex<Receiver<Result<LoopLabReply, String>>>;
 
+struct LocalTrainer {
+    path: PathBuf,
+    trainer: String,
+    stop: mpsc::Sender<()>,
+    updates: Mutex<Receiver<LocalTrainerUpdate>>,
+}
+
+enum LocalTrainerUpdate {
+    Finished(Result<ExitStatus, String>),
+    StopFailed(std::io::Error),
+    WaitFailed(std::io::Error),
+}
+
 #[derive(Resource)]
 pub struct Training {
     font: TextFont,
@@ -369,8 +382,7 @@ pub struct Training {
     pending_replay: Option<ReplaySource>,
     replay_load: Option<ReplayLoad>,
     file_open: Mutex<Option<Receiver<Result<(), String>>>>,
-    child: Option<(Child, PathBuf)>,
-    child_trainer: Option<String>,
+    child: Option<LocalTrainer>,
     looplab: Option<PendingLoopLab>,
     looplab_url: Option<String>,
     launched_campaign: Option<SubmittedRun>,
@@ -393,7 +405,6 @@ pub struct Training {
     child_exits: BTreeMap<PathBuf, ExitStatus>,
     confirm_stop: Option<StopTarget>,
     stopping: bool,
-    stop_sent: bool,
     tab: Tab,
     stage: Option<usize>,
     metric: Option<String>,
@@ -601,7 +612,6 @@ impl Training {
             replay_load: None,
             file_open: Mutex::default(),
             child: None,
-            child_trainer: None,
             looplab: None,
             looplab_url: None,
             launched_campaign: None,
@@ -624,7 +634,6 @@ impl Training {
             child_exits: BTreeMap::new(),
             confirm_stop: None,
             stopping: false,
-            stop_sent: false,
             tab: Tab::Curves,
             stage: None,
             metric: None,
@@ -689,89 +698,81 @@ impl Training {
     }
 
     fn start(&mut self) -> Result<(), String> {
-        let local = self
-            .repo
-            .as_ref()
-            .ok_or("Папка проекта с scripts/ml-lab.py не найдена")?
-            .join(if cfg!(windows) {
-                ".venv-ml/Scripts/python.exe"
-            } else {
-                ".venv-ml/bin/python"
+        self.start_with(|repo| {
+            let python = std::env::var_os("RTS_ML_PYTHON").unwrap_or_else(|| {
+                let local = repo.join(if cfg!(windows) {
+                    ".venv-ml/Scripts/python.exe"
+                } else {
+                    ".venv-ml/bin/python"
+                });
+                if local.is_file() {
+                    local.into_os_string()
+                } else {
+                    OsString::from(if cfg!(windows) { "python" } else { "python3" })
+                }
             });
-        let python = std::env::var_os("RTS_ML_PYTHON").unwrap_or_else(|| {
-            if local.is_file() {
-                local.into_os_string()
-            } else {
-                OsString::from(if cfg!(windows) { "python" } else { "python3" })
-            }
-        });
-        self.start_with(&mut Command::new(python))
+            Command::new(python)
+        })
     }
 
-    fn start_with(&mut self, command: &mut Command) -> Result<(), String> {
+    fn start_with(
+        &mut self,
+        command: impl FnOnce(&Path) -> Command + Send + 'static,
+    ) -> Result<(), String> {
         if self.child.is_some() {
             return Err("Дождитесь окончания локального прогона или остановите его".into());
         }
         self.validate_launch_rules()?;
         let repo = self
             .repo
-            .as_ref()
+            .clone()
             .ok_or("Папка проекта с scripts/ml-lab.py не найдена")?;
-        let root = self.root.as_ref().ok_or("Папка прогонов недоступна")?;
-        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let root = self.root.clone().ok_or("Папка прогонов недоступна")?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let path = root.join(format!(
-            "{}-{}-{stamp}",
-            self.trainers[self.trainer].id,
-            std::process::id()
-        ));
-        command
-            .current_dir(repo)
-            .arg(repo.join("scripts/ml-lab.py"))
-            .args([
-                "run",
-                &self.trainers[self.trainer].id,
-                "--profile",
-                if self.full { "full" } else { "quick" },
-            ])
-            .arg("--run-dir")
-            .arg(&path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if self.motor && self.trainers[self.trainer].id == "navigation" {
-            command.arg("--tune-motor");
+        let trainer = self.trainers[self.trainer].id.clone();
+        let path = root.join(format!("{trainer}-{}-{stamp}", std::process::id()));
+        let mut args: Vec<OsString> = vec![
+            "run".into(), trainer.clone().into(),
+            "--profile".into(), if self.full { "full" } else { "quick" }.into(),
+            "--run-dir".into(), path.clone().into_os_string(),
+        ];
+        if self.motor && trainer == "navigation" {
+            args.push("--tune-motor".into());
         }
         for (flag, value) in ["--epochs", "--generations", "--population", "--threads"]
             .into_iter()
             .zip(self.budget)
         {
             if let Some(value) = value {
-                command.arg(flag).arg(value.to_string());
+                args.extend([flag.into(), value.to_string().into()]);
             }
         }
         for (name, value) in &self.options {
-            command
-                .arg("--set")
-                .arg(format!("{name}={}", value.argument()));
+            args.extend(["--set".into(), format!("{name}={}", value.argument()).into()]);
         }
-        let child = hidden(command).spawn().map_err(|e| {
-            format!("Python не запустился: {e}. Проверьте .venv-ml или RTS_ML_PYTHON.")
-        })?;
+        let worker_path = path.clone();
+        let (stop, stop_requests) = mpsc::channel();
+        let (updates, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("local-ml-trainer".into())
+            .spawn(move || {
+                let result = launch_local_trainer(root, repo, args, command)
+                    .and_then(|child| monitor_local_trainer(child, &worker_path, stop_requests, &updates));
+                let _ = updates.send(LocalTrainerUpdate::Finished(result));
+            })
+            .map_err(|error| error.to_string())?;
         self.cancel_replay_load();
         self.reset_view(path.clone());
         self.watch_node = None;
         self.tab = Tab::Curves;
         self.settings = false;
-        self.child_trainer = Some(self.trainers[self.trainer].id.clone());
-        self.child = Some((child, path));
+        self.child = Some(LocalTrainer { path, trainer, stop, updates: Mutex::new(receiver) });
         self.watch_campaign = None;
         self.auto_watch = self.should_auto_watch();
         self.stopping = false;
-        self.stop_sent = false;
         self.last_history = None;
         self.notice.clear();
         Ok(())
@@ -889,9 +890,9 @@ impl Training {
     }
 
     fn stop_target(&self) -> Option<StopTarget> {
-        if let Some((_, run)) = &self.child {
-            if run == &self.selected.path && !self.stopping {
-                return Some(StopTarget::Local(run.clone()));
+        if let Some(child) = &self.child {
+            if child.path == self.selected.path && !self.stopping {
+                return Some(StopTarget::Local(child.path.clone()));
             }
         }
         let launched = self.launched_campaign.as_ref()?;
@@ -936,6 +937,8 @@ impl Training {
         }
         match confirmed {
             StopTarget::Local(_) => {
+                self.child.as_ref().unwrap().stop.send(())
+                    .map_err(|_| "Локальный тренер уже завершился")?;
                 self.stopping = true;
                 self.notice.clear();
             }
@@ -995,38 +998,43 @@ impl Training {
     }
 
     fn tick_child(&mut self) -> bool {
-        let Some((child, path)) = &mut self.child else {
+        let Some(child) = &mut self.child else {
             return false;
         };
-        match child.try_wait() {
-            Ok(None) => {
-                if self.stopping && !self.stop_sent {
-                    match request_stop(path) {
-                        Ok(sent) => self.stop_sent = sent,
-                        Err(error) => {
-                            self.notice = format!("Не удалось запросить остановку: {error}");
-                            self.stopping = false;
-                            return true;
-                        }
-                    }
-                }
-                false
-            }
-            Ok(Some(exit)) => {
-                self.child_exits.insert(path.clone(), exit);
-                if self.selected.path == *path {
+        let update = match child.updates.get_mut().unwrap().try_recv() {
+            Ok(update) => update,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => LocalTrainerUpdate::Finished(Err(
+                "Не получен результат от локального тренера".into(),
+            )),
+        };
+        match update {
+            LocalTrainerUpdate::Finished(result) => {
+                let path = self.child.take().unwrap().path;
+                if self.selected.path == path {
                     self.selected.caught_up = false;
                 }
-                self.child = None;
-                self.child_trainer = None;
+                match result {
+                    Ok(exit) => {
+                        self.child_exits.insert(path, exit);
+                    }
+                    Err(error) => {
+                        self.auto_watch = false;
+                        self.notice = error;
+                    }
+                }
                 self.confirm_stop = None;
                 self.stopping = false;
-                self.stop_sent = false;
                 self.last_poll = None;
                 self.last_history = None;
                 true
             }
-            Err(error) => {
+            LocalTrainerUpdate::StopFailed(error) => {
+                self.notice = format!("Не удалось запросить остановку: {error}");
+                self.stopping = false;
+                true
+            }
+            LocalTrainerUpdate::WaitFailed(error) => {
                 let notice = format!("Не удалось прочитать статус Python: {error}");
                 let changed = self.notice != notice;
                 self.notice = notice;
@@ -2331,8 +2339,8 @@ impl Training {
             .or_else(|| {
                 self.child
                     .as_ref()
-                    .filter(|(_, path)| *path == run.path)
-                    .and_then(|_| self.child_trainer.as_deref())
+                    .filter(|child| child.path == run.path)
+                    .map(|child| child.trainer.as_str())
             })
     }
 
@@ -2359,7 +2367,7 @@ impl Training {
             || self
                 .child
                 .as_ref()
-                .is_some_and(|(_, path)| *path == self.selected.path)
+                .is_some_and(|child| child.path == self.selected.path)
     }
 
     fn watch_interval(&self) -> i64 {
@@ -2479,7 +2487,7 @@ impl Training {
             || self
                 .child
                 .as_ref()
-                .is_some_and(|(_, path)| *path == self.selected.path)
+                .is_some_and(|child| child.path == self.selected.path)
     }
 
     fn set_motion_follow(&mut self, follow: bool) {
@@ -2666,6 +2674,70 @@ impl Training {
         self.spatial_versions = versions;
         self.spatial.open(self.repo.as_deref(), [a, b]);
         Ok(())
+    }
+}
+
+fn launch_local_trainer(
+    root: PathBuf,
+    repo: PathBuf,
+    args: Vec<OsString>,
+    command: impl FnOnce(&Path) -> Command,
+) -> Result<Child, String> {
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let mut command = command(&repo);
+    command
+        .current_dir(&repo)
+        .arg(repo.join("scripts/ml-lab.py"))
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hidden(&mut command).spawn().map_err(|error| {
+        format!("Python не запустился: {error}. Проверьте .venv-ml или RTS_ML_PYTHON.")
+    })
+}
+
+fn monitor_local_trainer(
+    mut child: Child,
+    path: &Path,
+    stop_requests: Receiver<()>,
+    updates: &mpsc::Sender<LocalTrainerUpdate>,
+) -> Result<ExitStatus, String> {
+    const POLL_INTERVAL: Duration = Duration::from_millis(100);
+    let mut stop_pending = false;
+    let mut wait_failed = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(exit)) => return Ok(exit),
+            Ok(None) => wait_failed = false,
+            Err(error) if !wait_failed => {
+                let _ = updates.send(LocalTrainerUpdate::WaitFailed(error));
+                wait_failed = true;
+            }
+            Err(_) => {}
+        }
+        if stop_pending {
+            match request_stop(path) {
+                Ok(false) => {
+                    // The launcher creates the run directory itself. A stop
+                    // requested during startup is retried once it exists.
+                    std::thread::sleep(POLL_INTERVAL);
+                    continue;
+                }
+                Ok(true) => {}
+                Err(error) => {
+                    let _ = updates.send(LocalTrainerUpdate::StopFailed(error));
+                }
+            }
+            stop_pending = false;
+        }
+        match stop_requests.recv_timeout(POLL_INTERVAL) {
+            Ok(()) => stop_pending = true,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return child.wait().map_err(|error| error.to_string());
+            }
+        }
     }
 }
 
@@ -5005,7 +5077,7 @@ mod tests {
         } else {
             command.args(["-c", "exit 0"]);
         }
-        training.start_with(&mut command).unwrap();
+        training.start_with(move |_| command).unwrap();
         let mut lab = Laboratory::new(false);
         assert!(!lab.training_open);
         assert!(training.auto_watch);
@@ -5032,8 +5104,76 @@ mod tests {
         assert!(training.drive_first_replay(&mut lab));
         assert!(lab.training_sample.is_some());
         assert!(!training.auto_watch);
-        training.child.take().unwrap().0.wait().unwrap();
+        wait_for_local_trainer(&mut training);
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    fn wait_for_local_trainer(training: &mut Training) {
+        let start = Instant::now();
+        while training.child.is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10), "local trainer did not finish");
+            if !training.tick_child() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    #[test]
+    fn local_trainer_accepts_stop_before_the_run_directory_exists() {
+        let temp = std::env::temp_dir().join(format!("rts-training-early-stop-{}", std::process::id()));
+        let mut training = Training::new(TextFont::default());
+        training.repo = Some(std::env::current_dir().unwrap());
+        training.root = Some(temp.clone());
+        let (resume, wait_before_launch) = mpsc::channel();
+        training.start_with(move |_| {
+            wait_before_launch.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
+            command.args(["-c", r#"
+import pathlib, sys, time
+run = pathlib.Path(sys.argv[sys.argv.index('--run-dir') + 1])
+time.sleep(0.25)
+run.mkdir()
+mark = run / 'stop.request'
+deadline = time.monotonic() + 5
+while not mark.is_file() and time.monotonic() < deadline:
+    time.sleep(0.02)
+sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
+"#]);
+            command
+        }).unwrap();
+        let path = training.selected.path.clone();
+        assert!(!path.exists());
+        assert!(training.start().is_err());
+        assert!(!training.tick_child());
+        training.action(Action::ConfirmStop(true)).unwrap();
+        training.action(Action::Stop).unwrap();
+        assert!(training.stopping);
+        assert!(training.stop_target().is_none());
+        assert!(!path.exists());
+
+        resume.send(()).unwrap();
+        wait_for_local_trainer(&mut training);
+        assert!(training.child_exits[&path].success());
+        assert!(!training.stopping);
+        assert_eq!(fs::read(path.join("stop.request")).unwrap(), b"stop\n");
+        fs::remove_file(path.join("stop.request")).unwrap();
+        fs::remove_dir(path).unwrap();
+        fs::remove_dir(temp).unwrap();
+    }
+
+    #[test]
+    fn local_trainer_spawn_failure_clears_the_running_state() {
+        let temp = std::env::temp_dir().join(format!("rts-training-spawn-error-{}", std::process::id()));
+        let mut training = Training::new(TextFont::default());
+        training.repo = Some(std::env::current_dir().unwrap());
+        training.root = Some(temp.clone());
+        let missing = temp.join("missing-python");
+        training.start_with(move |_| Command::new(missing)).unwrap();
+        wait_for_local_trainer(&mut training);
+        assert!(!training.auto_watch);
+        assert!(training.configuring());
+        assert!(training.notice.contains("Python не запустился"));
+        fs::remove_dir(temp).unwrap();
     }
 
     fn key(code: KeyCode) -> KeyboardInput {
@@ -5055,18 +5195,20 @@ mod tests {
         training.number_edit.as_mut().unwrap().text = "3".into();
         assert!(training.action(Action::Start).is_err());
         assert!(training.number_edit.is_some());
-        let mut command = if cfg!(windows) { Command::new("cmd") } else { Command::new("sh") };
-        let child = if cfg!(windows) {
-            command.args(["/C", "exit", "0"])
-        } else {
-            command.args(["-c", "exit 0"])
-        }.spawn().unwrap();
-        training.child = Some((child, training.selected.path.clone()));
+        let (stop, stop_requests) = mpsc::channel();
+        let (_updates, receiver) = mpsc::channel();
+        training.child = Some(LocalTrainer {
+            path: training.selected.path.clone(),
+            trainer: "walking".into(),
+            stop,
+            updates: Mutex::new(receiver),
+        });
         training.action(Action::ConfirmStop(true)).unwrap();
         training.action(Action::Stop).unwrap();
         assert!(!training.auto_watch);
         assert!(training.stopping);
-        training.child.take().unwrap().0.wait().unwrap();
+        stop_requests.try_recv().unwrap();
+        training.child = None;
         assert!(training.number_edit.is_none());
         assert!(training.number_error.is_some());
         training.begin_number_edit(NumberField::Budget(1));

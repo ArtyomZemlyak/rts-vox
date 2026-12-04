@@ -659,7 +659,7 @@ fn status(t: &Training) -> (&str, Color) {
     let local = t
         .child
         .as_ref()
-        .is_some_and(|(_, path)| *path == t.selected.path);
+        .is_some_and(|child| child.path == t.selected.path);
     match t
         .selected
         .status
