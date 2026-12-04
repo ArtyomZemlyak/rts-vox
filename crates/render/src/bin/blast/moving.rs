@@ -1484,9 +1484,11 @@ fn cached_words(
     // Reuse Bevy's persistent pool; small rosters and standalone callers keep
     // the serial path. Scope results follow direct spawn order, not completion.
     let pool = pool.filter(|_| actor_count >= 4);
-    // Local comparison sort pays off only when spread over enough workers.
-    // Preserve the former radix path for serial and small pools.
-    let packed = pool.is_some_and(|pool| pool.thread_num() >= 4);
+    // Two workers benefit from local packing on a small roster. With more
+    // actors, the global radix sort still beats a serial merge on that pool.
+    let packed = pool.is_some_and(|pool| {
+        pool.thread_num() >= 4 || (pool.thread_num() >= 2 && actor_count <= 8)
+    });
     let rebuilds = if visual.cached.len() != actor_count {
         visual.cached = if let Some(pool) = pool {
             pool.scope(|scope| {
@@ -2765,7 +2767,7 @@ mod tests {
 
     #[test]
     fn occupancy_cache_switches_between_radix_and_packed_pools_without_stale_cells() {
-        let pools: Vec<_> = [1, 4, 8]
+        let pools: Vec<_> = [1, 2, 4, 8]
             .into_iter()
             .map(|workers| {
                 bevy::tasks::TaskPoolBuilder::new()
@@ -2779,7 +2781,16 @@ mod tests {
             origin: [96, 0, 256],
             dims: [512, 192, 512],
         };
-        for (step, pool) in [None, Some(1), Some(0), Some(2), None, Some(1)]
+        for (step, (pool, expect_packed)) in [
+            (None, false),
+            (Some(1), true),
+            (Some(0), false),
+            (Some(2), true),
+            (Some(3), true),
+            (None, false),
+            (Some(1), false),
+            (Some(1), true),
+        ]
             .into_iter()
             .enumerate()
         {
@@ -2788,8 +2799,14 @@ mod tests {
                 sim.units[1].body.vol.cols.fill(0);
                 sim.units[1].revision += 1;
             }
+            if step == 6 {
+                sim.units.push(RangeUnit::of_kind(RangeUnitKind::Tank, [430, 16, 310]));
+            } else if step == 7 {
+                sim.units.pop();
+            }
             let result = cached_words(&sim, &window, &mut visual, pool.map(|i| &pools[i]));
             assert_eq!(packed::cells(&result), cells(&sim, &window), "mode change {step}");
+            assert!(visual.cached.iter().all(|actor| actor.packed == expect_packed));
             visual.scratch = std::mem::replace(&mut visual.occupied, result);
         }
     }
