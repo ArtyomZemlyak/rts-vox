@@ -141,6 +141,7 @@ pub(crate) struct Sheet {
 pub(crate) struct RenderedSheet {
     viewport: Option<(bool, bool)>,
     card: Option<RunCardState>,
+    detail: Option<view::DetailsPane>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -4385,13 +4386,20 @@ pub fn update(
         }
     }
     if draw_detail {
-        let mut dock = commands.entity(sheet.detail);
-        dock.despawn_related::<Children>();
-        if !training.spatial.open {
-            let scroll = if full { 0. } else {
-                scrolls.iter().find(|(_, _, detail)| *detail).map_or(0., |(position, _, _)| position.y)
-            };
-            dock.with_children(|parent| view::draw_details(parent, training, compact, short, scroll));
+        let refreshed = !full && rendered.detail.as_ref()
+            .is_some_and(|pane| pane.refresh(&mut commands, training, short));
+        if !refreshed {
+            rendered.detail = None;
+            let mut dock = commands.entity(sheet.detail);
+            dock.despawn_related::<Children>();
+            if !training.spatial.open {
+                let scroll = if full { 0. } else {
+                    scrolls.iter().find(|(_, _, detail)| *detail).map_or(0., |(position, _, _)| position.y)
+                };
+                dock.with_children(|parent| {
+                    rendered.detail = view::draw_details(parent, training, compact, short, scroll);
+                });
+            }
         }
     }
     if draw_spatial {
@@ -4483,7 +4491,7 @@ mod tests {
     }
 
     #[test]
-    fn new_metrics_refresh_the_details_without_replacing_the_run_card() {
+    fn new_metrics_refresh_the_details_without_replacing_the_drawer_or_tabs() {
         use bevy::ecs::system::RunSystemOnce;
         use super::super::integration_tests::{app, enter};
 
@@ -4513,7 +4521,12 @@ mod tests {
             (sheet.main, sheet.detail)
         };
         let initial_main_content = app.world().get::<Children>(main).unwrap()[0];
-        let initial_detail_content = app.world().get::<Children>(detail).unwrap()[0];
+        let drawer = app.world().get::<Children>(detail).unwrap()[0];
+        let parts = app.world().get::<Children>(drawer).unwrap();
+        let tabs = parts[1];
+        let plot = parts[2];
+        let initial_plot = app.world().get::<Children>(plot).unwrap()[0];
+        app.world_mut().get_mut::<ScrollPosition>(drawer).unwrap().y = 23.;
         fs::write(run.join("events.jsonl"), concat!(
             "{\"type\":\"stage\",\"stage\":\"league\",\"label\":\"Лига\",\"total\":12}\n",
             "{\"type\":\"metric\",\"stage\":\"league\",\"step\":3,\"values\":{\"win_rate\":0.6}}\n",
@@ -4536,7 +4549,10 @@ mod tests {
         }
         app.update();
         assert_eq!(app.world().get::<Children>(main).unwrap()[0], initial_main_content);
-        assert_ne!(app.world().get::<Children>(detail).unwrap()[0], initial_detail_content);
+        assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
+        assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
+        assert_eq!(app.world().get::<ScrollPosition>(drawer).unwrap().y, 23.);
+        assert_ne!(app.world().get::<Children>(plot).unwrap()[0], initial_plot);
         assert_eq!(app.world().resource::<Training>().active_stage().unwrap().progress, 3);
         fs::remove_dir_all(run).unwrap();
     }

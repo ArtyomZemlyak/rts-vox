@@ -833,44 +833,107 @@ pub(super) fn draw_main(
 
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailsKind {
+    Campaign,
+    EmptyRun,
+    Run,
+}
+
+impl DetailsKind {
+    fn visible(t: &Training) -> Option<Self> {
+        if t.campaign_visible() {
+            Some(Self::Campaign)
+        } else if t.details_visible() {
+            Some(if t.selected.path.as_os_str().is_empty() {
+                Self::EmptyRun
+            } else {
+                Self::Run
+            })
+        } else {
+            None
+        }
+    }
+
+    fn draw(self, p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
+        match self {
+            Self::Campaign => campaign_details(p, t),
+            Self::EmptyRun => empty_workspace(p, t),
+            Self::Run => workspace_tab_content(p, t, short),
+        }
+    }
+}
+
+pub(super) struct DetailsPane {
+    kind: DetailsKind,
+    overview: Option<Entity>,
+    content: Entity,
+}
+
+impl DetailsPane {
+    pub(super) fn refresh(&self, commands: &mut Commands, t: &Training, short: bool) -> bool {
+        if DetailsKind::visible(t) != Some(self.kind) {
+            return false;
+        }
+        if let Some(overview) = self.overview {
+            commands
+                .entity(overview)
+                .despawn_related::<Children>()
+                .with_children(|p| workspace_overview(p, t, short));
+        }
+        commands
+            .entity(self.content)
+            .despawn_related::<Children>()
+            .with_children(|p| self.kind.draw(p, t, short));
+        true
+    }
+}
+
 pub(super) fn draw_details(
     p: &mut ChildSpawnerCommands,
     t: &Training,
     compact: bool,
     short: bool,
     scroll: f32,
-) {
-    let campaign_open = t.campaign_visible();
-    let expanded = t.details_visible();
-    if expanded || campaign_open {
-        let height = if short { 71. } else { 79. };
-        p.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(DRAWER_TOP),
-                right: px(16),
-                width: px(if compact { 520. } else { 600. }),
-                max_height: Val::Vh(height),
-                overflow: Overflow::scroll_y(),
-                ..box_node(8., 12.)
-            },
-            DrawerHeight(height),
-            BackgroundColor(theme::PANEL_SHEET),
-            BorderColor::all(theme::FRAME),
-            panel::HitIsland,
-            panel::ScrollPanel,
-            DetailsScroll,
-            ScrollPosition(Vec2::new(0., scroll)),
-            bevy::ui::RelativeCursorPosition::default(),
-        ))
-        .with_children(|p| {
-            if campaign_open {
-                campaign_details(p, t);
-            } else {
-                workspace(p, t, short);
-            }
-        });
-    }
+) -> Option<DetailsPane> {
+    let kind = DetailsKind::visible(t)?;
+    let height = if short { 71. } else { 79. };
+    let mut pane = None;
+    p.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(DRAWER_TOP),
+            right: px(16),
+            width: px(if compact { 520. } else { 600. }),
+            max_height: Val::Vh(height),
+            overflow: Overflow::scroll_y(),
+            ..box_node(8., 12.)
+        },
+        DrawerHeight(height),
+        BackgroundColor(theme::PANEL_SHEET),
+        BorderColor::all(theme::FRAME),
+        panel::HitIsland,
+        panel::ScrollPanel,
+        DetailsScroll,
+        ScrollPosition(Vec2::new(0., scroll)),
+        bevy::ui::RelativeCursorPosition::default(),
+    ))
+    .with_children(|p| {
+        let overview = if kind == DetailsKind::Run {
+            let overview = p.spawn(column(8.))
+                .with_children(|p| workspace_overview(p, t, short))
+                .id();
+            workspace_tabs(p, t);
+            Some(overview)
+        } else {
+            None
+        };
+        let content = p.spawn(column(8.))
+            .with_children(|p| kind.draw(p, t, short))
+            .id();
+        pane = Some(DetailsPane { kind, overview, content });
+    });
+    pane
 }
 
 fn campaign_list(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -1766,23 +1829,22 @@ fn motion_foot(p: &mut ChildSpawnerCommands, t: &Training, side: usize, id: usiz
     });
 }
 
-fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
-    let selected = !t.selected.path.as_os_str().is_empty();
-    if !selected {
-        text(p, t, &t.trainers[t.trainer].name, 20., theme::TEXT);
-        text(p, t, &t.trainers[t.trainer].description, 14., theme::MUTED);
-        if t.repo.is_none() {
-            text(
-                p,
-                t,
-                "Точка запуска scripts/ml-lab.py недоступна. Укажите папку проекта через RTS_ML_REPO.",
-                14.,
-                theme::AMBER,
-            );
-        }
-        text(p, t, "Откройте прогон в истории.", 14., theme::CYAN);
-        return;
+fn empty_workspace(p: &mut ChildSpawnerCommands, t: &Training) {
+    text(p, t, &t.trainers[t.trainer].name, 20., theme::TEXT);
+    text(p, t, &t.trainers[t.trainer].description, 14., theme::MUTED);
+    if t.repo.is_none() {
+        text(
+            p,
+            t,
+            "Точка запуска scripts/ml-lab.py недоступна. Укажите папку проекта через RTS_ML_REPO.",
+            14.,
+            theme::AMBER,
+        );
     }
+    text(p, t, "Откройте прогон в истории.", 14., theme::CYAN);
+}
+
+fn workspace_overview(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     p.spawn(row()).with_children(|p| {
         let label = t
             .trainer_for(&t.selected)
@@ -1821,6 +1883,9 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             );
         }
     }
+}
+
+fn workspace_tabs(p: &mut ChildSpawnerCommands, t: &Training) {
     let attempts_open = matches!(t.tab, Tab::Attempts | Tab::Population | Tab::Matches | Tab::Comparison);
     p.spawn(row()).with_children(|p| {
         button(p, t, "Графики", Action::Tab(Tab::Curves), t.tab == Tab::Curves, true);
@@ -1839,6 +1904,9 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             }
         });
     }
+}
+
+fn workspace_tab_content(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     match t.tab {
         Tab::Curves => curves(p, t, short),
         Tab::Population => table(p, t, false, short),
