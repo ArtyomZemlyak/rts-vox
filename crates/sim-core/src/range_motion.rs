@@ -12375,14 +12375,16 @@ impl Motion {
             .add(delta.dz)
             .add(self.shove.z.div(Fx::from_int(TICKS)));
         let (x, z) = (nx.to_int_trunc(), nz.to_int_trunc());
-        // This probe only lives for the current tick. A stationary hull
-        // has the same clearance answer, but still gets fresh support,
-        // gravity and contact processing below.
-        let mut target = if nx == self.pos[0] && nz == self.pos[2] && next.head == old.head {
+        // A stationary hull has the same clearance answer, but still gets
+        // its suspension, gravity and contact processing below.
+        let probed_position = [nx, nz];
+        let probed_head = next.head;
+        let probed_pose = if probed_position == [self.pos[0], self.pos[2]] && probed_head == old.head {
             current
         } else {
-            ground.pose_crush_flag([nx, nz], next.head, shape)
+            ground.pose_crush_flag(probed_position, probed_head, shape)
         };
+        let mut target = probed_pose;
         completed("terrain_pose");
         let mut candidate = Obstacle::of(self, b);
         candidate.pos[0] = nx;
@@ -13121,10 +13123,18 @@ impl Motion {
             self.pos[2].sub(old_pos[2]),
         )
         .scale(Fx::from_int(TICKS));
+        let support_position = [self.pos[0], self.pos[2]];
+        if allowed && support_position == probed_position && self.drive.head == probed_head {
+            // The accepted pose is already a full clearance result for next
+            // tick's current pose. The usual terrain edit invalidation still
+            // applies, and the suspension has its own footprint query below.
+            Self::ground_slot(&mut self.ground_memo, support_position, probed_head, shape).pose =
+                Some(probed_pose);
+        }
         let f = Self::cached_floors(
             &mut self.ground_memo,
             &mut ground,
-            [self.pos[0], self.pos[2]],
+            support_position,
             self.drive.head,
             shape,
         );
@@ -13588,6 +13598,60 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn accepted_driving_pose_matches_fresh_clearance_through_terrain_changes() {
+        let mut world = World::new(640, 64, 640, 65_536, Box::new(Ground { depth: 0 }));
+        world.prepare_navigation([4, 5]);
+        let body = voxel::unit::tank();
+        let mut cached = Motion::new([128, 16, 128], RangeUnitKind::Tank, &body);
+        cached.enabled = true;
+        let mut fresh = cached.clone();
+        let mut rubble = nav::vehicle::Rubble::new();
+        let mut reused_moving_pose = false;
+        for tick in 0..64 {
+            let mut changed = nav::vehicle::Changed::default();
+            let before = [cached.pos[0], cached.pos[2]];
+            if tick == 16 || tick == 32 {
+                let [x, z] = before.map(Fx::to_int_trunc);
+                for x in x - 8..=x + 8 {
+                    for z in z - 8..=z + 8 {
+                        if tick == 16 {
+                            world.queue_dig(x as u32, 15, z as u32);
+                        } else {
+                            rubble.insert([x, z], 22);
+                        }
+                        changed.column(x, z);
+                    }
+                }
+                if tick == 16 {
+                    world.flush();
+                }
+            }
+            let pilot = if tick < 36 { [1, 0] } else { [1, 1] };
+            fresh.ground_memo = None;
+            for motion in [&mut cached, &mut fresh] {
+                motion.pilot = Some(pilot);
+                motion.step(
+                    &world,
+                    &body,
+                    true,
+                    true,
+                    crate::mobility::Mobility::intact(true),
+                    &[],
+                    tick,
+                    98,
+                    &rubble,
+                    &changed,
+                );
+            }
+            assert_eq!(motion_bytes(&cached), motion_bytes(&fresh), "tick {tick}");
+            reused_moving_pose |= [cached.pos[0], cached.pos[2]] != before
+                && cached.ground_memo.is_some_and(|memo| memo.pose.is_some());
+        }
+        assert!(reused_moving_pose);
+    }
+
     #[test]
     fn fixed_clock_preserves_full_speed_distance_over_five_seconds() {
         let w = World::new(640, 64, 640, 65536, Box::new(Ground { depth: 0 }));
