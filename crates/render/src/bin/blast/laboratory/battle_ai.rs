@@ -223,6 +223,12 @@ pub fn active(lab: &Laboratory) -> bool {
     lab.constructor.experiment.as_ref().is_some_and(is_scenario)
 }
 
+pub(super) fn read_checkpoint(path: &std::path::Path) -> Result<Tuning, String> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    Tuning::from_ron(&source)
+}
+
 impl State {
     pub fn profiles(&self) -> [Profile; 2] {
         self.profiles
@@ -237,13 +243,14 @@ impl State {
         path: &std::path::Path,
         label: String,
     ) -> Result<(), String> {
-        let source = std::fs::read_to_string(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
-        let model = Tuning::from_ron(&source)?;
+        self.install_model(read_checkpoint(path)?, label);
+        Ok(())
+    }
+
+    pub(super) fn install_model(&mut self, model: Tuning, label: String) {
         self.model = model;
         self.model_label = label;
         self.reset();
-        Ok(())
     }
 
     pub fn model_label(&self) -> &str {
@@ -1449,12 +1456,26 @@ mod tests {
         assert_eq!(sim.state_hash(), hash);
     }
 
+    fn wait_for_checkpoint(app: &mut App) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.update();
+            let lab = app.world().resource::<Laboratory>();
+            if lab.training_battle_load.is_none() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "checkpoint loading timed out");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn laboratory_training_checkpoint_opens_a_real_multiunit_battle() {
         use crate::laboratory::integration_tests::{app, enter};
         let path = std::env::temp_dir().join(format!("rts-battle-scene-{}.ron", std::process::id()));
         std::fs::write(&path, Tuning::stock().to_ron_string().unwrap()).unwrap();
         let mut app = app();
+        app.add_plugins(bevy::app::TaskPoolPlugin::default());
         enter(&mut app);
         app.world_mut()
             .resource_mut::<Laboratory>()
@@ -1464,7 +1485,7 @@ mod tests {
                 label: "Интеграционный чекпойнт".into(),
                 follow: false,
             });
-        app.update();
+        wait_for_checkpoint(&mut app);
         let lab = app.world().resource::<Laboratory>();
         assert!(active(lab));
         assert_eq!(lab.battle_ai.model_label(), "Интеграционный чекпойнт");
@@ -1476,6 +1497,47 @@ mod tests {
         assert!(!scene.paused);
         assert_eq!(scene.sim.battle_counts(), [3, 3]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn stale_or_unreadable_training_checkpoint_keeps_the_current_scene() {
+        use crate::laboratory::integration_tests::{app, enter};
+        let mut app = app();
+        app.add_plugins(bevy::app::TaskPoolPlugin::default());
+        enter(&mut app);
+        let before = app.world().resource::<Scene>().generation;
+        let checkpoint = crate::laboratory::TrainingBattleLoad {
+            generation: before,
+            request: crate::laboratory::training::BattleRequest {
+                run: std::path::PathBuf::new(),
+                weights: std::path::PathBuf::new(),
+                label: "Устаревший чекпойнт".into(),
+                follow: false,
+            },
+            task: bevy::tasks::IoTaskPool::get().spawn(async { Ok(Tuning::stock()) }),
+        };
+        app.world_mut().resource_mut::<Laboratory>().training_battle_load = Some(checkpoint);
+        app.world_mut().resource_mut::<Scene>().generation += 1;
+        app.update();
+        let lab = app.world().resource::<Laboratory>();
+        assert!(lab.training_battle_load.is_none());
+        assert_ne!(lab.battle_ai.model_label(), "Устаревший чекпойнт");
+        assert_eq!(app.world().resource::<Scene>().generation, before + 1);
+
+        let directory = std::env::temp_dir();
+        app.world_mut().resource_mut::<Laboratory>().training_battle =
+            Some(crate::laboratory::training::BattleRequest {
+                run: directory.clone(),
+                weights: directory.clone(),
+                label: "Недоступный чекпойнт".into(),
+                follow: false,
+            });
+        wait_for_checkpoint(&mut app);
+        let lab = app.world().resource::<Laboratory>();
+        assert!(lab.training_open);
+        assert!(lab.notice.starts_with(directory.to_string_lossy().as_ref()));
+        assert_ne!(lab.battle_ai.model_label(), "Недоступный чекпойнт");
+        assert_eq!(app.world().resource::<Scene>().generation, before + 1);
     }
 
     #[test]

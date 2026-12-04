@@ -4235,7 +4235,6 @@ pub fn update(
                 training.action(Action::BattleOpen(None)).unwrap();
                 lab.training_battle = training.pending_battle.take();
                 lab.training_open = false;
-                lab.training_capture_ready = true;
                 training.fixture_focus = true;
             }
         } else if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok("ml-training-spatial") {

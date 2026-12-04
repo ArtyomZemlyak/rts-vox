@@ -1,6 +1,8 @@
 //! Asset constructor and experiments using the range's real weapon/terrain physics. The suspended
 //! session is moved, never rebuilt from its pristine layout or ticked offscreen.
 use super::*;
+use bevy::tasks::{block_on, poll_once, IoTaskPool, Task};
+use modding::battle_ai_ml::Tuning;
 use modding::laboratory::{Definition, Recipe};
 use modding::range::RangeBlock;
 use panel::theme::service as theme;
@@ -414,6 +416,7 @@ pub struct Laboratory {
     browser: bool,
     training_open: bool,
     training_battle: Option<training::BattleRequest>,
+    training_battle_load: Option<TrainingBattleLoad>,
     training_replay_pending: Option<bool>,
     training_sample: Option<training::BattleSample>,
     training_sample_done: Option<std::time::Instant>,
@@ -428,6 +431,14 @@ pub struct Laboratory {
     pub locomotion: locomotion::State,
     battle_ai: battle_ai::State,
 }
+const TRAINING_BATTLE_LOADING: &str = "Загружаю веса для 3D боя…";
+
+struct TrainingBattleLoad {
+    generation: u64,
+    request: training::BattleRequest,
+    task: Task<Result<Tuning, String>>,
+}
+
 pub(super) struct TrainingWatchState {
     pub clip: usize,
     pub total: usize,
@@ -490,6 +501,7 @@ impl Laboratory {
             ui: ui::State::default(),
             training_open: false,
             training_battle: None,
+            training_battle_load: None,
             training_replay_pending: None,
             training_sample: None,
             training_sample_done: None,
@@ -540,6 +552,7 @@ impl Laboratory {
             self.tools.flying = false;
             self.tools.camera = None;
         }
+        self.cancel_training_battle();
         self.replay = replay;
         self.training_sample = sample;
         self.training_sample_done = None;
@@ -555,6 +568,44 @@ impl Laboratory {
         self.ui.tab = 31;
         Ok(())
     }
+    fn cancel_training_battle(&mut self) {
+        self.training_battle = None;
+        if self.training_battle_load.take().is_some() && self.notice == TRAINING_BATTLE_LOADING {
+            self.notice.clear();
+        }
+    }
+
+    fn poll_training_battle(&mut self, scene: &mut Scene, edit: &mut Workshop) -> bool {
+        if let Some(request) = self.training_battle.take() {
+            let path = request.weights.clone();
+            self.training_battle_load = Some(TrainingBattleLoad {
+                generation: scene.generation,
+                request,
+                task: IoTaskPool::get().spawn(async move { battle_ai::read_checkpoint(&path) }),
+            });
+            self.notice = TRAINING_BATTLE_LOADING.into();
+        }
+        let Some(load) = self.training_battle_load.as_mut() else {
+            return false;
+        };
+        if load.generation != scene.generation {
+            self.cancel_training_battle();
+            return false;
+        }
+        let Some(result) = block_on(poll_once(&mut load.task)) else {
+            return false;
+        };
+        let request = self.training_battle_load.take().unwrap().request;
+        match result.and_then(|model| open_training_battle(self, scene, edit, request, model)) {
+            Ok(()) => true,
+            Err(error) => {
+                self.notice = error;
+                self.training_open = true;
+                false
+            }
+        }
+    }
+
     fn watch_playback_action(&self, action: LabAction) -> bool {
         self.training_sample.is_some()
             && matches!(action, LabAction::Pause | LabAction::Frame | LabAction::ReplaySeek(_)
@@ -811,7 +862,11 @@ fn open_training_battle(
     scene: &mut Scene,
     edit: &mut Workshop,
     request: training::BattleRequest,
+    model: Tuning,
 ) -> Result<(), String> {
+    if lab.replay.recording {
+        return Err("Сначала остановите запись".into());
+    }
     if scene.generation >= u64::MAX - 1 {
         return Err("Scene generation exhausted".into());
     }
@@ -827,8 +882,7 @@ fn open_training_battle(
         .ok_or("В библиотеке нет сценария сравнения ИИ")?;
     experiments::select(lab, index)?;
     let (mut sim, mut workshop) = lab.prepare()?;
-    lab.battle_ai
-        .load_model_path(&request.weights, request.label.clone())?;
+    lab.battle_ai.install_model(model, request.label.clone());
     let mut profiles = lab.battle_ai.profiles();
     profiles[0].model = false;
     profiles[1].model = true;
@@ -859,8 +913,12 @@ fn open_training_battle(
         run: request.run.clone(),
         loaded: request.weights.clone(),
     });
+    lab.replay.leave();
     lab.training_sample = None;
     lab.training_sample_done = None;
+    if lab.training_capture {
+        lab.training_capture_ready = true;
+    }
     Ok(())
 }
 
@@ -987,15 +1045,6 @@ pub fn actions(
             .any(|(a, i)| *i == Interaction::Pressed && *a == panel::Action::Laboratory);
     lab.requested = false;
     let mut transition = false;
-    if let Some(request) = lab.training_battle.take() {
-        match open_training_battle(&mut lab, &mut scene, &mut edit, request) {
-            Ok(()) => transition = true,
-            Err(error) => {
-                lab.notice = error;
-                lab.training_open = true;
-            }
-        }
-    }
     if enter && !lab.active() {
         if (scene.out.is_some() && !startup) || scene.generation >= u64::MAX - 1 {
             scene.notice = "Лаборатория доступна в интерактивной сессии".into();
@@ -1643,9 +1692,11 @@ pub fn actions(
         }
     }
     if !lab.active() {
+        lab.cancel_training_battle();
         return;
     }
     if lab_navigation == Some(LabAction::Back) {
+        lab.cancel_training_battle();
         lab.training_open = false;
     } else if keys.just_pressed(KeyCode::F9)
         || (!lab.training_open
@@ -1657,6 +1708,7 @@ pub fn actions(
     {
         keys.reset(KeyCode::F9);
         keys.reset(KeyCode::Escape);
+        lab.cancel_training_battle();
         lab.training_open = !lab.training_open;
         return;
     } else if lab.training_open && lab.training_sample.is_none() {
@@ -1666,13 +1718,15 @@ pub fn actions(
     let mut replay_restored = false;
     let supersedes_seek = |action| matches!(action,
         LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back);
-    let defer_seek = lab.replay.target.is_some() && (
-        lab_navigation.is_some_and(supersedes_seek)
-            || lab.constructor.pending.iter().copied().any(supersedes_seek)
-            || inputs.iter().any(|(action, interaction)| {
-                *interaction == Interaction::Pressed && supersedes_seek(*action)
-            })
-    );
+    let replay_action = lab_navigation.is_some_and(supersedes_seek)
+        || lab.constructor.pending.iter().copied().any(supersedes_seek)
+        || inputs.iter().any(|(action, interaction)| {
+            *interaction == Interaction::Pressed && supersedes_seek(*action)
+        });
+    if replay_action {
+        lab.cancel_training_battle();
+    }
+    let defer_seek = lab.replay.target.is_some() && replay_action;
     match if defer_seek || menu.as_ref().is_some_and(|m| m.shown()) { Ok(None) } else { lab.replay.advance() } {
         Ok(Some((sim, restored_effects))) => {
             if scene.generation < u64::MAX - 1 {
@@ -2764,6 +2818,11 @@ pub fn actions(
                 }
             }
         }
+    }
+    if transition || !lab.active() {
+        lab.cancel_training_battle();
+    } else {
+        transition = lab.poll_training_battle(&mut scene, &mut edit);
     }
     if transition {
         mouse.clear();
