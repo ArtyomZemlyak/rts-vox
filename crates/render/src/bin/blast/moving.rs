@@ -1289,6 +1289,7 @@ fn cached_cells(sim: &BlastRange, window: &TerrainWindow, visual: &mut Visual) -
 struct WindowIndex {
     window: TerrainWindow,
     reciprocal: [u64; 3],
+    wrapped_origin: [usize; 3],
 }
 impl WindowIndex {
     fn new(window: TerrainWindow) -> Self {
@@ -1300,24 +1301,63 @@ impl WindowIndex {
                     (1u64 << 32) / u64::from(d)
                 }
             }),
+            wrapped_origin: std::array::from_fn(|axis| {
+                let dim = window.dims[axis] as usize;
+                if dim == 0 { 0 } else { window.origin[axis] as usize % dim }
+            }),
             window,
         }
     }
-    fn wrap(n: u32, d: u32, reciprocal: u64) -> u32 {
+    #[inline]
+    fn div_rem(n: u32, d: u32, reciprocal: u64) -> (u32, u32) {
         let quotient = (u64::from(n) * reciprocal) >> 32;
         let remainder = u64::from(n) - quotient * u64::from(d);
-        (if remainder >= u64::from(d) {
-            remainder - u64::from(d)
+        if remainder >= u64::from(d) {
+            ((quotient + 1) as u32, (remainder - u64::from(d)) as u32)
         } else {
-            remainder
-        }) as u32
+            (quotient as u32, remainder as u32)
+        }
     }
     fn index(&self, p: [i32; 3]) -> Option<usize> {
         self.window.holds(p).then(|| {
-            let m =
-                [0, 1, 2].map(|a| Self::wrap(p[a] as u32, self.window.dims[a], self.reciprocal[a]));
+            let m = [0, 1, 2].map(|a| {
+                Self::div_rem(p[a] as u32, self.window.dims[a], self.reciprocal[a]).1
+            });
             (m[0] + self.window.dims[0] * (m[1] + self.window.dims[1] * m[2])) as usize
         })
+    }
+
+    #[inline]
+    fn storage_coords(&self, index: usize) -> [usize; 3] {
+        let [nx, ny, _] = self.window.dims;
+        if let Ok(index) = u32::try_from(index) {
+            let (yz, x) = Self::div_rem(index, nx, self.reciprocal[0]);
+            let (z, y) = Self::div_rem(yz, ny, self.reciprocal[1]);
+            [x as usize, y as usize, z as usize]
+        } else {
+            let yz = index / nx as usize;
+            [index % nx as usize, yz % ny as usize, yz / ny as usize]
+        }
+    }
+
+    #[inline]
+    fn world_coord(&self, axis: usize, wrapped: usize) -> i32 {
+        let origin = self.wrapped_origin[axis];
+        let offset = if wrapped >= origin {
+            wrapped - origin
+        } else {
+            wrapped + self.window.dims[axis] as usize - origin
+        };
+        self.window.origin[axis] + offset as i32
+    }
+
+    #[inline]
+    fn position(&self, index: usize) -> [i32; 3] {
+        let wrapped = self.storage_coords(index);
+        if wrapped[2] >= self.window.dims[2] as usize {
+            return self.window.position(index);
+        }
+        std::array::from_fn(|axis| self.world_coord(axis, wrapped[axis]))
     }
 }
 fn new_occupied(u: &RangeUnit, index: &WindowIndex, packed: bool) -> Occupied {
@@ -1539,12 +1579,12 @@ pub(super) fn finish_occupancy(
     let mut spans = Vec::new();
     let words = Arc::make_mut(&mut gas.terrain_words);
     let tops = &mut gas.terrain_column_top;
+    let index = WindowIndex::new(window);
     let mut set = |i: usize, m: u32| {
         if m == 15 {
-            let x = i % window.dims[0] as usize;
-            let z = i / (window.dims[0] * window.dims[1]) as usize;
+            let [x, y, z] = index.storage_coords(i);
             let slot = x + z * window.dims[0] as usize;
-            tops[slot] = tops[slot].max((window.position(i)[1] + 1) as u16);
+            tops[slot] = tops[slot].max((index.world_coord(1, y) + 1) as u16);
         }
         let shift = (i % 8) * 4;
         let word = &mut words[i / 8];
@@ -1570,7 +1610,7 @@ pub(super) fn finish_occupancy(
             old += 1;
             new += 1;
         } else if a < b {
-            let p = window.position(a);
+            let p = index.position(a);
             set(
                 a,
                 surface_material(sim, p, sim_core::blast::material(&sim.world, p)),
@@ -2353,16 +2393,16 @@ mod tests {
                 u32::MAX,
             ] {
                 assert_eq!(
-                    WindowIndex::wrap(value, divisor, reciprocal),
-                    value % divisor
+                    WindowIndex::div_rem(value, divisor, reciprocal),
+                    (value / divisor, value % divisor)
                 );
             }
             let mut value = 0u32;
             for _ in 0..10_000 {
                 value = value.wrapping_mul(1664525).wrapping_add(1013904223);
                 assert_eq!(
-                    WindowIndex::wrap(value, divisor, reciprocal),
-                    value % divisor
+                    WindowIndex::div_rem(value, divisor, reciprocal),
+                    (value / divisor, value % divisor)
                 );
             }
         }
@@ -2376,6 +2416,21 @@ mod tests {
             for origin in [[0, 0, 0], [64, 8, 128], [8768, 0, 8640], [-64, -1, -160]] {
                 let window = TerrainWindow { origin, dims };
                 let index = WindowIndex::new(window);
+                if dims.iter().all(|&dim| dim > 0) {
+                    let [nx, ny, nz] = dims.map(|dim| dim as usize);
+                    let volume = nx * ny * nz;
+                    for cell in [0, nx - 1, nx, nx * ny, volume - 1, volume, usize::MAX / 4] {
+                        assert_eq!(
+                            index.storage_coords(cell),
+                            [cell % nx, cell / nx % ny, cell / nx / ny],
+                        );
+                        assert_eq!(
+                            index.position(cell),
+                            window.position(cell),
+                            "origin={origin:?}, dims={dims:?}, cell={cell}",
+                        );
+                    }
+                }
                 for x in [
                     -1,
                     0,
