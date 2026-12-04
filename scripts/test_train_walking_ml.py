@@ -63,7 +63,7 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
                     (attempts / f"attempt-{ordinal:08d}.rtsr").touch()
                 worker = io.StringIO(
                     "WATCH_SAMPLE\t1\t0\tintact_course\t12.345\n"
-                    "WATCH_SAMPLE\t10\t9\tintact_course\t-0.500\n"
+                    "WATCH_SAMPLE\t10\t9\tintact_course\t-0.500\tleader\n"
                     "2.000000 3.000000\n"
                     "SCORES 2.0000:3.0000\n"
                 )
@@ -78,6 +78,8 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
                 ])
                 self.assertEqual([event["ordinal"] for event in attempts], [1, 10])
                 self.assertEqual([event["score"] for event in attempts], [12.345, -0.5])
+                self.assertEqual([event["leader"] for event in attempts], [False, True])
+                self.assertEqual(attempts[1]["candidate"], "g0001-0010")
                 for event in artifacts:
                     self.assertEqual(event["kind"], "walking-attempt")
                     self.assertEqual((event["stage"], event["step"]), ("pycma_intact", 1))

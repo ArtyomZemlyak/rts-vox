@@ -35,9 +35,13 @@ use sim_core::{
 };
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use voxel::{Generator, UnitBody, World};
+
+#[path = "walking_lab/attempts.rs"]
+mod attempt_recording;
+use attempt_recording::Attempts;
 
 fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -77,113 +81,6 @@ fn write_atomic(path: &Path, staging: &Path, bytes: &[u8], replace: bool) -> io:
         let _ = fs::remove_file(staging);
     }
     result
-}
-
-const ATTEMPT_LIMIT: usize = 300;
-
-struct Attempts {
-    directory: PathBuf,
-    every: u64,
-    ordinal: u64,
-}
-
-impl Attempts {
-    fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
-        let Some(directory) = std::env::var_os("RTS_ML_ATTEMPT_DIR").filter(|p| !p.is_empty())
-        else {
-            return Ok(None);
-        };
-        let every = watch_every
-            .map(str::to_owned)
-            .or_else(|| std::env::var("RTS_ML_ATTEMPT_EVERY").ok())
-            .as_deref()
-            .unwrap_or("10")
-            .parse::<u64>()
-            .map_err(io::Error::other)?;
-        if every == 0 {
-            return Ok(None);
-        }
-        Self::new(PathBuf::from(directory), every).map(Some)
-    }
-
-    fn new(directory: PathBuf, every: u64) -> io::Result<Self> {
-        fs::create_dir_all(&directory)?;
-        let files = Self::files(&directory)?;
-        let ordinal = files.iter().map(|(ordinal, _)| *ordinal).max().unwrap_or(0);
-        Self::prune(files)?;
-        Ok(Self {
-            directory,
-            every,
-            ordinal,
-        })
-    }
-
-    fn files(directory: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
-        let mut files = Vec::new();
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if let Some(digits) = name
-                .to_str()
-                .and_then(|s| s.strip_prefix("attempt-"))
-                .and_then(|s| s.strip_suffix(".rtsr"))
-            {
-                if digits.len() >= 8 && digits.bytes().all(|b| b.is_ascii_digit()) {
-                    if let Ok(ordinal) = digits.parse::<u64>() {
-                        if entry.file_type()?.is_file() {
-                            files.push((ordinal, entry.path()));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(files)
-    }
-
-    fn prune(mut files: Vec<(u64, PathBuf)>) -> io::Result<()> {
-        let mut excess = files.len().saturating_sub(ATTEMPT_LIMIT);
-        if excess == 0 {
-            return Ok(());
-        }
-        files.sort_unstable_by_key(|(ordinal, _)| *ordinal);
-        let newest = files.last().map(|(ordinal, _)| *ordinal);
-        let mut blocked = None;
-        for (ordinal, path) in files {
-            if ordinal == 1 || Some(ordinal) == newest {
-                continue;
-            }
-            match fs::remove_file(path) {
-                Ok(()) => excess -= 1,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => excess -= 1,
-                // A reader may hold an old attempt open with delete sharing disabled.
-                Err(e) => blocked = Some(e),
-            }
-            if excess == 0 {
-                return Ok(());
-            }
-        }
-        Err(blocked.unwrap_or_else(|| io::Error::other("could not prune walking attempts")))
-    }
-
-    fn batch(&mut self, pop: usize) -> impl Iterator<Item = (usize, u64)> {
-        let start = self.ordinal;
-        let every = self.every;
-        self.ordinal += pop as u64;
-        (0..pop).filter_map(move |candidate| {
-            let ordinal = start + candidate as u64 + 1;
-            (ordinal == 1 || ordinal % every == 0).then_some((candidate, ordinal))
-        })
-    }
-
-    fn publish(&self, ordinal: u64, bytes: &[u8]) -> io::Result<()> {
-        let path = self.directory.join(format!("attempt-{ordinal:08}.rtsr"));
-        let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
-        write_atomic(&path, &staging, bytes, false)?;
-        if let Err(e) = Self::files(&self.directory).and_then(Self::prune) {
-            eprintln!("walking attempt retention: {e}");
-        }
-        Ok(())
-    }
 }
 
 fn verify_tape(tape: &Tape) -> io::Result<Vec<u8>> {
@@ -2121,52 +2018,29 @@ fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
             };
             let n_sc = active_sc.len();
             let evaluate = || {
-                (0..(pop * n_sc))
+                let flat = (0..(pop * n_sc))
                     .into_par_iter()
                     .map(|job| {
                         let c = job / n_sc;
                         let s = job % n_sc;
                         active_sc[s].evaluate(tunings[c].clone()).score
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (0..pop).map(|candidate| {
+                    let mean = flat[candidate * n_sc..(candidate + 1) * n_sc].iter().sum::<f64>()
+                        / n_sc as f64;
+                    format!("{mean:.6}")
+                }).collect()
             };
-            let flat = if let (Some(attempts), Some(watch)) = (&mut attempts, &watch) {
-                let samples: Vec<_> = attempts.batch(pop).collect();
-                let (flat, recordings) = rayon::join(evaluate, || {
-                    samples
-                        .into_par_iter()
-                        .map(|(c, ordinal)| {
-                            let recorded = watch
-                                .record(tunings[c].clone())
-                                .and_then(|(tape, score)| Ok((score, verify_tape(&tape)?)));
-                            (c, ordinal, recorded)
-                        })
-                        .collect::<Vec<_>>()
-                });
-                for (candidate, ordinal, recorded) in recordings {
-                    match recorded.and_then(|(score, bytes)| {
-                        attempts.publish(ordinal, &bytes)?;
-                        Ok(score)
-                    }) {
-                        Ok(score) => {
-                            writeln!(stdout, "WATCH_SAMPLE\t{ordinal}\t{candidate}\t{WATCH_SCENARIO}\t{score:.3}").unwrap();
-                            stdout.flush().unwrap();
-                        }
-                        Err(e) => eprintln!("walking attempt {ordinal}: {e}"),
-                    }
-                }
-                flat
+            let scores = if let (Some(attempts), Some(watch)) = (&mut attempts, &watch) {
+                attempts.record_batch(pop, &mut stdout, WATCH_SCENARIO, evaluate, |candidate| {
+                    let (tape, score) = watch.record(tunings[candidate].clone())?;
+                    Ok((score, verify_tape(&tape)?))
+                })
             } else {
                 evaluate()
             };
-            for c in 0..pop {
-                let mean = flat[c * n_sc..(c + 1) * n_sc].iter().sum::<f64>() / (n_sc as f64);
-                if c > 0 {
-                    write!(stdout, " ").unwrap();
-                }
-                write!(stdout, "{mean:.6}").unwrap();
-            }
-            writeln!(stdout).unwrap();
+            writeln!(stdout, "{}", scores.join(" ")).unwrap();
             stdout.flush().unwrap();
             continue;
         }
@@ -2315,6 +2189,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn intact_walk_attempt_publishes_a_replayable_file() {
@@ -2345,11 +2220,8 @@ mod tests {
 
     #[test]
     fn sampling_ordinals_continue_across_batches() {
-        let mut attempts = Attempts {
-            directory: PathBuf::new(),
-            every: 10,
-            ordinal: 0,
-        };
+        let directory = TempDir::new("sampling");
+        let mut attempts = Attempts::new(directory.0.clone(), 10).unwrap();
         assert_eq!(attempts.batch(6).collect::<Vec<_>>(), [(0, 1)]);
         assert_eq!(attempts.batch(6).collect::<Vec<_>>(), [(3, 10)]);
         assert_eq!(attempts.batch(8).collect::<Vec<_>>(), [(7, 20)]);

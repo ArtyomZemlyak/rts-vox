@@ -61,6 +61,8 @@ def watch_environment(default_directory: Path, every: int, cwd: Path):
     ).resolve()
     env["RTS_ML_ATTEMPT_DIR"] = str(directory)
     env["RTS_ML_ATTEMPT_EVERY"] = str(every)
+    if run_directory is not None:
+        env.setdefault("RTS_ML_RECORD_LEADERS", "1")
     return env, directory
 
 
@@ -69,7 +71,7 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
         line = line.rstrip("\r\n")
         if not line.startswith("WATCH_SAMPLE\t"):
             return line
-        _, ordinal, candidate, scenario, score = line.split("\t")
+        _, ordinal, candidate, scenario, score, *markers = line.split("\t", 5)
         print(line, flush=True)
         run_directory = lab.run_directory()
         if attempt_directory is None or run_directory is None:
@@ -77,9 +79,13 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
         path = (attempt_directory / f"attempt-{int(ordinal):08d}.rtsr").resolve()
         if path.is_relative_to(run_directory.resolve()):
             index = int(candidate)
+            leader = markers == ["leader"]
+            prefix = "Лидер · " if leader else ""
             lab.attempt(
-                path, f"{scenario} · #{ordinal} · {score}", stage, step, "walking-attempt",
+                path, f"{prefix}{scenario} · контрольная трасса · #{ordinal} · {score}",
+                stage, step, "walking-attempt",
                 ordinal=int(ordinal), candidate=f"g{step:04d}-{index + 1:04d}", score=float(score),
+                leader=leader,
                 weights=candidates[index] if 0 <= index < len(candidates) else None,
             )
     raise RuntimeError("Walking evaluator closed stdout before returning scores")

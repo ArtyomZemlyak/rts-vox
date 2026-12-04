@@ -1,0 +1,216 @@
+//! Bounded replay recording for the walking and navigation workers.
+
+use super::write_atomic;
+use rayon::prelude::*;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+const ATTEMPT_LIMIT: usize = 300;
+
+pub(super) struct Attempts {
+    directory: PathBuf,
+    every: u64,
+    ordinal: u64,
+    leaders: bool,
+}
+
+impl Attempts {
+    pub(super) fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
+        let Some(directory) = std::env::var_os("RTS_ML_ATTEMPT_DIR").filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let every = watch_every
+            .map(str::to_owned)
+            .or_else(|| std::env::var("RTS_ML_ATTEMPT_EVERY").ok())
+            .as_deref()
+            .unwrap_or("10")
+            .parse::<u64>()
+            .map_err(io::Error::other)?;
+        let leaders = std::env::var("RTS_ML_RECORD_LEADERS").as_deref() == Ok("1");
+        if every == 0 && !leaders {
+            return Ok(None);
+        }
+        let mut attempts = Self::new(PathBuf::from(directory), every)?;
+        attempts.leaders = leaders;
+        Ok(Some(attempts))
+    }
+
+    pub(super) fn new(directory: PathBuf, every: u64) -> io::Result<Self> {
+        fs::create_dir_all(&directory)?;
+        let files = Self::files(&directory)?;
+        let ordinal = files.iter().map(|(ordinal, _)| *ordinal).max().unwrap_or(0);
+        Self::prune(files)?;
+        Ok(Self {
+            directory,
+            every,
+            ordinal,
+            leaders: false,
+        })
+    }
+
+    pub(super) fn files(directory: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+        let mut files = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(digits) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("attempt-"))
+                .and_then(|s| s.strip_suffix(".rtsr"))
+            {
+                if digits.len() >= 8 && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(ordinal) = digits.parse::<u64>() {
+                        if entry.file_type()?.is_file() {
+                            files.push((ordinal, entry.path()));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn prune(mut files: Vec<(u64, PathBuf)>) -> io::Result<()> {
+        let mut excess = files.len().saturating_sub(ATTEMPT_LIMIT);
+        if excess == 0 {
+            return Ok(());
+        }
+        files.sort_unstable_by_key(|(ordinal, _)| *ordinal);
+        let newest = files.last().map(|(ordinal, _)| *ordinal);
+        let mut blocked = None;
+        for (ordinal, path) in files {
+            if ordinal == 1 || Some(ordinal) == newest {
+                continue;
+            }
+            match fs::remove_file(path) {
+                Ok(()) => excess -= 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => excess -= 1,
+                // A reader may hold an old attempt open with delete sharing disabled.
+                Err(e) => blocked = Some(e),
+            }
+            if excess == 0 {
+                return Ok(());
+            }
+        }
+        Err(blocked.unwrap_or_else(|| io::Error::other("could not prune walking attempts")))
+    }
+
+    pub(super) fn batch(&mut self, pop: usize) -> impl Iterator<Item = (usize, u64)> {
+        let start = self.ordinal;
+        let every = self.every;
+        self.ordinal += pop as u64;
+        (0..pop).filter_map(move |candidate| {
+            let ordinal = start + candidate as u64 + 1;
+            (every > 0 && (ordinal == 1 || ordinal % every == 0)).then_some((candidate, ordinal))
+        })
+    }
+
+    pub(super) fn record_batch(
+        &mut self,
+        population: usize,
+        out: &mut impl Write,
+        scenario: &str,
+        evaluate: impl FnOnce() -> Vec<String> + Send,
+        record: impl Fn(usize) -> io::Result<(f64, Vec<u8>)> + Sync,
+    ) -> Vec<String> {
+        let start = self.ordinal;
+        let samples: Vec<_> = self.batch(population).collect();
+        let (scores, mut recordings) = rayon::join(evaluate, || {
+            samples
+                .into_par_iter()
+                .map(|(candidate, ordinal)| (candidate, ordinal, record(candidate)))
+                .collect::<Vec<_>>()
+        });
+        let leader = if self.leaders && population > 1 {
+            first_best(&scores)
+        } else {
+            None
+        };
+        if let Some(candidate) = leader {
+            if !recordings.iter().any(|(index, _, _)| *index == candidate) {
+                recordings.push((candidate, start + candidate as u64 + 1, record(candidate)));
+                recordings.sort_unstable_by_key(|(_, ordinal, _)| *ordinal);
+            }
+        }
+        for (candidate, ordinal, recording) in recordings {
+            match recording.and_then(|(score, bytes)| {
+                self.publish(ordinal, &bytes)?;
+                Ok(score)
+            }) {
+                Ok(score) => {
+                    let marker = if Some(candidate) == leader { "\tleader" } else { "" };
+                    writeln!(out, "WATCH_SAMPLE\t{ordinal}\t{candidate}\t{scenario}\t{score:.3}{marker}").unwrap();
+                    out.flush().unwrap();
+                }
+                Err(error) => eprintln!("walking/navigation attempt {ordinal}: {error}"),
+            }
+        }
+        scores
+    }
+
+    pub(super) fn publish(&self, ordinal: u64, bytes: &[u8]) -> io::Result<()> {
+        let path = self.directory.join(format!("attempt-{ordinal:08}.rtsr"));
+        let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+        write_atomic(&path, &staging, bytes, false)?;
+        if let Err(e) = Self::files(&self.directory).and_then(Self::prune) {
+            eprintln!("walking attempt retention: {e}");
+        }
+        Ok(())
+    }
+}
+
+fn first_best(scores: &[String]) -> Option<usize> {
+    // Both clients rank the transmitted, rounded fitness and keep the first tie.
+    let mut best = None;
+    for (index, row) in scores.iter().enumerate() {
+        let Ok(fitness) = row.split(':').next().unwrap_or_default().parse::<f64>() else {
+            continue;
+        };
+        if fitness.is_finite() && best.is_none_or(|(_, score)| fitness > score) {
+            best = Some((index, fitness));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn leader_uses_the_wire_ranking_and_records_each_candidate_once() {
+        let directory = std::env::temp_dir().join(format!("rts-attempt-leaders-{}", std::process::id()));
+        let mut attempts = Attempts::new(directory.clone(), 10).unwrap();
+        attempts.leaders = true;
+        let calls = AtomicUsize::new(0);
+        let evaluate = || ["1.00:9.00", "2.00:1.00", "2.00:5.00"].map(str::to_owned).into();
+        let record = |candidate| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok((0., vec![candidate as u8]))
+        };
+        let mut out = Vec::new();
+        assert_eq!(attempts.record_batch(3, &mut out, "course", evaluate, record), evaluate());
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "WATCH_SAMPLE\t1\t0\tcourse\t0.000\nWATCH_SAMPLE\t2\t1\tcourse\t0.000\tleader\n"
+        );
+        attempts.every = 1;
+        out.clear();
+        attempts.record_batch(3, &mut out, "course", evaluate, record);
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+        assert!(String::from_utf8_lossy(&out).contains("WATCH_SAMPLE\t5\t1\tcourse\t0.000\tleader\n"));
+        attempts.every = 0;
+        out.clear();
+        attempts.record_batch(3, &mut out, "course", evaluate, record);
+        assert_eq!(calls.load(Ordering::Relaxed), 6);
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            "WATCH_SAMPLE\t8\t1\tcourse\t0.000\tleader\n"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

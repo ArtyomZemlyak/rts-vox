@@ -21,8 +21,12 @@ use sim_core::{
 };
 use std::fs;
 use std::io::{self, BufRead, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
+
+#[path = "walking_lab/attempts.rs"]
+mod attempt_recording;
+use attempt_recording::Attempts;
 
 fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -62,113 +66,6 @@ fn write_atomic(path: &Path, staging: &Path, bytes: &[u8], replace: bool) -> io:
         let _ = fs::remove_file(staging);
     }
     result
-}
-
-const ATTEMPT_LIMIT: usize = 300;
-
-struct Attempts {
-    directory: PathBuf,
-    every: u64,
-    ordinal: u64,
-}
-
-impl Attempts {
-    fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
-        let Some(directory) = std::env::var_os("RTS_ML_ATTEMPT_DIR").filter(|p| !p.is_empty())
-        else {
-            return Ok(None);
-        };
-        let every = watch_every
-            .map(str::to_owned)
-            .or_else(|| std::env::var("RTS_ML_ATTEMPT_EVERY").ok())
-            .as_deref()
-            .unwrap_or("10")
-            .parse::<u64>()
-            .map_err(io::Error::other)?;
-        if every == 0 {
-            return Ok(None);
-        }
-        Self::new(PathBuf::from(directory), every).map(Some)
-    }
-
-    fn new(directory: PathBuf, every: u64) -> io::Result<Self> {
-        fs::create_dir_all(&directory)?;
-        let files = Self::files(&directory)?;
-        let ordinal = files.iter().map(|(ordinal, _)| *ordinal).max().unwrap_or(0);
-        Self::prune(files)?;
-        Ok(Self {
-            directory,
-            every,
-            ordinal,
-        })
-    }
-
-    fn files(directory: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
-        let mut files = Vec::new();
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if let Some(digits) = name
-                .to_str()
-                .and_then(|s| s.strip_prefix("attempt-"))
-                .and_then(|s| s.strip_suffix(".rtsr"))
-            {
-                if digits.len() >= 8 && digits.bytes().all(|b| b.is_ascii_digit()) {
-                    if let Ok(ordinal) = digits.parse::<u64>() {
-                        if entry.file_type()?.is_file() {
-                            files.push((ordinal, entry.path()));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(files)
-    }
-
-    fn prune(mut files: Vec<(u64, PathBuf)>) -> io::Result<()> {
-        let mut excess = files.len().saturating_sub(ATTEMPT_LIMIT);
-        if excess == 0 {
-            return Ok(());
-        }
-        files.sort_unstable_by_key(|(ordinal, _)| *ordinal);
-        let newest = files.last().map(|(ordinal, _)| *ordinal);
-        let mut blocked = None;
-        for (ordinal, path) in files {
-            if ordinal == 1 || Some(ordinal) == newest {
-                continue;
-            }
-            match fs::remove_file(path) {
-                Ok(()) => excess -= 1,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => excess -= 1,
-                // A reader may hold an old attempt open with delete sharing disabled.
-                Err(e) => blocked = Some(e),
-            }
-            if excess == 0 {
-                return Ok(());
-            }
-        }
-        Err(blocked.unwrap_or_else(|| io::Error::other("could not prune walking attempts")))
-    }
-
-    fn batch(&mut self, pop: usize) -> impl Iterator<Item = (usize, u64)> {
-        let start = self.ordinal;
-        let every = self.every;
-        self.ordinal += pop as u64;
-        (0..pop).filter_map(move |candidate| {
-            let ordinal = start + candidate as u64 + 1;
-            (ordinal == 1 || ordinal % every == 0).then_some((candidate, ordinal))
-        })
-    }
-
-    fn publish(&self, ordinal: u64, bytes: &[u8]) -> io::Result<()> {
-        let path = self.directory.join(format!("attempt-{ordinal:08}.rtsr"));
-        let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
-        write_atomic(&path, &staging, bytes, false)?;
-        if let Err(e) = Self::files(&self.directory).and_then(Self::prune) {
-            eprintln!("walking attempt retention: {e}");
-        }
-        Ok(())
-    }
 }
 
 fn verify_tape(tape: &Tape) -> io::Result<Vec<u8>> {
@@ -1199,7 +1096,7 @@ fn serve_loop(base_ron_path: &str, watch_every: Option<&str>) {
                     .map(|vals| {
                         let t = match apply_v5_params(&base, vals) {
                             Ok(t) => Arc::new(t),
-                            Err(_) => return (-1e6, -1e6),
+                            Err(_) => return "-1000000.0000:-1000000.0000".into(),
                         };
                         let mut sum = 0.0f64;
                         let mut reg_pen = 0.0f64;
@@ -1210,7 +1107,7 @@ fn serve_loop(base_ron_path: &str, watch_every: Option<&str>) {
                                 }));
                             let m = match res {
                                 Ok(m) => m,
-                                Err(_) => return (-1e5, -1e5),
+                                Err(_) => return "-100000.0000:-100000.0000".into(),
                             };
                             sum += m.score;
                             let drop = (base_scores[idx] - m.score).max(0.0);
@@ -1218,59 +1115,24 @@ fn serve_loop(base_ron_path: &str, watch_every: Option<&str>) {
                         }
                         let mean = sum / (train_arenas.len() as f64);
                         let fitness = mean - reg_pen / (train_arenas.len() as f64);
-                        (fitness, mean)
+                        format!("{fitness:.4}:{mean:.4}")
                     })
                     .collect::<Vec<_>>()
             };
             let scores = if let Some(attempts) = &mut attempts {
-                let samples: Vec<_> = attempts.batch(candidates.len()).collect();
                 let arena = &arenas[0];
-                let (scores, recordings) = rayon::join(evaluate, || {
-                    samples
-                        .into_par_iter()
-                        .map(|(c, ordinal)| {
-                            let recorded = apply_v5_params(&base, &candidates[c])
-                                .map_err(io::Error::other)
-                                .and_then(|tuning| {
-                                    let (tape, metrics) =
-                                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                            || record_arena(arena, &watch_start, Arc::new(tuning)),
-                                        ))
-                                        .map_err(
-                                            |_| io::Error::other("navigation recording panicked"),
-                                        )?;
-                                    Ok((metrics.score, verify_tape(&tape)?))
-                                });
-                            (c, ordinal, recorded)
-                        })
-                        .collect::<Vec<_>>()
-                });
-                for (candidate, ordinal, recorded) in recordings {
-                    match recorded.and_then(|(score, bytes)| {
-                        attempts.publish(ordinal, &bytes)?;
-                        Ok(score)
-                    }) {
-                        Ok(score) => {
-                            writeln!(
-                                out,
-                                "WATCH_SAMPLE\t{ordinal}\t{candidate}\t{}\t{score:.3}",
-                                arena.name
-                            )
-                            .unwrap();
-                            out.flush().unwrap();
-                        }
-                        Err(e) => eprintln!("navigation attempt {ordinal}: {e}"),
-                    }
-                }
-                scores
+                attempts.record_batch(candidates.len(), &mut out, arena.name, evaluate, |candidate| {
+                    let tuning = apply_v5_params(&base, &candidates[candidate]).map_err(io::Error::other)?;
+                    let (tape, metrics) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || record_arena(arena, &watch_start, Arc::new(tuning)),
+                    ))
+                    .map_err(|_| io::Error::other("navigation recording panicked"))?;
+                    Ok((metrics.score, verify_tape(&tape)?))
+                })
             } else {
                 evaluate()
             };
-            let line_out: Vec<String> = scores
-                .iter()
-                .map(|(f, m)| format!("{f:.4}:{m:.4}"))
-                .collect();
-            writeln!(out, "SCORES {}", line_out.join(";")).unwrap();
+            writeln!(out, "SCORES {}", scores.join(";")).unwrap();
             out.flush().unwrap();
         }
     }
