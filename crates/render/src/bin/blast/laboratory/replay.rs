@@ -6,7 +6,7 @@ use sim_core::range_replay::{Tape, MAX_COMMANDS, MAX_FILE, MAX_SNAPSHOT};
 use std::{
     io::Write,
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::{self, Receiver, TryRecvError},
         Arc, Mutex,
     },
@@ -44,6 +44,8 @@ struct Job {
     sim: BlastRange,
     next: usize,
     effects: fire::Effects,
+    trace_actor: Option<usize>,
+    traced: bool,
 }
 struct Cached {
     tick: u32,
@@ -62,6 +64,7 @@ struct SeekCache {
 struct SeekProgress {
     target: AtomicU64,
     tick: AtomicU32,
+    support_trace: AtomicBool,
 }
 
 impl SeekProgress {
@@ -69,6 +72,7 @@ impl SeekProgress {
         Self {
             target: AtomicU64::new(u64::from(target)),
             tick: AtomicU32::new(start),
+            support_trace: AtomicBool::new(false),
         }
     }
 }
@@ -140,7 +144,7 @@ impl Job {
         sim.set_physics_workers(1);
         sim.set_navigation_workers(1);
         effects.before(&sim);
-        Ok(Self { sim, next, effects })
+        Ok(Self { sim, next, effects, trace_actor: None, traced: false })
     }
 
     fn apply_at(&mut self, tape: &Tape) -> Result<(), String> {
@@ -191,8 +195,14 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
     let mut job: Option<Job> = None;
     let (target, scene) = loop {
         let target = u32::try_from(progress.target.load(Relaxed)).ok()?;
-        if job.as_ref().is_none_or(|job| job.sim.tick > target) {
-            match Job::restore(tape, &cache, target) {
+        let trace = progress.support_trace.load(Relaxed) && target > tape.start;
+        if job.as_ref().is_none_or(|job| job.sim.tick > target
+            || trace && job.sim.tick == target && !job.traced)
+        {
+            // Diagnostics describe the last step. Recreate it instead of using
+            // an exact cached tick, since snapshots omit diagnostic scratch.
+            let restore_through = if trace { target - 1 } else { target };
+            match Job::restore(tape, &cache, restore_through) {
                 Ok(restored) => job = Some(restored),
                 Err(error) => break (target, Err(error)),
             }
@@ -202,6 +212,13 @@ fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress
         if current.sim.tick == target {
             break (target, job.take().unwrap().finish(tape, &mut cache));
         }
+        let trace_step = trace && current.sim.tick + 1 == target;
+        if trace_step || current.trace_actor.is_some() {
+            current.trace_actor = super::locomotion::trace_training_walker(
+                &mut current.sim, current.trace_actor, trace_step,
+            );
+        }
+        current.traced = trace_step;
         if let Err(error) = current.step(tape) {
             break (target, Err(error));
         }
@@ -229,6 +246,7 @@ pub struct Replay {
     pub target: Option<u32>,
     opened: Option<std::path::PathBuf>,
     live: Option<LivePlayback>,
+    seek_support_trace: bool,
 }
 
 #[derive(Default)]
@@ -352,6 +370,10 @@ impl Replay {
             && self.bounds().zip(self.position).is_some_and(|((_, end), at)| at < end)
     }
     pub fn seek(&mut self, tick: u32) -> Result<(), String> {
+        self.seek_with_support_trace(tick, false)
+    }
+
+    pub(super) fn seek_with_support_trace(&mut self, tick: u32, trace: bool) -> Result<(), String> {
         if self.live_unsealed() {
             return Err("Перемотка доступна после завершения попытки".into());
         }
@@ -361,12 +383,14 @@ impl Replay {
         self.playing = false;
         let tape = self.tape.as_ref().ok_or("Нет записи")?;
         let target = tick.clamp(tape.start, tape.end);
+        self.seek_support_trace = trace;
         if let Some(task) = &self.seek_task {
+            task.progress.support_trace.store(trace, Relaxed);
             task.progress.target.store(u64::from(target), Relaxed);
             self.target = Some(target);
             return Ok(());
         }
-        if self.prepared.as_ref().is_some_and(|reply| reply.target == target) {
+        if !trace && self.prepared.as_ref().is_some_and(|reply| reply.target == target) {
             return Ok(());
         }
         self.launch_seek(target)
@@ -377,6 +401,7 @@ impl Replay {
         self.target = None;
         let tape = Arc::clone(self.tape.as_ref().ok_or("Нет записи")?);
         let progress = Arc::new(SeekProgress::new(tape.start, target));
+        progress.support_trace.store(self.seek_support_trace, Relaxed);
         let worker_progress = Arc::clone(&progress);
         let idle_cache = SeekCache {
             enabled: self.cache.enabled,
@@ -801,6 +826,54 @@ pub fn input(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_seek_reconstructs_support_decision_on_a_cached_tick() {
+        use sim_core::blast::battle::Order;
+        use sim_core::blast::walking_arenas::{
+            materialize_arena_for_snapshot, setup_surface_case_unissued, EngineSurface,
+        };
+        use super::super::locomotion::{trace_training_walker, StepReview};
+
+        let surface = EngineSurface::RockyBoulders;
+        let (mut sim, goal) = setup_surface_case_unissued(surface, modding::range::RangeUnitKind::Strider);
+        materialize_arena_for_snapshot(&mut sim, surface);
+        assert!(sim.battle_order(0, Order::Move, Some(goal)));
+        let mut replay = Replay::default();
+        replay.start(&mut sim).unwrap();
+
+        let mut actor = None;
+        let mut expected = None;
+        // Observe an actual short walking decision rather than requiring it to
+        // land on a hard-coded tick of the controller's gait cycle.
+        for _ in 0..144 {
+            actor = trace_training_walker(&mut sim, actor, true);
+            sim.step();
+            if sim.units[0].motion.anchor_trace().is_some_and(|trace| {
+                trace.lift_phase_count > 0 || trace.lift_urgent_count > 0
+            }) {
+                expected = Some((sim.tick, sim.state_hash()));
+                break;
+            }
+        }
+        let (tick, hash) = expected.expect("walking course should start a step");
+        sim.step();
+        replay.stop(&mut sim).unwrap();
+
+        replay.seek(tick).unwrap();
+        let ordinary = finish(&mut replay);
+        assert_eq!(ordinary.state_hash(), hash);
+        assert!(ordinary.units[0].motion.anchor_trace().is_none());
+
+        // The second seek must recreate the traced step even though the
+        // ordinary seek supplied a cache entry at exactly this tick.
+        replay.seek_with_support_trace(tick, true).unwrap();
+        let traced = finish(&mut replay);
+        assert_eq!(traced.state_hash(), hash);
+        let mut review = StepReview::default();
+        review.observe(&traced);
+        assert!(review.text(&traced).contains("Нога"));
+    }
 
     #[test]
     fn live_replay_waits_at_the_worker_tick_and_verifies_the_seal() {

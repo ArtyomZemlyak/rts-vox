@@ -1766,6 +1766,10 @@ pub fn actions(
                 scene.acc = 0.0;
                 scene.previous_shell = None;
                 lab.sampled = None;
+                lab.training_watch.step_review = Default::default();
+                if lab.training_sample.is_some() && lab.training_watch.show_supports {
+                    lab.training_watch.step_review.observe(&scene.sim);
+                }
                 lab.notice = format!("Показан тик {}", scene.sim.tick);
                 transition = true;
                 replay_effects = Some(restored_effects);
@@ -2145,6 +2149,7 @@ pub fn actions(
             }
             LabAction::ReplayLeave => {
                 lab.replay.leave();
+                lab.training_watch.step_review.clear(&mut scene.sim);
                 lab.training_sample = None;
                 lab.training_sample_done = None;
                 lab.battle_ai.cancel_step();
@@ -2162,7 +2167,8 @@ pub fn actions(
                 lab.launch.clear();
                 lab.observing = false;
                 lab.tools.live_target = None;
-                match lab.replay.seek(tick) {
+                let trace = lab.watching_training_replay() && lab.training_watch.show_supports;
+                match lab.replay.seek_with_support_trace(tick, trace) {
                     Ok(()) => lab.training_watch.error.clear(),
                     Err(error) => lab.report_replay_error(error),
                 }
@@ -2188,7 +2194,8 @@ pub fn actions(
                     lab.launch.clear();
                     lab.observing = false;
                     lab.tools.live_target = None;
-                    match lab.replay.seek(target) {
+                    let trace = lab.watching_training_replay() && lab.training_watch.show_supports;
+                    match lab.replay.seek_with_support_trace(target, trace) {
                         Ok(()) => lab.training_watch.error.clear(),
                         Err(error) => lab.report_replay_error(error),
                     }
@@ -3445,6 +3452,11 @@ pub fn refresh(
             42..=43 if battle_ai::active(&lab) => battle_ai::team_caption(&lab, &scene.sim, usize::from(*kind - 42)),
             44 => if decisions { "БОИ ИИ" } else { "ЛАБОРАТОРИЯ" }.into(),
             45 => lab.constructor.experiment.as_ref().map_or_else(String::new, |plan| plan.name.clone()),
+            49 if lab.watching_training_replay() && lab.training_watch.show_supports => {
+                let legend = ui::watch_text(&lab, 49);
+                let decision = lab.training_watch.step_review.text(&scene.sim);
+                if decision.is_empty() { legend } else { format!("{legend}\n{decision}") }
+            }
             46..=49 => ui::watch_text(&lab, *kind),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)

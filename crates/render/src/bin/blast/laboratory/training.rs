@@ -246,6 +246,7 @@ pub(super) struct WatchControls {
     pub archived: bool,
     pub has_supports: bool,
     pub show_supports: bool,
+    pub step_review: super::locomotion::StepReview,
     pub support_camera: Option<(Transform, f32)>,
     pub show_metrics: bool,
     pub live_run: bool,
