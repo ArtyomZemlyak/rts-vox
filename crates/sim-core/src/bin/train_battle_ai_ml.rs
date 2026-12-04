@@ -622,14 +622,14 @@ mod tests {
             model.clone(),
             std::slice::from_ref(&rules),
             None,
-            |_, _, _, _, _| {},
+            None,
         );
         let recorded = eval_candidate_train(
             std::slice::from_ref(&arena),
             model,
             std::slice::from_ref(&rules),
             Some(&mut watch),
-            |_, _, allied, expected, sample| {
+            Some(&mut |_, _, allied, expected, sample| {
                 let path = directory.join(format!("attempt-{:08}.rtsr", sample.unwrap()));
                 let tape = Tape::decode(&fs::read(&path).unwrap()).unwrap();
                 let mut range = BlastRange::restore(tape.config, &tape.snapshot).unwrap();
@@ -642,7 +642,7 @@ mod tests {
                 assert_eq!(range.state_hash(), tape.end_hash);
                 assert_eq!((actual.win, actual.score), (expected.win, expected.score));
                 fs::remove_file(path).unwrap();
-            },
+            }),
         );
         assert_eq!(ordinary, recorded);
         assert_eq!(watch.completed, 2);
@@ -1402,17 +1402,18 @@ impl AttemptWatch {
     }
 }
 
+type MatchReporter<'a> = dyn FnMut(&str, usize, bool, &MatchOutcome, Option<usize>) + 'a;
+
 fn eval_candidate_train(
     arenas: &[SkirmishArena],
     cand: Arc<Tuning>,
     opponents: &[Arc<Tuning>],
     mut watch: Option<&mut AttemptWatch>,
-    mut trace: impl FnMut(&str, usize, bool, &MatchOutcome, Option<usize>),
+    trace: Option<&mut MatchReporter<'_>>,
 ) -> (f64, f64) {
-    let train_arenas: Vec<&SkirmishArena> =
-        arenas.iter().filter(|a| a.split == Split::Train).collect();
+    let train_arenas = arenas.iter().filter(|a| a.split == Split::Train);
     let mut jobs = Vec::new();
-    for (ai, arena) in train_arenas.iter().enumerate() {
+    for (ai, arena) in train_arenas.enumerate() {
         for (oi, opp) in opponents.iter().enumerate() {
             // Symmetric side-swap against primary opponent (Rules); alternating side against HOF pool for speed!
             if oi == 0 {
@@ -1425,38 +1426,67 @@ fn eval_candidate_train(
         }
     }
     let base_completed = watch.as_ref().map_or(0, |watch| watch.completed);
-    let results: Vec<_> = jobs
-        .par_iter()
-        .enumerate()
-        .map(|(index, (arena, opp, _, side))| {
-            let ordinal = base_completed + index + 1;
-            let recording = watch.as_ref().and_then(|watch| watch.recording(ordinal));
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if let Some(path) = &recording {
-                    benchmark_match(arena, &cand, opp, *side, false, Some(path)).0
-                } else {
-                    eval_match(arena, cand.clone(), Arc::clone(opp), *side)
+    let evaluate = |index| {
+        let (arena, opp, _, side) = jobs[index];
+        let ordinal = base_completed + index + 1;
+        let recording = watch.as_ref().and_then(|watch| watch.recording(ordinal));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(path) = &recording {
+                benchmark_match(arena, &cand, opp, side, false, Some(path)).0
+            } else {
+                eval_match(arena, cand.clone(), Arc::clone(opp), side)
+            }
+        }))
+        .unwrap_or(MatchOutcome {
+            score: -600.0,
+            own_alive: 0,
+            opp_alive: 3,
+            own_armed: 0,
+            opp_armed: 0,
+            own_dmg_pct: 1.0,
+            opp_dmg_pct: 0.0,
+            win: -1,
+            score_parts: [0.0; 4],
+            failed: true,
+        });
+        let saved = !result.failed && recording.as_ref().is_some_and(|path| path.is_file());
+        (result, saved.then_some(ordinal))
+    };
+    let results: Vec<_> = if let Some(trace) = trace {
+        // The pipe is owned by the caller. Workers report completions while it
+        // publishes the ordered prefix, keeping score and replay order stable.
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let next = AtomicUsize::new(0);
+        rayon::in_place_scope(|scope| {
+            let (finished, completions) = std::sync::mpsc::channel();
+            let count = jobs.len();
+            let next = &next;
+            for _ in 0..count.min(rayon::current_num_threads()) {
+                let finished = finished.clone();
+                scope.spawn(move |_| loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= count {
+                        break;
+                    }
+                    let _ = finished.send((index, evaluate(index)));
+                });
+            }
+            drop(finished);
+            let mut ready = BTreeMap::new();
+            let mut results = Vec::with_capacity(count);
+            for (index, completion) in completions {
+                ready.insert(index, completion);
+                while let Some((result, sample)) = ready.remove(&results.len()) {
+                    let (arena, _, opponent, side) = jobs[results.len()];
+                    trace(&arena.name, opponent, side, &result, sample);
+                    results.push((result, sample));
                 }
-            }))
-            .unwrap_or(MatchOutcome {
-                score: -600.0,
-                own_alive: 0,
-                opp_alive: 3,
-                own_armed: 0,
-                opp_armed: 0,
-                own_dmg_pct: 1.0,
-                opp_dmg_pct: 0.0,
-                win: -1,
-                score_parts: [0.0; 4],
-                failed: true,
-            });
-            let saved = !result.failed && recording.as_ref().is_some_and(|path| path.is_file());
-            (result, saved.then_some(ordinal))
+            }
+            results
         })
-        .collect();
-    for ((arena, _, opponent, side), (result, sample)) in jobs.iter().zip(&results) {
-        trace(&arena.name, *opponent, *side, result, *sample);
-    }
+    } else {
+        (0..jobs.len()).into_par_iter().map(evaluate).collect()
+    };
     if let Some(watch) = &mut watch {
         watch.completed += jobs.len();
         watch.prune();
@@ -4493,8 +4523,7 @@ fn main() {
                 .enumerate()
                 .map(|(i, c)| {
                     let watch = attempt_watch.as_mut().filter(|_| trace);
-                    let score = eval_candidate_train(&arenas, c.clone(), &opponents, watch, |arena, opponent, allied, result, sample| {
-                        if !trace { return; }
+                    let mut report = |arena: &str, opponent, allied, result: &MatchOutcome, sample| {
                         let [alive, armed, damage, outcome] = result.score_parts;
                         writeln!(out, "MATCH\t{i}\t{opponent}\t{arena}\t{}\t{}\t{:.3}\t{}\t{}\t{}\t{}\t{:.6}\t{:.6}\t{alive:.3}\t{armed:.3}\t{damage:.3}\t{outcome:.3}\t{}",
                             if allied { "Allied" } else { "Enemy" }, result.win, result.score,
@@ -4503,13 +4532,11 @@ fn main() {
                         if let Some(ordinal) = sample {
                             writeln!(out, "WATCH_SAMPLE\t{ordinal}\t{i}\t{opponent}\t{arena}\t{}\t{}\t{:.3}",
                                 if allied { "Allied" } else { "Enemy" }, result.win, result.score).unwrap();
-                            out.flush().unwrap();
                         }
-                    });
-                    if trace {
                         out.flush().unwrap();
-                    }
-                    score
+                    };
+                    let reporter = if trace { Some(&mut report as &mut MatchReporter<'_>) } else { None };
+                    eval_candidate_train(&arenas, c.clone(), &opponents, watch, reporter)
                 })
                 .collect();
             write!(out, "SCORES ").unwrap();

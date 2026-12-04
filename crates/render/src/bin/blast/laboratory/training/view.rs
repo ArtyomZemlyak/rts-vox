@@ -636,6 +636,23 @@ fn metric_name(metric: &str) -> &str {
 }
 
 pub(super) fn latest_metric(run: &Run) -> String {
+    if run.status.is_none() && matches!(run.active_stage.as_str(), "arena" | "league") {
+        let stage = &run.active_stage;
+        if let Some((_, generation)) = run.generations
+            .range((stage.clone(), 0)..=(stage.clone(), u32::MAX)).next_back()
+        {
+            if generation.expected == 0 || generation.candidates.len() < generation.expected {
+                if let Some(last) = generation.matches.last()
+                    .filter(|result| !result.details.as_ref().is_some_and(|detail| detail.failed))
+                {
+                    return format!(
+                        "Сыграно боёв {} · Балл последнего {:+.1}",
+                        generation.matches.len(), last.score
+                    );
+                }
+            }
+        }
+    }
     // Display one measured quantity and its phase beside the recording. A
     // previous phase may be the only one with data while the next starts.
     let active = run.stages.iter().find(|stage| stage.id == run.active_stage);
@@ -661,6 +678,8 @@ fn arena_name(id: &str) -> &str {
         "holdout_spider_mix_3v3" => "Пауки, танки и страйдеры · 3×3",
         "intact_strider_hill_course" => "Холм страйдера",
         "traffic_bridge_2v2_striders" => "Узкий мост · 2×2",
+        _ if id.starts_with("generated_tanks10_") => "Танки 10×10 · близкий бой",
+        _ if id.starts_with("approach_tanks10_") => "Танки 10×10 · бой с подходом",
         _ if id.starts_with("generated_open") => "Открытое поле",
         _ if id.starts_with("generated_ridge") => "Гребень",
         _ if id.starts_with("generated_shield") => "Под щитами",

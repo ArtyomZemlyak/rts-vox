@@ -5504,6 +5504,26 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
     }
 
     #[test]
+    fn viewer_reports_match_results_before_the_generation_finishes() {
+        let mut run = Run::default();
+        for line in [
+            r#"{"type":"stage","stage":"league","label":"League","total":2}"#,
+            r#"{"type":"generation","stage":"league","step":1,"count":1,"objective":"score"}"#,
+            r#"{"type":"match","stage":"league","step":1,"id":"g0001-0001","arena":"arena","side":"Allied","opponent":"Rules","outcome":1,"score":25}"#,
+        ] {
+            run.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::latest_metric(&run), "Сыграно боёв 1 · Балл последнего +25.0");
+        for line in [
+            r#"{"type":"candidate","stage":"league","step":1,"id":"g0001-0001","rank":1,"score":25,"values":{}}"#,
+            r#"{"type":"metric","stage":"league","step":1,"values":{"champion":25}}"#,
+        ] {
+            run.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::latest_metric(&run), "Эволюционный отбор в боях · Лидер отбора 25.000 · шаг 1");
+    }
+
+    #[test]
     fn viewer_shows_metrics_and_supports_without_replacing_the_recording() {
         let mut training = Training::new(TextFont::default());
         training.reset_view("observed-run".into());
