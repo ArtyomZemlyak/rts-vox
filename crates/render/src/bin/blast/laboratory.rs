@@ -1,7 +1,7 @@
 //! Asset constructor and experiments using the range's real weapon/terrain physics. The suspended
 //! session is moved, never rebuilt from its pristine layout or ticked offscreen.
 use super::*;
-use bevy::tasks::{block_on, poll_once, IoTaskPool, Task};
+use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, IoTaskPool, Task};
 use modding::battle_ai_ml::Tuning;
 use modding::laboratory::{Definition, Recipe};
 use modding::range::RangeBlock;
@@ -426,6 +426,7 @@ pub struct Laboratory {
     training_capture_ready: bool,
     metrics: String,
     replay: replay::Replay,
+    retired_replay_scene: Option<Task<()>>,
     ui: ui::State,
     tools: tools::State,
     pub locomotion: locomotion::State,
@@ -498,6 +499,7 @@ impl Laboratory {
             browser: false,
             metrics: String::new(),
             replay: replay::Replay::default(),
+            retired_replay_scene: None,
             ui: ui::State::default(),
             training_open: false,
             training_battle: None,
@@ -1730,7 +1732,14 @@ pub fn actions(
     match if defer_seek || menu.as_ref().is_some_and(|m| m.shown()) { Ok(None) } else { lab.replay.advance() } {
         Ok(Some((sim, restored_effects))) => {
             if scene.generation < u64::MAX - 1 {
-                scene.sim = sim;
+                let previous = std::mem::replace(&mut scene.sim, sim);
+                // Free the old voxel world off the frame thread. Keep at most
+                // one old scene pending if the player keeps scrubbing.
+                if lab.retired_replay_scene.as_ref().is_none_or(Task::is_finished) {
+                    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+                        lab.retired_replay_scene = Some(pool.spawn(async move { drop(previous) }));
+                    }
+                }
                 scene.generation += 1;
                 scene.paused = true;
                 scene.frame = scene.sim.tick;
