@@ -72,6 +72,8 @@ mod strategic_icons;
 mod spatial_ui;
 #[path = "blast/optical_ui.rs"]
 mod optical_ui;
+#[path = "blast/ui_layout.rs"]
+mod ui_layout;
 #[path="blast/ui_motion.rs"]
 mod ui_motion;
 #[path="blast/ui_acceptance.rs"]mod ui_acceptance;
@@ -1324,6 +1326,7 @@ fn main() {
             ui_motion::MotionPlugin,
             ui_acceptance::AcceptancePlugin,
         ))
+        .add_plugins(ui_layout::install)
         .add_systems(Startup, (setup, workbench::setup, panel::setup))
         .add_systems(
             PreUpdate,
@@ -1406,10 +1409,13 @@ fn main() {
                     (workbench::overlay, strategic_icons::update).chain(),
                     (
                         ui_snapshot::publish,
-                        panel::refresh,
-                        panel::minimap::refresh_markers,
-                        panel::minimap::update_view,
-                        (panel::hud::refresh, panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
+                        (
+                            panel::refresh,
+                            panel::minimap::refresh_markers,
+                            panel::minimap::update_view,
+                            panel::hud::refresh,
+                        ).chain().run_if(panel::chrome_visible),
+                        (panel::hud::resource_graphs::refresh, construction::refresh, construction::responsive).chain(),
                         knobs::refresh,
                         pilot::hud,
                         (

@@ -505,6 +505,9 @@ impl Laboratory {
     pub fn active(&self) -> bool {
         self.saved.is_some()
     }
+    pub(super) fn watching_training_replay(&self) -> bool {
+        self.active() && self.training_sample.is_some()
+    }
     pub(super) fn watch_acceptance(&self) -> Option<TrainingWatchState> {
         self.training_sample.as_ref()?;
         Some(TrainingWatchState {

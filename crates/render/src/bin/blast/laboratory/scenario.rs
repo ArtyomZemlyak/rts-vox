@@ -418,12 +418,15 @@ pub fn sync(
         } else {
             lab.constructor.workspace.devices.len()
         };
-        n.display = if *i < count {
+        let display = if *i < count {
             Display::Flex
         } else {
             Display::None
         };
-        *border = BorderColor::all(
+        if n.display != display {
+            n.display = display;
+        }
+        border.set_if_neq(BorderColor::all(
             if *i
                 == if *kind == 0 {
                     lab.ui.scenario_input
@@ -435,7 +438,7 @@ pub fn sync(
             } else {
                 theme::FRAME
             },
-        );
+        ));
     }
     for (Title(kind, i), mut text) in &mut titles {
         let value = if *kind == 0 {

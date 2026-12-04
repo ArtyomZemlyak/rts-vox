@@ -2545,6 +2545,10 @@ pub fn release_keys(mut panel: ResMut<Panel>, mut keys: ResMut<ButtonInput<KeyCo
 }
 // Explicit ECS resources and disjoint UI row markers.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(super) fn chrome_visible(lab: Res<laboratory::Laboratory>) -> bool {
+    !lab.active()
+}
+
 pub fn refresh(
     scene: Res<super::ui_snapshot::UiSnapshot>,
     edit: Res<Workshop>,

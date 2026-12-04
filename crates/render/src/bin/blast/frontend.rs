@@ -1470,11 +1470,14 @@ pub fn sync(
         .single()
         .map_or(Vec2::new(1920.0, 1080.0), |w| Vec2::new(w.width(), w.height()));
     if menu.shown() {
-        scale.0 = (size.x / 1920.0).min(size.y / 1080.0).clamp(0.45, 2.0);
+        let mut next = (size.x / 1920.0).min(size.y / 1080.0).clamp(0.45, 2.0);
         // Dense editable rows keep their native text and input sizes. The
         // settings panel scrolls inside the viewport instead of halving labels.
         if matches!(menu.page, Page::Settings | Page::Help | Page::BattleRoom) {
-            scale.0 = scale.0.max(1.0);
+            next = next.max(1.0);
+        }
+        if scale.0 != next {
+            scale.0 = next;
         }
         for mut cursor in &mut cursors {
             cursor.grab_mode = CursorGrabMode::None;
@@ -1490,12 +1493,12 @@ pub fn sync(
     let compact = menu.shown() && viewport.y < 760.0;
 
     for mut n in &mut root {
-        n.display = if menu.shown() {
+        let display = if menu.shown() {
             Display::Flex
         } else {
             Display::None
         };
-        n.padding = if compact {
+        let padding = if compact {
             UiRect {
                 top: px(72),
                 bottom: px(42),
@@ -1510,37 +1513,51 @@ pub fn sync(
                 right: px(84),
             }
         };
+        if n.display != display || n.padding != padding {
+            n.display = display;
+            n.padding = padding;
+        }
     }
     for mut n in &mut shell {
-        n.display = if menu.shown() {
+        let display = if menu.shown() {
             Display::Flex
         } else {
             Display::None
         };
+        if n.display != display {
+            n.display = display;
+        }
     }
     for (part, mut n) in &mut parts {
-        n.display = if part.0 == menu.page {
+        let mut next = n.clone();
+        next.display = if part.0 == menu.page {
             Display::Flex
         } else {
             Display::None
         };
         if matches!(part.0, Page::Settings | Page::Help | Page::BattleRoom) {
-            n.padding = UiRect::all(px(if compact { 16.0 } else { 28.0 }));
-            n.max_height = px(if compact { (viewport.y - 114.).max(280.) } else { 768.0 });
-            n.overflow = Overflow::scroll_y();
-            n.row_gap=px(if compact {8.}else{16.});
+            next.padding = UiRect::all(px(if compact { 16.0 } else { 28.0 }));
+            next.max_height = px(if compact { (viewport.y - 114.).max(280.) } else { 768.0 });
+            next.overflow = Overflow::scroll_y();
+            next.row_gap = px(if compact { 8. } else { 16. });
         }
+        n.set_if_neq(next);
     }
     for mut n in &mut resume {
-        n.display = if menu.has_session {
+        let display = if menu.has_session {
             Display::Flex
         } else {
             Display::None
         };
+        if n.display != display {
+            n.display = display;
+        }
     }
     for (mut camera, gas, mut target) in &mut cameras {
         if gas.is_some() {
-            camera.is_active = true;
+            if !camera.is_active {
+                camera.is_active = true;
+            }
             if menu.shown() && scene.out.is_none() {
                 if menu_target.original.is_none() {
                     menu_target.original = Some(target.clone());
@@ -1549,36 +1566,38 @@ pub fn sync(
             } else if let Some(original) = menu_target.original.take() {
                 *target = original;
             }
-        } else if menu.shown() {
+        } else if menu.shown() && camera.is_active {
             camera.is_active = false;
         }
     }
     for (mut n, mut z, mut bg, mut border) in &mut settings {
+        let mut next = n.clone();
         if menu.settings() {
             let card_w = (viewport.x - if compact { 64.0 } else { 168.0 }).clamp(300.0, 1120.0);
             let inner_w = (card_w - if compact { 32.0 } else { 56.0 }).max(268.0);
-            n.left = px((viewport.x - inner_w) * 0.5);
-            n.width = px(inner_w);
-            n.top = px(if compact { 148.0 } else { 314.0 });
-            n.bottom = px(if compact { 116.0 } else { 204.0 });
-            n.max_height = Val::Auto;
-            n.padding = UiRect::axes(px(4.0), px(2.0));
-            n.border = UiRect::ZERO;
-            bg.0 = Color::NONE;
-            *border = BorderColor::all(Color::NONE);
-            z.0 = 200;
+            next.left = px((viewport.x - inner_w) * 0.5);
+            next.width = px(inner_w);
+            next.top = px(if compact { 148.0 } else { 314.0 });
+            next.bottom = px(if compact { 116.0 } else { 204.0 });
+            next.max_height = Val::Auto;
+            next.padding = UiRect::axes(px(4.0), px(2.0));
+            next.border = UiRect::ZERO;
+            bg.set_if_neq(BackgroundColor(Color::NONE));
+            border.set_if_neq(BorderColor::all(Color::NONE));
+            z.set_if_neq(GlobalZIndex(200));
         } else {
-            n.left = px(16);
-            n.width = px(468);
-            n.top = px(74);
-            n.bottom = px(196);
-            n.max_height = Val::Auto;
-            n.padding = UiRect::all(px(14));
-            n.border = UiRect::all(px(1));
-            bg.0 = panel::theme::PANEL_MODAL;
-            *border = BorderColor::all(panel::theme::FRAME);
-            z.0 = 50;
+            next.left = px(16);
+            next.width = px(468);
+            next.top = px(74);
+            next.bottom = px(196);
+            next.max_height = Val::Auto;
+            next.padding = UiRect::all(px(14));
+            next.border = UiRect::all(px(1));
+            bg.set_if_neq(BackgroundColor(panel::theme::PANEL_MODAL));
+            border.set_if_neq(BorderColor::all(panel::theme::FRAME));
+            z.set_if_neq(GlobalZIndex(50));
         }
+        n.set_if_neq(next);
     }
     for (action, interaction, mut background, style, border) in &mut buttons {
         let style = style.copied().unwrap_or(panel::theme::Style::Pixel);
@@ -1605,10 +1624,12 @@ pub fn sync(
         }
     }
     for mut t in &mut notice {
-        t.0 = menu.notice.clone();
+        if t.0 != menu.notice {
+            t.0.clone_from(&menu.notice);
+        }
     }
     for (field, mut text) in &mut room_values {
-        text.0 = match field.0 {
+        let value = match field.0 {
             0 => if menu.battle_setup.player_southeast {
                 "ЮГО-ВОСТОК"
             } else {
@@ -1624,6 +1645,7 @@ pub fn sync(
             }
             .into(),
         };
+        text.set_if_neq(Text::new(value));
     }
     for (dot, mut color) in &mut spawn_dots {
         let player_here = dot.0 == menu.battle_setup.player_southeast;
@@ -1645,7 +1667,7 @@ pub fn sync(
         } else {
             "ИИ"
         };
-        text.0 = format!("{corner} · {role}");
+        text.set_if_neq(Text::new(format!("{corner} · {role}")));
         color.0 = if player_here {
             panel::theme::CYAN
         } else {

@@ -752,18 +752,18 @@ pub fn hud(
     let armed = actor.is_some_and(|unit| unit.status.weapon)
         && pilot.actor.is_some_and(|id| scene.sim.battle_attack_range(id).is_some());
     for mut visibility in &mut decks {
-        *visibility = if active {
+        visibility.set_if_neq(if active {
             Visibility::Hidden
         } else {
             Visibility::Inherited
-        };
+        });
     }
     for mut v in &mut pilot_vis {
-        *v = if active {
+        v.set_if_neq(if active {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
     if active {
         let (deg, dir_idx) = compass_heading(pilot.yaw);
@@ -819,31 +819,34 @@ pub fn hud(
                 .to_int_trunc()
                 .clamp(0, 100)
         });
-    for mut text in &mut text {
-        text.0 = pilot.actor.map_or_else(String::new, |id| {
-            scene.sim.units.get(id).map_or_else(String::new, |u| {
-                let range_label = if u.status.weapon {
-                    scene.sim.battle_attack_range(id).map_or_else(
-                        || "БЕЗ ОРУЖИЯ".to_owned(),
-                        |r| {
-                            let meters =
-                                (i64::from(r) * i64::from(voxel::unit::WORLD_MM) + 500) / 1000;
-                            format!("ДАЛЬНОСТЬ {meters} м")
-                        },
-                    )
-                } else {
-                    "БЕЗ ОРУЖИЯ".to_owned()
-                };
-                format!(
-                    "{} · {:02}  ·  T{}  ·  ЯДРО {}%  ·  {}",
-                    construction::name(u.kind).to_uppercase(),
-                    id + 1,
-                    construction::tier(u.kind),
-                    hp_pct,
-                    range_label
+    let status = pilot.actor.map_or_else(String::new, |id| {
+        scene.sim.units.get(id).map_or_else(String::new, |u| {
+            let range_label = if u.status.weapon {
+                scene.sim.battle_attack_range(id).map_or_else(
+                    || "БЕЗ ОРУЖИЯ".to_owned(),
+                    |r| {
+                        let meters =
+                            (i64::from(r) * i64::from(voxel::unit::WORLD_MM) + 500) / 1000;
+                        format!("ДАЛЬНОСТЬ {meters} м")
+                    },
                 )
-            })
-        });
+            } else {
+                "БЕЗ ОРУЖИЯ".to_owned()
+            };
+            format!(
+                "{} · {:02}  ·  T{}  ·  ЯДРО {}%  ·  {}",
+                construction::name(u.kind).to_uppercase(),
+                id + 1,
+                construction::tier(u.kind),
+                hp_pct,
+                range_label
+            )
+        })
+    });
+    for mut text in &mut text {
+        if text.0 != status {
+            text.0.clone_from(&status);
+        }
     }
     let ready_pct = pilot
         .actor
@@ -890,15 +893,18 @@ pub fn hud(
             if t.0 != label { t.0 = label.into(); }
             continue;
         }
-        t.0 = if !active {
-            String::new()
+        let label = if !active {
+            ""
         } else if setup {
-            "ЛКМ — НАЧАТЬ БОЙ".into()
+            "ЛКМ — НАЧАТЬ БОЙ"
         } else if pilot.fire && armed {
-            "ВЕДЕНИЕ ОГНЯ".into()
+            "ВЕДЕНИЕ ОГНЯ"
         } else {
-            "ОНЛАЙН".into()
+            "ОНЛАЙН"
         };
+        if t.0 != label {
+            t.0 = label.into();
+        }
         c.0 = if setup || pilot.fire {
             panel::theme::AMBER
         } else {

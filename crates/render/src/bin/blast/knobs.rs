@@ -2070,7 +2070,10 @@ pub fn refresh(
     >,
 ) {
     for mut n in &mut roots {
-        n.display = if o.open { Display::Flex } else { Display::None };
+        let display = if o.open { Display::Flex } else { Display::None };
+        if n.display != display {
+            n.display = display;
+        }
     }
     if !o.open {
         return;
