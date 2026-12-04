@@ -3,6 +3,7 @@
 //! staged rows replay terrain changes before publication. Scene resets still
 //! hold their loading boundary until the new generation is ready.
 use super::*;
+use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
 use sim_core::blast::read_model::terrain::{Budget, Changes, Header, Request, Row as TerrainRow};
 
 const ROWS_PER_FRAME: i32 = 8;
@@ -32,9 +33,14 @@ pub(super) fn map_scale(
 pub struct Streaming {
     invalid: bool,
     pub(super) map_scale: bool,
+    allocation: Option<Allocation>,
     job: Option<Job>,
     displayed: Option<(Transform, Projection)>,
     spare: Vec<u32>,
+}
+struct Allocation {
+    generation: u64,
+    task: Task<Job>,
 }
 struct Job {
     window: TerrainWindow,
@@ -61,6 +67,7 @@ impl Streaming {
         self.job
             .as_ref()
             .map(|j| ((j.row - j.window.origin[2]) * 100 / j.window.dims[2] as i32) as u32)
+            .or_else(|| self.allocation.as_ref().map(|_| 0))
     }
     /// Called after every completed tick and its visible terrain/occupancy
     /// patches. An unfilled row already reads the latest authoritative world.
@@ -164,6 +171,26 @@ impl PatchUnion {
     }
 }
 impl Job {
+    fn new(window: TerrainWindow, generation: u64, mut words: Vec<u32>) -> Self {
+        if words.len() != window.words() {
+            words = vec![0; window.words()];
+        }
+        Self {
+            window,
+            generation,
+            row: window.origin[2],
+            words,
+            tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
+            highest: 0,
+            dirty: Vec::new(),
+            repairs: default(),
+            aliases: PatchUnion::new(window.words()),
+            rows: default(),
+            changes: default(),
+            costs: None,
+        }
+    }
+
     fn observe(&mut self, sim: &BlastRange, dirty: &[std::ops::Range<usize>]) {
         if self.row > self.window.origin[2] {
             self.changes
@@ -517,6 +544,7 @@ pub fn camera(
                 if matches!(p.scaling_mode, bevy::camera::ScalingMode::FixedVertical { viewport_height } if map_scale(scene.sim.size(), viewport_height, local_limit, stream.map_scale))
     ) {
         work.measure(3, || {
+            stream.allocation = None;
             if let Some(job) = stream.job.take() {
                 stream.spare = job.words;
             }
@@ -549,13 +577,20 @@ pub fn camera(
     let small = want.dims == gas.window.dims
         && (0..3).all(|a| (want.origin[a] - gas.window.origin[a]).abs() <= WINDOW_STEP * 4);
     if stream
+        .allocation
+        .as_ref()
+        .is_some_and(|allocation| allocation.generation != scene.generation)
+    {
+        stream.allocation = None;
+    }
+    if stream
         .job
         .as_ref()
         .is_some_and(|j| j.generation != scene.generation)
     {
         work.measure(3, || stream.spare = stream.job.take().unwrap().words);
     }
-    if !stream.invalid && stream.job.is_none() && small {
+    if !stream.invalid && stream.job.is_none() && stream.allocation.is_none() && small {
         if want != gas.window {
             let had = gas.window;
             work.kind = "shift";
@@ -575,32 +610,29 @@ pub fn camera(
     work.kind = "staging";
     if stream.job.is_none() {
         work.measure(0, || {
-            let mut words = std::mem::take(&mut stream.spare);
-            if words.len() != want.words() {
-                words = vec![0; want.words()];
+            if let Some(allocation) = &mut stream.allocation {
+                if let Some(job) = block_on(poll_once(&mut allocation.task)) {
+                    stream.job = Some(job);
+                    stream.allocation = None;
+                }
+            } else {
+                // Initialize the potentially large staging window before reading
+                // any rows. The frame thread keeps the old visible window meanwhile.
+                let words = std::mem::take(&mut stream.spare);
+                let generation = scene.generation;
+                stream.allocation = Some(Allocation {
+                    generation,
+                    task: AsyncComputeTaskPool::get()
+                        .spawn(async move { Job::new(want, generation, words) }),
+                });
             }
-            stream.job = Some(Job {
-                window: want,
-                generation: scene.generation,
-                row: want.origin[2],
-                words,
-                tops: vec![0; (want.dims[0] * want.dims[2]) as usize],
-                highest: 0,
-                dirty: Vec::new(),
-                repairs: default(),
-                aliases: PatchUnion::new(want.words()),
-                rows: default(),
-                changes: default(),
-                costs: None,
-            });
         });
     }
     if work.measure(1, || {
         stream
             .job
             .as_mut()
-            .unwrap()
-            .step(&scene.sim, &gas.terrain_words)
+            .is_some_and(|job| job.step(&scene.sim, &gas.terrain_words))
     }) {
         work.kind = "publish";
         let job = stream.job.take().unwrap();
@@ -656,20 +688,7 @@ pub fn camera(
 #[cfg(test)]
 pub(super) fn bench(sim: &BlastRange, gas: &GasInput, focus: [i32; 3]) {
     let window = TerrainWindow::around(sim.size(), focus, TERRAIN_WINDOW, WINDOW_STEP);
-    let mut job = Job {
-        window,
-        generation: 0,
-        row: window.origin[2],
-        words: vec![0; window.words()],
-        tops: vec![0; (window.dims[0] * window.dims[2]) as usize],
-        highest: 0,
-        dirty: Vec::new(),
-        repairs: default(),
-        aliases: PatchUnion::new(window.words()),
-        rows: default(),
-        changes: default(),
-        costs: None,
-    };
+    let mut job = Job::new(window, 0, Vec::new());
     let mut samples = Vec::new();
     loop {
         let start = std::time::Instant::now();

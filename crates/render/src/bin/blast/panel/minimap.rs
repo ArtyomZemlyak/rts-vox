@@ -513,9 +513,13 @@ pub fn update_terrain(
     scene: Res<Scene>,
     time: Res<Time<Real>>,
     scale: Option<Res<UiScale>>,
+    lab: Option<Res<laboratory::Laboratory>>,
     mut images: ResMut<Assets<Image>>,
     mut maps: Query<(&mut MiniMap, &mut ImageNode)>,
 ) {
+    if lab.as_deref().is_some_and(laboratory::Laboratory::active) {
+        return;
+    }
     let side = texture_side(scale.as_ref().map_or(1.0, |s| s.0));
     let key = TerrainKey {
         generation: scene.generation,
