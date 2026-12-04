@@ -71,10 +71,14 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
                     self.assertEqual(read_eval_reply(worker, attempts, "pycma_intact", 1), "2.000000 3.000000")
                     self.assertEqual(read_eval_reply(worker, attempts, "nav_cma", 1), "SCORES 2.0000:3.0000")
                 events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
-                self.assertEqual([event["path"] for event in events], [
+                attempts = [event for event in events if event["type"] == "attempt"]
+                artifacts = [event for event in events if event["type"] == "artifact"]
+                self.assertEqual([event["path"] for event in artifacts], [
                     "attempts/attempt-00000001.rtsr", "attempts/attempt-00000010.rtsr",
                 ])
-                for event in events:
+                self.assertEqual([event["ordinal"] for event in attempts], [1, 10])
+                self.assertEqual([event["score"] for event in attempts], [12.345, -0.5])
+                for event in artifacts:
                     self.assertEqual(event["kind"], "walking-attempt")
                     self.assertEqual((event["stage"], event["step"]), ("pycma_intact", 1))
 

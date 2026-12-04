@@ -392,10 +392,11 @@ class RustSimServer:
         self, mode: str, genomes: list[list[int]], stage: str = "arena", step: int = 2,
     ) -> list[float]:
         assert self.proc.stdin and self.proc.stdout
-        flat = " ".join(" ".join(str(v) for v in g) for g in genomes)
+        candidates = [" ".join(str(v) for v in genome) for genome in genomes]
+        flat = " ".join(candidates)
         self.proc.stdin.write(f"EVAL_BATCH {mode} {len(genomes)} {flat}\n")
         self.proc.stdin.flush()
-        line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step)
+        line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step, candidates)
         return [float(x) for x in line.split()]
 
     def load_ron(self, in_path: Path) -> list[int]:

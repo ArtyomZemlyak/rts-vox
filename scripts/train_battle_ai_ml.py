@@ -666,7 +666,9 @@ def main() -> None:
             if measured is not None and (arena, outcome, score) != measured[1:]:
                 raise RuntimeError("исход повторного матча отличается от оценки лиги")
             result = {"1": "победа", "0": "ничья", "-1": "поражение"}[outcome]
-            lab.artifact(path, f"{name} · {result} ({float(score):+.1f}) · {arena}", stage, step, kind)
+            lab.attempt(path, f"{name} · {result} ({float(score):+.1f}) · {arena}", stage, step, kind,
+                        score=float(score), outcome=int(outcome), leader=measured is None and stage == "league",
+                        weights=wire_weights(weights))
         except (OSError, ValueError, RuntimeError, KeyError) as error:
             print(f"[3D] Не удалось сохранить дуэль: {error}", flush=True)
 
@@ -761,7 +763,8 @@ def main() -> None:
     first_matches = {}
 
     def eval_batch(vecs: list[np.ndarray], generation=0, candidate=None, phase="league") -> list[tuple[float, float, float]]:
-        payload = ";".join(",".join(str(int(round(v))) for v in vec) for vec in vecs)
+        candidates = [wire_weights(vec) for vec in vecs]
+        payload = ";".join(candidates)
         command = "EVAL_BATCH_TRACE" if trace else "EVAL_BATCH"
         proc.stdin.write(f"{command} {payload}\n")
         proc.stdin.flush()
@@ -772,7 +775,12 @@ def main() -> None:
             if resp.startswith("WATCH_SAMPLE\t"):
                 number, label = watch_sample_label(resp, generation, opponents)
                 if attempts is not None:
-                    lab.artifact(attempts / f"attempt-{number:08}.rtsr", label, phase, generation, "battle-attempt")
+                    _, _, index, _, _, _, outcome, *score = resp.split("\t")
+                    index = int(index)
+                    lab.attempt(attempts / f"attempt-{number:08}.rtsr", label, phase, generation, "battle-attempt",
+                                ordinal=number, candidate=candidate or f"g{generation:04d}-{index + 1:04d}",
+                                score=float(score[0]) if score else None, outcome=int(outcome),
+                                weights=candidates[index])
                 resp = proc.stdout.readline().strip()
                 continue
             _, index, opponent, arena, side, outcome, score, *detail = resp.split("\t")

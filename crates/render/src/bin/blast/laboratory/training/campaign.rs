@@ -21,6 +21,7 @@ pub(super) struct Campaign {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Details {
     pub loading: bool,
+    pub finished: bool,
     pub last_event: Option<&'static str>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
@@ -38,6 +39,7 @@ pub(super) struct Report {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReplayArtifact {
+    pub node: u64,
     pub label: String,
     pub wire_checksum: Option<u64>,
     pub sha256: Option<[u8; 32]>,
@@ -156,6 +158,7 @@ fn node_replays(
             };
             artifact_file(&root, &artifact.path)?;
             Some(ReplayArtifact {
+                node,
                 label: format!("№{node} · {}", text(&artifact.label, 100)),
                 root: root.canonicalize().ok()?,
                 relative_path: artifact.path,
@@ -346,6 +349,7 @@ pub(super) struct History {
     cursor: JournalCursor,
     nodes: BTreeMap<u64, Node>,
     last_event: Option<&'static str>,
+    finished: bool,
     report: Option<Report>,
     order: u64,
 }
@@ -358,13 +362,18 @@ impl History {
             "run_started" => {
                 self.nodes.clear();
                 self.report = None;
+                self.finished = false;
                 self.last_event = Some("Кампания открыта");
             }
             "run_reopened" => {
                 self.report = None;
+                self.finished = false;
                 self.last_event = Some("Кампания открыта");
             }
-            "run_finished" => self.last_event = Some("Кампания завершена"),
+            "run_finished" => {
+                self.finished = true;
+                self.last_event = Some("Кампания завершена");
+            }
             "report_generated" => {
                 if let Some(report) = data.content {
                     self.report = Some(Report {
@@ -490,6 +499,7 @@ impl History {
         evaluated.sort_unstable_by_key(|(_, entry)| std::cmp::Reverse(entry.order));
         let mut details = Details {
             loading: false,
+            finished: self.finished,
             last_event: self.last_event,
             report: self.report.clone(),
             ..Details::default()
@@ -560,12 +570,14 @@ mod tests {
         let mut history = History::default();
         let state = history.scan(&campaigns[0], 0);
         assert_eq!(state.last_event, Some("Кампания завершена"));
+        assert!(state.finished);
         assert_eq!(state.report.unwrap().verdict, "Same score on new maps");
 
         journal.push(b'\n');
         fs::write(&path, journal).unwrap();
         let state = history.scan(&campaigns[0], 0);
         assert_eq!(state.last_event, Some("Кампания открыта"));
+        assert!(!state.finished);
         assert!(state.report.is_none());
         fs::remove_dir_all(&root).unwrap();
     }

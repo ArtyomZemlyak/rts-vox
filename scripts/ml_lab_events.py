@@ -1,5 +1,6 @@
 """Version 1 training events. Direct trainers emit only when a run directory is set."""
 
+import hashlib
 import math
 import json
 import os
@@ -16,9 +17,13 @@ def emit(event_type, **fields):
     directory = run_directory()
     if directory is None:
         return
-    data = {"type": event_type, "time": round(time.time(), 3), **fields}
+    append(directory, ({"type": event_type, "time": round(time.time(), 3), **fields},))
+
+
+def append(directory, events):
     with (directory / "events.jsonl").open("a", encoding="utf-8", newline="\n") as stream:
-        stream.write(json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
+        stream.write("".join(json.dumps(event, ensure_ascii=False, allow_nan=False,
+                                       separators=(",", ":")) + "\n" for event in events))
 
 
 def terminal(status, message):
@@ -66,3 +71,26 @@ def artifact(path, label, stage="", step=0, kind="report"):
     if directory is not None and path.is_file():
         rel = path.resolve().relative_to(directory.resolve())
         emit("artifact", path=rel.as_posix(), label=label, stage=stage, step=step, kind=kind)
+
+
+def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=None,
+            score=None, outcome=None, leader=False, weights=None):
+    directory = run_directory()
+    if directory is None:
+        return
+    try:
+        tape = Path(path).resolve().relative_to(directory.resolve()).as_posix()
+        with Path(path).open("rb") as stream:
+            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    except (OSError, ValueError):
+        # A retained replay can be pruned while the native worker is still evaluating.
+        return
+    if weights is not None:
+        weights = "sha256:" + hashlib.sha256(weights.encode("ascii")).hexdigest()
+    time_now = round(time.time(), 3)
+    append(directory, (
+        dict(type="attempt", time=time_now, tape=tape, label=label, stage=stage, generation=generation,
+             kind=kind, ordinal=ordinal, candidate=candidate, score=score, outcome=outcome,
+             leader=leader, sha256=checksum, weights=weights),
+        dict(type="artifact", time=time_now, path=tape, label=label, stage=stage, step=generation, kind=kind),
+    ))

@@ -1,5 +1,5 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
-use super::data::{Activity, Entry, Generation, Stage};
+use super::data::{Activity, Entry, Generation, Group, Stage};
 use super::spatial::{self, Control as Motion};
 use super::{Action, NumberField, RunFilter, Tab, Training};
 use crate::panel;
@@ -176,17 +176,19 @@ fn trainer_name<'a>(t: &'a Training, id: &'a str) -> &'a str {
 }
 
 fn title(p: &mut ChildSpawnerCommands, t: &Training) {
-    text(p, t, "Обучение моделей", 28., theme::TEXT);
     p.spawn(row()).with_children(|p| {
+        text(p, t, "Обучение", 20., theme::TEXT);
+        spacer(p);
+        let runs = t.history_open || t.campaigns_open;
         button(
             p,
             t,
             "Прогоны",
-            Action::History(!t.history_open),
-            t.history_open,
+            Action::History(!runs),
+            runs,
             true,
         );
-        button(p, t, "Закрыть · Esc", Action::Close, false, true);
+        button(p, t, "Закрыть", Action::Close, false, true);
     });
 }
 
@@ -199,6 +201,18 @@ pub(crate) struct NumberBorder(pub NumberField);
 #[derive(Component)]
 pub(crate) struct NumberError(pub NumberField);
 
+#[derive(Component)]
+pub(crate) struct SettingsScroll(pub usize);
+
+#[derive(Component)]
+pub(crate) struct ProgressLabel;
+
+#[derive(Component)]
+pub(crate) enum ProgressBar {
+    Track,
+    Fill,
+}
+
 fn number_input(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField) {
     p.spawn((
         Button,
@@ -206,7 +220,7 @@ fn number_input(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField) 
         NumberBorder(field),
         Node {
             width: px(88),
-            height: px(26),
+            height: px(24),
             flex_shrink: 0.,
             padding: UiRect::horizontal(px(7)),
             align_items: AlignItems::Center,
@@ -369,76 +383,88 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
                 },
         );
     });
+    if t.budget.iter().any(Option::is_some) || !t.options.is_empty() || t.motor {
+        button(p, t, "Восстановить пресет", Action::ResetBudget, false, true);
+    }
 }
 
-fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
-    heading(p, t, "Текущий прогон");
+fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
     if t.selected.path.as_os_str().is_empty() {
-        let message = if t.watch_campaign.is_some() {
+        let message = if t.looplab.is_some() {
+            "Запускаю обучение в LoopLab…"
+        } else if t.watch_campaign.is_some() {
             "Жду узел LoopLab"
         } else {
-            "Обучение ещё не запущено"
+            "Готово к запуску"
         };
-        text(p, t, message, 20., theme::MUTED);
+        text(p, t, message, 14., theme::MUTED);
         return;
     }
-    let battle = t.trainer_for(&t.selected) == Some("battle");
-    if let Some(trainer) = t.trainer_for(&t.selected) {
-        text(p, t, trainer_name(t, trainer), 20., theme::TEXT);
-    }
-    let (state, color) = status(t);
-    text(p, t, state, 14., color);
-    if let Some(node) = t.watch_node {
-        text(p, t, format!("Узел LoopLab №{node}"), 14., theme::MUTED);
-    }
-    if let Some(progress) = t.stage_progress() {
-        text(p, t, progress, 14., theme::MUTED);
-    }
-    p.spawn(Node {
-        flex_wrap: FlexWrap::Wrap,
-        ..row()
-    })
-    .with_children(|p| {
+    let trainer = t.trainer_for(&t.selected);
+    p.spawn(row()).with_children(|p| {
+        if let Some(trainer) = trainer {
+            text(p, t, trainer_name(t, trainer), 16., theme::TEXT);
+        }
+        let (state, color) = status(t);
+        text(p, t, state, 14., color);
+        if let Some(node) = t.watch_node {
+            text(p, t, format!("Узел LoopLab №{node}"), 14., theme::MUTED);
+        }
+    });
+    p.spawn((
+        ProgressLabel,
+        Text::default(),
+        TextFont { font_size: 14.0.into(), ..t.font.clone() },
+        TextColor(theme::MUTED),
+        Node { display: Display::None, ..default() },
+        Pickable::IGNORE,
+    ));
+    p.spawn((
+        ProgressBar::Track,
+        Node { display: Display::None, width: percent(100), height: px(2), ..default() },
+        BackgroundColor(GRID),
+        Pickable::IGNORE,
+    ))
+    .with_child((
+        ProgressBar::Fill,
+        Node { width: px(0), height: percent(100), ..default() },
+        BackgroundColor(theme::CYAN),
+        Pickable::IGNORE,
+    ));
+    let local = t.child.as_ref().is_some_and(|(_, path)| *path == t.selected.path);
+    p.spawn(row()).with_children(|p| {
         let native = t.battle_samples(false).next().is_some();
         let league = t.battle_samples(true).next().is_some();
-        if battle {
+        if native || league {
             button(
                 p,
                 t,
-                if native || league {
-                    "Смотреть бои в 3D"
-                } else {
-                    "Жду первый бой"
-                },
+                "Смотреть в 3D",
                 Action::BattleWatch(!native),
                 false,
-                native || league,
+                true,
             );
-        } else if t.trainer_for(&t.selected).is_some() {
-            if native {
-                button(
-                    p,
-                    t,
-                    "Смотреть попытки в 3D",
-                    Action::BattleWatch(false),
-                    false,
-                    true,
-                );
-            }
+        }
+        if matches!(trainer, Some("walking" | "navigation")) {
             button(
                 p,
                 t,
-                if native {
-                    "Сравнить ходовую A/B"
-                } else {
-                    "Смотреть попытки"
-                },
+                "Биомеханика A/B",
                 Action::SpatialOpen(None),
                 false,
                 true,
             );
         }
-        button(p, t, "Графики и данные", Action::Details(true), false, true);
+        button(p, t, "Детали", Action::Details(!expanded), expanded, true);
+        if expanded && t.configuring() {
+            button(p, t, "Настройка", Action::Settings(true), false, true);
+        }
+        if local && !t.confirm_stop {
+            button(p, t, "Стоп", Action::ConfirmStop(true), false, !t.stopping);
+        }
+        if t.looplab_url.is_some() {
+            button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
+        }
     });
     if t.auto_watch {
         text(
@@ -449,21 +475,12 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
             theme::MUTED,
         );
     }
-    if t.child
-        .as_ref()
-        .is_some_and(|(_, path)| *path == t.selected.path)
-    {
-        button(
-            p,
-            t,
-            "Остановить локальный прогон",
-            Action::Stop,
-            false,
-            !t.stopping,
-        );
-    }
-    if t.looplab_url.is_some() {
-        button(p, t, "Кампания в LoopLab", Action::LoopLabOpen, false, true);
+    if local && t.confirm_stop {
+        p.spawn(row()).with_children(|p| {
+            text(p, t, "Остановить обучение?", 14., theme::AMBER);
+            button(p, t, "Остановить", Action::Stop, false, true);
+            button(p, t, "Продолжить", Action::ConfirmStop(false), false, true);
+        });
     }
 }
 
@@ -640,7 +657,9 @@ fn status(t: &Training) -> (&str, Color) {
         None if t.stopping && local => ("Остановка…", theme::AMBER),
         None if !local && !t.selected.caught_up => ("Читаю журнал", theme::CYAN),
         None if t.child_exits.contains_key(&t.selected.path) => ("Тренер завершился", theme::AMBER),
-        None if local && t.selected.activity != Activity::Stale => ("Обучается", theme::CYAN),
+        None if (local || t.watch_node.is_some()) && t.selected.activity != Activity::Stale => {
+            ("Обучается", theme::CYAN)
+        }
         None => match t.selected.activity {
             Activity::Recent => ("Недавнее обновление", theme::CYAN),
             Activity::Stale => ("Нет связи с тренером", theme::AMBER),
@@ -704,42 +723,107 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     }
 }
 
-pub(super) fn draw(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, short: bool) {
+pub(super) fn draw(
+    p: &mut ChildSpawnerCommands,
+    t: &Training,
+    compact: bool,
+    short: bool,
+    settings_scroll: f32,
+) {
     if t.spatial.open {
         motion_view(p, t, short);
         return;
     }
-    let expanded = t.details_open || t.fixture && t.tab != Tab::Curves;
     let runs = t.history_open || t.campaigns_open;
-    for left in [true, false] {
-        let surface = theme::PANEL_SHEET;
-        let width = if left {
-            if compact {
-                300.
-            } else {
-                360.
+    let expanded = !runs && (t.details_open || t.fixture && t.tab != Tab::Curves);
+    let setup = !expanded && t.configuring();
+    p.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(16),
+            left: px(16),
+            width: px(if compact { 300. } else { 360. }),
+            max_height: Val::Vh(if short { 85. } else { 79. }),
+            ..column(6.)
+        },
+        panel::LayoutOnly,
+        Pickable::IGNORE,
+    ))
+    .with_children(|p| {
+        p.spawn((
+            Node { flex_shrink: 0., ..box_node(5., 10.) },
+            BackgroundColor(theme::PANEL_GLASS),
+            BorderColor::all(theme::FRAME),
+            panel::HitIsland,
+        ))
+        .with_children(|p| {
+            title(p, t);
+            current_run(p, t, expanded);
+            if !t.notice.is_empty()
+                && !t.number_error.as_ref().is_some_and(|(_, error)| error == &t.notice)
+            {
+                text(p, t, &t.notice, 14., theme::MUTED);
             }
-        } else if expanded {
-            if compact {
-                520.
+        });
+        if !runs && !setup {
+            return;
+        }
+        let settings = !runs && t.settings;
+        let mut island = p.spawn((
+            Node {
+                min_height: px(0),
+                overflow: Overflow::scroll_y(),
+                ..box_node(6., 10.)
+            },
+            BackgroundColor(theme::PANEL_SHEET),
+            BorderColor::all(theme::FRAME),
+            panel::HitIsland,
+            panel::ScrollPanel,
+            ScrollPosition(Vec2::new(0., if settings { settings_scroll } else { 0. })),
+            bevy::ui::RelativeCursorPosition::default(),
+        ));
+        if settings {
+            island.insert(SettingsScroll(t.trainer));
+        }
+        island.with_children(|p| {
+            if runs {
+                p.spawn(row()).with_children(|p| {
+                    for (label, filter) in [
+                        ("Все", RunFilter::All),
+                        ("Локальные", RunFilter::Local),
+                        ("LoopLab", RunFilter::LoopLab),
+                    ] {
+                        button(p, t, label, Action::RunFilter(filter), filter == t.run_filter, true);
+                    }
+                });
+                if t.run_filter != RunFilter::LoopLab {
+                    history(p, t);
+                }
+                if t.run_filter != RunFilter::Local {
+                    campaign_list(p, t);
+                }
             } else {
-                600.
+                launch_card(p, t);
+                if settings {
+                    budget(p, t);
+                }
             }
-        } else {
-            380.
-        };
+        });
+    });
+
+    let campaign_open = runs && t.run_filter != RunFilter::Local && t.selected_campaign().is_some();
+    if expanded || campaign_open {
         p.spawn((
             Node {
                 position_type: PositionType::Absolute,
                 top: px(16),
-                left: if left { px(16) } else { Val::Auto },
-                right: if left { Val::Auto } else { px(16) },
-                width: px(width),
+                right: px(16),
+                width: px(if compact { 520. } else { 600. }),
                 max_height: Val::Vh(if short { 71. } else { 79. }),
                 overflow: Overflow::scroll_y(),
                 ..box_node(8., 12.)
             },
-            BackgroundColor(surface),
+            BackgroundColor(theme::PANEL_SHEET),
             BorderColor::all(theme::FRAME),
             panel::HitIsland,
             panel::ScrollPanel,
@@ -747,54 +831,10 @@ pub(super) fn draw(p: &mut ChildSpawnerCommands, t: &Training, compact: bool, sh
             bevy::ui::RelativeCursorPosition::default(),
         ))
         .with_children(|p| {
-            if left {
-                title(p, t);
-                if runs {
-                    p.spawn(row()).with_children(|p| {
-                        for (label, filter) in [
-                            ("Все", RunFilter::All),
-                            ("Локальные", RunFilter::Local),
-                            ("LoopLab", RunFilter::LoopLab),
-                        ] {
-                            button(
-                                p,
-                                t,
-                                label,
-                                Action::RunFilter(filter),
-                                filter == t.run_filter,
-                                true,
-                            );
-                        }
-                    });
-                    if t.run_filter != RunFilter::LoopLab {
-                        history(p, t);
-                    }
-                    if t.run_filter != RunFilter::Local {
-                        campaign_list(p, t);
-                    }
-                } else {
-                    launch_card(p, t);
-                    if t.settings {
-                        budget(p, t);
-                    }
-                }
+            if campaign_open {
+                campaign_details(p, t);
             } else {
-                if runs && t.run_filter != RunFilter::Local && t.selected_campaign().is_some() {
-                    campaign_details(p, t);
-                } else if expanded {
-                    button(p, t, "Свернуть детали", Action::Details(false), false, true);
-                    workspace(p, t, short);
-                } else {
-                    current_run(p, t);
-                }
-                if !t.notice.is_empty()
-                    && !t
-                        .number_error
-                        .as_ref()
-                        .is_some_and(|(_, error)| error == &t.notice)
-                {
-                    text(p, t, &t.notice, 14., theme::MUTED);
-                }
+                workspace(p, t, short);
             }
         });
     }
@@ -902,7 +942,6 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
             theme::MUTED,
         );
     }
-    current_run(p, t);
     let recent: Vec<_> = t.battle_samples(false).collect();
     if t.watch_node.is_some() && !recent.is_empty() {
         heading(p, t, "Попытки обучения");
@@ -1708,9 +1747,6 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
                 theme::AMBER,
             );
         }
-        if !t.notice.is_empty() {
-            text(p, t, &t.notice, 14., theme::AMBER);
-        }
         text(p, t, "Откройте прогон в истории.", 14., theme::CYAN);
         return;
     }
@@ -1730,30 +1766,9 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             );
         }
         spacer(p);
-        let pinned = t
-            .pinned
-            .as_ref()
-            .is_some_and(|run| run.path == t.selected.path);
-        if t.tab != Tab::Comparison {
-            button(
-                p,
-                t,
-                if pinned {
-                    "Снять эталон B"
-                } else {
-                    "Запомнить как B"
-                },
-                Action::Pin,
-                pinned,
-                true,
-            );
-        }
         button(p, t, "Папка", Action::Folder, false, true);
     });
     timeline(p, t, short);
-    if !t.notice.is_empty() {
-        text(p, t, &t.notice, 14., theme::AMBER);
-    }
     if let Some(error) = &t.selected.error {
         text(p, t, error, 14., theme::AMBER);
     }
@@ -1773,18 +1788,24 @@ fn workspace(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
             );
         }
     }
+    let attempts_open = matches!(t.tab, Tab::Attempts | Tab::Population | Tab::Matches | Tab::Comparison);
     p.spawn(row()).with_children(|p| {
-        for (tab, label) in [
-            (Tab::Curves, "Графики"),
-            (Tab::Population, "Кандидаты"),
-            (Tab::Matches, "Матчи"),
-            (Tab::Comparison, "Проверка A/B"),
-            (Tab::Attempts, "Попытки"),
-            (Tab::Reports, "Файлы"),
-        ] {
-            button(p, t, label, Action::Tab(tab), t.tab == tab, true);
-        }
+        button(p, t, "Графики", Action::Tab(Tab::Curves), t.tab == Tab::Curves, true);
+        button(p, t, "Попытки", Action::Tab(Tab::Attempts), attempts_open, true);
+        button(p, t, "Файлы", Action::Tab(Tab::Reports), t.tab == Tab::Reports, true);
     });
+    if attempts_open {
+        p.spawn(row()).with_children(|p| {
+            for (tab, label) in [
+                (Tab::Attempts, "Записи"),
+                (Tab::Population, "Кандидаты"),
+                (Tab::Matches, "Матчи"),
+                (Tab::Comparison, "Сравнить A/B"),
+            ] {
+                button(p, t, label, Action::Tab(tab), t.tab == tab, true);
+            }
+        });
+    }
     match t.tab {
         Tab::Curves => curves(p, t, short),
         Tab::Population => table(p, t, false, short),
@@ -1807,14 +1828,27 @@ fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
     let rows = 8;
     let page = t.page.min(episodes.len().saturating_sub(1) / rows);
     for &index in episodes.iter().rev().skip(page * rows).take(rows) {
-        button(
-            p,
-            t,
-            &t.selected.artifacts[index].1,
-            Action::BattleSample(index),
-            false,
-            true,
-        );
+        let artifact = &t.selected.artifacts[index];
+        p.spawn(row()).with_children(|p| {
+            button(p, t, clean_watch_label(&artifact.1), Action::BattleSample(index), false, true);
+            if let Some(attempt) = t.selected.attempts.get(&artifact.0) {
+                if let Some(candidate) = &attempt.candidate {
+                    if !artifact.1.contains(candidate) {
+                        text(p, t, candidate, 12., theme::MUTED);
+                    }
+                }
+                if let Some(score) = attempt.score {
+                    if !artifact.1.contains(" · очки ") {
+                        text(p, t, format!("{score:+.1}"), 12., theme::MUTED);
+                    }
+                }
+                if let Some(weights) = attempt.weights.as_deref().and_then(|value| value.strip_prefix("sha256:")) {
+                    if let Some(prefix) = weights.get(..8) {
+                        text(p, t, format!("версия {prefix}"), 12., theme::MUTED);
+                    }
+                }
+            }
+        });
     }
     paging_at(p, t, episodes.len(), rows, page);
 }
@@ -1839,6 +1873,17 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     p.spawn(row()).with_children(|p| {
         heading(p, t, "Проверочные сценарии");
         spacer(p);
+        if eligible.is_none() {
+            let pinned = t.pinned.as_ref().is_some_and(|run| run.path == t.selected.path);
+            button(
+                p,
+                t,
+                if pinned { "Снять B" } else { "Сохранить прогон как B" },
+                Action::Pin,
+                pinned,
+                a.is_some(),
+            );
+        }
         button(
             p,
             t,
@@ -2475,78 +2520,36 @@ fn compare_match(p: &mut ChildSpawnerCommands, t: &Training, source: &comparison
     }
 }
 
-pub(super) const SETTINGS_PAGE: usize = 4;
-
 fn budget(p: &mut ChildSpawnerCommands, t: &Training) {
-    p.spawn(row()).with_children(|p| {
-        text(
-            p,
-            t,
-            format!("Настройка  /  {}", t.trainers[t.trainer].name),
-            20.,
-            theme::TEXT,
-        );
-        spacer(p);
-        button(p, t, "К прогону", Action::Settings(false), false, true);
-    });
-    let total = 4 + t.trainers[t.trainer].options.len();
-    let page = t
-        .settings_page
-        .min(total.saturating_sub(1) / SETTINGS_PAGE);
-    let start = page * SETTINGS_PAGE;
-    let end = (start + SETTINGS_PAGE).min(total);
-    if total > SETTINGS_PAGE {
-        p.spawn(row()).with_children(|p| {
-            heading(p, t, format!("Параметры {}–{} из {total}", start + 1, end));
-            spacer(p);
-            button(
-                p,
-                t,
-                "‹",
-                Action::SettingsPage(-1),
-                false,
-                page > 0,
-            );
-            text(p, t, format!("{} / {}", page + 1, total.div_ceil(SETTINGS_PAGE)), 12., theme::MUTED);
-            button(
-                p,
-                t,
-                "›",
-                Action::SettingsPage(1),
-                false,
-                end < total,
-            );
-        });
-    }
-    for index in start..end {
-        if index < 4 {
-            core_budget_row(p, t, index);
-        } else {
-            parameter_row(p, t, index - 4);
+    for group in Group::ORDER {
+        let mut limits = t.advanced_budget(group).peekable();
+        let mut parameters = t.advanced_parameters(group).peekable();
+        if limits.peek().is_none() && parameters.peek().is_none() {
+            continue;
         }
-    }
-    p.spawn(row()).with_children(|p| {
-        button(
-            p,
-            t,
-            "Восстановить пресет",
-            Action::ResetBudget,
-            false,
-            t.budget.iter().any(Option::is_some) || !t.options.is_empty(),
-        );
-        if t.trainers[t.trainer].id == "navigation" {
+        let label = match group {
+            Group::Examples => "Обучение на примерах",
+            Group::Selection => "Отбор",
+            Group::Arenas => "Арены",
+            Group::System => "Система",
+        };
+        heading(p, t, label);
+        for index in limits {
+            core_budget_row(p, t, index);
+        }
+        for index in parameters {
+            parameter_row(p, t, index);
+        }
+        if group == Group::System && t.trainers[t.trainer].id == "navigation" {
             button(
                 p,
                 t,
-                "Обучать MotorHead",
+                "Обучать модель шага",
                 Action::Motor(!t.motor),
                 t.motor,
                 true,
             );
         }
-    });
-    if !t.notice.is_empty() {
-        text(p, t, &t.notice, 14., theme::MUTED);
     }
 }
 

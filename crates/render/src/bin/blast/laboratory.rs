@@ -36,7 +36,8 @@ pub(super) mod tools;
 #[path = "laboratory/training.rs"]
 mod training;
 pub use training::{
-    keyboard as training_keyboard, sync_numbers as sync_training_numbers, update as training_ui,
+    keyboard as training_keyboard, sync_numbers as sync_training_numbers,
+    sync_run_progress as sync_training_progress, update as training_ui,
 };
 pub use training::{
     register_spatial as training_spatial_register, spatial_draw as training_spatial_draw,

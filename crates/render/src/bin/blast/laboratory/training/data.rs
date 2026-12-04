@@ -24,6 +24,28 @@ pub(super) struct BudgetLimit {
     pub min: u32,
     pub max: u32,
     pub step: u32,
+    pub tier: Tier,
+    pub group: Group,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Tier {
+    Basic,
+    Advanced,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Group {
+    Examples,
+    Selection,
+    Arenas,
+    System,
+}
+
+impl Group {
+    pub const ORDER: [Self; 4] = [Self::Examples, Self::Selection, Self::Arenas, Self::System];
 }
 
 #[derive(Deserialize)]
@@ -111,6 +133,8 @@ impl Value {
 #[derive(Deserialize)]
 pub(super) struct Parameter {
     pub id: String,
+    pub tier: Tier,
+    pub group: Group,
     pub label: String,
     pub description: String,
     pub kind: String,
@@ -188,11 +212,13 @@ pub(super) enum Event {
         stage: String,
         label: String,
         total: u32,
+        time: Option<f64>,
     },
     Metric {
         stage: String,
         step: u32,
         values: Values,
+        time: Option<f64>,
     },
     Generation {
         stage: String,
@@ -239,6 +265,15 @@ pub(super) enum Event {
         step: u32,
         kind: String,
     },
+    Attempt {
+        tape: PathBuf,
+        label: String,
+        stage: String,
+        generation: u32,
+        kind: String,
+        #[serde(flatten)]
+        metadata: AttemptMetadata,
+    },
     League {
         stage: String,
         step: u32,
@@ -262,7 +297,32 @@ pub(super) struct Stage {
     pub label: String,
     pub total: u32,
     pub progress: u32,
+    started_at: Option<f64>,
+    observed_at: Option<f64>,
     pub series: BTreeMap<String, Vec<(u32, f64)>>,
+}
+
+impl Stage {
+    pub fn eta(&self) -> Option<Duration> {
+        if self.progress < 2 || self.progress >= self.total {
+            return None;
+        }
+        let elapsed = self.observed_at? - self.started_at?;
+        let remaining = elapsed * f64::from(self.total - self.progress) / f64::from(self.progress);
+        Duration::try_from_secs_f64(remaining).ok().filter(|eta| !eta.is_zero())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub(super) struct AttemptMetadata {
+    pub ordinal: Option<usize>,
+    pub candidate: Option<String>,
+    pub score: Option<f64>,
+    pub outcome: Option<i8>,
+    #[serde(default)]
+    pub leader: bool,
+    pub sha256: String,
+    pub weights: Option<String>,
 }
 
 #[derive(Default)]
@@ -314,6 +374,7 @@ pub(super) struct Run {
     pub generations: BTreeMap<(String, u32), Generation>,
     pub evaluations: Vec<(String, u32, String, String, Values)>,
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
+    pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
     pub checkpoints: BTreeMap<PathBuf, PathBuf>,
     pub attempt_floor: Option<usize>,
     pub leagues: Vec<(String, u32, Vec<String>)>,
@@ -358,6 +419,8 @@ impl Run {
                     id,
                     total: 0,
                     progress: 0,
+                    started_at: None,
+                    observed_at: None,
                     series: BTreeMap::new(),
                 });
                 self.stages.len() - 1
@@ -371,19 +434,25 @@ impl Run {
                 stage,
                 label,
                 total,
+                time,
             } => {
                 self.active_stage.clone_from(&stage);
                 let entry = self.stage(stage);
                 entry.label = label;
                 entry.total = total;
+                entry.started_at = time;
             }
             Event::Metric {
                 stage,
                 step,
                 values,
+                time,
             } => {
                 let entry = self.stage(stage);
-                entry.progress = entry.progress.max(step);
+                if step > entry.progress {
+                    entry.progress = step;
+                    entry.observed_at = time;
+                }
                 for (name, value) in values {
                     let series = entry.series.entry(name).or_default();
                     if let Some(last) = series.last_mut().filter(|last| last.0 == step) {
@@ -465,11 +534,20 @@ impl Run {
                 step,
                 kind,
             } => {
-                if path
+                if !self.attempts.contains_key(&path) && path
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_)))
                 {
                     self.artifacts.push((path, label, stage, step, kind));
+                }
+            }
+            Event::Attempt { tape, label, stage, generation, kind, metadata } => {
+                if tape.extension().is_some_and(|ext| ext == "rtsr")
+                    && tape.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && !self.attempts.contains_key(&tape)
+                {
+                    self.artifacts.push((tape.clone(), label, stage, generation, kind));
+                    self.attempts.insert(tape, metadata);
                 }
             }
             Event::League {
@@ -668,9 +746,11 @@ pub(super) fn read_delta(
     }
     if let Some(attempt_dir) = delta.events.iter().find_map(|event| match event {
         Event::Artifact { path, kind, .. } if super::is_attempt_kind(kind) => path.parent(),
+        Event::Attempt { tape, kind, .. } if super::is_attempt_kind(kind) => tape.parent(),
         _ => None,
     }) {
-        delta.attempt_floor =
+        delta.attempt_floor = attempt_dir.components()
+            .all(|part| matches!(part, std::path::Component::Normal(_))).then(|| {
             fs::read_dir(delta.path.join(attempt_dir))
                 .ok()
                 .map(|directory| {
@@ -680,7 +760,8 @@ pub(super) fn read_delta(
                         .filter(|&ordinal| ordinal > 1)
                         .min()
                         .unwrap_or(usize::MAX)
-                });
+                })
+            }).flatten();
     }
     if with_log {
         delta.log = Some(log_tail(&delta.path.join("trainer.log")).unwrap_or_default());

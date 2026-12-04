@@ -64,7 +64,7 @@ def watch_environment(default_directory: Path, every: int, cwd: Path):
     return env, directory
 
 
-def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int) -> str:
+def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int, candidates=()) -> str:
     for line in stdout:
         line = line.rstrip("\r\n")
         if not line.startswith("WATCH_SAMPLE\t"):
@@ -76,8 +76,11 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
             continue
         path = (attempt_directory / f"attempt-{int(ordinal):08d}.rtsr").resolve()
         if path.is_relative_to(run_directory.resolve()):
-            lab.artifact(
-                path, f"{scenario} · #{ordinal} · {score}", stage, step, kind="walking-attempt"
+            index = int(candidate)
+            lab.attempt(
+                path, f"{scenario} · #{ordinal} · {score}", stage, step, "walking-attempt",
+                ordinal=int(ordinal), candidate=f"g{step:04d}-{index + 1:04d}", score=float(score),
+                weights=candidates[index] if 0 <= index < len(candidates) else None,
             )
     raise RuntimeError("Walking evaluator closed stdout before returning scores")
 
@@ -331,10 +334,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[worker] {ready}", flush=True)
 
     def eval_batch(vecs: list[np.ndarray], stage: str = "arena", step: int = 1) -> list[tuple[float, float]]:
-        payload = ";".join(",".join(str(int(round(v))) for v in vec) for vec in vecs)
+        candidates = [",".join(str(int(round(v))) for v in vec) for vec in vecs]
+        payload = ";".join(candidates)
         proc.stdin.write(f"EVAL_BATCH {payload}\n")
         proc.stdin.flush()
-        resp = read_eval_reply(proc.stdout, attempt_directory, stage, step)
+        resp = read_eval_reply(proc.stdout, attempt_directory, stage, step, candidates)
         assert resp.startswith("SCORES "), f"unexpected worker reply: {resp[:120]}"
         pairs = []
         for item in resp[len("SCORES ") :].split(";"):

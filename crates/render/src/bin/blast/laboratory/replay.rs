@@ -514,6 +514,7 @@ pub fn timeline_track(p: &mut ChildSpawnerCommands) {
 pub fn input(
     mut lab: ResMut<Laboratory>,
     mouse: Res<ButtonInput<MouseButton>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     tracks: Query<(Entity, &Interaction, &bevy::ui::RelativeCursorPosition), With<Track>>,
     mut fills: Query<&mut Node, With<Fill>>,
     mut drag: Local<Option<(Entity, u32)>>,
@@ -522,6 +523,12 @@ pub fn input(
     if !lab.active() || lab.training_open && lab.training_sample.is_none() {
         *drag = None;
         return;
+    }
+    if keys.just_pressed(KeyCode::KeyL)
+        && lab.training_sample.as_ref().is_some_and(|sample| !sample.archived())
+    {
+        keys.reset(KeyCode::KeyL);
+        lab.training_watch.command = Some(super::training::WatchAction::Latest);
     }
     if let Some((a, b)) = lab.replay.bounds() {
         if drag.is_none() && mouse.just_pressed(MouseButton::Left) {

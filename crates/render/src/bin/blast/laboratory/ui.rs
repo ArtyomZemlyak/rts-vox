@@ -1314,6 +1314,9 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
 
 pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
     if let LabAction::Watch(training::WatchAction::Cadence(cadence)) = a {
+        if lab.training_watch.archived {
+            return cadence == training::WatchCadence::Checks;
+        }
         return lab.training_watch.cadence == Some(cadence);
     }
     if a == LabAction::Watch(training::WatchAction::Follow) {
@@ -1858,6 +1861,13 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
             format!("{} · Жду следующую запись…", state.phase)
         } else {
             state.phase.clone()
+        };
+        let detail = if sample.archived() || !state.error.is_empty() {
+            detail
+        } else if sample.follow {
+            format!("Вживую · {detail}")
+        } else {
+            format!("Закреплено · L — к живому · {detail}")
         };
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)
