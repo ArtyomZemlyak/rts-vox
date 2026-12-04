@@ -1661,7 +1661,16 @@ pub fn actions(
     }
     let mut replay_effects = None;
     let mut replay_restored = false;
-    match if menu.as_ref().is_some_and(|m| m.shown()) { Ok(None) } else { lab.replay.advance() } {
+    let supersedes_seek = |action| matches!(action,
+        LabAction::ReplaySeek(_) | LabAction::ReplayJump(_) | LabAction::ReplayLeave | LabAction::Back);
+    let defer_seek = lab.replay.target.is_some() && (
+        lab_navigation.is_some_and(supersedes_seek)
+            || lab.constructor.pending.iter().copied().any(supersedes_seek)
+            || inputs.iter().any(|(action, interaction)| {
+                *interaction == Interaction::Pressed && supersedes_seek(*action)
+            })
+    );
+    match if defer_seek || menu.as_ref().is_some_and(|m| m.shown()) { Ok(None) } else { lab.replay.advance() } {
         Ok(Some((sim, restored_effects))) => {
             if scene.generation < u64::MAX - 1 {
                 scene.sim = sim;

@@ -3,13 +3,20 @@
 use super::*;
 use sim_core::blast::battle::commands::{CommandPhase, Producer};
 use sim_core::range_replay::{Tape, MAX_COMMANDS, MAX_FILE, MAX_SNAPSHOT};
-use std::io::Write;
+use std::{
+    io::Write,
+    sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
+        mpsc::{self, Receiver, TryRecvError},
+        Arc, Mutex,
+    },
+};
 
-const STEPS_PER_FRAME: usize = 4;
 // Seek checkpoints are only a transient acceleration, never part of the file.
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const CACHE_COUNT: usize = 3;
 const CACHE_INTERVAL: u32 = 240;
+const SEEK_CANCELLED: u64 = u64::MAX;
 
 struct PreparedFile {
     path: std::path::PathBuf,
@@ -35,7 +42,6 @@ impl PreparedFile {
 
 struct Job {
     sim: BlastRange,
-    target: u32,
     next: usize,
     effects: fire::Effects,
 }
@@ -46,15 +52,179 @@ struct Cached {
     snapshot: Vec<u8>,
     effects: fire::Effects,
 }
+
+#[derive(Default)]
+struct SeekCache {
+    entries: Vec<Cached>,
+    enabled: bool,
+}
+
+struct SeekProgress {
+    target: AtomicU64,
+    tick: AtomicU32,
+}
+
+impl SeekProgress {
+    fn new(start: u32, target: u32) -> Self {
+        Self {
+            target: AtomicU64::new(u64::from(target)),
+            tick: AtomicU32::new(start),
+        }
+    }
+}
+
+struct SeekTask {
+    progress: Arc<SeekProgress>,
+    result: Mutex<Receiver<SeekReply>>,
+}
+
+impl Drop for SeekTask {
+    fn drop(&mut self) {
+        self.progress.target.store(SEEK_CANCELLED, Relaxed);
+    }
+}
+
+struct SeekReply {
+    target: u32,
+    cache: SeekCache,
+    scene: Result<(BlastRange, fire::Effects), String>,
+}
+
+impl SeekCache {
+    fn new(snapshot_bytes: usize) -> Self {
+        Self {
+            enabled: snapshot_bytes <= CACHE_BYTES,
+            ..default()
+        }
+    }
+
+    fn remember(&mut self, job: &Job) {
+        if !self.enabled || self.entries.iter().any(|entry| entry.tick == job.sim.tick) {
+            return;
+        }
+        let snapshot = job.sim.snapshot();
+        if snapshot.len() > CACHE_BYTES {
+            self.entries.clear();
+            self.enabled = false;
+            return;
+        }
+        while self.entries.len() >= CACHE_COUNT
+            || self.entries.iter().map(|entry| entry.snapshot.len()).sum::<usize>() + snapshot.len()
+                > CACHE_BYTES
+        {
+            self.entries.remove(0);
+        }
+        self.entries.push(Cached {
+            tick: job.sim.tick,
+            next: job.next,
+            config: job.sim.config,
+            snapshot,
+            effects: job.effects.clone(),
+        });
+    }
+}
+
+impl Job {
+    fn restore(tape: &Tape, cache: &SeekCache, target: u32) -> Result<Self, String> {
+        let cached = cache
+            .entries
+            .iter()
+            .filter(|entry| entry.tick <= target)
+            .max_by_key(|entry| entry.tick);
+        let (config, snapshot, next, mut effects) = cached.map_or_else(
+            || (tape.config, tape.snapshot.as_slice(), 0, fire::Effects::default()),
+            |entry| (entry.config, entry.snapshot.as_slice(), entry.next, entry.effects.clone()),
+        );
+        let mut sim =
+            BlastRange::restore(config, snapshot).ok_or("Не удалось восстановить снимок записи")?;
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        effects.before(&sim);
+        Ok(Self { sim, next, effects })
+    }
+
+    fn apply_at(&mut self, tape: &Tape) -> Result<(), String> {
+        while let Some(record) = tape
+            .records
+            .get(self.next)
+            .filter(|record| record.assigned_tick == self.sim.tick)
+        {
+            let outcome = self.sim.execute_command(record.command);
+            if outcome != record.outcome {
+                return Err(format!(
+                    "Команда на тике {} воспроизведена иначе: {:?} вместо {:?}",
+                    self.sim.tick, outcome, record.outcome
+                ));
+            }
+            self.next += 1;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, tape: &Tape) -> Result<(), String> {
+        self.apply_at(tape)?;
+        self.effects.before(&self.sim);
+        self.sim.step();
+        self.effects.capture(&self.sim);
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        tape: &Tape,
+        cache: &mut SeekCache,
+    ) -> Result<(BlastRange, fire::Effects), String> {
+        if self.sim.tick == tape.end {
+            // Commands submitted on the terminal tick belong to the stopped state.
+            self.apply_at(tape)?;
+            if self.sim.state_hash() != tape.end_hash {
+                return Err("Состояние последнего тика не совпало с записью".into());
+            }
+        } else if self.sim.tick > tape.start {
+            cache.remember(&self);
+        }
+        Ok((self.sim, self.effects))
+    }
+}
+
+fn seek_in_background(tape: &Tape, mut cache: SeekCache, progress: &SeekProgress) -> Option<SeekReply> {
+    let mut job: Option<Job> = None;
+    let (target, scene) = loop {
+        let target = u32::try_from(progress.target.load(Relaxed)).ok()?;
+        if job.as_ref().is_none_or(|job| job.sim.tick > target) {
+            match Job::restore(tape, &cache, target) {
+                Ok(restored) => job = Some(restored),
+                Err(error) => break (target, Err(error)),
+            }
+        }
+        let current = job.as_mut().unwrap();
+        progress.tick.store(current.sim.tick, Relaxed);
+        if current.sim.tick == target {
+            break (target, job.take().unwrap().finish(tape, &mut cache));
+        }
+        if let Err(error) = current.step(tape) {
+            break (target, Err(error));
+        }
+        if current.sim.tick < target && current.sim.tick % CACHE_INTERVAL == 0 {
+            cache.remember(current);
+        }
+    };
+    Some(SeekReply {
+        target,
+        cache,
+        scene,
+    })
+}
+
 #[derive(Default)]
 pub struct Replay {
     pub recording: bool,
     pub playing: bool,
     play_next: usize,
-    pub tape: Option<Tape>,
-    job: Option<Job>,
-    cache: Vec<Cached>,
-    cache_enabled: bool,
+    pub tape: Option<Arc<Tape>>,
+    seek_task: Option<SeekTask>,
+    prepared: Option<SeekReply>,
+    cache: SeekCache,
     pub position: Option<u32>,
     pub target: Option<u32>,
     opened: Option<std::path::PathBuf>,
@@ -62,7 +232,7 @@ pub struct Replay {
 impl Replay {
     pub fn observe_tick(&mut self, tick: u32) {
         if self.recording {
-            if let Some(t) = &mut self.tape {
+            if let Some(t) = self.tape.as_mut().and_then(Arc::get_mut) {
                 t.end = tick;
             }
         }
@@ -77,19 +247,18 @@ impl Replay {
         }
         sim.start_command_capture(MAX_COMMANDS)
             .map_err(str::to_string)?;
-        self.cache_enabled = bytes.len() <= CACHE_BYTES;
-        self.tape = Some(Tape {
+        self.cancel();
+        self.cache = SeekCache::new(bytes.len());
+        self.tape = Some(Arc::new(Tape {
             snapshot: bytes,
             config: sim.config,
             start: sim.tick,
             end: sim.tick,
             records: Vec::new(),
             end_hash: 0,
-        });
+        }));
         self.recording = true;
         self.playing = false;
-        self.job = None;
-        self.cache.clear();
         self.position = None;
         self.target = None;
         self.opened = None;
@@ -108,7 +277,7 @@ impl Replay {
             self.tape = None;
             return Err("Запись превышает лимит команд и не может быть воспроизведена".into());
         }
-        let tape = self.tape.as_mut().ok_or("Начальный снимок потерян")?;
+        let tape = self.tape.as_mut().and_then(Arc::get_mut).ok_or("Начальный снимок потерян")?;
         if trace
             .records
             .iter()
@@ -126,7 +295,6 @@ impl Replay {
             .collect();
         self.position = Some(sim.tick);
         self.target = None;
-        self.job = None;
         Ok(())
     }
     pub fn bounds(&self) -> Option<(u32, u32)> {
@@ -146,123 +314,78 @@ impl Replay {
         self.playing = false;
         let tape = self.tape.as_ref().ok_or("Нет записи")?;
         let target = tick.clamp(tape.start, tape.end);
-        if let Some(job) = self.job.as_mut().filter(|j| j.sim.tick <= target) {
-            job.target = target;
+        if let Some(task) = &self.seek_task {
+            task.progress.target.store(u64::from(target), Relaxed);
             self.target = Some(target);
             return Ok(());
         }
-        let cached = self
-            .cache
-            .iter()
-            .filter(|c| c.tick <= target)
-            .max_by_key(|c| c.tick);
-        let (config, snapshot, next, mut effects) = cached.map_or_else(
-            || {
-                (
-                    tape.config,
-                    tape.snapshot.as_slice(),
-                    0,
-                    fire::Effects::default(),
-                )
-            },
-            |c| (c.config, c.snapshot.as_slice(), c.next, c.effects.clone()),
-        );
-        let mut sim =
-            BlastRange::restore(config, snapshot).ok_or("Не удалось восстановить снимок записи")?;
-        sim.set_physics_workers(1);
-        sim.set_navigation_workers(1);
-        effects.before(&sim);
-        self.job = Some(Job {
-            sim,
-            target,
-            next,
-            effects,
+        if self.prepared.as_ref().is_some_and(|reply| reply.target == target) {
+            return Ok(());
+        }
+        self.launch_seek(target)
+    }
+
+    fn launch_seek(&mut self, target: u32) -> Result<(), String> {
+        self.prepared = None;
+        self.target = None;
+        let tape = Arc::clone(self.tape.as_ref().ok_or("Нет записи")?);
+        let progress = Arc::new(SeekProgress::new(tape.start, target));
+        let worker_progress = Arc::clone(&progress);
+        let idle_cache = SeekCache {
+            enabled: self.cache.enabled,
+            ..default()
+        };
+        let cache = std::mem::replace(&mut self.cache, idle_cache);
+        let (send, receive) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("replay-seek".into())
+            .spawn(move || {
+                if let Some(reply) = seek_in_background(&tape, cache, &worker_progress) {
+                    let _ = send.send(reply);
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        self.seek_task = Some(SeekTask {
+            progress,
+            result: Mutex::new(receive),
         });
         self.target = Some(target);
         Ok(())
     }
-    fn cache_job(&mut self, job: &Job) {
-        if !self.cache_enabled || self.cache.iter().any(|c| c.tick == job.sim.tick) {
-            return;
-        }
-        let snapshot = job.sim.snapshot();
-        if snapshot.len() > CACHE_BYTES {
-            self.cache.clear();
-            self.cache_enabled = false;
-            return;
-        }
-        while self.cache.len() >= CACHE_COUNT
-            || self.cache.iter().map(|c| c.snapshot.len()).sum::<usize>() + snapshot.len()
-                > CACHE_BYTES
-        {
-            self.cache.remove(0);
-        }
-        self.cache.push(Cached {
-            tick: job.sim.tick,
-            next: job.next,
-            config: job.sim.config,
-            snapshot,
-            effects: job.effects.clone(),
-        });
-    }
-    fn apply_at(job: &mut Job, tape: &Tape) -> Result<(), String> {
-        while let Some(r) = tape
-            .records
-            .get(job.next)
-            .filter(|r| r.assigned_tick == job.sim.tick)
-        {
-            let outcome = job.sim.execute_command(r.command);
-            if outcome != r.outcome {
-                return Err(format!(
-                    "Команда на тике {} воспроизведена иначе: {:?} вместо {:?}",
-                    job.sim.tick, outcome, r.outcome
-                ));
-            }
-            job.next += 1;
-        }
-        Ok(())
-    }
+
     pub fn advance(&mut self) -> Result<Option<(BlastRange, fire::Effects)>, String> {
-        let Some(mut job) = self.job.take() else {
+        let reply = if let Some(reply) = self.prepared.take() {
+            reply
+        } else if let Some(task) = &mut self.seek_task {
+            match task.result.get_mut().unwrap().try_recv() {
+                Ok(reply) => reply,
+                Err(TryRecvError::Empty) => return Ok(None),
+                Err(TryRecvError::Disconnected) => {
+                    self.cancel();
+                    return Err("Не удалось завершить перемотку записи".into());
+                }
+            }
+        } else {
             return Ok(None);
         };
-        let started = std::time::Instant::now();
-        for _ in 0..STEPS_PER_FRAME {
-            if job.sim.tick >= job.target {
-                break;
+        self.seek_task = None;
+        self.cache = reply.cache;
+        if self.target != Some(reply.target) {
+            // A new click can arrive after the worker has sent its result.
+            // Reuse the cache without installing the superseded scene.
+            if let Some(target) = self.target {
+                self.launch_seek(target)?;
             }
-            Self::apply_at(&mut job, self.tape.as_ref().ok_or("Запись потеряна")?)?;
-            job.effects.before(&job.sim);
-            job.sim.step();
-            job.effects.capture(&job.sim);
-            if job.sim.tick < job.target && job.sim.tick % CACHE_INTERVAL == 0 {
-                self.cache_job(&job);
-            }
-            if started.elapsed() >= std::time::Duration::from_millis(4) {
-                break;
-            }
-        }
-        if job.sim.tick < job.target {
-            self.job = Some(job);
             return Ok(None);
         }
-        // Commands submitted on the terminal tick are part of the stopped state.
-        let tape = self.tape.as_ref().ok_or("Запись потеряна")?;
-        if job.target == tape.end {
-            Self::apply_at(&mut job, tape)?;
-            if job.sim.state_hash() != tape.end_hash {
-                self.target = None;
-                return Err("Состояние последнего тика не совпало с записью".into());
-            }
-        } else if job.target > tape.start {
-            self.cache_job(&job);
-        }
-        self.position = Some(job.target);
         self.target = None;
-        Ok(Some((job.sim, job.effects)))
+        let scene = reply.scene?;
+        self.position = Some(reply.target);
+        Ok(Some(scene))
     }
     pub fn cancel(&mut self) {
-        self.job = None;
+        self.seek_task = None;
+        self.prepared = None;
         self.target = None;
     }
     pub fn leave(&mut self) {
@@ -271,7 +394,7 @@ impl Replay {
         self.position = None;
     }
     pub fn play(&mut self, sim: &BlastRange) -> Result<(), String> {
-        if self.recording || self.job.is_some() {
+        if self.recording || self.target.is_some() {
             return Err("Сначала остановите запись и дождитесь перемотки".into());
         }
         let tape = self.tape.as_ref().ok_or("Нет записи")?;
@@ -406,19 +529,27 @@ impl Replay {
     ) -> Result<Self, String> {
         let file = PreparedFile::load(path, checksum, sha256)?;
         let tick = if seek_to_end { file.tape.end } else { file.tape.start };
+        // The F9 loader is already on a background worker. Deliver the first
+        // prepared scene with the tape so prefetch also covers its restore.
+        let progress = SeekProgress::new(file.tape.start, tick);
+        let cache = SeekCache::new(file.tape.snapshot.len());
+        let prepared = seek_in_background(&file.tape, cache, &progress).ok_or("Перемотка отменена")?;
+        if let Err(error) = &prepared.scene {
+            return Err(error.clone());
+        }
         let mut replay = Self::default();
         replay.open_prepared(file)?;
-        replay.seek(tick)?;
+        replay.target = Some(tick);
+        replay.prepared = Some(prepared);
         Ok(replay)
     }
     fn open_prepared(&mut self, file: PreparedFile) -> Result<String, String> {
         if self.recording {
             return Err("Сначала остановите запись".into());
         }
-        self.cache_enabled = file.tape.snapshot.len() <= CACHE_BYTES;
-        self.tape = Some(file.tape);
-        self.job = None;
-        self.cache.clear();
+        self.cancel();
+        self.cache = SeekCache::new(file.tape.snapshot.len());
+        self.tape = Some(Arc::new(file.tape));
         self.playing = false;
         self.position = None;
         self.target = None;
@@ -449,9 +580,10 @@ impl Replay {
             return "Запись отсутствует".into();
         };
         if let Some(target) = self.target {
+            let progress = self.seek_task.as_ref().map_or(target, |task| task.progress.tick.load(Relaxed));
             format!(
                 "Перемотка: {} › {target} · {}…{}",
-                self.job.as_ref().map_or(a, |j| j.sim.tick),
+                progress,
                 a,
                 b
             )
@@ -609,20 +741,17 @@ mod tests {
         }
     }
     fn finish(replay: &mut Replay) -> BlastRange {
-        for _ in 0..100 {
-            if let Some((s, _)) = replay.advance().unwrap() {
-                return s;
-            }
-        }
-        panic!("replay did not finish")
+        finish_with_effects(replay).0
     }
     fn finish_with_effects(replay: &mut Replay) -> (BlastRange, fire::Effects) {
-        for _ in 0..100 {
+        let start = std::time::Instant::now();
+        loop {
             if let Some(result) = replay.advance().unwrap() {
                 return result;
             }
+            assert!(start.elapsed().as_secs() < 5, "replay did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        panic!("replay did not finish")
     }
     #[test]
     fn recording_restores_each_tick_with_commands_and_terminal_edit() {
@@ -667,7 +796,7 @@ mod tests {
         let bytes = replay.tape.as_ref().unwrap().encode();
         let decoded = Tape::decode(&bytes).expect("portable recording");
         let mut loaded = Replay {
-            tape: Some(decoded),
+            tape: Some(Arc::new(decoded)),
             ..Default::default()
         };
         loaded.seek(8).unwrap();
@@ -776,19 +905,20 @@ mod tests {
         let expected = sim.state_hash();
         r.stop(&mut sim).unwrap();
         let bytes = r.tape.as_ref().unwrap().encode();
+        let tape = Arc::new(Tape::decode(&bytes).unwrap());
         let mut loaded = Replay {
-            tape: Some(Tape::decode(&bytes).unwrap()),
-            cache_enabled: true,
+            cache: SeekCache::new(tape.snapshot.len()),
+            tape: Some(tape.clone()),
             ..Default::default()
         };
         loaded.seek(5).unwrap();
         let _ = finish(&mut loaded);
-        assert!(loaded.cache.iter().any(|c| c.tick == 5));
+        assert!(loaded.cache.entries.iter().any(|entry| entry.tick == 5));
+        assert_eq!(Job::restore(&tape, &loaded.cache, 7).unwrap().sim.tick, 5);
         loaded.seek(7).unwrap();
-        assert_eq!(loaded.job.as_ref().unwrap().sim.tick, 5);
         let _ = finish(&mut loaded);
+        assert_eq!(Job::restore(&tape, &loaded.cache, 8).unwrap().sim.tick, 7);
         loaded.seek(8).unwrap();
-        assert_eq!(loaded.job.as_ref().unwrap().sim.tick, 7);
         assert_eq!(finish(&mut loaded).state_hash(), expected);
         loaded.seek(0).unwrap();
         let mut played = finish(&mut loaded);
@@ -809,15 +939,20 @@ mod tests {
             sim.step();
         }
         replay.stop(&mut sim).unwrap();
-        replay.seek(8).unwrap();
-        let _ = replay.advance().unwrap();
-        let progress = replay.job.as_ref().unwrap().sim.tick;
+        let progress = Arc::new(SeekProgress::new(0, 8));
+        let tape = replay.tape.as_ref().unwrap();
+        let stale = seek_in_background(tape, std::mem::take(&mut replay.cache), &progress).unwrap();
+        let (send, receive) = mpsc::channel();
+        assert!(send.send(stale).is_ok());
+        replay.target = Some(8);
+        replay.seek_task = Some(SeekTask { progress: Arc::clone(&progress), result: Mutex::new(receive) });
         replay.seek(10).unwrap();
-        assert_eq!(replay.job.as_ref().unwrap().sim.tick, progress);
-        let _ = finish(&mut replay);
-        assert!(!replay.cache.is_empty());
+        assert!(Arc::ptr_eq(&replay.seek_task.as_ref().unwrap().progress, &progress));
+        assert!(replay.advance().unwrap().is_none());
+        assert_eq!(finish(&mut replay).tick, 10);
+        assert!(!replay.cache.entries.is_empty());
         replay.start(&mut sim).unwrap();
-        assert!(replay.cache.is_empty());
+        assert!(replay.cache.entries.is_empty());
         replay.stop(&mut sim).unwrap();
     }
     #[test]
@@ -875,7 +1010,7 @@ mod tests {
         }
         let bytes = replay.tape.as_ref().unwrap().encode();
         let mut reopened = Replay {
-            tape: Some(Tape::decode(&bytes).unwrap()),
+            tape: Some(Arc::new(Tape::decode(&bytes).unwrap())),
             ..Default::default()
         };
         reopened.seek(6).unwrap();

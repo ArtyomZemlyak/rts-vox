@@ -5535,7 +5535,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         recorder.stop(&mut scene.sim).unwrap();
         let mut tape = recorder.tape.take().unwrap();
         let good = tape.encode();
-        tape.end_hash ^= 1;
+        std::sync::Arc::get_mut(&mut tape).unwrap().end_hash ^= 1;
         let bad = tape.encode();
 
         let mut training = Training::new(TextFont::default());

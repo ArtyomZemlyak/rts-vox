@@ -311,20 +311,25 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
     assert!(app.world().resource::<Laboratory>().training_watch.scrubbing);
     app.update();
     assert!(!app.world().resource::<Laboratory>().training_watch.scrubbing);
-    for _ in 0..10 {
-        if app.world().resource::<Laboratory>().replay.target.is_none() {
-            break;
-        }
-        app.update();
-    }
+    finish_replay_seek(&mut app);
     assert_eq!(app.world().resource::<Scene>().sim.tick, 7);
     click(&mut app, LabAction::ReplaySeek(10));
     assert!(app.world().resource::<Laboratory>().replay.target.is_some());
     click(&mut app, LabAction::ReplayLeave);
+    app.update();
     let lab = app.world().resource::<Laboratory>();
     assert!(lab.replay.target.is_none());
     assert!(lab.replay.position.is_none());
     assert_eq!(app.world().resource::<Scene>().sim.tick, 7);
+}
+
+fn finish_replay_seek(app: &mut App) {
+    let started = std::time::Instant::now();
+    while app.world().resource::<Laboratory>().replay.target.is_some() {
+        assert!(started.elapsed().as_secs() < 5, "timeline seek did not finish");
+        app.update();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -368,9 +373,7 @@ fn replay_controls_step_pause_and_resume_a_recorded_laboratory_battle() {
     let end = app.world().resource::<Scene>().sim.state_hash();
     click(&mut app, LabAction::ReplayStop);
     click(&mut app, LabAction::ReplaySeek(0));
-    for _ in 0..3 {
-        app.update();
-    }
+    finish_replay_seek(&mut app);
     assert_eq!(app.world().resource::<Scene>().sim.state_hash(), before);
     let replay_tick = |app: &mut App, final_tick| {
         app.world_mut().resource_scope(|world, mut lab: Mut<Laboratory>| {
