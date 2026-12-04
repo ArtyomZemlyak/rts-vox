@@ -4,13 +4,23 @@ use std::time::{Duration, Instant};
 pub struct Limiter {
     period: Option<Duration>,
     previous: Option<Instant>,
+    yield_window: Duration,
 }
 
 impl Limiter {
     pub fn new(fps: u32) -> Self {
+        let period = (fps > 0).then(|| Duration::from_secs_f64(1.0 / f64::from(fps)));
+        // A Windows sleep can wake well past a 5 ms frame deadline. Keep
+        // most of the wait asleep, then yield to ready threads in a short window.
+        let yield_window = period
+            .filter(|_| cfg!(windows) && fps >= 200)
+            .map_or(Duration::ZERO, |period| {
+                (period / 16).min(Duration::from_micros(300))
+            });
         Self {
-            period: (fps > 0).then(|| Duration::from_secs_f64(1.0 / f64::from(fps))),
+            period,
             previous: None,
+            yield_window,
         }
     }
 
@@ -22,10 +32,19 @@ impl Limiter {
     }
 
     pub fn wait(&mut self) {
-        if let Some(remaining) = self.remaining(Instant::now()) {
-            // Yield the CPU; no busy wait or catch-up burst after a slow frame.
-            std::thread::sleep(remaining);
+        let started = Instant::now();
+        if let Some(remaining) = self.remaining(started) {
+            let sleep = remaining.saturating_sub(self.yield_window);
+            if !sleep.is_zero() {
+                std::thread::sleep(sleep);
+            }
+            if !self.yield_window.is_zero() {
+                while started.elapsed() < remaining {
+                    std::thread::yield_now();
+                }
+            }
         }
+        // Anchor the new deadline to the actual frame start, even after a stall.
         self.previous = Some(Instant::now());
     }
 }
@@ -60,5 +79,16 @@ mod tests {
         let mut limiter = Limiter::new(0);
         limiter.previous = Some(start);
         assert_eq!(limiter.remaining(start), None);
+    }
+
+    #[test]
+    fn real_high_refresh_wait_respects_the_cap() {
+        let mut limiter = Limiter::new(200);
+        limiter.wait();
+        for _ in 0..4 {
+            let previous = limiter.previous.unwrap();
+            limiter.wait();
+            assert!(limiter.previous.unwrap() - previous >= Duration::from_millis(5));
+        }
     }
 }
