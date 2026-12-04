@@ -2114,7 +2114,9 @@ fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
                 (Some(attempts), _) if live => {
                     let surface = WATCH_SURFACES[surface_index];
                     let watch = &watch_courses[surface_index];
-                    surface_index = (surface_index + 1) % WATCH_SURFACES.len();
+                    if attempts.has_sample(pop) {
+                        surface_index = (surface_index + 1) % WATCH_SURFACES.len();
+                    }
                     attempts.record_batch(pop, &mut stdout, surface.slug(), evaluate, true, |candidate, live| {
                         let watch = watch.get_or_init(|| SurfaceWatch::new(surface));
                         let (tape, score) = watch.record(tunings[candidate].clone(), live)?;
@@ -2311,7 +2313,10 @@ mod tests {
     fn sampling_ordinals_continue_across_batches() {
         let directory = TempDir::new("sampling");
         let mut attempts = Attempts::new(directory.0.clone(), 10).unwrap();
+        assert!(attempts.has_sample(6));
         assert_eq!(attempts.batch(6).collect::<Vec<_>>(), [(0, 1)]);
+        assert!(!attempts.has_sample(3));
+        assert!(attempts.has_sample(4));
         assert_eq!(attempts.batch(6).collect::<Vec<_>>(), [(3, 10)]);
         assert_eq!(attempts.batch(8).collect::<Vec<_>>(), [(7, 20)]);
     }

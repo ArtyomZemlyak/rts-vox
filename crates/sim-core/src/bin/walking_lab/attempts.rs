@@ -102,11 +102,17 @@ impl Attempts {
         Err(blocked.unwrap_or_else(|| io::Error::other("could not prune walking attempts")))
     }
 
+    pub(super) fn has_sample(&self, population: usize) -> bool {
+        self.every > 0 && population > 0
+            && (self.ordinal == 0 || population as u64 >= self.every - self.ordinal % self.every)
+    }
+
     pub(super) fn batch(&mut self, pop: usize) -> impl Iterator<Item = (usize, u64)> {
         let start = self.ordinal;
         let every = self.every;
+        let scan = if self.has_sample(pop) { pop } else { 0 };
         self.ordinal += pop as u64;
-        (0..pop).filter_map(move |candidate| {
+        (0..scan).filter_map(move |candidate| {
             let ordinal = start + candidate as u64 + 1;
             (every > 0 && (ordinal == 1 || ordinal % every == 0)).then_some((candidate, ordinal))
         })
