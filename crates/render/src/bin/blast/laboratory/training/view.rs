@@ -1,7 +1,7 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
 use super::data::{Activity, Entry, Generation, Group, Stage};
 use super::spatial::{self, Control as Motion};
-use super::{Action, NumberField, RunFilter, Tab, Training};
+use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training};
 use crate::panel;
 use crate::panel::theme;
 use bevy::prelude::*;
@@ -392,6 +392,8 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
     if t.selected.path.as_os_str().is_empty() {
         let message = if t.looplab.is_some() {
             "Запускаю обучение в LoopLab…"
+        } else if t.watched_attempt_stopped() {
+            "Остановлен"
         } else if t.watch_campaign.is_some() {
             "Жду узел LoopLab"
         } else {
@@ -431,7 +433,6 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
         BackgroundColor(theme::CYAN),
         Pickable::IGNORE,
     ));
-    let local = t.child.as_ref().is_some_and(|(_, path)| *path == t.selected.path);
     p.spawn(row()).with_children(|p| {
         let native = t.battle_samples(false).next().is_some();
         let league = t.battle_samples(true).next().is_some();
@@ -459,9 +460,6 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
         if expanded && t.configuring() {
             button(p, t, "Настройка", Action::Settings(true), false, true);
         }
-        if local && !t.confirm_stop {
-            button(p, t, "Стоп", Action::ConfirmStop(true), false, !t.stopping);
-        }
         if t.looplab_url.is_some() {
             button(p, t, "LoopLab ↗", Action::LoopLabOpen, false, true);
         }
@@ -475,11 +473,24 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
             theme::MUTED,
         );
     }
-    if local && t.confirm_stop {
+}
+
+fn stop_controls(p: &mut ChildSpawnerCommands, t: &Training) {
+    if let Some(target) = &t.confirm_stop {
+        let label = match target {
+            StopTarget::Local(_) => "Остановить обучение?".into(),
+            StopTarget::LoopLab { attempt, .. } => format!(
+                "Остановить узел №{} · попытка {}?", attempt.node, attempt.attempt.saturating_add(1),
+            ),
+        };
         p.spawn(row()).with_children(|p| {
-            text(p, t, "Остановить обучение?", 14., theme::AMBER);
+            text(p, t, label, 14., theme::AMBER);
             button(p, t, "Остановить", Action::Stop, false, true);
             button(p, t, "Продолжить", Action::ConfirmStop(false), false, true);
+        });
+    } else if t.stop_target().is_some() {
+        p.spawn(row()).with_children(|p| {
+            button(p, t, "Стоп", Action::ConfirmStop(true), false, true);
         });
     }
 }
@@ -639,6 +650,9 @@ pub(crate) fn clean_watch_label(label: &str) -> String {
 }
 
 fn status(t: &Training) -> (&str, Color) {
+    if t.watched_attempt_stopped() {
+        return ("Остановлен", theme::AMBER);
+    }
     let local = t
         .child
         .as_ref()
@@ -759,6 +773,7 @@ pub(super) fn draw(
         .with_children(|p| {
             title(p, t);
             current_run(p, t, expanded);
+            stop_controls(p, t);
             if !t.notice.is_empty()
                 && !t.number_error.as_ref().is_some_and(|(_, error)| error == &t.notice)
             {

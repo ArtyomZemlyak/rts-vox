@@ -212,6 +212,31 @@ class LoopLabSidecarTests(unittest.TestCase):
             "open": {"id": ["b"], "points": [0.5]},
         })
 
+    def test_stop_targets_only_the_confirmed_active_attempt(self):
+        body = {"run_generation": "g1", "attempt": 2, "activity": {"status": "evaluating"}}
+        api = mock.Mock()
+        api.request.return_value = {"status": 200, "body": body}
+        stop = mock.Mock(return_value={"steps": [
+            {"step": "abort", "ok": True, "status": "succeeded", "id": "cmd_stop"},
+        ]})
+        composite = SimpleNamespace(stop_node=stop)
+        stop_args = {"node_id": 7, "attempt": 2, "key": "original"}
+        result = bridge.stop_active_attempt(composite, api, "rts", "g1", **stop_args)
+        self.assertEqual(result["command"], "cmd_stop")
+        self.assertEqual(result["command_status"], "succeeded")
+        stop.assert_called_once_with(
+            api, "rts", "g1", node_id=7, generation=2, key="original",
+            reason="Остановка из лаборатории RTS Vox",
+        )
+        api.request.assert_called_once_with("GET", "/api/runs/rts/nodes/7?expected_generation=g1")
+        stop.reset_mock()
+        body["attempt"] = 3
+        self.assertFalse(bridge.stop_active_attempt(composite, api, "rts", "g1", **stop_args)["ok"])
+        body["attempt"] = 2
+        body["activity"]["status"] = "queued"
+        self.assertFalse(bridge.stop_active_attempt(composite, api, "rts", "g1", **stop_args)["ok"])
+        stop.assert_not_called()
+
     def test_finalize_uses_flat_report_or_supplies_legacy_overview(self):
         report = {"summary": "Result", "objective": "Compare", "key_findings": ["Finding"]}
         finalize = mock.Mock()

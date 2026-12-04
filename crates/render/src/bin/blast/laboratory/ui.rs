@@ -1936,6 +1936,8 @@ pub fn capture_fixture(lab: &mut Laboratory) -> bool {
             | "ml-training-looplab"
             | "ml-training-looplab-replay"
             | training::CAPTURE_LOOPLAB_LIVE
+            | training::CAPTURE_LOOPLAB_STOP
+            | training::CAPTURE_LOOPLAB_FOLLOW
     ) {
         lab.training_capture = true;
         lab.training_open = true;

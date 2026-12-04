@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 import uuid
 
 import ml_lab_engine as engine
@@ -337,13 +338,39 @@ def import_looplab():
     return HarnessAPI
 
 
-def looplab_api(args):
+def looplab_api(args, *, autostart=True):
     HarnessAPI = import_looplab()
     url = args.url or os.environ.get("LOOPLAB_HARNESS_URL", "http://127.0.0.1:8765")
     api = HarnessAPI(url, os.environ.get("LOOPLAB_HARNESS_TOKEN", ""), request_dir=args.request_dir)
-    if not args.url and not os.environ.get("LOOPLAB_HARNESS_URL") and not os.environ.get("LOOPLAB_HARNESS_TOKEN"):
+    if autostart and not args.url and not os.environ.get("LOOPLAB_HARNESS_URL") and not os.environ.get("LOOPLAB_HARNESS_TOKEN"):
         api.autostart_root = args.run_root.resolve()
     return api
+
+
+def stop_active_attempt(composite, api, run_id, generation, *, node_id, attempt, key):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", run_id) or min(node_id, attempt) < 0:
+        raise ValueError("Некорректный идентификатор попытки LoopLab")
+    expected = quote(generation, safe="")
+    read = api.request("GET", f"/api/runs/{run_id}/nodes/{node_id}?expected_generation={expected}")
+    node = read.get("body")
+    if read.get("status") != 200 or read.get("code") or read.get("truncated") or not isinstance(node, dict):
+        return {"ok": False, "error": f"LoopLab не подтвердил узел №{node_id} (HTTP {read.get('status')})"}
+    if node.get("run_generation") != generation or node.get("attempt") != attempt:
+        return {"ok": False, "error": "Попытка LoopLab сменилась. Выберите актуальную попытку."}
+    if (node.get("activity") or {}).get("status") != "evaluating":
+        return {"ok": False, "error": "Эта попытка LoopLab уже не выполняется."}
+    result = composite.stop_node(
+        api, run_id, generation, node_id=node_id, generation=attempt, key=key,
+        reason="Остановка из лаборатории RTS Vox",
+    )
+    abort = next((step for step in result.get("steps", []) if step.get("step") == "abort"), {})
+    if not abort.get("ok"):
+        detail = abort.get("error") or abort.get("detail") or result.get("message") or "Нет подтверждения"
+        return {"ok": False, "error": str(detail)[:400]}
+    return {
+        "ok": True, "run_id": run_id, "node_id": node_id, "attempt": attempt,
+        "command": abort.get("id"), "command_status": abort.get("status"),
+    }
 
 
 def submit_eval_arms(composite, api, run_id, generation, *, key, arms, experiment_id=None,
@@ -542,10 +569,12 @@ def read_json(path: Path):
 
 
 def sidecar_action(args) -> dict:
-    api = looplab_api(args)
+    api = looplab_api(args, autostart=args.command != "stop")
     from looplab.harness import composite
 
     run = (composite, api, args.run_id, args.generation)
+    if args.command == "stop":
+        return stop_active_attempt(*run, node_id=args.node_id, attempt=args.attempt, key=args.key)
     if args.command == "eval-arms":
         return submit_eval_arms(
             *run, key=args.key, arms=read_json(args.arms), experiment_id=args.experiment_id,
@@ -585,12 +614,13 @@ def main() -> int:
             sub.add_argument("--max-nodes", type=int, choices=range(1, 65), default=4)
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--open", action="store_true")
-    for name in ("eval-arms", "upload-slices", "finalize"):
+    for name in ("eval-arms", "upload-slices", "finalize", "stop"):
         sub = subs.add_parser(name)
         sub.add_argument("run_id")
         sub.add_argument("--generation", required=True)
         sub.add_argument("--key", required=True, help="Stable idempotency key for this operation")
-        sub.add_argument("--dry-run", action="store_true")
+        if name != "stop":
+            sub.add_argument("--dry-run", action="store_true")
         add_connection_options(sub)
         if name == "eval-arms":
             sub.add_argument("--arms", required=True, type=Path,
@@ -605,6 +635,10 @@ def main() -> int:
             sub.add_argument("--cluster-key")
             sub.add_argument("--experiment-id")
             sub.add_argument("--arm")
+        elif name == "stop":
+            sub.add_argument("--node-id", required=True, type=int)
+            sub.add_argument("--attempt", required=True, type=int)
+            sub.add_argument("--stop-report", required=True, type=Path)
         else:
             sub.add_argument("--report", required=True, type=Path, help="JSON campaign report")
     wait_parser = subs.add_parser("wait")
@@ -657,11 +691,13 @@ def main() -> int:
         else:
             result = sidecar_action(args)
             code = 0 if result.get("ok") else 1
+            if args.command == "stop":
+                write_json(args.stop_report, result)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         return code
     except Exception as error:
         failure = {"status": "failed", "error": str(error)}
-        report_path = getattr(args, "launch_report", None)
+        report_path = getattr(args, "launch_report", None) or getattr(args, "stop_report", None)
         if report_path is not None:
             try:
                 write_json(report_path, failure)

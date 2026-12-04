@@ -27,6 +27,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const CAPTURE_LOOPLAB_LIVE: &str = "ml-training-looplab-live";
+pub(super) const CAPTURE_LOOPLAB_STOP: &str = "ml-training-looplab-stop";
+pub(super) const CAPTURE_LOOPLAB_FOLLOW: &str = "ml-training-looplab-follow";
 
 #[derive(Component, Clone, Copy)]
 pub(crate) enum Action {
@@ -259,6 +261,17 @@ struct CampaignScan {
     history: campaign::History,
 }
 
+struct SubmittedRun {
+    id: String,
+    generation: Option<String>,
+}
+
+#[derive(PartialEq, Eq)]
+enum StopTarget {
+    Local(PathBuf),
+    LoopLab { id: String, generation: String, attempt: campaign::NodeAttempt },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplayLoadOrigin {
     Training,
@@ -317,6 +330,9 @@ pub struct Training {
     child_trainer: Option<String>,
     looplab: Option<(Child, PathBuf)>,
     looplab_url: Option<String>,
+    launched_campaign: Option<SubmittedRun>,
+    stop_request: Option<(Child, PathBuf)>,
+    stop_receipt: Option<(String, campaign::NodeAttempt)>,
     auto_watch: bool,
     bad_first_attempts: std::collections::BTreeSet<PathBuf>,
     watch_campaign: Option<String>,
@@ -331,7 +347,7 @@ pub struct Training {
     campaign_history: Option<campaign::History>,
     last_campaign_scan: Option<Instant>,
     child_exits: BTreeMap<PathBuf, ExitStatus>,
-    confirm_stop: bool,
+    confirm_stop: Option<StopTarget>,
     stopping: bool,
     stop_sent: bool,
     tab: Tab,
@@ -350,6 +366,7 @@ pub struct Training {
     last_history: Option<Instant>,
     fixture: bool,
     fixture_focus: bool,
+    fixture_stop_requested: bool,
 }
 
 pub(super) fn is_attempt_kind(kind: &str) -> bool {
@@ -539,6 +556,9 @@ impl Training {
             child_trainer: None,
             looplab: None,
             looplab_url: None,
+            launched_campaign: None,
+            stop_request: None,
+            stop_receipt: None,
             auto_watch: false,
             bad_first_attempts: Default::default(),
             watch_campaign: None,
@@ -553,7 +573,7 @@ impl Training {
             campaign_history: None,
             last_campaign_scan: None,
             child_exits: BTreeMap::new(),
-            confirm_stop: false,
+            confirm_stop: None,
             stopping: false,
             stop_sent: false,
             tab: Tab::Curves,
@@ -572,6 +592,7 @@ impl Training {
             last_history: None,
             fixture: false,
             fixture_focus: false,
+            fixture_stop_requested: false,
         }
     }
 
@@ -597,7 +618,7 @@ impl Training {
 
     fn reset_view(&mut self, path: PathBuf) {
         self.selected = Run { path, ..default() };
-        self.confirm_stop = false;
+        self.confirm_stop = None;
         self.bad_first_attempts.clear();
         self.reset_motion_selection();
         self.reset_selection();
@@ -706,11 +727,7 @@ impl Training {
         Ok(())
     }
 
-    fn start_looplab(&mut self) -> Result<(), String> {
-        if self.looplab.is_some() {
-            return Err("Запуск Loop Lab уже выполняется".into());
-        }
-        self.validate_launch_rules()?;
+    fn looplab_command(&self, operation: &str) -> Result<(Command, PathBuf), String> {
         let repo = self
             .repo
             .as_ref()
@@ -721,8 +738,8 @@ impl Training {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let report = directory.join(format!("launch-{}-{stamp}.json", std::process::id()));
-        let log_path = directory.join(format!("launch-{}-{stamp}.log", std::process::id()));
+        let report = directory.join(format!("{operation}-{}-{stamp}.json", std::process::id()));
+        let log_path = report.with_extension("log");
         let python = std::env::var_os("RTS_LOOPLAB_PYTHON").unwrap_or_else(|| {
             let candidates = if cfg!(windows) {
                 [
@@ -753,16 +770,28 @@ impl Training {
         command
             .current_dir(repo)
             .arg(repo.join("scripts/ml_lab_looplab.py"))
-            .arg("start")
-            .arg(&self.trainers[self.trainer].id)
-            .arg("--profile")
-            .arg(if self.full { "full" } else { "quick" })
-            .arg("--launch-report")
-            .arg(&report)
+            .arg(if operation == "launch" { "start" } else { operation })
             .stdin(Stdio::null());
         if let Some(root) = &self.external_root {
             command.arg("--run-root").arg(root);
         }
+        let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
+        command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+        Ok((command, report))
+    }
+
+    fn start_looplab(&mut self) -> Result<(), String> {
+        if self.looplab.is_some() {
+            return Err("Запуск Loop Lab уже выполняется".into());
+        }
+        self.validate_launch_rules()?;
+        let (mut command, report) = self.looplab_command("launch")?;
+        command
+            .arg(&self.trainers[self.trainer].id)
+            .arg("--profile")
+            .arg(if self.full { "full" } else { "quick" })
+            .arg("--launch-report")
+            .arg(&report);
         if self.motor && self.trainers[self.trainer].id == "navigation" {
             command.arg("--set").arg("tune_motor=true");
         }
@@ -779,15 +808,14 @@ impl Training {
                 .arg("--set")
                 .arg(format!("{name}={}", value.argument()));
         }
-        let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
-        command
-            .stdout(log.try_clone().map_err(|e| e.to_string())?)
-            .stderr(log);
         let child = hidden(&mut command).spawn().map_err(|e| {
             format!("Loop Lab не запустился: {e}. Проверьте RTS_LOOPLAB_PYTHON и looplab[ui]")
         })?;
         self.cancel_replay_load();
         self.looplab = Some((child, report));
+        self.launched_campaign = None;
+        self.stop_receipt = None;
+        self.confirm_stop = None;
         self.watch_campaign = None;
         self.watch_node = None;
         self.auto_watch = self.should_auto_watch();
@@ -811,17 +839,18 @@ impl Training {
         let (_, report) = self.looplab.take().unwrap();
         let parsed = fs::read_to_string(&report)
             .map_err(|e| e.to_string())
-            .and_then(|text| Ok((looplab_launch(&text)?, submitted_run_id(&text))));
+            .and_then(|text| Ok((looplab_launch(&text)?, submitted_run(&text))));
         match parsed {
-            Ok(((url, message), run_id)) => {
+            Ok(((url, message), launched)) => {
                 self.looplab_url = url.or(self.looplab_url.take());
-                if let Some(id) =
-                    run_id.filter(|_| status.success() && self.external_root.is_some())
+                if let Some(launched) =
+                    launched.filter(|_| status.success() && self.external_root.is_some())
                 {
                     self.reset_view(PathBuf::new());
                     self.watch_node = None;
-                    self.watch_campaign = Some(id.clone());
-                    self.campaign_id = Some(id);
+                    self.watch_campaign = Some(launched.id.clone());
+                    self.campaign_id = Some(launched.id.clone());
+                    self.launched_campaign = Some(launched);
                     self.campaign_details = None;
                     self.campaign_history = None;
                     self.campaign_replay_page = 0;
@@ -845,6 +874,118 @@ impl Training {
                     format!("Loop Lab завершился ({status}): {error}. Подробности: out/looplab.");
             }
         }
+        true
+    }
+
+    fn stop_target(&self) -> Option<StopTarget> {
+        if let Some((_, run)) = &self.child {
+            if run == &self.selected.path && !self.stopping {
+                return Some(StopTarget::Local(run.clone()));
+            }
+        }
+        let launched = self.launched_campaign.as_ref()?;
+        if self.stop_request.is_some()
+            || self.watch_campaign.as_ref() != Some(&launched.id)
+            || self.campaign_id.as_ref() != Some(&launched.id)
+        {
+            return None;
+        }
+        let active = self.campaign_details.as_ref()?.active_attempt?;
+        if self.stop_receipt.as_ref().is_some_and(|(id, attempt)| id == &launched.id && *attempt == active) {
+            return None;
+        }
+        Some(StopTarget::LoopLab {
+            id: launched.id.clone(),
+            generation: launched.generation.clone()?,
+            attempt: active,
+        })
+    }
+
+    fn watched_attempt_stopped(&self) -> bool {
+        let Some(id) = self.watch_campaign.as_ref().filter(|id| self.campaign_id.as_ref() == Some(id)) else {
+            return false;
+        };
+        let observed = self.campaign_details.as_ref().and_then(|details| details.last_abort);
+        let receipt = self.stop_receipt.as_ref().filter(|(run, _)| run == id).map(|(_, attempt)| *attempt);
+        receipt.or(observed).is_some_and(|stopped| {
+            self.watch_node.is_none_or(|node| stopped.node == node)
+                && self.campaign_details.as_ref().is_none_or(|details| {
+                    details.latest_attempt.is_none_or(|latest| stopped == latest)
+                        && details.active_attempt.is_none_or(|active| stopped == active)
+                })
+        })
+    }
+
+    fn stop_confirmed(&mut self) -> Result<(), String> {
+        let Some(confirmed) = self.confirm_stop.take() else {
+            return Ok(());
+        };
+        if self.stop_target().as_ref() != Some(&confirmed) {
+            return Err("Активная попытка сменилась. Подтвердите остановку ещё раз.".into());
+        }
+        match confirmed {
+            StopTarget::Local(_) => {
+                self.stopping = true;
+                self.notice.clear();
+            }
+            StopTarget::LoopLab { id, generation, attempt } => {
+                let (mut command, report) = self.looplab_command("stop")?;
+                let key = format!("rts-vox-stop:{generation}:{}:{}", attempt.node, attempt.attempt);
+                command
+                    .arg(id)
+                    .arg("--generation").arg(generation)
+                    .arg("--node-id").arg(attempt.node.to_string())
+                    .arg("--attempt").arg(attempt.attempt.to_string())
+                    .arg("--key").arg(key)
+                    .arg("--stop-report").arg(&report);
+                let child = hidden(&mut command).spawn()
+                    .map_err(|error| format!("Не удалось запросить остановку LoopLab: {error}"))?;
+                self.stop_request = Some((child, report));
+                self.notice = format!("Останавливаю узел LoopLab №{}…", attempt.node);
+            }
+        }
+        self.auto_watch = false;
+        Ok(())
+    }
+
+    fn tick_looplab_stop(&mut self) -> bool {
+        let Some((child, _)) = &mut self.stop_request else {
+            return false;
+        };
+        let status = match child.try_wait() {
+            Ok(None) => return false,
+            Ok(Some(status)) => status,
+            Err(error) => {
+                let message = format!("Не удалось прочитать статус остановки LoopLab: {error}");
+                let changed = self.notice != message;
+                self.notice = message;
+                return changed;
+            }
+        };
+        let (_, report) = self.stop_request.take().unwrap();
+        let report_value = fs::read(&report).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        self.notice = if let Some(value) = report_value {
+            if status.success() && value["ok"].as_bool() == Some(true) {
+                match (value["run_id"].as_str(), value["node_id"].as_u64(), value["attempt"].as_u64()) {
+                    (Some(run), Some(node), Some(attempt)) => {
+                        if matches!(value["command_status"].as_str(), Some("succeeded" | "noop")) {
+                            self.stop_receipt = Some((run.into(), campaign::NodeAttempt { node, attempt }));
+                            format!("LoopLab подтвердил остановку узла №{node}")
+                        } else {
+                            format!("LoopLab принял запрос остановки узла №{node}")
+                        }
+                    }
+                    _ => "В ответе LoopLab отсутствует номер остановленной попытки".into(),
+                }
+            } else {
+                value["error"].as_str().unwrap_or("LoopLab не подтвердил остановку").into()
+            }
+        } else {
+            format!("Нет отчёта об остановке LoopLab ({status}). Подробности: out/looplab.")
+        };
+        self.last_campaign_scan = None;
+        self.last_poll = None;
         true
     }
 
@@ -873,7 +1014,7 @@ impl Training {
                 }
                 self.child = None;
                 self.child_trainer = None;
-                self.confirm_stop = false;
+                self.confirm_stop = None;
                 self.stopping = false;
                 self.stop_sent = false;
                 self.last_poll = None;
@@ -1157,13 +1298,17 @@ impl Training {
     }
 
     fn configuring(&self) -> bool {
-        self.child.is_none()
-            && self.looplab.is_none()
-            && !(self.watch_campaign.is_some()
-                && self.selected.status.is_none()
-                && self.campaign_details.as_ref().is_none_or(|details| {
-                    !details.finished && details.last_event != Some("Ошибка оценки кандидата")
-                }))
+        if self.child.is_some() || self.looplab.is_some() || self.stop_request.is_some() {
+            return false;
+        }
+        if self.watch_campaign.is_none() || self.watched_attempt_stopped() {
+            return true;
+        }
+        self.campaign_details.as_ref().map_or_else(
+            || self.selected.status.is_some(),
+            |details| details.finished || details.active_attempt.is_none()
+                && (self.selected.status.is_some() || details.last_event == Some("Ошибка оценки кандидата")),
+        )
     }
 
     fn budget_value(&self, index: usize) -> u32 {
@@ -1839,15 +1984,10 @@ impl Training {
                 self.auto_watch = false;
                 self.pending_replay = Some(ReplaySource::Campaign(recording));
             }
-            Action::ConfirmStop(show) => self.confirm_stop = show,
-            Action::Stop => {
-                self.confirm_stop = false;
-                self.auto_watch = false;
-                if self.child.is_some() {
-                    self.stopping = true;
-                    self.notice.clear();
-                }
+            Action::ConfirmStop(show) => {
+                self.confirm_stop = if show { self.stop_target() } else { None };
             }
+            Action::Stop => self.stop_confirmed()?,
             Action::Browse(i) => {
                 self.auto_watch = false;
                 self.watch_campaign = None;
@@ -2194,7 +2334,7 @@ impl Training {
         }
     }
 
-    fn summary_signature(&self) -> (data::Activity, bool, Option<&'static str>, bool, bool, Option<u64>) {
+    fn summary_signature(&self) -> (data::Activity, bool, Option<&'static str>, bool, bool, Option<u64>, Option<campaign::NodeAttempt>, bool) {
         let terminal = self
             .selected
             .status
@@ -2211,6 +2351,8 @@ impl Training {
             self.battle_samples(false).next().is_some(),
             self.battle_samples(true).next().is_some(),
             self.watch_node,
+            self.campaign_details.as_ref().and_then(|details| details.active_attempt),
+            self.watched_attempt_stopped(),
         )
     }
 
@@ -2573,7 +2715,7 @@ fn looplab_launch(text: &str) -> Result<(Option<String>, String), String> {
     Ok((url, message))
 }
 
-fn submitted_run_id(text: &str) -> Option<String> {
+fn submitted_run(text: &str) -> Option<SubmittedRun> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
     if value["status"].as_str()? != "submitted"
         || !value["launch"]["ok"].as_bool()?
@@ -2587,7 +2729,11 @@ fn submitted_run_id(text: &str) -> Option<String> {
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
-    .then(|| id.to_owned())
+    .then(|| SubmittedRun {
+        id: id.into(),
+        generation: value["launch"]["generation"].as_str()
+            .filter(|value| !value.is_empty()).map(str::to_owned),
+    })
 }
 
 fn open_url(url: &str) -> Result<(), String> {
@@ -3445,7 +3591,9 @@ pub fn sync_run_progress(
         if stage.total > 0 {
             status.push_str(&format!(" · {}/{}", stage.progress.min(stage.total), stage.total));
         }
-        if training.selected.status.is_none() && training.selected.activity == data::Activity::Recent {
+        if training.selected.status.is_none() && !training.watched_attempt_stopped()
+            && training.selected.activity == data::Activity::Recent
+        {
             if let Some(eta) = stage.eta() {
                 let seconds = eta.as_secs().max(1);
                 let estimate = if seconds >= 60 {
@@ -3506,7 +3654,8 @@ pub fn update(
     let Ok((entity, mut node)) = sheet.single_mut() else {
         return;
     };
-    let mut dirty = training.tick_child() | training.tick_looplab();
+    let stopped = training.tick_looplab_stop();
+    let mut dirty = training.tick_child() | training.tick_looplab() | stopped;
     let lab_visible = lab.active() && !menu.is_some_and(|menu| menu.shown());
     if !lab_visible {
         training.cancel_replay_load();
@@ -3541,9 +3690,9 @@ pub fn update(
             .control(spatial::Control::Close, training.repo.as_deref());
         dirty = true;
     }
-    if keys.just_pressed(KeyCode::Escape) && training.confirm_stop {
+    if keys.just_pressed(KeyCode::Escape) && training.confirm_stop.is_some() {
         keys.reset(KeyCode::Escape);
-        training.confirm_stop = false;
+        training.confirm_stop = None;
         dirty = true;
     }
     if keys.just_pressed(KeyCode::Escape)
@@ -3581,6 +3730,25 @@ pub fn update(
         }
         training.tab = match std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() {
             Ok("ml-training-battle-live" | "ml-training-battle-watch") => Tab::Curves,
+            Ok(CAPTURE_LOOPLAB_FOLLOW) => {
+                let campaign = training.external_root.as_deref().and_then(|root| {
+                    let mut relative = training.selected.path.strip_prefix(root).ok()?.components();
+                    match relative.next()? {
+                        std::path::Component::Normal(id) => Some(id.to_str()?.to_owned()),
+                        _ => None,
+                    }
+                });
+                if let Some((id, node)) = campaign.zip(sample_looplab_node(&training.selected.path)) {
+                    training.watch_campaign = Some(id.clone());
+                    training.campaign_id = Some(id);
+                    training.watch_node = Some(node);
+                    training.auto_watch = true;
+                } else {
+                    eprintln!("TRAINING_CAPTURE_FOLLOW_ERROR an external LoopLab node is required");
+                    lab.training_capture_ready = true;
+                }
+                Tab::Curves
+            }
             Ok("ml-training-looplab" | "ml-training-looplab-replay") => {
                 training.campaigns_open = true;
                 training.campaign_id = std::env::var("RTS_ML_CAPTURE_CAMPAIGN").ok();
@@ -3719,9 +3887,14 @@ pub fn update(
             });
         }
     }
+    let fixture_stop = training.fixture
+        && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_STOP);
     if training.fixture && !training.fixture_focus {
-        if std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_LIVE) {
+        if fixture_stop || std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() == Ok(CAPTURE_LOOPLAB_LIVE) {
             training.fixture_focus = true;
+            if let Some(battle) = training.trainers.iter().position(|trainer| trainer.id == "battle") {
+                training.trainer = battle;
+            }
             training.options.extend([
                 ("policy_version".into(), data::Value::Integer(18)),
                 (
@@ -3732,10 +3905,16 @@ pub fn update(
                 ("arena_family".into(), data::Value::Text("open".into())),
                 ("evolve".into(), data::Value::Text("tactics".into())),
             ]);
+            if fixture_stop {
+                training.budget[1] = Some(4);
+                training.budget[2] = Some(12);
+            }
             if let Err(error) = training.action(Action::LoopLab) {
                 eprintln!("TRAINING_CAPTURE_LAUNCH_ERROR {error}");
                 training.notice = error;
                 lab.training_capture_ready = true;
+            } else if fixture_stop {
+                training.auto_watch = false;
             }
             dirty = true;
         } else if training.campaigns_open {
@@ -3850,6 +4029,25 @@ pub fn update(
             training.fixture_focus = true;
         }
     }
+    if fixture_stop && training.fixture_focus && !training.fixture_stop_requested
+        && training.active_stage().is_some()
+        && matches!(training.stop_target(), Some(StopTarget::LoopLab { .. }))
+    {
+        if training.confirm_stop.is_some() {
+            training.fixture_stop_requested = true;
+            if let Err(error) = training.action(Action::Stop) {
+                eprintln!("TRAINING_CAPTURE_STOP_ERROR {error}");
+                lab.training_capture_ready = true;
+            }
+        } else {
+            let _ = training.action(Action::ConfirmStop(true));
+        }
+        dirty = true;
+    }
+    if fixture_stop && training.fixture_stop_requested && stopped {
+        eprintln!("TRAINING_CAPTURE_STOP_RESULT {}", training.notice);
+        lab.training_capture_ready = true;
+    }
     if training.spatial.poll() {
         if lab.training_capture {
             if let Some(tick) = std::env::var("RTS_ML_CAPTURE_SPATIAL_TICK")
@@ -3892,6 +4090,8 @@ pub fn update(
     if lab.training_capture
         && std::env::var_os("RTS_ML_CAPTURE_WATCH_TICK").is_none()
         && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() != Ok(CAPTURE_LOOPLAB_LIVE)
+        && std::env::var("RTS_LAB_CAPTURE_CASE").as_deref() != Ok(CAPTURE_LOOPLAB_FOLLOW)
+        && !fixture_stop
         && training.fixture_focus
         && training.replay_load.is_none()
         && (!training.spatial.open || !training.spatial.running)
@@ -4497,9 +4697,9 @@ mod tests {
     #[test]
     fn looplab_admission_follows_only_the_first_attempt_of_the_selected_run() {
         let response = r#"{"status":"submitted","launch":{"ok":true,"run_id":"rts-live-1"},"submission":{"ok":true}}"#;
-        assert_eq!(submitted_run_id(response).as_deref(), Some("rts-live-1"));
-        assert!(submitted_run_id(&response.replace("rts-live-1", "../older-run")).is_none());
-        assert!(submitted_run_id(&response.replace("submitted", "started")).is_none());
+        assert_eq!(submitted_run(response).unwrap().id, "rts-live-1");
+        assert!(submitted_run(&response.replace("rts-live-1", "../older-run")).is_none());
+        assert!(submitted_run(&response.replace("submitted", "started")).is_none());
 
         let mut training = Training::new(TextFont::default());
         training.reset_view("rts-live-1/nodes/node_0/ml-run".into());
@@ -4588,8 +4788,18 @@ mod tests {
         training.number_edit.as_mut().unwrap().text = "3".into();
         assert!(training.action(Action::Start).is_err());
         assert!(training.number_edit.is_some());
+        let mut command = if cfg!(windows) { Command::new("cmd") } else { Command::new("sh") };
+        let child = if cfg!(windows) {
+            command.args(["/C", "exit", "0"])
+        } else {
+            command.args(["-c", "exit 0"])
+        }.spawn().unwrap();
+        training.child = Some((child, training.selected.path.clone()));
+        training.action(Action::ConfirmStop(true)).unwrap();
         training.action(Action::Stop).unwrap();
         assert!(!training.auto_watch);
+        assert!(training.stopping);
+        training.child.take().unwrap().0.wait().unwrap();
         assert!(training.number_edit.is_none());
         assert!(training.number_error.is_some());
         training.begin_number_edit(NumberField::Budget(1));
@@ -4620,6 +4830,34 @@ mod tests {
         }
         assert!(training.number_input(&key(KeyCode::Tab), true, false));
         assert!(training.number_edit.as_ref().unwrap().field == NumberField::Budget(1));
+    }
+
+    #[test]
+    fn looplab_stop_requires_the_original_active_attempt_and_launch_receipt() {
+        let mut training = Training::new(TextFont::default());
+        training.watch_campaign = Some("own-run".into());
+        training.campaign_id = Some("own-run".into());
+        training.campaign_details = Some(campaign::Details {
+            active_attempt: Some(campaign::NodeAttempt { node: 5, attempt: 0 }),
+            ..default()
+        });
+        assert!(training.stop_target().is_none());
+        training.launched_campaign = Some(SubmittedRun {
+            id: "own-run".into(),
+            generation: Some("generation-a".into()),
+        });
+        training.action(Action::ConfirmStop(true)).unwrap();
+        assert!(training.confirm_stop.is_some());
+        training.stop_receipt = Some(("own-run".into(), campaign::NodeAttempt { node: 5, attempt: 0 }));
+        assert!(training.stop_target().is_none());
+        assert!(training.watched_attempt_stopped());
+        training.campaign_details.as_mut().unwrap().active_attempt =
+            Some(campaign::NodeAttempt { node: 5, attempt: 1 });
+        assert!(training.action(Action::Stop).is_err());
+        assert!(training.stop_request.is_none());
+        assert!(!training.watched_attempt_stopped());
+        training.campaign_id = Some("different-run".into());
+        assert!(training.stop_target().is_none());
     }
 
     #[test]

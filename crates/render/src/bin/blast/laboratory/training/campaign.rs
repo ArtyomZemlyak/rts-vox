@@ -22,11 +22,20 @@ pub(super) struct Campaign {
 pub(super) struct Details {
     pub loading: bool,
     pub finished: bool,
+    pub active_attempt: Option<NodeAttempt>,
+    pub last_abort: Option<NodeAttempt>,
+    pub latest_attempt: Option<NodeAttempt>,
     pub last_event: Option<&'static str>,
     pub report: Option<Report>,
     pub replays: Vec<ReplayArtifact>,
     pub replay_page: usize,
     pub more_replays: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NodeAttempt {
+    pub node: u64,
+    pub attempt: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -337,6 +346,7 @@ struct Evaluated {
 #[derive(Default)]
 struct Node {
     attempt: u64,
+    evaluating: bool,
     terminal: bool,
     aborted: bool,
     tombstoned: bool,
@@ -391,7 +401,8 @@ impl History {
                     }
                 }
             }
-            "node_created" | "node_reset" | "node_abort" | "node_evaluated" | "node_failed" => {
+            "node_created" | "node_reset" | "node_abort" | "node_evaluated" | "node_failed"
+            | "node_eval_started" | "eval_attempt_withheld" => {
                 let Some(id) = data.node_id else { return };
                 let stamped = data.generation.or(data.attempt);
                 let node = self.nodes.entry(id).or_default();
@@ -408,6 +419,15 @@ impl History {
                     "node_abort" if stamped.is_none_or(|attempt| attempt == node.attempt) => {
                         node.aborted = true;
                         node.evaluated = None;
+                        if !self.finished {
+                            self.last_event = Some("Попытка остановлена");
+                        }
+                    }
+                    kind @ ("node_eval_started" | "eval_attempt_withheld")
+                        if stamped == Some(node.attempt)
+                            && !node.terminal && !node.aborted && !node.tombstoned =>
+                    {
+                        node.evaluating = kind == "node_eval_started";
                     }
                     "node_evaluated" | "node_failed"
                         if stamped.unwrap_or(0) == node.attempt
@@ -500,6 +520,20 @@ impl History {
         let mut details = Details {
             loading: false,
             finished: self.finished,
+            active_attempt: if self.finished {
+                None
+            } else {
+                self.nodes.iter().rev().find_map(|(&id, node)| {
+                    (node.evaluating && !node.terminal && !node.aborted && !node.tombstoned)
+                        .then_some(NodeAttempt { node: id, attempt: node.attempt })
+                })
+            },
+            last_abort: self.nodes.iter().rev().find_map(|(&id, node)| {
+                (node.aborted && !node.tombstoned).then_some(NodeAttempt { node: id, attempt: node.attempt })
+            }),
+            latest_attempt: self.nodes.iter().rev().find_map(|(&id, node)| {
+                (!node.tombstoned).then_some(NodeAttempt { node: id, attempt: node.attempt })
+            }),
             last_event: self.last_event,
             report: self.report.clone(),
             ..Details::default()
