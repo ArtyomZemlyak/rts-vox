@@ -519,9 +519,11 @@ pub fn input(
     mut fills: Query<&mut Node, With<Fill>>,
     mut drag: Local<Option<(Entity, u32)>>,
 ) {
-    lab.training_watch.scrubbing = false;
     if !lab.active() || lab.training_open && lab.training_sample.is_none() {
         *drag = None;
+        if lab.training_watch.scrubbing {
+            lab.training_watch.scrubbing = false;
+        }
         return;
     }
     if keys.just_pressed(KeyCode::KeyL)
@@ -530,7 +532,8 @@ pub fn input(
         keys.reset(KeyCode::KeyL);
         lab.training_watch.command = Some(super::training::WatchAction::Latest);
     }
-    if let Some((a, b)) = lab.replay.bounds() {
+    let mut scrubbing = false;
+    let width = if let Some((a, b)) = lab.replay.bounds() {
         if drag.is_none() && mouse.just_pressed(MouseButton::Left) {
             *drag = tracks.iter().find_map(|(entity, interaction, cursor)| {
                 if *interaction != Interaction::Pressed {
@@ -549,10 +552,10 @@ pub fn input(
             if let Some((_, tick)) = drag.take().filter(|_| mouse.just_released(MouseButton::Left)) {
                 lab.constructor.pending.push(LabAction::ReplaySeek(tick));
                 // The action system will apply the seek on the next frame.
-                lab.training_watch.scrubbing = true;
+                scrubbing = true;
             }
         }
-        lab.training_watch.scrubbing |= drag.is_some();
+        scrubbing |= drag.is_some();
         let at = drag.map(|(_, tick)| tick)
             .or(lab.replay.target)
             .or(lab.replay.position)
@@ -563,13 +566,17 @@ pub fn input(
         } else {
             0.0
         };
-        for mut node in &mut fills {
-            node.width = percent(pct);
-        }
+        percent(pct)
     } else {
         *drag = None;
-        for mut node in &mut fills {
-            node.width = percent(0);
+        percent(0)
+    };
+    if lab.training_watch.scrubbing != scrubbing {
+        lab.training_watch.scrubbing = scrubbing;
+    }
+    for mut node in &mut fills {
+        if node.width != width {
+            node.width = width;
         }
     }
 }
