@@ -291,13 +291,16 @@ fn replay_timeline_click_moves_to_the_corresponding_tick() {
             normalized: Some(Vec2::new(-0.25, 0.0)),
         },
     )).id();
-    app.world_mut().spawn((replay::Fill, Node::default()));
+    let fill = app.world_mut().spawn((replay::Fill, replay::fill_gradient(percent(0)))).id();
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .press(MouseButton::Left);
     app.update();
     assert!(app.world().resource::<Laboratory>().training_watch.scrubbing);
     assert!(app.world().resource::<Laboratory>().replay.target.is_none());
+    let paint = app.world().get::<BackgroundGradient>(fill).unwrap();
+    assert!(matches!(&*paint.0, [Gradient::Linear(line)] if
+        line.stops[1].point == percent(30) && line.stops[2].point == percent(30)));
     *app.world_mut().get_mut::<Interaction>(track).unwrap() = Interaction::None;
     *app.world_mut().get_mut::<bevy::ui::RelativeCursorPosition>(track).unwrap() =
         bevy::ui::RelativeCursorPosition {

@@ -603,6 +603,20 @@ impl Replay {
 pub struct Track;
 #[derive(Component)]
 pub struct Fill;
+
+pub(super) fn fill_gradient(width: Val) -> BackgroundGradient {
+    // Two stops at the same point draw a sharp edge without resizing the node.
+    BackgroundGradient::from(LinearGradient {
+        angle: LinearGradient::TO_RIGHT,
+        stops: vec![
+            ColorStop::percent(theme::ACCENT, 0.),
+            ColorStop::new(theme::ACCENT, width),
+            ColorStop::new(Color::NONE, width),
+            ColorStop::percent(Color::NONE, 100.),
+        ],
+        ..default()
+    })
+}
 pub(super) fn tick_at(a: u32, b: u32, x: f32) -> u32 {
     a + ((b - a) as f64 * x.clamp(0.0, 1.0) as f64).round() as u32
 }
@@ -634,12 +648,13 @@ pub fn timeline_track(p: &mut ChildSpawnerCommands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: px(0),
+                right: px(0),
                 top: px(3),
                 bottom: px(3),
-                width: percent(0),
                 ..default()
             },
-            BackgroundColor(theme::ACCENT),
+            fill_gradient(percent(0)),
+            Pickable::IGNORE,
         ));
     });
 }
@@ -648,7 +663,7 @@ pub fn input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     tracks: Query<(Entity, &Interaction, &bevy::ui::RelativeCursorPosition), With<Track>>,
-    mut fills: Query<&mut Node, With<Fill>>,
+    mut fills: Query<&mut BackgroundGradient, With<Fill>>,
     mut drag: Local<Option<(Entity, u32)>>,
 ) {
     if !lab.active() || lab.training_open && lab.training_sample.is_none() {
@@ -706,10 +721,13 @@ pub fn input(
     if lab.training_watch.scrubbing != scrubbing {
         lab.training_watch.scrubbing = scrubbing;
     }
-    for mut node in &mut fills {
-        if node.width != width {
-            node.width = width;
+    for mut paint in &mut fills {
+        if matches!(&*paint.0, [Gradient::Linear(line)]
+            if line.stops.get(1).is_some_and(|stop| stop.point == width))
+        {
+            continue;
         }
+        *paint = fill_gradient(width);
     }
 }
 

@@ -1104,7 +1104,21 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
             })
             .with_children(|p| {
                 label(p, &font(&f, 12.), "", Some(47));
-                label(p, &font(&f, 12.), "", Some(48));
+                p.spawn((
+                    Node {
+                        width: px(360),
+                        max_width: percent(100),
+                        height: px(17),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    Text::default(),
+                    font(&f, 12.),
+                    TextColor(theme::TEXT),
+                    TextLayout::no_wrap(),
+                    Label(48),
+                    crate::ui_layout::FixedContentBox,
+                ));
             });
             p.spawn(Node {
                 height: px(12),

@@ -7,6 +7,10 @@ pub(super) fn install(app: &mut App) {
     app.configure_sets(PostUpdate, UiSystems::Layout.run_if(needs_layout));
 }
 
+/// Use on boxes whose geometry does not depend on font or image measurement.
+#[derive(Component)]
+pub(super) struct FixedContentBox;
+
 fn needs_layout(lab: Res<laboratory::Laboratory>, mut inputs: LayoutInputs) -> bool {
     !lab.watching_training_replay() || inputs.changed()
 }
@@ -23,7 +27,7 @@ struct LayoutInputs<'w, 's> {
             With<Node>,
             Or<(
                 Changed<Node>,
-                Changed<ContentSize>,
+                (Changed<ContentSize>, Without<FixedContentBox>),
                 Changed<ComputedUiRenderTargetInfo>,
                 Changed<UiTransform>,
                 Changed<LayoutConfig>,
@@ -109,6 +113,8 @@ mod tests {
             .world_mut()
             .spawn((
                 ChildOf(parent),
+                ContentSize::default(),
+                FixedContentBox,
                 Node {
                     width: px(40),
                     height: px(20),
@@ -121,6 +127,8 @@ mod tests {
             app.world().get::<ComputedNode>(node).unwrap().size(),
             Vec2::new(40., 20.)
         );
+        assert_eq!(update_layout(&mut app), 1);
+        app.world_mut().get_mut::<ContentSize>(node).unwrap().set_changed();
         assert_eq!(update_layout(&mut app), 1);
 
         app.world_mut().get_mut::<Node>(node).unwrap().width = px(50);
