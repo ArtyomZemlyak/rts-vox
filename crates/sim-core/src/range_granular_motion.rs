@@ -82,11 +82,14 @@ impl Flow {
                 ];
                 work.cursor += 1;
                 self.scanned += 1;
-                if !inside(p, size) || visited.contains(&p) || self.active_motion.contains_key(&p) {
+                if !inside(p, size) {
                     continue;
                 }
                 let mat = read(w, &changes, p);
-                if self.tuning.material(mat).is_none() {
+                if self.tuning.material(mat).is_none()
+                    || visited.contains(&p)
+                    || self.active_motion.contains_key(&p)
+                {
                     continue;
                 }
                 if self.active.len() >= self.tuning.motion.active_cells {
@@ -155,8 +158,8 @@ impl Flow {
         moved_pairs: &mut Option<Vec<(Pos, Pos, u16)>>,
     ) {
         let size = [w.nx, w.ny, w.nz];
-        if !blocked(p)
-            && !w.has_pending_dig(p[0], p[1], p[2])
+        let pinned = blocked(p) || w.has_pending_dig(p[0], p[1], p[2]);
+        if !pinned
             && self.advance_column(
                 w,
                 changes,
@@ -171,7 +174,7 @@ impl Flow {
         {
             return;
         }
-        let result = if blocked(p) || w.has_pending_dig(p[0], p[1], p[2]) {
+        let result = if pinned {
             Advance {
                 to: p,
                 grain: Some(Grain {
@@ -234,13 +237,13 @@ impl Flow {
         // supported lateral motion without changing free-fall gravity or the
         // behaviour of cohesive and wet soil. The destination still checks
         // each swept cell and the same shared work budgets apply.
-        let supported = p[1] > 1 && {
+        let supported_sand = grain.material == 10 && p[1] > 1 && {
             let below = [p[0], p[1] - 1, p[2]];
             !is_air(w, changes, below)
                 || w.has_pending_dig(below[0], below[1], below[2])
                 || blocked(below)
         };
-        let travel = if grain.material == 10 && supported && bonus(p) <= 0 {
+        let travel = if supported_sand && bonus(p) <= 0 {
             grain.speed.add(grain.speed)
         } else {
             grain.speed
