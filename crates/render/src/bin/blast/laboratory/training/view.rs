@@ -1986,6 +1986,17 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
         );
         return;
     }
+    if let Some(side) = &t.comparison.focus_side {
+        p.spawn(row()).with_children(|p| {
+            button(p, t, "Все сравнения", Action::CompareAllCases, false, true);
+        });
+        if let Some((key, case)) = t.comparison.detail.as_ref().and_then(|key| cases.get_key_value(key)) {
+            compare_detail(p, t, key, case, CompareMetric::Score, same_worker, Some(side));
+        } else {
+            text(p, t, "Проверочный матч больше не доступен", 14., theme::MUTED);
+        }
+        return;
+    }
     let splits = comparison::splits(&cases);
     let scope = t.comparison.scope.selected(&splits);
     let metric = t.comparison.metric;
@@ -2188,7 +2199,7 @@ fn compare(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     }
     if let Some(index) = focused {
         let (key, case, _) = &entries[index];
-        compare_detail(p, t, key, case, metric, same_worker);
+        compare_detail(p, t, key, case, metric, same_worker, None);
     }
 }
 
@@ -2386,6 +2397,7 @@ fn compare_detail(
     case: &comparison::Case,
     metric: CompareMetric,
     same_worker: bool,
+    focus_side: Option<&str>,
 ) {
     p.spawn((
         box_node(3., 7.),
@@ -2394,7 +2406,13 @@ fn compare_detail(
     ))
     .with_children(|p| {
         heading(p, t, arena_name(&key.scenario));
+        if focus_side.is_some() {
+            text(p, t, format!("{} · против {}", split_name(&key.split), opponent_name(&key.opponent)), 14., theme::MUTED);
+        }
         for (index, (side, pair)) in case.sides.iter().enumerate() {
+            if focus_side.is_some_and(|focus| focus != side) {
+                continue;
+            }
             p.spawn(row()).with_children(|p| {
                 let label = match side.as_str() {
                     "Allied" => "Сторона карты A",
@@ -3641,6 +3659,9 @@ fn table(p: &mut ChildSpawnerCommands, t: &Training, matches: bool, short: bool)
                 }
                 spacer(p);
                 text(p, t, format!("{outcome}   {:+.1}", m.score), 14., color);
+                if key.0 == "verify" {
+                    button(p, t, "A/B", Action::CompareVerifiedMatch(key.1, index), false, true);
+                }
                 if m.details.is_some() {
                     button(
                         p,

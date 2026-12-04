@@ -73,6 +73,8 @@ pub(crate) enum Action {
     CompareMetric(comparison::Metric),
     CompareIncomplete(bool),
     CompareCase(usize),
+    CompareVerifiedMatch(u32, usize),
+    CompareAllCases,
     CompareMatch(usize, usize),
     CloseCompareMatch,
     Tab(Tab),
@@ -2131,6 +2133,24 @@ impl Training {
                         self.comparison.source = None;
                     }
                 }
+            }
+            Action::CompareVerifiedMatch(step, index) => {
+                if let Some(record) = self.selected.generations
+                    .get(&("verify".into(), step))
+                    .and_then(|generation| generation.matches.get(index))
+                {
+                    self.comparison.detail = Some(comparison::CaseKey::from(record));
+                    self.comparison.focus_side = Some(record.side.clone());
+                    self.comparison.picker = false;
+                    self.comparison.source = None;
+                    self.select_tab(Tab::Comparison);
+                }
+            }
+            Action::CompareAllCases => {
+                self.comparison.focus_side = None;
+                self.comparison.detail = None;
+                self.comparison.source = None;
+                self.page = 0;
             }
             Action::CompareMatch(index, column) => {
                 if let Some(cases) = self.paired_cases() {
@@ -4398,7 +4418,7 @@ mod tests {
             });
         }
         training.reset_view("a".into());
-        training.select_tab(Tab::Comparison);
+        training.select_tab(Tab::Matches);
         training.action(Action::CompareChoose(1)).unwrap();
         for (column, score) in [25, -7].into_iter().enumerate() {
             let run = if column == 0 {
@@ -4411,7 +4431,12 @@ mod tests {
             );
             run.add(serde_json::from_str(&event).unwrap());
         }
-        training.action(Action::CompareCase(0)).unwrap();
+        training.action(Action::CompareVerifiedMatch(2, 0)).unwrap();
+        assert!(training.tab == Tab::Comparison);
+        assert_eq!(training.comparison.focus_side.as_deref(), Some("Enemy"));
+        let detail = training.comparison.detail.as_ref().unwrap();
+        assert_eq!(detail.split, "HOLDOUT");
+        assert_eq!(detail.opponent, "Rules");
         training.action(Action::CompareMatch(0, 1)).unwrap();
         let source = training.comparison.source.as_ref().unwrap();
         assert_eq!(source.column, 1);
@@ -4431,6 +4456,9 @@ mod tests {
             training.comparison.detail.as_ref().unwrap().scenario,
             "ridge"
         );
+        training.action(Action::CompareAllCases).unwrap();
+        assert!(training.comparison.focus_side.is_none());
+        assert!(training.comparison.detail.is_none());
     }
 
     #[test]

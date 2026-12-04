@@ -38,6 +38,7 @@ pub(super) struct Selection {
     pub metric: Metric,
     pub scope: Scope,
     pub detail: Option<CaseKey>,
+    pub focus_side: Option<String>,
     pub source: Option<Source>,
     pub incomplete_only: bool,
 }
@@ -65,6 +66,16 @@ pub(super) struct CaseKey {
     pub split: String,
     pub scenario: String,
     pub opponent: String,
+}
+
+impl From<&Match> for CaseKey {
+    fn from(record: &Match) -> Self {
+        Self {
+            split: record.split.clone(),
+            scenario: record.arena.clone(),
+            opponent: record.opponent.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -185,11 +196,7 @@ pub(super) fn cases(a: &Run, b: &Run, trainer: &str) -> Cases {
             {
                 for (index, record) in generation.matches.iter().enumerate() {
                     let case = result
-                        .entry(CaseKey {
-                            split: record.split.clone(),
-                            scenario: record.arena.clone(),
-                            opponent: record.opponent.clone(),
-                        })
+                        .entry(CaseKey::from(record))
                         .or_default();
                     let location = MatchLocation { step: *step, index };
                     let sample = if record.details.as_ref().is_some_and(|detail| detail.failed) {
