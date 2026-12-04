@@ -211,6 +211,8 @@ pub enum WatchAction {
     Follow,
     Cadence(WatchCadence),
     Tick(usize),
+    Metrics,
+    Supports,
 }
 
 pub(super) const ATTEMPT_TICKS: usize = 160;
@@ -235,10 +237,18 @@ pub(super) struct WatchControls {
     pub loading: bool,
     pub waiting: bool,
     pub archived: bool,
+    pub has_supports: bool,
+    pub show_supports: bool,
+    pub support_camera: Option<(Transform, f32)>,
+    pub show_metrics: bool,
+    pub live_run: bool,
+    pub metric: String,
+    metric_cursor: Option<data::JournalCursor>,
     pub scrubbing: bool,
     pub(super) failed_playback: bool,
     pub error: String,
     pub cadence: Option<WatchCadence>,
+    has_training: bool,
     pub has_league: bool,
     pub has_checks: bool,
     pub skipped: usize,
@@ -269,9 +279,11 @@ impl WatchControls {
             }
             WatchAction::Follow => !self.archived || self.failures >= MAX_WATCH_FAILURES,
             WatchAction::Tick(slot) => can_navigate && slot < self.ticks.len(),
+            WatchAction::Metrics => true,
+            WatchAction::Supports => self.has_supports,
             WatchAction::Cadence(WatchCadence::League) => self.has_league,
             WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
-            WatchAction::Cadence(_) => true,
+            WatchAction::Cadence(_) => !self.archived || self.has_training,
         }
     }
 }
@@ -3282,6 +3294,7 @@ impl Training {
             return;
         }
         status.tick_key = Some(key);
+        status.has_training = self.battle_samples(false).next().is_some();
         status.has_league = self.battle_samples(true).next().is_some();
         status.has_checks = !archive.is_empty();
         let entries: Vec<_> = if sample.archived() {
@@ -3379,9 +3392,21 @@ impl Training {
             status.target_run.1 = self.watch_node;
             status.tick_key = None;
             status.target = None;
+            status.metric_cursor = None;
             status.skipped_bad.clear();
         }
         status.archived = archived;
+        status.live_run = !archived && same_run && self.selected.status.is_none()
+            && self.selected.activity == data::Activity::Recent;
+        if !archived && same_run {
+            if status.metric_cursor != Some(self.selected.cursor) {
+                status.metric_cursor = Some(self.selected.cursor);
+                status.metric = view::latest_metric(&self.selected);
+            }
+        } else {
+            status.metric.clear();
+            status.metric_cursor = None;
+        }
         status.cadence.get_or_insert_with(|| if archived && !sample.follow {
             WatchCadence::Checks
         } else if sample.league {
@@ -3425,6 +3450,21 @@ impl Training {
         let mut manual = None;
         if let Some(command) = status.command.take() {
             match command {
+                WatchAction::Metrics => {
+                    status.show_metrics = !(status.show_metrics && lab.training_open);
+                    lab.training_open = status.show_metrics;
+                    self.settings = false;
+                    self.history_open = false;
+                    self.campaigns_open = archived && status.show_metrics;
+                    self.details_open = !archived && status.show_metrics;
+                    if self.campaigns_open {
+                        self.run_filter = RunFilter::LoopLab;
+                    }
+                    self.tab = Tab::Curves;
+                }
+                WatchAction::Supports if status.has_supports => {
+                    status.show_supports = !status.show_supports;
+                }
                 WatchAction::Follow if status.allows(WatchAction::Follow) => {
                     sample.follow = !sample.follow;
                     status.error.clear();
@@ -3446,7 +3486,7 @@ impl Training {
                         }
                     }
                 }
-                WatchAction::Cadence(cadence) => {
+                WatchAction::Cadence(cadence) if status.allows(command) => {
                     status.cadence = Some(cadence);
                     status.error.clear();
                     if cadence == WatchCadence::Checks && !archived {
@@ -4117,7 +4157,13 @@ pub fn update(
         rendered.viewport = None;
         return;
     }
+    dirty |= lab.training_watch.command == Some(WatchAction::Metrics);
     training.advance_battle_watch(&mut lab);
+    if !lab.training_open {
+        node.display = Display::None;
+        rendered.viewport = None;
+        return;
+    }
     if let Some(request) = training.pending_battle.take() {
         lab.training_battle = Some(request);
         lab.training_open = false;
@@ -4397,7 +4443,7 @@ pub fn update(
                     scrolls.iter().find(|(_, _, detail)| *detail).map_or(0., |(position, _, _)| position.y)
                 };
                 dock.with_children(|parent| {
-                    rendered.detail = view::draw_details(parent, training, compact, short, scroll);
+                    rendered.detail = view::draw_details(parent, training, compact, short, scroll, lab.watching_training_replay());
                 });
             }
         }
@@ -5455,6 +5501,40 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         assert!(!training.watched_attempt_stopped());
         training.campaign_id = Some("different-run".into());
         assert!(training.stop_target().is_none());
+    }
+
+    #[test]
+    fn viewer_shows_metrics_and_supports_without_replacing_the_recording() {
+        let mut training = Training::new(TextFont::default());
+        training.reset_view("observed-run".into());
+        training.selected.activity = data::Activity::Recent;
+        training.selected.add(serde_json::from_str(
+            r#"{"type":"metric","stage":"league","step":3,"values":{"population_best":0.72}}"#,
+        ).unwrap());
+        training.selected.artifacts.push((
+            "walking.rtsr".into(), "Ходьба".into(), "league".into(), 3, "walking-attempt".into(),
+        ));
+        let mut lab = Laboratory::new(false);
+        let sample = training.battle_sample(0, false).unwrap();
+        lab.training_sample = Some(sample.clone());
+        lab.training_watch.has_supports = true;
+
+        lab.training_watch.command = Some(WatchAction::Metrics);
+        training.advance_battle_watch(&mut lab);
+        assert!(lab.training_open && training.details_visible());
+        assert!(training.tab == Tab::Curves);
+        assert!(lab.training_watch.metric.contains("0.720"));
+        assert!(lab.training_watch.live_run);
+
+        lab.training_watch.command = Some(WatchAction::Supports);
+        training.advance_battle_watch(&mut lab);
+        assert!(lab.training_watch.show_supports);
+        assert_eq!(lab.training_sample, Some(sample));
+
+        lab.training_watch.command = Some(WatchAction::Metrics);
+        training.advance_battle_watch(&mut lab);
+        assert!(!lab.training_open && !training.details_visible());
+        assert!(lab.training_watch.show_supports);
     }
 
     #[test]

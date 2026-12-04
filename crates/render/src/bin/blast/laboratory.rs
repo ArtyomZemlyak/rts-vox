@@ -547,6 +547,8 @@ impl Laboratory {
         }
         let keep_camera = self.training_sample.as_ref().zip(sample.as_ref())
             .is_some_and(|(current, next)| current.same_run(next));
+        let show_supports = keep_camera && self.training_watch.show_supports;
+        let show_metrics = keep_camera && self.training_open && self.training_watch.show_metrics;
         if sample.is_some() {
             orbit::leave(self);
             first_person::release(self);
@@ -559,7 +561,9 @@ impl Laboratory {
         self.training_sample = sample;
         self.training_sample_done = None;
         self.training_watch = training::WatchControls::default();
-        self.training_open = false;
+        self.training_watch.show_supports = show_supports;
+        self.training_watch.show_metrics = show_metrics;
+        self.training_open = show_metrics;
         self.training_replay_pending = Some(keep_camera);
         self.training_battle_follow = None;
         self.launch.clear();
@@ -1751,6 +1755,15 @@ pub fn actions(
                 transition = true;
                 replay_effects = Some(restored_effects);
                 if let Some(keep_camera) = lab.training_replay_pending.take() {
+                    lab.training_watch.has_supports = scene.sim.units.iter().any(|unit| !unit.motion.rigs().is_empty());
+                    if lab.training_capture {
+                        if lab.training_watch.has_supports && std::env::var_os("RTS_ML_CAPTURE_WATCH_SUPPORTS").is_some() {
+                            lab.training_watch.show_supports = true;
+                        }
+                        if std::env::var_os("RTS_ML_CAPTURE_WATCH_METRICS").is_some() {
+                            lab.training_watch.command = Some(training::WatchAction::Metrics);
+                        }
+                    }
                     if !keep_camera {
                         scene.view = 1;
                         edit.pan = Vec2::ZERO;
@@ -2656,6 +2669,9 @@ pub fn actions(
                 edit.pitch = 0.0;
             }
             LabAction::Frame => {
+                if lab.watching_training_replay() {
+                    lab.training_watch.show_supports = false;
+                }
                 if lab.constructor.voxel_editing() && lab.training_sample.is_none() {
                     orbit::frame(&mut lab);
                     continue;
@@ -3176,8 +3192,8 @@ fn load_scene(lab: &mut Laboratory) -> Result<(), String> {
 #[allow(clippy::type_complexity)]
 pub fn refresh_attempt_ticks(
     lab: Res<Laboratory>,
-    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node), Without<ui::OptionalCadence>>,
-    mut chips: Query<(&ui::OptionalCadence, &mut Node), Without<ui::AttemptTick>>,
+    mut ticks: Query<(&ui::AttemptTick, &mut BackgroundColor, &mut Node), Without<ui::OptionalWatchAction>>,
+    mut chips: Query<(&ui::OptionalWatchAction, &mut Node), Without<ui::AttemptTick>>,
 ) {
     for (tick, mut color, mut node) in &mut ticks {
         let item = lab.training_watch.ticks.get(tick.0);
@@ -3196,7 +3212,7 @@ pub fn refresh_attempt_ticks(
     for (chip, mut node) in &mut chips {
         let display = if lab
             .training_watch
-            .allows(training::WatchAction::Cadence(chip.0))
+            .allows(chip.0)
         {
             Display::Flex
         } else {
@@ -3311,7 +3327,7 @@ pub fn refresh(
         tools::inspector::refresh(&mut lab, &scene);
     }
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=48) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=49) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3414,7 +3430,7 @@ pub fn refresh(
             42..=43 if battle_ai::active(&lab) => battle_ai::team_caption(&lab, &scene.sim, usize::from(*kind - 42)),
             44 => if decisions { "БОИ ИИ" } else { "ЛАБОРАТОРИЯ" }.into(),
             45 => lab.constructor.experiment.as_ref().map_or_else(String::new, |plan| plan.name.clone()),
-            46..=48 => ui::watch_text(&lab, *kind),
+            46..=49 => ui::watch_text(&lab, *kind),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)
             }

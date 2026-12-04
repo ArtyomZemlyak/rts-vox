@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{TextureDimension, TextureFormat, TextureUsages};
 use bevy::ui::RelativeCursorPosition;
 use serde::Deserialize;
+use sim_core::blast::walking_arenas::EngineSurface;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,19 +34,23 @@ pub(super) const CONTACT: Color = Color::srgb(0.48, 0.90, 0.54);
 pub(super) const PENDING: Color = Color::srgb(0.98, 0.78, 0.42);
 pub(super) const HISTORY_MARK: Color = Color::srgb(0.62, 0.82, 0.68);
 pub(super) use history::COUNT as HISTORY_COUNT;
-pub(super) const SCENARIOS: [&str; 5] = [
+pub(super) const SCENARIOS: [&str; 7] = [
     "Потеря лапы",
     "Кратеры",
     "Ступени",
     "Валуны",
     "Толчок в шаге",
+    "Каньон",
+    "Косогор",
 ];
-const COURSES: [(&str, &str, bool); 5] = [
-    ("soil", "solo", true),
-    ("craters", "solo", false),
-    ("stairs", "solo", false),
-    ("boulders", "solo", false),
-    ("soil", "shove-midswing", false),
+const COURSES: [(EngineSurface, &str, bool); SCENARIOS.len()] = [
+    (EngineSurface::SoilGrass, "solo", true),
+    (EngineSurface::CratersDynamic, "solo", false),
+    (EngineSurface::ConcreteSteelStairs, "solo", false),
+    (EngineSurface::RockyBoulders, "solo", false),
+    (EngineSurface::SoilGrass, "shove-midswing", false),
+    (EngineSurface::SCanyonCauseway, "solo", false),
+    (EngineSurface::CrossSideSlope, "solo", false),
 ];
 pub(super) const WALKERS: [&str; 3] = ["Страйдер", "Паук", "Командир"];
 const WALKER_IDS: [&str; 3] = ["strider", "spider", "commander"];
@@ -102,6 +107,7 @@ pub fn register(app: &mut App) {
 pub(crate) struct CameraMarker {
     slot: usize,
     fitted_height: f32,
+    centre: Vec3,
 }
 
 #[derive(Component)]
@@ -149,6 +155,7 @@ fn camera(commands: &mut Commands, slot: usize) -> Entity {
             CameraMarker {
                 slot,
                 fitted_height: 0.,
+                centre: Vec3::ZERO,
             },
             Camera3d::default(),
             Camera {
@@ -501,7 +508,7 @@ impl Default for Stage {
         Self {
             open: false,
             cameras: None,
-            course: 0,
+            course: 3,
             walker: 0,
             overlay: false,
             displacement: true,
@@ -890,7 +897,7 @@ fn event_reason(reason: &str) -> &str {
 fn run_pair(
     repo: &Path,
     walker: &str,
-    (surface, scenario, leg_loss): (&str, &str, bool),
+    (surface, scenario, leg_loss): (EngineSurface, &str, bool),
     weights: [Option<PathBuf>; 2],
 ) -> Result<Pair, String> {
     let worker = std::env::var_os("RTS_ML_WALKING_LAB")
@@ -911,6 +918,11 @@ fn run_pair(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let ticks = match surface {
+        EngineSurface::SCanyonCauseway | EngineSurface::CrossSideSlope => surface.default_ticks(),
+        _ => 240,
+    }.to_string();
+    let surface = surface.slug();
     let dir = repo
         .join("out/ml-spatial")
         .join(format!("{stamp}-{walker}-{surface}-{scenario}"));
@@ -929,7 +941,7 @@ fn run_pair(
                 "--scenario",
                 scenario,
                 "--ticks",
-                "240",
+                &ticks,
                 "--jobs",
                 "1",
                 "--quiet",
@@ -1097,18 +1109,28 @@ pub fn draw(
             continue;
         }
         let fit = fits[mark.slot];
-        // Keep new goals in frame immediately, then ease back as the pose contracts.
-        let ease = (5. * time.delta_secs()).min(1.);
-        mark.fitted_height = if stage.playing && mark.fitted_height > 0. {
-            fit.height
-                .max(mark.fitted_height + (fit.height - mark.fitted_height) * ease)
+        let smooth = stage.playing && !stage.orbiting && mark.fitted_height > 0.;
+        let ease = 1. - (-8. * time.delta_secs()).exp();
+        mark.centre = if smooth {
+            let shift = (mark.centre - fit.centre) * (1. - ease);
+            let local = rotation.inverse() * shift;
+            let extent = local.y.abs().max(local.x.abs() / aspect[mark.slot].max(0.4));
+            let padding = (fit.height - fit.height / 1.35) * 0.5;
+            // Use the fit's padding for camera lag while keeping the same
+            // scale in both comparison panes.
+            fit.centre + shift * (padding / extent.max(padding)).min(1.)
+        } else {
+            fit.centre
+        };
+        mark.fitted_height = if smooth {
+            (mark.fitted_height + (fit.height - mark.fitted_height) * ease).max(fit.height)
         } else {
             fit.height
         };
         let height = mark.fitted_height * stage.zoom;
         size[mark.slot] = height;
         transform.set_if_neq(
-            Transform::from_translation(fit.centre + eye * 38.).with_rotation(rotation),
+            Transform::from_translation(mark.centre + eye * 38.).with_rotation(rotation),
         );
         if let Projection::Orthographic(ortho) = &mut *projection {
             ortho.scaling_mode = ScalingMode::FixedVertical {

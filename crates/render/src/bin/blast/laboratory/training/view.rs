@@ -1,5 +1,5 @@
 use super::comparison::{self, Metric as CompareMetric, Observation};
-use super::data::{Activity, Entry, Generation, Group, Stage};
+use super::data::{Activity, Entry, Generation, Group, Run, Stage};
 use super::spatial::{self, Control as Motion};
 use super::{Action, NumberField, RunFilter, StopTarget, Tab, Training};
 use crate::panel;
@@ -349,18 +349,20 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
             true,
         );
     });
-    p.spawn(row()).with_children(|p| {
-        number_box(p, t, NumberField::Budget(1), "Поколения");
-        number_box(p, t, NumberField::Budget(2), "Кандидаты");
-    });
-    number_error(p, t, NumberField::Budget(1));
-    number_error(p, t, NumberField::Budget(2));
-    if let Some(field) = t.watch_field() {
+    if t.settings {
         p.spawn(row()).with_children(|p| {
-            text(p, t, "Запись попыток (каждая N-я)", 14., theme::MUTED);
-            number_input(p, t, field);
+            number_box(p, t, NumberField::Budget(1), "Поколения");
+            number_box(p, t, NumberField::Budget(2), "Кандидаты");
         });
-        number_error(p, t, field);
+        number_error(p, t, NumberField::Budget(1));
+        number_error(p, t, NumberField::Budget(2));
+        if let Some(field) = t.watch_field() {
+            p.spawn(row()).with_children(|p| {
+                text(p, t, "Сохранять каждую N-ю попытку", 14., theme::MUTED);
+                number_input(p, t, field);
+            });
+            number_error(p, t, field);
+        }
     }
     p.spawn(row()).with_children(|p| {
         button(
@@ -406,6 +408,10 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
         } else {
             "Готово к запуску"
         };
+        if let Some(campaign) = t.selected_campaign().filter(|_| t.campaign_visible()) {
+            text(p, t, campaign.status, 14., theme::MUTED);
+            return;
+        }
         text(p, t, message, 14., theme::MUTED);
         return;
     }
@@ -447,7 +453,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
             button(
                 p,
                 t,
-                "Смотреть в 3D",
+                "Смотреть записи",
                 Action::BattleWatch(!native),
                 false,
                 true,
@@ -457,13 +463,13 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
             button(
                 p,
                 t,
-                "Биомеханика A/B",
+                "Сравнить опоры",
                 Action::SpatialOpen(None),
                 false,
                 true,
             );
         }
-        button(p, t, "Детали", Action::Details(!expanded), expanded, true);
+        button(p, t, "Метрики", Action::Details(!expanded), expanded, true);
         if expanded && t.configuring() {
             button(p, t, "Настройка", Action::Settings(true), false, true);
         }
@@ -475,7 +481,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
         text(
             p,
             t,
-            "3D откроется после записи первой попытки.",
+            "Первая запись откроется автоматически. Метрики появятся после замеров.",
             14.,
             theme::MUTED,
         );
@@ -577,13 +583,13 @@ pub(super) fn stage_name(stage: &str) -> &str {
     match stage {
         "prepare" => "Подготовка",
         "oracle" => "Примеры",
-        "qat" => "Обучение QAT",
+        "qat" => "Обучение на примерах",
         "arena" => "Начальная оценка",
-        "nav_cma" => "Отбор маршрутов",
-        "league" => "Боевая лига",
-        "pycma_intact" => "Шаги",
-        "pycma_damaged" => "Повреждения",
-        "pycma_joint" => "Совместный отбор",
+        "nav_cma" => "Эволюционный отбор маршрутов",
+        "league" => "Эволюционный отбор в боях",
+        "pycma_intact" => "Эволюционный отбор шагов",
+        "pycma_damaged" => "Отбор при повреждениях",
+        "pycma_joint" => "Совместный отбор шагов",
         "verify" => "Проверка",
         "calibration" => "Смена соперников",
         _ => stage,
@@ -629,8 +635,24 @@ fn metric_name(metric: &str) -> &str {
     }
 }
 
+pub(super) fn latest_metric(run: &Run) -> String {
+    // Display one measured quantity and its phase beside the recording. A
+    // previous phase may be the only one with data while the next starts.
+    let active = run.stages.iter().find(|stage| stage.id == run.active_stage);
+    active.into_iter().chain(run.stages.iter().rev()).find_map(|stage| {
+        ["champion", "population_best", "mean_score", "holdout", "loss", "score"]
+            .into_iter()
+            .find_map(|metric| {
+                let &(step, value) = stage.series.get(metric)?.last()?;
+                Some(format!("{} · {} {:.3} · шаг {}", stage_name(&stage.id), metric_name(metric), value, step))
+            })
+    }).unwrap_or_default()
+}
+
 fn arena_name(id: &str) -> &str {
     match id {
+        "Allied" => "Синие",
+        "Enemy" => "Красные",
         "skirmish_ridge_cover_3v3" => "Гребень с укрытием · 3×3",
         "skirmish_shield_kite_3v3" => "Бой на дистанции под щитами · 3×3",
         "skirmish_walkers_pillars_3v3" => "Ходоки среди колонн · 3×3",
@@ -895,6 +917,7 @@ pub(super) fn draw_details(
     compact: bool,
     short: bool,
     scroll: f32,
+    watching: bool,
 ) -> Option<DetailsPane> {
     let kind = DetailsKind::visible(t)?;
     let height = if short { 71. } else { 79. };
@@ -904,7 +927,12 @@ pub(super) fn draw_details(
             position_type: PositionType::Absolute,
             top: px(DRAWER_TOP),
             right: px(16),
-            width: px(if compact { 520. } else { 600. }),
+            width: px(match (watching, compact) {
+                (true, true) => 350.,
+                (true, false) => 460.,
+                (false, true) => 520.,
+                (false, false) => 600.,
+            }),
             max_height: Val::Vh(height),
             overflow: Overflow::scroll_y(),
             ..box_node(8., 12.)
@@ -934,6 +962,22 @@ pub(super) fn draw_details(
         pane = Some(DetailsPane { kind, overview, content });
     });
     pane
+}
+
+fn campaign_title(item: &super::campaign::Campaign) -> String {
+    let task = match item.goal.split_once(" в rts-vox через измеренные эксперименты.") {
+        Some(("Улучшить battle", _)) => "Боевой ИИ",
+        Some(("Улучшить walking", _)) => "Шаги и опора",
+        Some(("Улучшить navigation", _)) => "Навигация",
+        _ => {
+            let first = item.goal.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or(&item.id);
+            let ending = if first.chars().nth(84).is_some() { "…" } else { "" };
+            let title: String = first.chars().take(84).collect();
+            return format!("{title}{ending}");
+        }
+    };
+    let suffix = item.id.rsplit('-').next().unwrap_or_default();
+    format!("{task} · {suffix}")
 }
 
 fn campaign_list(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -985,7 +1029,7 @@ fn campaign_list(p: &mut ChildSpawnerCommands, t: &Training) {
             button(
                 p,
                 t,
-                format!("[LoopLab] {}\n{}", item.goal, item.status),
+                format!("{}\n{}", campaign_title(item), item.status),
                 Action::CampaignSelect(i),
                 t.campaign_id.as_ref() == Some(&item.id),
                 true,
@@ -1015,8 +1059,11 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
         );
         return;
     };
-    heading(p, t, "Кампания LoopLab");
-    text(p, t, item.goal.as_str(), 14., theme::TEXT);
+    let report_title = t.campaign_details.as_ref()
+        .and_then(|details| details.report.as_ref())
+        .map(|report| report.headline.as_str())
+        .filter(|title| !title.is_empty());
+    heading(p, t, report_title.map_or_else(|| campaign_title(item), str::to_owned));
     let url = t.campaign_url(&item.id).is_some();
     p.spawn(row()).with_children(|p| {
         button(p, t, "Папка", Action::CampaignFolder, false, true);
@@ -1104,7 +1151,7 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
                 button(
                     p,
                     t,
-                    replay.label.as_str(),
+                    clean_watch_label(&replay.label),
                     Action::CampaignReplay(i),
                     false,
                     ready && t.replay_load.is_none(),
@@ -1113,15 +1160,7 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
         });
     }
     if let Some(report) = &details.report {
-        heading(
-            p,
-            t,
-            if report.headline.is_empty() {
-                "Отчёт Loop Lab"
-            } else {
-                &report.headline
-            },
-        );
+        heading(p, t, "Результат");
         let verdict = if report.verdict.is_empty() {
             &report.summary
         } else {
@@ -1150,14 +1189,14 @@ pub(super) fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: boo
     })
     .with_children(|p| {
         p.spawn(row()).with_children(|p| {
-            text(p, t, "3D попытки ходовой", 20., theme::TEXT);
+            text(p, t, "Сравнение опор", 20., theme::TEXT);
             if t.spatial_follow {
                 text(p, t, t.watch_phase(), 14., theme::CYAN);
             } else {
                 text(
                     p,
                     t,
-                    "Одинаковый сценарий · синхронные кадры",
+                    "Контрольный прогон · модель и эталон",
                     14.,
                     theme::MUTED,
                 );
@@ -1198,7 +1237,7 @@ pub(super) fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: boo
             button(
                 p,
                 t,
-                "Следить за итерациями",
+                "Новые версии",
                 Action::SpatialFollow(!t.spatial_follow),
                 t.spatial_follow,
                 t.spatial_follow || t.can_follow_motion(),

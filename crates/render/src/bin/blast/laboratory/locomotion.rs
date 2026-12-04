@@ -1857,7 +1857,30 @@ pub fn ideal_camera_frame(u: &RangeUnit) -> (Vec3, Vec3) {
     (centre + offset, centre)
 }
 
-pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>) {
+pub fn update_camera(mut lab: ResMut<Laboratory>, scene: Res<Scene>, time: Res<Time>) {
+    if lab.watching_training_replay() {
+        let watch = &mut lab.training_watch;
+        if !watch.show_supports {
+            if watch.support_camera.is_some() {
+                watch.support_camera = None;
+            }
+            return;
+        }
+        let walker = scene.sim.units.iter().find(|unit| unit.status.alive && !unit.motion.rigs().is_empty());
+        if let Some(walker) = walker {
+            let (eye, centre) = ideal_camera_frame(walker);
+            let target = Transform::from_translation(eye).looking_at(centre, Vec3::Y);
+            let height = (eye - centre).length() * 0.72;
+            let ease = 1. - (-8. * time.delta_secs()).exp();
+            let (previous, previous_height) = watch.support_camera.unwrap_or((target, height));
+            watch.support_camera = Some((
+                Transform::from_translation(previous.translation.lerp(target.translation, ease))
+                    .with_rotation(previous.rotation.slerp(target.rotation, ease)),
+                previous_height + (height - previous_height) * ease,
+            ));
+        }
+        return;
+    }
     if !lab.active() || !lab.locomotion.follow_camera {
         return;
     }
@@ -1880,19 +1903,21 @@ pub fn draw_gizmos(
     scene: Res<Scene>,
     mut gizmos: Gizmos,
 ) {
-    if !lab.active() || !lab.locomotion.any_xray() {
+    let replay = lab.watching_training_replay();
+    let active = if replay { lab.training_watch.show_supports } else { lab.locomotion.any_xray() };
+    if !lab.active() || !active {
         return;
     }
 
     let focused = focused_unit_index(&lab.locomotion, &scene.sim);
-    let show_skeleton = lab.locomotion.xray_skeleton;
-    let show_support = lab.locomotion.xray_support;
-    let show_sensors = lab.locomotion.xray_sensors;
-    let show_bounds = lab.locomotion.xray_bounds_path;
-    let only_focus = lab.locomotion.focus_actor;
+    let show_skeleton = replay || lab.locomotion.xray_skeleton;
+    let show_support = replay || lab.locomotion.xray_support;
+    let show_sensors = !replay && lab.locomotion.xray_sensors;
+    let show_bounds = !replay && lab.locomotion.xray_bounds_path;
+    let only_focus = if replay { None } else { lab.locomotion.focus_actor };
 
     for (idx, u) in scene.sim.units.iter().enumerate() {
-        if !u.status.alive {
+        if !u.status.alive || replay && u.motion.rigs().is_empty() {
             continue;
         }
         if let Some(sel) = only_focus {

@@ -183,6 +183,16 @@ impl Laboratory {
         projection: &mut Projection,
         aspect: f32,
     ) -> bool {
+        if self.watching_training_replay() && self.training_watch.show_supports {
+            if let Some((pose, height)) = self.training_watch.support_camera {
+                *transform = pose;
+                *projection = Projection::Orthographic(OrthographicProjection {
+                    scaling_mode: bevy::camera::ScalingMode::FixedVertical { viewport_height: height },
+                    ..OrthographicProjection::default_3d()
+                });
+                return true;
+            }
+        }
         if !self.flying() {
             return false;
         }

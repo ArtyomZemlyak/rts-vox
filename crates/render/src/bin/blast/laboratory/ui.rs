@@ -79,7 +79,7 @@ pub(crate) struct WatchButton;
 pub(crate) struct AttemptTick(pub usize);
 
 #[derive(Component)]
-pub(crate) struct OptionalCadence(pub training::WatchCadence);
+pub(crate) struct OptionalWatchAction(pub training::WatchAction);
 #[derive(Component)]
 pub(crate) struct CompactStrip;
 #[derive(Component)]
@@ -1120,6 +1120,7 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     crate::ui_layout::FixedContentBox,
                 ));
             });
+            label(p, &font(&f, 13.), "", Some(49));
             p.spawn(Node {
                 height: px(12),
                 column_gap: px(2),
@@ -1157,11 +1158,11 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                     &[
                         ("‹", LabAction::Watch(Previous)),
                         ("›", LabAction::Watch(Next)),
-                        ("Вживую", LabAction::Watch(Follow)),
+                        ("Следить", LabAction::Watch(Follow)),
                     ],
                     &[
                         ("Все", LabAction::Watch(Cadence(All))),
-                        ("10-я", LabAction::Watch(Cadence(Every(10)))),
+                        ("Каждая 10-я", LabAction::Watch(Cadence(Every(10)))),
                         ("Лучшие", LabAction::Watch(Cadence(Leaders))),
                         ("Лига", LabAction::Watch(Cadence(League))),
                         ("Проверки", LabAction::Watch(Cadence(Checks))),
@@ -1173,8 +1174,10 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                         ("4×", LabAction::TimeScale(4000)),
                     ],
                     &[
+                        ("Метрики", LabAction::Watch(Metrics)),
+                        ("Опоры", LabAction::Watch(Supports)),
                         ("Общий вид", LabAction::Frame),
-                        ("Обучение · F9", LabAction::Training),
+                        ("Лаборатория · F9", LabAction::Training),
                     ],
                 ];
                 for group in groups {
@@ -1200,8 +1203,8 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
                                 BackgroundColor(theme::BUTTON),
                                 BorderColor::all(theme::FRAME),
                             ));
-                            if let LabAction::Watch(Cadence(cadence @ (League | Checks))) = action {
-                                button.insert(OptionalCadence(cadence));
+                            if let LabAction::Watch(optional @ (Cadence(_) | Supports | Follow)) = action {
+                                button.insert(OptionalWatchAction(optional));
                             }
                             button.with_children(|p| {
                                 let mut text = p.spawn((
@@ -1335,6 +1338,13 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
 }
 
 pub fn selected(lab: &Laboratory, a: LabAction) -> bool {
+    match a {
+        LabAction::Watch(training::WatchAction::Metrics) => {
+            return lab.training_open && lab.training_watch.show_metrics;
+        }
+        LabAction::Watch(training::WatchAction::Supports) => return lab.training_watch.show_supports,
+        _ => {}
+    }
     if let LabAction::Watch(training::WatchAction::Cadence(cadence)) = a {
         if lab.training_watch.archived {
             return cadence == training::WatchCadence::Checks;
@@ -1884,12 +1894,12 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             state.phase.clone()
         };
-        let detail = if sample.archived() || !state.error.is_empty() {
+        let detail = if sample.archived() || !state.live_run || !state.error.is_empty() {
             detail
         } else if sample.follow {
-            format!("Вживую · {detail}")
+            format!("Следим за новыми записями · {detail}")
         } else {
-            format!("Закреплено · L — к живому · {detail}")
+            format!("Выбрана вручную · {detail}")
         };
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)
@@ -1899,12 +1909,18 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
     }
     match label {
         46 if state.current > 0 => format!(
-            "Попытка {} / {} · {}",
+            "{} {} / {} · {}",
+            if sample.archived() { "Проверка" } else if sample.league { "Матч лиги" } else { "Учебная запись" },
             state.current,
             state.total,
             training::clean_watch_label(&sample.label)
         ),
         46 => training::clean_watch_label(&sample.label),
+        49 if state.show_supports && state.has_supports => {
+            let legend = "Зелёный — опора · Голубой — перенос · Оранжевый — цель шага";
+            if state.metric.is_empty() { legend.into() } else { format!("{}   |   {legend}", state.metric) }
+        }
+        49 => state.metric.clone(),
         48 => match (lab.replay.target, lab.replay.bounds()) {
             (None, Some((start, end))) if !lab.replay.recording => {
                 format!(
