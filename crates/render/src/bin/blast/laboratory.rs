@@ -426,6 +426,13 @@ pub struct Laboratory {
     pub locomotion: locomotion::State,
     battle_ai: battle_ai::State,
 }
+pub(super) struct TrainingWatchState {
+    pub clip: usize,
+    pub total: usize,
+    pub skipped: usize,
+    pub ticks: (u32, u32),
+}
+
 impl Laboratory {
     pub fn time_scale(&self) -> f32 {
         self.locomotion.time_scale()
@@ -496,9 +503,14 @@ impl Laboratory {
     pub fn active(&self) -> bool {
         self.saved.is_some()
     }
-    pub(super) fn watch_acceptance(&self) -> Option<(usize, (u32, u32))> {
+    pub(super) fn watch_acceptance(&self) -> Option<TrainingWatchState> {
         self.training_sample.as_ref()?;
-        Some((self.training_watch.current, self.replay.bounds()?))
+        Some(TrainingWatchState {
+            clip: self.training_watch.current,
+            total: self.training_watch.total,
+            skipped: self.training_watch.skipped,
+            ticks: self.replay.bounds()?,
+        })
     }
     pub fn play_loaded_recording(&mut self, path: &str, sim: &BlastRange) -> Result<(), String> {
         self.replay.play_loaded(std::path::Path::new(path), sim)

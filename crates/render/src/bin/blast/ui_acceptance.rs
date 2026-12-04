@@ -140,7 +140,7 @@ enum TrainingWatchCheck {
     Wait,
     Drag(Option<f64>),
     Seek(u32),
-    Next,
+    Next { expected_clip: usize, expected_skipped: usize },
     Finish(f64),
 }
 
@@ -164,14 +164,15 @@ fn drive_training_watch(
     let start = *a.start.get_or_insert(now);
     assert!(now - start < 175., "training watch acceptance timed out");
     mouse.clear();
-    let Some((clip, (first, last))) = lab.watch_acceptance() else { return };
+    let Some(watch) = lab.watch_acceptance() else { return };
+    let laboratory::TrainingWatchState { clip, total, skipped, ticks: (first, last) } = watch;
     let Some((node, transform)) = tracks.iter().find(|(node, _)| node.size().cmpgt(Vec2::ZERO).all()) else {
         return;
     };
     let scale = window.scale_factor();
     let point = |x, y| transform.transform_point2(node.size() * Vec2::new(x, y)) / scale;
     match &mut *check {
-        TrainingWatchCheck::Wait if clip == 1 && scene.sim.tick > first && scene.sim.tick < last => {
+        TrainingWatchCheck::Wait if clip == 1 && total > 1 && scene.sim.tick > first && scene.sim.tick < last => {
             virtual_cursor(&mut a, window.bypass_change_detection(), point(-0.25, 0.));
             mouse.press(MouseButton::Left);
             *check = TrainingWatchCheck::Drag(None);
@@ -196,11 +197,17 @@ fn drive_training_watch(
                 commands.spawn(Screenshot::primary_window())
                     .observe(save_to_disk(format!("{dir}/seek.png")));
                 keys.press(KeyCode::Space);
-                *check = TrainingWatchCheck::Next;
+                let expected_clip = if total.saturating_sub(clip) > 2 { total } else { clip + 1 };
+                *check = TrainingWatchCheck::Next {
+                    expected_clip,
+                    expected_skipped: skipped + expected_clip - clip - 1,
+                };
             }
         }
-        TrainingWatchCheck::Next if clip == 2 => {
-            println!("TRAINING_WATCH_ADVANCE clip={clip}");
+        TrainingWatchCheck::Next { expected_clip, expected_skipped } if clip > 1 => {
+            assert_eq!(clip, *expected_clip, "autoplay selected the wrong recording");
+            assert_eq!(skipped, *expected_skipped, "autoplay reported the wrong skip count");
+            println!("TRAINING_WATCH_ADVANCE clip={clip} skipped={skipped}");
             *check = TrainingWatchCheck::Finish(now + 0.5);
         }
         TrainingWatchCheck::Finish(deadline) if now >= *deadline => {
