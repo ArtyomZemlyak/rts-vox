@@ -1285,6 +1285,16 @@ struct WindowIndex {
     reciprocal: [u64; 3],
     wrapped_origin: [usize; 3],
 }
+
+#[derive(Default)]
+struct WindowRow {
+    start: usize,
+    end: usize,
+    column_base: usize,
+    world_y: i32,
+    world_z: i32,
+}
+
 impl WindowIndex {
     fn new(window: TerrainWindow) -> Self {
         Self {
@@ -1345,13 +1355,17 @@ impl WindowIndex {
         self.window.origin[axis] + offset as i32
     }
 
-    #[inline]
-    fn position(&self, index: usize) -> [i32; 3] {
-        let wrapped = self.storage_coords(index);
-        if wrapped[2] >= self.window.dims[2] as usize {
-            return self.window.position(index);
+    fn row(&self, cell: usize) -> WindowRow {
+        let [x, y, z] = self.storage_coords(cell);
+        let width = self.window.dims[0] as usize;
+        let start = cell - x;
+        WindowRow {
+            start,
+            end: start + width,
+            column_base: z * width,
+            world_y: self.world_coord(1, y),
+            world_z: self.world_coord(2, z),
         }
-        std::array::from_fn(|axis| self.world_coord(axis, wrapped[axis]))
     }
 }
 fn new_occupied(u: &RangeUnit, index: &WindowIndex, packed: bool) -> Occupied {
@@ -1585,14 +1599,20 @@ pub(super) fn finish_occupancy(
     let words = Arc::make_mut(&mut gas.terrain_words);
     let tops = &mut gas.terrain_column_top;
     let index = WindowIndex::new(window);
+    // The mask merge visits ascending addresses. A whole row shares its
+    // world Y/Z and column-top offset even when the window wraps in X.
+    let mut row = WindowRow::default();
     packed::visit_changes(&v.occupied, &next, shifted, |i, occupied| {
+        if i >= row.end {
+            row = index.row(i);
+        }
+        let x = i - row.start;
         let m = if occupied {
-            let [x, y, z] = index.storage_coords(i);
-            let slot = x + z * window.dims[0] as usize;
-            tops[slot] = tops[slot].max((index.world_coord(1, y) + 1) as u16);
+            let top = &mut tops[row.column_base + x];
+            *top = (*top).max((row.world_y + 1) as u16);
             15
         } else {
-            let p = index.position(i);
+            let p = [index.world_coord(0, x), row.world_y, row.world_z];
             surface_material(sim, p, sim_core::blast::material(&sim.world, p))
         };
         let shift = (i % 8) * 4;
@@ -2420,11 +2440,17 @@ mod tests {
                             index.storage_coords(cell),
                             [cell % nx, cell / nx % ny, cell / nx / ny],
                         );
-                        assert_eq!(
-                            index.position(cell),
-                            window.position(cell),
-                            "origin={origin:?}, dims={dims:?}, cell={cell}",
-                        );
+                        if cell < volume {
+                            let row = index.row(cell);
+                            let x = cell - row.start;
+                            assert_eq!(row.end - row.start, nx);
+                            assert_eq!(row.column_base + x, cell % nx + cell / (nx * ny) * nx);
+                            assert_eq!(
+                                [index.world_coord(0, x), row.world_y, row.world_z],
+                                window.position(cell),
+                                "origin={origin:?}, dims={dims:?}, cell={cell}",
+                            );
+                        }
                     }
                 }
                 for x in [
