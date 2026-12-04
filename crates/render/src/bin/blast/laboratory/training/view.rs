@@ -410,7 +410,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
         let (state, color) = status(t);
         text(p, t, state, 14., color);
         if let Some(node) = t.watch_node {
-            text(p, t, format!("Узел LoopLab №{node}"), 14., theme::MUTED);
+            text(p, t, format!("Узел LoopLab №{} · попытка {}", node.node, node.attempt.saturating_add(1)), 14., theme::MUTED);
         }
     });
     p.spawn((

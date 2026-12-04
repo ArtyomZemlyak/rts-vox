@@ -32,9 +32,10 @@ pub(super) struct Details {
     pub more_replays: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 pub(super) struct NodeAttempt {
     pub node: u64,
+    #[serde(default)]
     pub attempt: u64,
 }
 
@@ -49,6 +50,7 @@ pub(super) struct Report {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReplayArtifact {
     pub node: u64,
+    pub attempt: u64,
     pub label: String,
     pub wire_checksum: Option<u64>,
     pub sha256: Option<[u8; 32]>,
@@ -143,6 +145,7 @@ fn node_replays(
             .then_some(manifest)
     })();
     let publication_id = evaluated.publication_id.clone();
+    let attempt = evaluated.attempt;
     let sealed = publication_id.is_some();
     let hashed_manifest = evaluated.manifest_sha256.is_some();
     manifest
@@ -168,6 +171,7 @@ fn node_replays(
             artifact_file(&root, &artifact.path)?;
             Some(ReplayArtifact {
                 node,
+                attempt,
                 label: format!("№{node} · {}", text(&artifact.label, 100)),
                 root: root.canonicalize().ok()?,
                 relative_path: artifact.path,
@@ -281,7 +285,7 @@ pub(super) fn list(root: &Path, repo: Option<&Path>) -> io::Result<Vec<Campaign>
         .collect())
 }
 
-pub(super) fn latest_run(root: &Path) -> Option<(u64, PathBuf)> {
+pub(super) fn latest_run(root: &Path) -> Option<(NodeAttempt, PathBuf)> {
     fs::read_dir(root.join("nodes"))
         .ok()?
         .flatten()
@@ -300,7 +304,21 @@ pub(super) fn latest_run(root: &Path) -> Option<(u64, PathBuf)> {
                 return None;
             }
             // Every started fit publishes run.json before writing its first sample.
-            Some((number, path)).filter(|(_, path)| path.join("run.json").is_file())
+            if !path.join("run.json").is_file() {
+                return None;
+            }
+            let sidecar = path.join("looplab.json");
+            let identity = match regular_file(&sidecar) {
+                Ok(file) => {
+                    let identity: NodeAttempt = serde_json::from_reader(file.take(8192)).ok()?;
+                    (identity.node == number).then_some(identity)?
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    NodeAttempt { node: number, attempt: 0 }
+                }
+                Err(_) => return None,
+            };
+            Some((identity, path))
         })
         .max_by_key(|(number, path)| {
             let recent = ["runner.heartbeat", "events.jsonl"]

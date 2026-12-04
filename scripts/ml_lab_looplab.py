@@ -219,14 +219,57 @@ def start_task(composite, api, *, task: dict, key: str, settings: dict, dry_run:
     return result
 
 
+def fit_attempt(workspace: Path, node_dir: Path | None) -> int | None:
+    eval_workdir = os.environ.get("LOOPLAB_EVAL_WORKDIR")
+    if node_dir != workspace or not eval_workdir or Path(eval_workdir).resolve() != workspace:
+        return None
+    receipt = workspace / ".looplab-metrics-attempt.json"
+    if not receipt.is_file() or receipt.is_symlink():
+        return None
+    with receipt.open("rb") as stream:
+        payload = stream.read(8193)
+    if len(payload) > 8192:
+        raise engine.ExperimentError("Слишком большой номер попытки LoopLab")
+    attempt = json.loads(payload)["attempt"]
+    if type(attempt) is not int or attempt < 0:
+        raise engine.ExperimentError("Некорректный номер попытки LoopLab")
+    return attempt
+
+
+def prepare_fit_directory(run_dir: Path, metadata: dict) -> None:
+    attempt = metadata.get("attempt")
+    if attempt is not None:
+        request = run_dir.with_name(f".rts-fit-attempt-{attempt}")
+        try:
+            request.touch(exist_ok=False)
+        except FileExistsError as error:
+            raise engine.ExperimentError(f"Выполнение попытки LoopLab {attempt} уже запрашивалось") from error
+    if not run_dir.exists() and not run_dir.is_symlink():
+        return
+    if not attempt or run_dir.is_symlink() or not run_dir.is_dir():
+        raise engine.ExperimentError("ml-run уже существует; требуется новая попытка LoopLab")
+    sidecar = run_dir / "looplab.json"
+    if sidecar.is_file():
+        previous = read_json(sidecar)
+        prior_attempt = previous.get("attempt", 0)
+        if (previous.get("campaign") != metadata["campaign"] or previous.get("node") != metadata["node"]
+                or type(prior_attempt) is not int or not 0 <= prior_attempt < attempt):
+            raise engine.ExperimentError("Существующий ml-run не относится к предыдущей попытке этого узла")
+        archive = run_dir.with_name(f"ml-run-attempt-{prior_attempt}")
+    else:
+        # A stopped fit may have created its directory before publishing the metadata.
+        archive = run_dir.with_name(f"ml-run-before-attempt-{attempt}")
+    if archive.exists() or archive.is_symlink():
+        raise engine.ExperimentError(f"Архив попытки уже существует: {archive.name}")
+    run_dir.rename(archive)
+
+
 def fit(args, repo_root: Path | None = None) -> dict:
     workspace = Path.cwd().resolve()
     workdir = (workspace / repo_root).resolve() if repo_root else workspace
     resolved = engine.normalize_experiment(engine.load_experiment(args.experiment), engine.load_catalog())
     entry = engine.load_catalog()[resolved["trainer"]]
     run_dir = workspace / "ml-run"
-    if run_dir.exists():
-        raise engine.ExperimentError("ml-run уже существует; не перезапускаю обучение поверх старого артефакта")
     mounted_worker = worker_path(workspace, entry)
     if args.worker is not None:
         worker = args.worker
@@ -258,6 +301,9 @@ def fit(args, repo_root: Path | None = None) -> dict:
         metadata.update(campaign=node_dir.parent.parent.name, node=int(node_dir.name[5:]))
     if value := os.environ.get("LOOPLAB_EVAL_WORKDIR"):
         metadata["eval_workdir"] = value
+    if (attempt := fit_attempt(workspace, node_dir)) is not None:
+        metadata["attempt"] = attempt
+    prepare_fit_directory(run_dir, metadata)
     env = dict(os.environ)
     if metadata:
         env["RTS_ML_LOOPLAB_METADATA"] = json.dumps(metadata)

@@ -265,6 +265,38 @@ class LoopLabSidecarTests(unittest.TestCase):
 
 
 class LoopLabFitTests(unittest.TestCase):
+    def test_looplab_retry_preserves_previous_run_and_keeps_model_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = (Path(temporary) / "campaign" / "nodes" / "node_0").resolve()
+            root.mkdir(parents=True)
+            config = root / "experiment.json"
+            config.write_text(json.dumps({"trainer": "battle"}))
+            worker = bridge.worker_path(root, engine.load_catalog()["battle"])
+            worker.write_text("fixed worker")
+            args = argparse.Namespace(experiment=config, worker=None)
+            marker = root / ".looplab-metrics-attempt.json"
+
+            def fake_run(command, cwd, check, env):
+                run = root / "ml-run"
+                run.mkdir()
+                metadata = json.loads(env["RTS_ML_LOOPLAB_METADATA"])
+                (run / "looplab.json").write_text(json.dumps(metadata), encoding="utf-8")
+                (run / "model.ron").write_text(str(metadata["attempt"]), encoding="utf-8")
+                return subprocess.CompletedProcess(command, 0)
+
+            with mock.patch.object(Path, "cwd", return_value=root), mock.patch.dict(
+                os.environ, {"LOOPLAB_EVAL_WORKDIR": str(root)}
+            ), mock.patch.object(bridge.subprocess, "run", side_effect=fake_run) as trainer:
+                marker.write_text('{"attempt":0}', encoding="utf-8")
+                self.assertEqual(bridge.fit(args)["model"], "ml-run/model.ron")
+                marker.write_text('{"attempt":1}', encoding="utf-8")
+                self.assertEqual(bridge.fit(args)["model"], "ml-run/model.ron")
+                with self.assertRaises(engine.ExperimentError):
+                    bridge.fit(args)
+                self.assertEqual(trainer.call_count, 2)
+            self.assertEqual((root / "ml-run-attempt-0" / "model.ron").read_text(), "0")
+            self.assertEqual((root / "ml-run" / "model.ron").read_text(), "1")
+
     def test_named_editable_fits_with_the_workspace_worker_and_publishes_to_the_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = (Path(temporary) / "campaign" / "nodes" / "node_10").resolve()
