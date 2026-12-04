@@ -41,9 +41,10 @@ pub struct Visual {
     previous_arms: Vec<Option<[Transform; 20]>>,
     previous_siege_pitches: Vec<i32>,
     gun_head: Option<(Quat, Vec3)>,
-    occupied: Vec<usize>,
+    occupied: Vec<packed::Word>,
     /// Reuse the merged occupancy allocation from the previous tick.
-    scratch: Vec<usize>,
+    scratch: Vec<packed::Word>,
+    sort_cells: Vec<usize>,
     sort_scratch: Vec<usize>,
     sort_counts: Vec<usize>,
     union_scratch: packed::Scratch,
@@ -450,6 +451,7 @@ pub fn reset(v: &mut Visual) {
         gpu_fragments: v.gpu_fragments,
         occupied: std::mem::take(&mut v.occupied),
         scratch: std::mem::take(&mut v.scratch),
+        sort_cells: std::mem::take(&mut v.sort_cells),
         sort_scratch: std::mem::take(&mut v.sort_scratch),
         sort_counts: std::mem::take(&mut v.sort_counts),
         union_scratch: std::mem::take(&mut v.union_scratch),
@@ -1069,7 +1071,7 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
     // An initialized clip can legitimately contain no actors. Re-enumerating
     // the whole army on every such tick makes empty camera sectors expensive.
     if v.window.is_none() && v.occupied.is_empty() {
-        v.occupied = cells(sim, window);
+        packed::pack_sorted(&cells(sim, window), &mut v.occupied);
     }
 }
 /// World cells the bodies occupy, for the terrain's shadow rays: the root
@@ -1275,14 +1277,6 @@ fn sort_unique_cells(values: &mut Vec<usize>, scratch: &mut Vec<usize>, counts: 
     radix_pass(scratch, values, counts, 16);
     values.dedup();
 }
-fn cached_cells(sim: &BlastRange, window: &TerrainWindow, visual: &mut Visual) -> Vec<usize> {
-    cached_cells_in(
-        sim,
-        window,
-        visual,
-        bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
-    )
-}
 /// A batch maps many voxels through one immutable window. The floor reciprocal
 /// underestimates u32 division by at most one, so one remainder correction
 /// exactly reproduces `%`, including non-power-of-two dimensions.
@@ -1460,12 +1454,12 @@ fn update_occupied(
     old.revision = u.revision;
     changed
 }
-fn cached_cells_in(
+fn cached_words(
     sim: &BlastRange,
     window: &TerrainWindow,
     visual: &mut Visual,
     pool: Option<&bevy::tasks::TaskPool>,
-) -> Vec<usize> {
+) -> Vec<packed::Word> {
     let index = WindowIndex::new(*window);
     let previous_window = visual.window;
     let actor_count = sim.units.len() + usize::from(!sim.battle_mode());
@@ -1529,15 +1523,21 @@ fn cached_cells_in(
             &mut visual.union_scratch,
         );
     } else {
+        visual.sort_cells.clear();
         for cached in &visual.cached {
-            next.extend_from_slice(&cached.cells);
+            visual.sort_cells.extend_from_slice(&cached.cells);
         }
-        sort_unique_cells(&mut next, &mut visual.sort_scratch, &mut visual.sort_counts);
+        sort_unique_cells(
+            &mut visual.sort_cells,
+            &mut visual.sort_scratch,
+            &mut visual.sort_counts,
+        );
+        packed::pack_sorted(&visual.sort_cells, &mut next);
     }
     next
 }
 pub(super) struct PreparedOccupancy {
-    next: Vec<usize>,
+    next: Vec<packed::Word>,
     shifted: bool,
 }
 
@@ -1547,7 +1547,12 @@ pub(super) fn prepare_occupancy(
     v: &mut Visual,
 ) -> PreparedOccupancy {
     let shifted = v.window != Some(window);
-    let next = cached_cells(sim, &window, v);
+    let next = cached_words(
+        sim,
+        &window,
+        v,
+        bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
+    );
     PreparedOccupancy { next, shifted }
 }
 
@@ -1580,12 +1585,16 @@ pub(super) fn finish_occupancy(
     let words = Arc::make_mut(&mut gas.terrain_words);
     let tops = &mut gas.terrain_column_top;
     let index = WindowIndex::new(window);
-    let mut set = |i: usize, m: u32| {
-        if m == 15 {
+    packed::visit_changes(&v.occupied, &next, shifted, |i, occupied| {
+        let m = if occupied {
             let [x, y, z] = index.storage_coords(i);
             let slot = x + z * window.dims[0] as usize;
             tops[slot] = tops[slot].max((index.world_coord(1, y) + 1) as u16);
-        }
+            15
+        } else {
+            let p = index.position(i);
+            surface_material(sim, p, sim_core::blast::material(&sim.world, p))
+        };
         let shift = (i % 8) * 4;
         let word = &mut words[i / 8];
         let new = (*word & !(15 << shift)) | (m << shift);
@@ -1593,34 +1602,9 @@ pub(super) fn finish_occupancy(
             return;
         }
         *word = new;
-        // The merge below visits the sorted union of old/new cells. Changed
-        // word indices are therefore already ordered, including duplicates.
+        // Changed addresses are already ordered, including duplicates.
         append_dirty_word(&mut spans, i / 8);
-    };
-    // Both lists are sorted sets. Interior cells shared by the old and new
-    // pose need neither a material lookup nor a GPU upload.
-    let (mut old, mut new) = (0, 0);
-    while old < v.occupied.len() || new < next.len() {
-        let a = v.occupied.get(old).copied().unwrap_or(usize::MAX);
-        let b = next.get(new).copied().unwrap_or(usize::MAX);
-        if a == b {
-            if shifted {
-                set(b, 15);
-            }
-            old += 1;
-            new += 1;
-        } else if a < b {
-            let p = index.position(a);
-            set(
-                a,
-                surface_material(sim, p, sim_core::blast::material(&sim.world, p)),
-            );
-            old += 1;
-        } else {
-            set(b, 15);
-            new += 1;
-        }
-    }
+    });
     gas.terrain_dirty.extend(spans);
     gas.terrain_revision += 1;
     v.scratch = std::mem::replace(&mut v.occupied, next);
@@ -2360,6 +2344,18 @@ pub fn gun_segments(scene: &Scene, v: &Visual, p: Pose) -> Vec<Transform> {
 mod tests {
     use super::*;
 
+    fn cached_cells(sim: &BlastRange, window: &TerrainWindow, visual: &mut Visual) -> Vec<usize> {
+        let next = cached_words(
+            sim,
+            window,
+            visual,
+            bevy::tasks::ComputeTaskPool::try_get().map(|pool| &**pool),
+        );
+        let cells = packed::cells(&next);
+        visual.scratch = next;
+        cells
+    }
+
     #[test]
     fn siege_barrel_picture_matches_physical_mount_and_keeps_the_deck_level() {
         let mut u = RangeUnit::of_kind(RangeUnitKind::ArtilleryTurretT3, [200, 16, 200]);
@@ -2695,10 +2691,10 @@ mod tests {
                         .push(RangeUnit::of_kind(RangeUnitKind::Spider, [210, 16, 340])),
                     _ => {}
                 }
-                let reference = cached_cells_in(&sim, &window, &mut serial, None);
-                let result = cached_cells_in(&sim, &window, &mut parallel, Some(&pool));
+                let reference = cached_words(&sim, &window, &mut serial, None);
+                let result = cached_words(&sim, &window, &mut parallel, Some(&pool));
                 assert_eq!(result, reference, "workers={workers} stage={stage}");
-                assert_eq!(result, cells(&sim, &window));
+                assert_eq!(packed::cells(&result), cells(&sim, &window));
                 let canonical = |cache: &Occupied| {
                     let mut cache = cache.clone();
                     packed::pack(&mut cache.cells, &mut cache.words);
@@ -2733,8 +2729,8 @@ mod tests {
             let result = pool.scope(|scope| {
                 scope.spawn(async {
                     let mut visual = Visual::default();
-                    cached_cells_in(&sim, &window, &mut visual, Some(&pool));
-                    cached_cells_in(&sim, &window, &mut visual, Some(&pool))
+                    cached_words(&sim, &window, &mut visual, Some(&pool));
+                    packed::cells(&cached_words(&sim, &window, &mut visual, Some(&pool)))
                 });
             });
             assert_eq!(result, [expected]);
@@ -2766,8 +2762,8 @@ mod tests {
                 sim.units[1].body.vol.cols.fill(0);
                 sim.units[1].revision += 1;
             }
-            let result = cached_cells_in(&sim, &window, &mut visual, pool.map(|i| &pools[i]));
-            assert_eq!(result, cells(&sim, &window), "mode change {step}");
+            let result = cached_words(&sim, &window, &mut visual, pool.map(|i| &pools[i]));
+            assert_eq!(packed::cells(&result), cells(&sim, &window), "mode change {step}");
             visual.scratch = std::mem::replace(&mut visual.occupied, result);
         }
     }
@@ -2787,7 +2783,7 @@ mod tests {
             });
             let mut sim = occupancy_roster(60);
             let mut visual = Visual::default();
-            cached_cells_in(&sim, &window, &mut visual, pool.as_ref());
+            cached_words(&sim, &window, &mut visual, pool.as_ref());
             let mut times = Vec::new();
             for tick in 0..120 {
                 for (i, u) in sim.units.iter_mut().enumerate() {
@@ -2795,7 +2791,7 @@ mod tests {
                     u.update_pose((tick * 173) % fx::angle::FULL);
                 }
                 let start = std::time::Instant::now();
-                let next = cached_cells_in(&sim, &window, &mut visual, pool.as_ref());
+                let next = cached_words(&sim, &window, &mut visual, pool.as_ref());
                 times.push(start.elapsed().as_micros());
                 visual.scratch = std::mem::replace(&mut visual.occupied, next);
             }
@@ -2805,7 +2801,7 @@ mod tests {
                 "OCCUPANCY workers={workers} mean_us={mean} p50_us={} p99_us={} cells={} cached_cells={} packed_words={}",
                 times[60],
                 times[118],
-                visual.occupied.len(),
+                visual.occupied.iter().map(|(_, mask)| mask.count_ones() as usize).sum::<usize>(),
                 visual.cached.iter().map(|c| c.cells.len()).sum::<usize>(),
                 visual.cached.iter().map(|c| c.words.len()).sum::<usize>(),
             );
@@ -3054,10 +3050,8 @@ mod tests {
         let mut gas = GasInput::default();
         gas.terrain_words = Arc::new(vec![0; window.words()]);
         write_window(&sim, &mut gas, window, None);
-        let mut visual = Visual {
-            occupied: cells(&sim, &window),
-            ..default()
-        };
+        let mut visual = Visual::default();
+        packed::pack_sorted(&cells(&sim, &window), &mut visual.occupied);
         for _ in 0..8 {
             sim.step();
             occupancy(&sim, &mut gas, &mut visual);

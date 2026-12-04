@@ -2,9 +2,11 @@
 //! the caller merges masks rather than sorting every duplicate voxel again.
 use std::{cmp::Reverse, collections::BinaryHeap};
 
+pub(super) type Word = (usize, u64);
+
 #[derive(Default)]
 pub(super) struct Scratch {
-    parts: Vec<Vec<usize>>,
+    parts: Vec<Vec<Word>>,
 }
 
 /// Split by input work, rather than by world distance: formations can occupy
@@ -41,7 +43,7 @@ fn boundaries(actors: &[&[(usize, u64)]], count: usize) -> Vec<usize> {
 
 pub(super) fn union_in<'a>(
     actors: impl Iterator<Item = &'a [(usize, u64)]>,
-    out: &mut Vec<usize>,
+    out: &mut Vec<Word>,
     pool: Option<&bevy::tasks::TaskPool>,
     scratch: &mut Scratch,
 ) {
@@ -56,7 +58,7 @@ pub(super) fn union_in<'a>(
 
 fn parallel_union(
     actors: &[&[(usize, u64)]],
-    out: &mut Vec<usize>,
+    out: &mut Vec<Word>,
     pool: &bevy::tasks::TaskPool,
     scratch: &mut Scratch,
 ) {
@@ -78,7 +80,7 @@ fn parallel_union(
             });
         }
     });
-    // ECS/GPU publication stays on the caller, in the original cell order.
+    // ECS/GPU publication stays on the caller, in address order.
     for part in &scratch.parts {
         out.extend_from_slice(part);
     }
@@ -88,7 +90,11 @@ pub(super) fn pack(cells: &mut Vec<usize>, words: &mut Vec<(usize, u64)>) {
     cells.sort_unstable();
     cells.dedup();
     words.clear();
-    for &cell in cells.iter() {
+    pack_sorted(cells, words);
+}
+
+pub(super) fn pack_sorted(cells: &[usize], words: &mut Vec<Word>) {
+    for &cell in cells {
         let index = cell / 64;
         let bit = 1u64 << (cell % 64);
         if let Some((_, mask)) = words.last_mut().filter(|(last, _)| *last == index) {
@@ -99,7 +105,7 @@ pub(super) fn pack(cells: &mut Vec<usize>, words: &mut Vec<(usize, u64)>) {
     }
 }
 
-pub(super) fn union<'a>(actors: impl Iterator<Item = &'a [(usize, u64)]>, out: &mut Vec<usize>) {
+fn union<'a>(actors: impl Iterator<Item = &'a [(usize, u64)]>, out: &mut Vec<Word>) {
     let actors: Vec<_> = actors.collect();
     let mut heads = BinaryHeap::with_capacity(actors.len());
     for (actor, words) in actors.iter().enumerate() {
@@ -109,17 +115,10 @@ pub(super) fn union<'a>(actors: impl Iterator<Item = &'a [(usize, u64)]>, out: &
     }
     let mut current = None;
     let mut bits = 0;
-    let emit = |word: usize, mut bits: u64, out: &mut Vec<usize>| {
-        while bits != 0 {
-            let bit = bits.trailing_zeros() as usize;
-            bits &= bits - 1;
-            out.push(word * 64 + bit);
-        }
-    };
     while let Some(Reverse((word, actor, cursor))) = heads.pop() {
         if current != Some(word) {
             if let Some(previous) = current {
-                emit(previous, bits, out);
+                out.push((previous, bits));
             }
             current = Some(word);
             bits = 0;
@@ -130,8 +129,50 @@ pub(super) fn union<'a>(actors: impl Iterator<Item = &'a [(usize, u64)]>, out: &
         }
     }
     if let Some(word) = current {
-        emit(word, bits, out);
+        out.push((word, bits));
     }
+}
+
+/// Visit changed cells in address order. A camera shift also reapplies
+/// occupied cells shared by the two toroidal windows.
+pub(super) fn visit_changes(
+    mut old: &[Word],
+    mut new: &[Word],
+    shifted: bool,
+    mut visit: impl FnMut(usize, bool),
+) {
+    while !old.is_empty() || !new.is_empty() {
+        let a = old.first().map_or(usize::MAX, |&(address, _)| address);
+        let b = new.first().map_or(usize::MAX, |&(address, _)| address);
+        let address = a.min(b);
+        let before = if a == address {
+            let mask = old[0].1;
+            old = &old[1..];
+            mask
+        } else {
+            0
+        };
+        let after = if b == address {
+            let mask = new[0].1;
+            new = &new[1..];
+            mask
+        } else {
+            0
+        };
+        let mut changed = if shifted { before | after } else { before ^ after };
+        while changed != 0 {
+            let bit = changed.trailing_zeros() as usize;
+            visit(address * 64 + bit, after & (1 << bit) != 0);
+            changed &= changed - 1;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn cells(words: &[Word]) -> Vec<usize> {
+    let mut cells = Vec::new();
+    visit_changes(&[], words, false, |i, _| cells.push(i));
+    cells
 }
 
 #[cfg(test)]
@@ -168,14 +209,14 @@ mod tests {
                 // Empty actors, and an empty entire roster on the next call.
                 words[7].clear();
                 let actors: Vec<_> = words.iter().map(Vec::as_slice).collect();
-                let mut expected = vec![123];
+                let mut expected = vec![(123, 1)];
                 union(actors.iter().copied(), &mut expected);
-                let mut actual = vec![123];
+                let mut actual = vec![(123, 1)];
                 parallel_union(&actors, &mut actual, &pool, &mut scratch);
                 assert_eq!(actual, expected, "workers={workers} shape={shape}");
                 let bounds = boundaries(&actors, workers.clamp(1, 4));
                 assert!(bounds.windows(2).all(|b| b[0] <= b[1]));
-                let mut gated = vec![123];
+                let mut gated = vec![(123, 1)];
                 union_in(
                     actors.iter().copied(),
                     &mut gated,
@@ -226,7 +267,7 @@ mod tests {
         pack(&mut b, &mut wb);
         let mut result = Vec::new();
         union([wa.as_slice(), wb.as_slice()].into_iter(), &mut result);
-        assert_eq!(result, expected);
+        assert_eq!(cells(&result), expected);
     }
     #[test]
     fn overlapping_and_sparse_words_match_a_sorted_voxel_union() {
@@ -248,8 +289,23 @@ mod tests {
                 }
                 let mut result = Vec::new();
                 union(words.iter().map(Vec::as_slice), &mut result);
-                assert_eq!(result, expected, "actors={count} size={size}");
+                assert_eq!(cells(&result), expected, "actors={count} size={size}");
             }
         }
+    }
+
+    #[test]
+    fn changed_cells_keep_address_order_and_reapply_shared_cells_after_a_shift() {
+        let old = [(0, 3), (2, 1), (3, 1 << 63)];
+        let new = [(0, 5), (1, 1), (3, 1 << 63)];
+        let mut changes = Vec::new();
+        visit_changes(&old, &new, false, |i, occupied| changes.push((i, occupied)));
+        assert_eq!(changes, [(1, false), (2, true), (64, true), (128, false)]);
+        changes.clear();
+        visit_changes(&old, &new, true, |i, occupied| changes.push((i, occupied)));
+        assert_eq!(
+            changes,
+            [(0, true), (1, false), (2, true), (64, true), (128, false), (255, true)]
+        );
     }
 }

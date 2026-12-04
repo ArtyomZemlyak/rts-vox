@@ -31,7 +31,7 @@ fn tick_history_keeps_resting_origins_and_replaces_removed_and_reused_ids() {
     // Existing occupancy belongs to a separate tested subsystem; this test
     // exercises the real before-tick capture and reset path.
     let mut v = Visual {
-        occupied: vec![0],
+        occupied: vec![(0, 1)],
         ..default()
     };
     sim.matter.debris.fragments = vec![piece(7, 70), piece(2, 20), piece(9, 90)];
@@ -53,7 +53,7 @@ fn tick_history_keeps_resting_origins_and_replaces_removed_and_reused_ids() {
     assert_eq!(v.fragments.get(&2).unwrap().x, 200.0);
     reset(&mut v);
     assert!(v.fragments.is_empty());
-    assert_eq!(v.occupied, vec![0]);
+    assert_eq!(v.occupied, vec![(0, 1)]);
     sim.matter.debris.fragments.clear();
     before(&sim, &mut v, &window);
     assert!(v.fragments.is_empty());
