@@ -129,7 +129,32 @@ pub(crate) enum Tab {
 }
 
 #[derive(Component)]
-pub(crate) struct Sheet;
+pub(crate) struct Sheet {
+    main: Entity,
+    detail: Entity,
+    spatial: Entity,
+}
+
+#[derive(Default)]
+pub(crate) struct RenderedSheet {
+    viewport: Option<(bool, bool)>,
+    card: Option<RunCardState>,
+}
+
+#[derive(PartialEq, Eq)]
+struct RunCardState {
+    path: PathBuf,
+    has_manifest: bool,
+    activity: data::Activity,
+    caught_up: bool,
+    terminal: Option<String>,
+    training_recording: bool,
+    league_recording: bool,
+    attempt: Option<campaign::NodeAttempt>,
+    active_attempt: Option<campaign::NodeAttempt>,
+    stopped: bool,
+    notice: String,
+}
 
 pub(super) struct BattleRequest {
     pub run: PathBuf,
@@ -316,6 +341,8 @@ pub struct Training {
     run_filter: RunFilter,
     options: BTreeMap<String, data::Value>,
     history: Vec<Entry>,
+    run_list_revision: u64,
+    campaign_detail_revision: u64,
     history_page: usize,
     selected: Run,
     pinned: Option<Run>,
@@ -545,6 +572,8 @@ impl Training {
             run_filter: RunFilter::All,
             options: BTreeMap::new(),
             history: Vec::new(),
+            run_list_revision: 0,
+            campaign_detail_revision: 0,
             history_page: 0,
             selected: Run::default(),
             pinned: None,
@@ -1178,9 +1207,9 @@ impl Training {
         if let Some(result) = update.campaigns {
             match result {
                 Ok(campaigns) => {
-                    changed |= self.campaigns_error.take().is_some();
-                    if self.campaigns != campaigns {
+                    if self.campaigns_error.take().is_some() || self.campaigns != campaigns {
                         self.campaigns = campaigns;
+                        self.run_list_revision = self.run_list_revision.wrapping_add(1);
                         changed = true;
                     }
                     if self.campaign_id.is_none() {
@@ -1195,8 +1224,11 @@ impl Training {
                 }
                 Err(error) => {
                     let message = error.to_string();
-                    changed |= self.campaigns_error.as_ref() != Some(&message);
-                    self.campaigns_error = Some(message);
+                    if self.campaigns_error.as_ref() != Some(&message) {
+                        self.campaigns_error = Some(message);
+                        self.run_list_revision = self.run_list_revision.wrapping_add(1);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -1212,6 +1244,7 @@ impl Training {
                     }
                     if self.campaign_details.as_ref() != Some(&result.details) {
                         self.campaign_details = Some(result.details);
+                        self.campaign_detail_revision = self.campaign_detail_revision.wrapping_add(1);
                         changed = true;
                     }
                 }
@@ -1220,6 +1253,7 @@ impl Training {
         match update.history {
             Some(Ok(history)) if history != self.history => {
                 self.history = history;
+                self.run_list_revision = self.run_list_revision.wrapping_add(1);
                 self.history_page = self
                     .history_page
                     .min(self.local_runs().count().saturating_sub(1) / view::HISTORY_PAGE);
@@ -2347,26 +2381,32 @@ impl Training {
         }
     }
 
-    fn summary_signature(&self) -> (data::Activity, bool, Option<&'static str>, bool, bool, Option<campaign::NodeAttempt>, Option<campaign::NodeAttempt>, bool) {
-        let terminal = self
-            .selected
-            .status
-            .as_ref()
-            .map(|(status, _)| match status.as_str() {
-                "complete" => "complete",
-                "cancelled" => "cancelled",
-                _ => "failed",
-            });
-        (
-            self.selected.activity,
-            self.selected.caught_up,
-            terminal,
-            self.battle_samples(false).next().is_some(),
-            self.battle_samples(true).next().is_some(),
-            self.watch_node,
-            self.campaign_details.as_ref().and_then(|details| details.active_attempt),
-            self.watched_attempt_stopped(),
-        )
+    fn runs_visible(&self) -> bool {
+        self.history_open || self.campaigns_open
+    }
+
+    fn details_visible(&self) -> bool {
+        !self.runs_visible() && (self.details_open || self.fixture && self.tab != Tab::Curves)
+    }
+
+    fn campaign_visible(&self) -> bool {
+        self.runs_visible() && self.run_filter != RunFilter::Local && self.selected_campaign().is_some()
+    }
+
+    fn summary_signature(&self) -> RunCardState {
+        RunCardState {
+            path: self.selected.path.clone(),
+            has_manifest: self.manifest_for(&self.selected).is_some(),
+            activity: self.selected.activity,
+            caught_up: self.selected.caught_up,
+            terminal: self.selected.status.as_ref().map(|(status, _)| status.clone()),
+            training_recording: self.battle_samples(false).next().is_some(),
+            league_recording: self.battle_samples(true).next().is_some(),
+            attempt: self.watch_node,
+            active_attempt: self.campaign_details.as_ref().and_then(|details| details.active_attempt),
+            stopped: self.watched_attempt_stopped(),
+            notice: self.notice.clone(),
+        }
     }
 
     fn should_auto_watch(&self) -> bool {
@@ -3480,15 +3520,26 @@ pub(super) fn build(commands: &mut Commands, camera: Entity, font: &TextFont) {
     let mut training = Training::new(font.clone());
     training.spatial.cameras = Some(spatial::cameras(commands));
     commands.insert_resource(training);
-    commands.spawn((
-        Sheet,
+    spawn_sheet(commands, camera);
+}
+
+fn spawn_sheet(commands: &mut Commands, camera: Entity) {
+    let root = commands.spawn((
         UiTargetCamera(camera),
         GlobalZIndex(150),
         panel::LayoutOnly,
         Pickable::IGNORE,
         BackgroundColor(Color::NONE),
         view::root(),
-    ));
+    )).id();
+    let mut dock = || commands.spawn((
+        Node { display: Display::Flex, ..view::root() },
+        panel::LayoutOnly,
+        Pickable::IGNORE,
+        ChildOf(root),
+    )).id();
+    let sheet = Sheet { main: dock(), detail: dock(), spatial: dock() };
+    commands.entity(root).insert(sheet);
 }
 
 pub fn keyboard(
@@ -3667,7 +3718,7 @@ pub fn update(
     mut commands: Commands,
     mut lab: ResMut<Laboratory>,
     mut training: Option<ResMut<Training>>,
-    mut sheet: Query<(Entity, &mut Node), With<Sheet>>,
+    mut sheet: Query<(&Sheet, &mut Node)>,
     buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
     mut hover: Query<
         (&view::ButtonColors, &Interaction, &mut BackgroundColor),
@@ -3683,14 +3734,17 @@ pub fn update(
     menu: Option<Res<frontend::Menu>>,
     window: Query<&Window>,
     scale: Res<UiScale>,
-    settings_scroll: Query<(&view::SettingsScroll, &ScrollPosition)>,
-    mut rendered: Local<Option<(bool, bool)>>,
+    scrolls: Query<
+        (&ScrollPosition, Option<&view::SettingsScroll>, Has<view::DetailsScroll>),
+        Or<(With<view::SettingsScroll>, With<view::DetailsScroll>)>,
+    >,
+    mut rendered: Local<RenderedSheet>,
     mut ready_frames: Local<u8>,
 ) {
     let Some(training) = training.as_deref_mut() else {
         return;
     };
-    let Ok((entity, mut node)) = sheet.single_mut() else {
+    let Ok((sheet, mut node)) = sheet.single_mut() else {
         return;
     };
     let stopped = training.tick_looplab_stop();
@@ -3718,7 +3772,7 @@ pub fn update(
         if node.display != Display::None {
             node.display = Display::None;
         }
-        *rendered = None;
+        rendered.viewport = None;
         return;
     }
     let editing_number = training.number_edit.is_some();
@@ -3758,7 +3812,7 @@ pub fn update(
         let _ = training.action(Action::Close);
         lab.training_open = false;
         node.display = Display::None;
-        *rendered = None;
+        rendered.viewport = None;
         return;
     }
     if !training.fixture && lab.training_capture {
@@ -3849,19 +3903,14 @@ pub fn update(
             dirty |= !matches!(action, Action::EditNumber(_));
         }
     }
-    let run_signature = training.summary_signature();
+    let run_list = training.run_list_revision;
+    let campaign_detail = training.campaign_detail_revision;
+    let recent_recordings = (training.selected.artifacts.len(), training.selected.attempt_floor);
     let data_changed = training.poll();
-    dirty |= data_changed
-        && (training.details_open
-            || training.history_open
-            || training.campaigns_open
-            || training.spatial.open
-            || training.fixture
-            || run_signature != training.summary_signature());
     dirty |= training.drive_first_replay(&mut lab);
     if !lab.training_open {
         node.display = Display::None;
-        *rendered = None;
+        rendered.viewport = None;
         return;
     }
     training.advance_battle_watch(&mut lab);
@@ -4104,21 +4153,51 @@ pub fn update(
         let short = window.height() / scale.0 < 780.;
         (window.width() / scale.0 < 1400. || short, short)
     });
-    if *rendered != Some((compact, short)) || dirty {
+    let full = rendered.viewport != Some((compact, short)) || dirty;
+    let card = (full || data_changed).then(|| training.summary_signature());
+    let card_changed = card.as_ref().is_some_and(|card| rendered.card.as_ref() != Some(card));
+    let runs_changed = training.runs_visible() && run_list != training.run_list_revision;
+    let draw_main = full || !training.spatial.open && (card_changed || runs_changed);
+    let draw_detail = full || !training.spatial.open && (
+        data_changed && training.details_visible()
+            || training.runs_visible() && (runs_changed || campaign_detail != training.campaign_detail_revision
+                || recent_recordings != (training.selected.artifacts.len(), training.selected.attempt_floor))
+    );
+    let draw_spatial = full || data_changed && training.spatial.open;
+    if draw_main || draw_detail || draw_spatial {
         *ready_frames = 0;
-        *rendered = Some((compact, short));
-        node.display = Display::Flex;
-        let scroll = settings_scroll
-            .single()
-            .ok()
-            .filter(|(settings, _)| settings.0 == training.trainer)
-            .map_or(0., |(_, position)| position.y);
-        commands
-            .entity(entity)
-            .despawn_related::<Children>()
-            .with_children(|parent| {
-                view::draw(parent, training, compact, short, scroll);
-            });
+        rendered.viewport = Some((compact, short));
+        if node.display != Display::Flex {
+            node.display = Display::Flex;
+        }
+    }
+    if draw_main {
+        rendered.card = card;
+        let mut dock = commands.entity(sheet.main);
+        dock.despawn_related::<Children>();
+        if !training.spatial.open {
+            let scroll = scrolls.iter()
+                .find(|(_, settings, _)| settings.is_some_and(|settings| settings.0 == training.trainer))
+                .map_or(0., |(position, _, _)| position.y);
+            dock.with_children(|parent| view::draw_main(parent, training, compact, short, scroll));
+        }
+    }
+    if draw_detail {
+        let mut dock = commands.entity(sheet.detail);
+        dock.despawn_related::<Children>();
+        if !training.spatial.open {
+            let scroll = if full { 0. } else {
+                scrolls.iter().find(|(_, _, detail)| *detail).map_or(0., |(position, _, _)| position.y)
+            };
+            dock.with_children(|parent| view::draw_details(parent, training, compact, short, scroll));
+        }
+    }
+    if draw_spatial {
+        let mut dock = commands.entity(sheet.spatial);
+        dock.despawn_related::<Children>();
+        if training.spatial.open {
+            dock.with_children(|parent| view::motion_view(parent, training, short));
+        }
     }
     if training.spatial.open && training.spatial.running {
         *ready_frames = 0;
@@ -4148,6 +4227,65 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_metrics_refresh_the_details_without_replacing_the_run_card() {
+        use bevy::ecs::system::RunSystemOnce;
+        use super::super::integration_tests::{app, enter};
+
+        let mut app = app();
+        enter(&mut app);
+        app.init_resource::<UiScale>().add_systems(Update, update);
+        app.insert_resource(Training::new(TextFont::default()));
+        app.world_mut().run_system_once(|mut commands: Commands| {
+            let camera = commands.spawn_empty().id();
+            spawn_sheet(&mut commands, camera);
+        }).unwrap();
+        let run = std::env::temp_dir().join(format!("rts-training-redraw-{}", std::process::id()));
+        fs::create_dir_all(&run).unwrap();
+        app.world_mut().resource_mut::<Laboratory>().training_open = true;
+        {
+            let mut training = app.world_mut().resource_mut::<Training>();
+            training.reset_view(run.clone());
+            training.selected.caught_up = true;
+            training.selected.activity = data::Activity::Recent;
+            training.details_open = true;
+            training.last_poll = Some(Instant::now());
+        }
+        app.update();
+        let (main, detail) = {
+            let world = app.world_mut();
+            let sheet = world.query::<&Sheet>().single(world).unwrap();
+            (sheet.main, sheet.detail)
+        };
+        let initial_main_content = app.world().get::<Children>(main).unwrap()[0];
+        let initial_detail_content = app.world().get::<Children>(detail).unwrap()[0];
+        fs::write(run.join("events.jsonl"), concat!(
+            "{\"type\":\"stage\",\"stage\":\"league\",\"label\":\"Лига\",\"total\":12}\n",
+            "{\"type\":\"metric\",\"stage\":\"league\",\"step\":3,\"values\":{\"win_rate\":0.6}}\n",
+        )).unwrap();
+        let mut selected = data::read_delta(run.clone(), default(), false, false);
+        selected.activity = data::Activity::Recent;
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Scan {
+            history: None,
+            campaigns: None,
+            campaign_details: None,
+            watch_node: None,
+            selected: Some(selected),
+            pinned: None,
+        }).unwrap();
+        {
+            let mut training = app.world_mut().resource_mut::<Training>();
+            *training.scan.get_mut().unwrap() = Some(receiver);
+            training.last_poll = Some(Instant::now());
+        }
+        app.update();
+        assert_eq!(app.world().get::<Children>(main).unwrap()[0], initial_main_content);
+        assert_ne!(app.world().get::<Children>(detail).unwrap()[0], initial_detail_content);
+        assert_eq!(app.world().resource::<Training>().active_stage().unwrap().progress, 3);
+        fs::remove_dir_all(run).unwrap();
+    }
 
     #[test]
     fn replay_page_navigation_ignores_outdated_scans_and_clamps_to_available_replays() {

@@ -205,6 +205,9 @@ pub(crate) struct NumberError(pub NumberField);
 pub(crate) struct SettingsScroll(pub usize);
 
 #[derive(Component)]
+pub(crate) struct DetailsScroll;
+
+#[derive(Component)]
 pub(crate) struct ProgressLabel;
 
 #[derive(Component)]
@@ -737,19 +740,15 @@ fn timeline(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     }
 }
 
-pub(super) fn draw(
+pub(super) fn draw_main(
     p: &mut ChildSpawnerCommands,
     t: &Training,
     compact: bool,
     short: bool,
     settings_scroll: f32,
 ) {
-    if t.spatial.open {
-        motion_view(p, t, short);
-        return;
-    }
-    let runs = t.history_open || t.campaigns_open;
-    let expanded = !runs && (t.details_open || t.fixture && t.tab != Tab::Curves);
+    let runs = t.runs_visible();
+    let expanded = t.details_visible();
     let setup = !expanded && t.configuring();
     p.spawn((
         Node {
@@ -826,7 +825,17 @@ pub(super) fn draw(
         });
     });
 
-    let campaign_open = runs && t.run_filter != RunFilter::Local && t.selected_campaign().is_some();
+}
+
+pub(super) fn draw_details(
+    p: &mut ChildSpawnerCommands,
+    t: &Training,
+    compact: bool,
+    short: bool,
+    scroll: f32,
+) {
+    let campaign_open = t.campaign_visible();
+    let expanded = t.details_visible();
     if expanded || campaign_open {
         p.spawn((
             Node {
@@ -842,7 +851,8 @@ pub(super) fn draw(
             BorderColor::all(theme::FRAME),
             panel::HitIsland,
             panel::ScrollPanel,
-            ScrollPosition::default(),
+            DetailsScroll,
+            ScrollPosition(Vec2::new(0., scroll)),
             bevy::ui::RelativeCursorPosition::default(),
         ))
         .with_children(|p| {
@@ -1060,7 +1070,7 @@ fn campaign_details(p: &mut ChildSpawnerCommands, t: &Training) {
     }
 }
 
-fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
+pub(super) fn motion_view(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {
     let stage = &t.spatial;
     let action = Action::Spatial;
     p.spawn(Node {
