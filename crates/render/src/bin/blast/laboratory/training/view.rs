@@ -15,6 +15,7 @@ const GRID: Color = Color::srgb(0.115, 0.155, 0.180);
 const GREEN: Color = Color::srgb(0.55, 0.83, 0.66);
 pub(super) const HISTORY_PAGE: usize = 4;
 pub(super) const CAMPAIGN_PAGE: usize = 8;
+pub(super) const DRAWER_TOP: f32 = 16.;
 
 pub(super) fn match_rows(short: bool, generation: &Generation) -> usize {
     if !short {
@@ -206,6 +207,9 @@ pub(crate) struct SettingsScroll(pub usize);
 
 #[derive(Component)]
 pub(crate) struct DetailsScroll;
+
+#[derive(Component)]
+pub(crate) struct DrawerHeight(pub f32);
 
 #[derive(Component)]
 pub(crate) struct ProgressLabel;
@@ -750,15 +754,17 @@ pub(super) fn draw_main(
     let runs = t.runs_visible();
     let expanded = t.details_visible();
     let setup = !expanded && t.configuring();
+    let height = if short { 85. } else { 79. };
     p.spawn((
         Node {
             position_type: PositionType::Absolute,
-            top: px(16),
+            top: px(DRAWER_TOP),
             left: px(16),
             width: px(if compact { 300. } else { 360. }),
-            max_height: Val::Vh(if short { 85. } else { 79. }),
+            max_height: Val::Vh(height),
             ..column(6.)
         },
+        DrawerHeight(height),
         panel::LayoutOnly,
         Pickable::IGNORE,
     ))
@@ -837,16 +843,18 @@ pub(super) fn draw_details(
     let campaign_open = t.campaign_visible();
     let expanded = t.details_visible();
     if expanded || campaign_open {
+        let height = if short { 71. } else { 79. };
         p.spawn((
             Node {
                 position_type: PositionType::Absolute,
-                top: px(16),
+                top: px(DRAWER_TOP),
                 right: px(16),
                 width: px(if compact { 520. } else { 600. }),
-                max_height: Val::Vh(if short { 71. } else { 79. }),
+                max_height: Val::Vh(height),
                 overflow: Overflow::scroll_y(),
                 ..box_node(8., 12.)
             },
+            DrawerHeight(height),
             BackgroundColor(theme::PANEL_SHEET),
             BorderColor::all(theme::FRAME),
             panel::HitIsland,

@@ -35,6 +35,7 @@ mod sources;
 pub(super) mod tools;
 #[path = "laboratory/training.rs"]
 mod training;
+pub(super) use training::fit_watch_panes;
 pub use training::{
     keyboard as training_keyboard, sync_numbers as sync_training_numbers,
     sync_run_progress as sync_training_progress, update as training_ui,

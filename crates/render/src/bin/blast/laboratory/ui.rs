@@ -67,6 +67,10 @@ pub struct Icon(&'static str);
 #[derive(Component,Clone,Copy)]
 pub(crate) struct Dock(pub u8);
 pub(crate) const WATCH_DOCK: u8 = 12;
+pub(super) const WATCH_BOTTOM: f32 = 10.;
+
+#[derive(Component)]
+pub(crate) struct WatchDock;
 
 #[derive(Component)]
 pub(crate) struct WatchButton;
@@ -1084,11 +1088,11 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
     let mut watch = panel_node();
     watch.left = px(16);
     watch.right = px(16);
-    watch.bottom = px(10);
+    watch.bottom = px(WATCH_BOTTOM);
     watch.padding = UiRect::axes(px(10), px(6));
     watch.row_gap = px(3);
     commands
-        .spawn((root(watch, camera), Dock(WATCH_DOCK), panel::HitIsland))
+        .spawn((root(watch, camera), Dock(WATCH_DOCK), WatchDock, panel::HitIsland))
         .insert(BackgroundColor(panel::theme::PANEL_SHEET))
         .with_children(|p| {
             use training::{WatchAction::*, WatchCadence::*};

@@ -12,7 +12,7 @@ mod view;
 pub(super) use view::clean_watch_label;
 pub use spatial::{draw as spatial_draw, register as register_spatial};
 
-use super::{replay::Replay, Laboratory};
+use super::{replay::Replay, ui, Laboratory};
 use crate::{frontend, panel};
 use bevy::input::{keyboard::KeyboardInput, ButtonState};
 use bevy::prelude::*;
@@ -3847,6 +3847,38 @@ pub fn sync_run_progress(
     }
 }
 
+pub(crate) fn fit_watch_panes(
+    lab: Res<Laboratory>,
+    window: Query<&Window>,
+    scale: Res<UiScale>,
+    rail: Query<&ComputedNode, With<ui::WatchDock>>,
+    mut drawers: Query<(&view::DrawerHeight, &mut Node)>,
+) {
+    if !lab.training_open {
+        return;
+    }
+    let available = if lab.training_sample.is_some() {
+        window
+            .single()
+            .ok()
+            .zip(rail.single().ok())
+            .map(|(window, rail)| {
+                let height = (window.height() / scale.0).max(1.);
+                let rail_height = rail.size().y * rail.inverse_scale_factor();
+                let inset = view::DRAWER_TOP + ui::WATCH_BOTTOM + rail_height + 8.;
+                (height - inset).max(0.) * 100. / height
+            })
+    } else {
+        None
+    };
+    for (height, mut node) in &mut drawers {
+        let limit = Val::Vh(available.map_or(height.0, |available| available.min(height.0)));
+        if node.max_height != limit {
+            node.max_height = limit;
+        }
+    }
+}
+
 pub fn update(
     mut commands: Commands,
     mut lab: ResMut<Laboratory>,
@@ -4360,6 +4392,58 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawers_keep_the_measured_attempt_rail_clear() {
+        let mut app = App::new();
+        let mut lab = Laboratory::new(false);
+        lab.training_open = true;
+        lab.training_sample = Some(BattleSample {
+            run: PathBuf::from("fixture"),
+            attempt: None,
+            index: 0,
+            path: PathBuf::from("fixture.rtsr"),
+            sha256: None,
+            label: String::new(),
+            league: false,
+            follow: false,
+            campaign: None,
+        });
+        let scale = 1.25;
+        app.insert_resource(lab)
+            .insert_resource(UiScale(scale))
+            .add_systems(Update, fit_watch_panes);
+        let world = app.world_mut();
+        world.spawn(Window {
+            resolution: bevy::window::WindowResolution::new(960, 540),
+            ..default()
+        });
+        let rail = world.spawn((
+            ui::WatchDock,
+            ComputedNode {
+                size: Vec2::new(920., 110. * scale),
+                inverse_scale_factor: 1. / scale,
+                ..default()
+            },
+        )).id();
+        let left = world.spawn((view::DrawerHeight(85.), Node::default())).id();
+        let right = world.spawn((view::DrawerHeight(71.), Node::default())).id();
+
+        for rail_height in [110., 144.] {
+            app.world_mut().get_mut::<ComputedNode>(rail).unwrap().size.y = rail_height * scale;
+            app.update();
+            let logical_height = 540. / scale;
+            let available = (logical_height - (16. + 10. + rail_height + 8.)) * 100. / logical_height;
+            for drawer in [left, right] {
+                assert_eq!(app.world().get::<Node>(drawer).unwrap().max_height, Val::Vh(available));
+            }
+        }
+
+        app.world_mut().resource_mut::<Laboratory>().training_sample = None;
+        app.update();
+        assert_eq!(app.world().get::<Node>(left).unwrap().max_height, Val::Vh(85.));
+        assert_eq!(app.world().get::<Node>(right).unwrap().max_height, Val::Vh(71.));
+    }
 
     #[test]
     fn new_metrics_refresh_the_details_without_replacing_the_run_card() {

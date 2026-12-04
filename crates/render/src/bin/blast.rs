@@ -1419,6 +1419,7 @@ fn main() {
                             laboratory::sync_ui,
                             laboratory::replay_input.run_if(frontend::in_session),
                             laboratory::training_ui,
+                            laboratory::fit_watch_panes,
                             laboratory::sync_training_numbers,
                             laboratory::sync_training_progress,
                             laboratory::refresh_attempt_ticks,
