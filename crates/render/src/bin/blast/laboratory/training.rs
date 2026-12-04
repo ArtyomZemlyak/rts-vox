@@ -322,6 +322,19 @@ struct LoopLabConnection {
     training_python: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy)]
+enum LoopLabCommand {
+    Start,
+    Stop,
+}
+
+struct LoopLabReply {
+    status: ExitStatus,
+    report: Result<serde_json::Value, String>,
+}
+
+type PendingLoopLab = Mutex<Receiver<Result<LoopLabReply, String>>>;
+
 #[derive(Resource)]
 pub struct Training {
     font: TextFont,
@@ -358,10 +371,10 @@ pub struct Training {
     file_open: Mutex<Option<Receiver<Result<(), String>>>>,
     child: Option<(Child, PathBuf)>,
     child_trainer: Option<String>,
-    looplab: Option<(Child, PathBuf)>,
+    looplab: Option<PendingLoopLab>,
     looplab_url: Option<String>,
     launched_campaign: Option<SubmittedRun>,
-    stop_request: Option<(Child, PathBuf)>,
+    stop_request: Option<PendingLoopLab>,
     stop_receipt: Option<(String, campaign::NodeAttempt)>,
     auto_watch: bool,
     bad_first_attempts: std::collections::BTreeSet<PathBuf>,
@@ -764,57 +777,26 @@ impl Training {
         Ok(())
     }
 
-    fn looplab_command(&self, operation: &str) -> Result<(Command, PathBuf), String> {
-        let repo = self
-            .repo
-            .as_ref()
-            .ok_or("Папка проекта с scripts/ml_lab_looplab.py не найдена")?;
-        let directory = repo.join("out/looplab");
-        fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let report = directory.join(format!("{operation}-{}-{stamp}.json", std::process::id()));
-        let log_path = report.with_extension("log");
-        let python = std::env::var_os("RTS_LOOPLAB_PYTHON").unwrap_or_else(|| {
-            let candidates = if cfg!(windows) {
-                [
-                    "out/looplab-venv/Scripts/python.exe",
-                    ".venv-ml/Scripts/python.exe",
-                ]
-            } else {
-                ["out/looplab-venv/bin/python", ".venv-ml/bin/python"]
-            };
-            candidates
-                .into_iter()
-                .map(|rel| repo.join(rel))
-                .find(|candidate| candidate.is_file())
-                .map(PathBuf::into_os_string)
-                .unwrap_or_else(|| {
-                    OsString::from(if cfg!(windows) { "python" } else { "python3" })
-                })
-        });
-        let mut command = Command::new(python);
-        if let Some(url) = self.looplab_base_url() {
-            command.env("LOOPLAB_HARNESS_URL", url);
-        }
-        if std::env::var_os("RTS_ML_PYTHON").is_none() {
-            if let Some(python) = &self.looplab_connection.training_python {
-                command.env("RTS_ML_PYTHON", python);
-            }
-        }
-        command
-            .current_dir(repo)
-            .arg(repo.join("scripts/ml_lab_looplab.py"))
-            .arg(if operation == "launch" { "start" } else { operation })
-            .stdin(Stdio::null());
-        if let Some(root) = &self.external_root {
-            command.arg("--run-root").arg(root);
-        }
-        let log = fs::File::create(&log_path).map_err(|e| e.to_string())?;
-        command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
-        Ok((command, report))
+    fn start_looplab_command(
+        &self,
+        operation: LoopLabCommand,
+        args: Vec<OsString>,
+    ) -> Result<PendingLoopLab, String> {
+        let repo = self.repo.clone().ok_or("Папка проекта с scripts/ml_lab_looplab.py не найдена")?;
+        let connection = LoopLabConnection {
+            run_root: self.external_root.clone(),
+            url: self.looplab_base_url(),
+            training_python: self.looplab_connection.training_python.clone(),
+        };
+        let (sender, receiver) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("looplab-command".into())
+            .spawn(move || {
+                let result = invoke_looplab(&repo, connection, operation, &args);
+                let _ = sender.send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Mutex::new(receiver))
     }
 
     fn start_looplab(&mut self) -> Result<(), String> {
@@ -822,34 +804,30 @@ impl Training {
             return Err("Запуск Loop Lab уже выполняется".into());
         }
         self.validate_launch_rules()?;
-        let (mut command, report) = self.looplab_command("launch")?;
-        command
-            .arg(&self.trainers[self.trainer].id)
-            .arg("--profile")
-            .arg(if self.full { "full" } else { "quick" })
-            .arg("--launch-report")
-            .arg(&report);
+        let mut args = vec![
+            self.trainers[self.trainer].id.clone().into(),
+            "--profile".into(),
+            if self.full { "full" } else { "quick" }.into(),
+        ];
         if self.motor && self.trainers[self.trainer].id == "navigation" {
-            command.arg("--set").arg("tune_motor=true");
+            args.extend(["--set".into(), "tune_motor=true".into()]);
         }
         for (name, value) in ["epochs", "generations", "population", "threads"]
             .into_iter()
             .zip(self.budget)
         {
             if let Some(value) = value {
-                command.arg("--set").arg(format!("{name}={value}"));
+                args.extend(["--set".into(), format!("{name}={value}").into()]);
             }
         }
         for (name, value) in &self.options {
-            command
-                .arg("--set")
-                .arg(format!("{name}={}", value.argument()));
+            args.extend(["--set".into(), format!("{name}={}", value.argument()).into()]);
         }
-        let child = hidden(&mut command).spawn().map_err(|e| {
+        let pending = self.start_looplab_command(LoopLabCommand::Start, args).map_err(|e| {
             format!("Loop Lab не запустился: {e}. Проверьте RTS_LOOPLAB_PYTHON и looplab[ui]")
         })?;
         self.cancel_replay_load();
-        self.looplab = Some((child, report));
+        self.looplab = Some(pending);
         self.launched_campaign = None;
         self.stop_receipt = None;
         self.confirm_stop = None;
@@ -861,27 +839,23 @@ impl Training {
     }
 
     fn tick_looplab(&mut self) -> bool {
-        let Some((child, _report)) = &mut self.looplab else {
+        let Some(reply) = poll_looplab(&mut self.looplab) else {
             return false;
         };
-        let status = match child.try_wait() {
-            Ok(None) => return false,
-            Ok(Some(status)) => status,
+        let LoopLabReply { status, report } = match reply {
+            Ok(reply) => reply,
             Err(error) => {
-                self.looplab = None;
-                self.notice = format!("Не удалось прочитать статус Loop Lab: {error}");
+                self.auto_watch = false;
+                self.notice = format!("Loop Lab не запустился: {error}. Подробности: out/looplab.");
                 return true;
             }
         };
-        let (_, report) = self.looplab.take().unwrap();
-        let parsed = fs::read_to_string(&report)
-            .map_err(|e| e.to_string())
-            .and_then(|text| Ok((looplab_launch(&text)?, submitted_run(&text))));
-        match parsed {
-            Ok(((url, message), launched)) => {
+        match report {
+            Ok(report) => {
+                let (url, message) = looplab_launch(&report);
                 self.looplab_url = url.or(self.looplab_url.take());
                 if let Some(launched) =
-                    launched.filter(|_| status.success() && self.external_root.is_some())
+                    submitted_run(&report).filter(|_| status.success() && self.external_root.is_some())
                 {
                     self.reset_view(PathBuf::new());
                     self.watch_node = None;
@@ -966,18 +940,17 @@ impl Training {
                 self.notice.clear();
             }
             StopTarget::LoopLab { id, generation, attempt } => {
-                let (mut command, report) = self.looplab_command("stop")?;
                 let key = format!("rts-vox-stop:{generation}:{}:{}", attempt.node, attempt.attempt);
-                command
-                    .arg(id)
-                    .arg("--generation").arg(generation)
-                    .arg("--node-id").arg(attempt.node.to_string())
-                    .arg("--attempt").arg(attempt.attempt.to_string())
-                    .arg("--key").arg(key)
-                    .arg("--stop-report").arg(&report);
-                let child = hidden(&mut command).spawn()
+                let args = vec![
+                    id.into(),
+                    "--generation".into(), generation.into(),
+                    "--node-id".into(), attempt.node.to_string().into(),
+                    "--attempt".into(), attempt.attempt.to_string().into(),
+                    "--key".into(), key.into(),
+                ];
+                let pending = self.start_looplab_command(LoopLabCommand::Stop, args)
                     .map_err(|error| format!("Не удалось запросить остановку LoopLab: {error}"))?;
-                self.stop_request = Some((child, report));
+                self.stop_request = Some(pending);
                 self.notice = format!("Останавливаю узел LoopLab №{}…", attempt.node);
             }
         }
@@ -986,23 +959,18 @@ impl Training {
     }
 
     fn tick_looplab_stop(&mut self) -> bool {
-        let Some((child, _)) = &mut self.stop_request else {
+        let Some(reply) = poll_looplab(&mut self.stop_request) else {
             return false;
         };
-        let status = match child.try_wait() {
-            Ok(None) => return false,
-            Ok(Some(status)) => status,
+        let LoopLabReply { status, report } = match reply {
+            Ok(reply) => reply,
             Err(error) => {
-                let message = format!("Не удалось прочитать статус остановки LoopLab: {error}");
-                let changed = self.notice != message;
-                self.notice = message;
-                return changed;
+                self.notice = format!("Не удалось запросить остановку LoopLab: {error}");
+                self.last_campaign_scan = None;
+                return true;
             }
         };
-        let (_, report) = self.stop_request.take().unwrap();
-        let report_value = fs::read(&report).ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-        self.notice = if let Some(value) = report_value {
+        self.notice = if let Ok(value) = report {
             if status.success() && value["ok"].as_bool() == Some(true) {
                 match (value["run_id"].as_str(), value["node_id"].as_u64(), value["attempt"].as_u64()) {
                     (Some(run), Some(node), Some(attempt)) => {
@@ -2765,8 +2733,72 @@ fn hidden(command: &mut Command) -> &mut Command {
     command
 }
 
-fn looplab_launch(text: &str) -> Result<(Option<String>, String), String> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+fn invoke_looplab(
+    repo: &Path,
+    connection: LoopLabConnection,
+    operation: LoopLabCommand,
+    args: &[OsString],
+) -> Result<LoopLabReply, String> {
+    let (name, cli, report_flag) = match operation {
+        LoopLabCommand::Start => ("launch", "start", "--launch-report"),
+        LoopLabCommand::Stop => ("stop", "stop", "--stop-report"),
+    };
+    let directory = repo.join("out/looplab");
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let report = directory.join(format!("{name}-{}-{stamp}.json", std::process::id()));
+    let python = std::env::var_os("RTS_LOOPLAB_PYTHON").unwrap_or_else(|| {
+        let candidates = if cfg!(windows) {
+            ["out/looplab-venv/Scripts/python.exe", ".venv-ml/Scripts/python.exe"]
+        } else {
+            ["out/looplab-venv/bin/python", ".venv-ml/bin/python"]
+        };
+        candidates.into_iter()
+            .map(|rel| repo.join(rel))
+            .find(|candidate| candidate.is_file())
+            .map(PathBuf::into_os_string)
+            .unwrap_or_else(|| OsString::from(if cfg!(windows) { "python" } else { "python3" }))
+    });
+    let log = fs::File::create(report.with_extension("log")).map_err(|e| e.to_string())?;
+    let mut command = Command::new(python);
+    if let Some(url) = connection.url {
+        command.env("LOOPLAB_HARNESS_URL", url);
+    }
+    if std::env::var_os("RTS_ML_PYTHON").is_none() {
+        if let Some(python) = connection.training_python {
+            command.env("RTS_ML_PYTHON", python);
+        }
+    }
+    command.current_dir(repo)
+        .arg(repo.join("scripts/ml_lab_looplab.py"))
+        .arg(cli)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log);
+    if let Some(root) = connection.run_root {
+        command.arg("--run-root").arg(root);
+    }
+    command.args(args).arg(report_flag).arg(&report);
+    let status = hidden(&mut command).status().map_err(|e| e.to_string())?;
+    let report = fs::read(&report).map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()));
+    Ok(LoopLabReply { status, report })
+}
+
+fn poll_looplab(pending: &mut Option<PendingLoopLab>) -> Option<Result<LoopLabReply, String>> {
+    let result = match pending.as_mut()?.get_mut().unwrap().try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err("Не получен ответ от команды LoopLab".into()),
+    };
+    *pending = None;
+    Some(result)
+}
+
+fn looplab_launch(value: &serde_json::Value) -> (Option<String>, String) {
     let status = value.get("status").and_then(|value| value.as_str()).unwrap_or("failed");
     let launch = value.get("launch");
     let url = launch
@@ -2789,11 +2821,10 @@ fn looplab_launch(text: &str) -> Result<(Option<String>, String), String> {
         _ if detail.is_empty() => "Loop Lab: запуск или отправка кандидата не завершились.".into(),
         _ => format!("Loop Lab: {}", detail.chars().take(400).collect::<String>()),
     };
-    Ok((url, message))
+    (url, message)
 }
 
-fn submitted_run(text: &str) -> Option<SubmittedRun> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+fn submitted_run(value: &serde_json::Value) -> Option<SubmittedRun> {
     if value["status"].as_str()? != "submitted"
         || !value["launch"]["ok"].as_bool()?
         || !value["submission"]["ok"].as_bool()?
@@ -4883,26 +4914,59 @@ mod tests {
 
     #[test]
     fn looplab_launch_distinguishes_admission_from_completion_and_failure() {
-        let (url, message) = looplab_launch(
-            r#"{"status":"submitted","launch":{"ok":true,"ui_url":"http://127.0.0.1:8765/#/run/rts"},"submission":{"ok":true}}"#,
-        )
-        .unwrap();
+        let (url, message) = looplab_launch(&serde_json::json!({
+            "status": "submitted",
+            "launch": {"ok": true, "ui_url": "http://127.0.0.1:8765/#/run/rts"},
+            "submission": {"ok": true}
+        }));
         assert_eq!(url.as_deref(), Some("http://127.0.0.1:8765/#/run/rts"));
         assert_eq!(message, "Кандидат в очереди LoopLab");
-        let (_, message) = looplab_launch(
-            r#"{"status":"started","launch":{"ok":true},"submission":{"ok":false}}"#,
-        )
-        .unwrap();
+        let (_, message) = looplab_launch(&serde_json::json!({
+            "status": "started",
+            "launch": {"ok": true},
+            "submission": {"ok": false}
+        }));
         assert!(message.contains("не завершились"));
-        assert!(looplab_launch("not JSON").is_err());
+    }
+
+    #[test]
+    fn looplab_background_command_stays_pending_until_a_reply_and_recovers_if_it_disconnects() {
+        let mut training = Training::new(TextFont::default());
+        let (sender, receiver) = mpsc::channel();
+        training.looplab = Some(Mutex::new(receiver));
+        training.auto_watch = true;
+        assert!(!training.tick_looplab());
+        assert!(training.looplab.is_some());
+        assert!(training.auto_watch);
+        drop(sender);
+        assert!(training.tick_looplab());
+        assert!(training.looplab.is_none());
+        assert!(!training.auto_watch);
+        assert!(training.notice.contains("Не получен ответ"));
+
+        let (sender, receiver) = mpsc::channel();
+        training.stop_request = Some(Mutex::new(receiver));
+        assert!(!training.tick_looplab_stop());
+        sender.send(Err("fixture stop failure".into())).unwrap();
+        assert!(training.tick_looplab_stop());
+        assert!(training.stop_request.is_none());
+        assert!(training.notice.contains("fixture stop failure"));
+        assert!(training.stop_receipt.is_none());
     }
 
     #[test]
     fn looplab_admission_follows_only_the_first_attempt_of_the_selected_run() {
-        let response = r#"{"status":"submitted","launch":{"ok":true,"run_id":"rts-live-1"},"submission":{"ok":true}}"#;
-        assert_eq!(submitted_run(response).unwrap().id, "rts-live-1");
-        assert!(submitted_run(&response.replace("rts-live-1", "../older-run")).is_none());
-        assert!(submitted_run(&response.replace("submitted", "started")).is_none());
+        let mut response = serde_json::json!({
+            "status": "submitted",
+            "launch": {"ok": true, "run_id": "rts-live-1"},
+            "submission": {"ok": true}
+        });
+        assert_eq!(submitted_run(&response).unwrap().id, "rts-live-1");
+        response["status"] = "started".into();
+        assert!(submitted_run(&response).is_none());
+        response["status"] = "submitted".into();
+        response["launch"]["run_id"] = "../older-run".into();
+        assert!(submitted_run(&response).is_none());
 
         let mut training = Training::new(TextFont::default());
         training.reset_view("rts-live-1/nodes/node_0/ml-run".into());
@@ -5037,7 +5101,13 @@ mod tests {
 
     #[test]
     fn looplab_stop_requires_the_original_active_attempt_and_launch_receipt() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt;
+
         let mut training = Training::new(TextFont::default());
+        training.external_root = Some("fixture-runs".into());
         training.watch_campaign = Some("own-run".into());
         training.campaign_id = Some("own-run".into());
         training.campaign_details = Some(campaign::Details {
@@ -5045,13 +5115,36 @@ mod tests {
             ..default()
         });
         assert!(training.stop_target().is_none());
-        training.launched_campaign = Some(SubmittedRun {
-            id: "own-run".into(),
-            generation: Some("generation-a".into()),
+        let (sender, receiver) = mpsc::channel();
+        training.looplab = Some(Mutex::new(receiver));
+        sender.send(Ok(LoopLabReply {
+            status: ExitStatus::from_raw(0),
+            report: Ok(serde_json::json!({
+                "status": "submitted",
+                "launch": {"ok": true, "run_id": "own-run", "generation": "generation-a"},
+                "submission": {"ok": true}
+            })),
+        })).unwrap();
+        assert!(training.tick_looplab());
+        assert_eq!(training.watch_campaign.as_deref(), Some("own-run"));
+        assert_eq!(training.campaign_id.as_deref(), Some("own-run"));
+        training.campaign_details = Some(campaign::Details {
+            active_attempt: Some(campaign::NodeAttempt { node: 5, attempt: 0 }),
+            ..default()
         });
         training.action(Action::ConfirmStop(true)).unwrap();
         assert!(training.confirm_stop.is_some());
-        training.stop_receipt = Some(("own-run".into(), campaign::NodeAttempt { node: 5, attempt: 0 }));
+        let (sender, receiver) = mpsc::channel();
+        training.stop_request = Some(Mutex::new(receiver));
+        sender.send(Ok(LoopLabReply {
+            status: ExitStatus::from_raw(0),
+            report: Ok(serde_json::json!({
+                "ok": true, "run_id": "own-run", "node_id": 5, "attempt": 0,
+                "command_status": "succeeded"
+            })),
+        })).unwrap();
+        assert!(training.tick_looplab_stop());
+        assert!(training.notice.contains("LoopLab подтвердил остановку узла №5"));
         assert!(training.stop_target().is_none());
         assert!(training.watched_attempt_stopped());
         training.campaign_details.as_mut().unwrap().active_attempt =
