@@ -381,7 +381,7 @@ pub struct Training {
     pending_battle: Option<BattleRequest>,
     pending_replay: Option<ReplaySource>,
     replay_load: Option<ReplayLoad>,
-    file_open: Mutex<Option<Receiver<Result<(), String>>>>,
+    open_result: Mutex<Option<Receiver<Result<(), String>>>>,
     child: Option<LocalTrainer>,
     looplab: Option<PendingLoopLab>,
     looplab_url: Option<String>,
@@ -610,7 +610,7 @@ impl Training {
             pending_battle: None,
             pending_replay: None,
             replay_load: None,
-            file_open: Mutex::default(),
+            open_result: Mutex::default(),
             child: None,
             looplab: None,
             looplab_url: None,
@@ -1044,7 +1044,7 @@ impl Training {
     }
 
     fn poll(&mut self) -> bool {
-        let opened = self.file_open.get_mut().unwrap();
+        let opened = self.open_result.get_mut().unwrap();
         let mut file_notice = false;
         match opened.as_ref().map(Receiver::try_recv) {
             Some(Ok(result)) => {
@@ -1929,7 +1929,7 @@ impl Training {
             Action::LoopLab => self.start_looplab()?,
             Action::LoopLabOpen => {
                 let url = self.looplab_url.clone().ok_or("Loop Lab ещё не запущен")?;
-                open_url(&url)?;
+                self.open_in_background(move || open_url(&url))?;
             }
             Action::Campaigns(show) => {
                 self.cancel_replay_load();
@@ -1969,14 +1969,15 @@ impl Training {
             }
             Action::CampaignFolder => {
                 let campaign = self.selected_campaign().ok_or("Кампания не выбрана")?;
-                open(&campaign.path)?;
+                let path = campaign.path.clone();
+                self.open_in_background(move || open(&path))?;
             }
             Action::CampaignOpen => {
                 let campaign = self.selected_campaign().ok_or("Кампания не выбрана")?;
                 let url = self
                     .campaign_url(&campaign.id)
                     .ok_or("Укажите LOOPLAB_HARNESS_URL")?;
-                open_url(&url)?;
+                self.open_in_background(move || open_url(&url))?;
             }
             Action::CampaignReplayPage(delta) => {
                 if let Some(details) = self.visible_replay_page() {
@@ -2283,22 +2284,33 @@ impl Training {
             }
             Action::Open(i) => {
                 if let Some((path, ..)) = self.selected.artifacts.get(i) {
-                    self.open_file(path.clone());
+                    self.open_file(path.clone())?;
                 }
             }
-            Action::Folder => open(&self.selected.path)?,
-            Action::Log => self.open_file(PathBuf::from("trainer.log")),
+            Action::Folder => {
+                let path = self.selected.path.clone();
+                self.open_in_background(move || open(&path))?;
+            }
+            Action::Log => self.open_file(PathBuf::from("trainer.log"))?,
         }
         Ok(())
     }
 
-    fn open_file(&mut self, file: PathBuf) {
+    fn open_file(&mut self, file: PathBuf) -> Result<(), String> {
         let path = self.selected.path.clone();
+        self.open_in_background(move || open_run_file(&path, &file))
+    }
+
+    fn open_in_background(
+        &mut self,
+        open: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
         let (sender, receiver) = mpsc::channel();
-        *self.file_open.get_mut().unwrap() = Some(receiver);
-        std::thread::spawn(move || {
-            let _ = sender.send(open_run_file(&path, &file));
-        });
+        std::thread::Builder::new().name("ml-lab-open".into()).spawn(move || {
+            let _ = sender.send(open());
+        }).map_err(|error| error.to_string())?;
+        *self.open_result.get_mut().unwrap() = Some(receiver);
+        Ok(())
     }
 
     fn browse(&mut self, path: PathBuf) {
@@ -5024,6 +5036,16 @@ mod tests {
         assert!(training.stop_request.is_none());
         assert!(training.notice.contains("fixture stop failure"));
         assert!(training.stop_receipt.is_none());
+    }
+
+    #[test]
+    fn opening_the_looplab_url_reports_invalid_links_from_the_background() {
+        let mut training = Training::new(TextFont::default());
+        training.looplab_url = Some("file:///fixture".into());
+        training.action(Action::LoopLabOpen).unwrap();
+        let reply = training.open_result.get_mut().unwrap().take().unwrap();
+        let error = reply.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        assert!(error.contains("HTTP(S) URL"));
     }
 
     #[test]
