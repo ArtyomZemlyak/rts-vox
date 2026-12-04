@@ -69,6 +69,16 @@ def watch_environment(default_directory: Path, every: int, cwd: Path):
 def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int, candidates=()) -> str:
     for line in stdout:
         line = line.rstrip("\r\n")
+        if line.startswith("LIVE_WALK\t"):
+            _, ordinal, scenario, tick, seal = line.split("\t")
+            run_directory = lab.run_directory()
+            if attempt_directory is not None and run_directory is not None:
+                live_path = (attempt_directory / f"attempt-{int(ordinal):08d}.live.rtsr").resolve()
+                if live_path.is_relative_to(run_directory.resolve()):
+                    lab.emit("live_attempt", ordinal=int(ordinal), label=f"{scenario} · контрольная трасса",
+                             tape=live_path.relative_to(run_directory.resolve()).as_posix(), tick=int(tick),
+                             end_hash=None if seal == "-" else int(seal))
+            continue
         if not line.startswith("WATCH_SAMPLE\t"):
             return line
         _, ordinal, candidate, scenario, score, *markers = line.split("\t", 5)
@@ -88,6 +98,10 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
                 leader=leader,
                 weights=candidates[index] if 0 <= index < len(candidates) else None,
             )
+            try:
+                path.with_suffix(".live.rtsr").unlink(missing_ok=True)
+            except OSError:
+                pass
     raise RuntimeError("Walking evaluator closed stdout before returning scores")
 
 

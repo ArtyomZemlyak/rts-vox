@@ -353,7 +353,7 @@ impl Replay {
     }
     pub fn seek(&mut self, tick: u32) -> Result<(), String> {
         if self.live_unsealed() {
-            return Err("Перемотка доступна после завершения боя".into());
+            return Err("Перемотка доступна после завершения попытки".into());
         }
         if self.recording {
             return Err("Сначала остановите запись".into());
@@ -502,7 +502,7 @@ impl Replay {
     }
     fn save_in(&mut self, dir: &std::path::Path) -> Result<String, String> {
         if self.live_unsealed() {
-            return Err("Сохранение доступно после завершения боя".into());
+            return Err("Сохранение доступно после завершения попытки".into());
         }
         if self.recording {
             return Err("Сначала остановите запись".into());

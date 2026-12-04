@@ -1121,7 +1121,7 @@ fn serve_loop(base_ron_path: &str, watch_every: Option<&str>) {
             };
             let scores = if let Some(attempts) = &mut attempts {
                 let arena = &arenas[0];
-                attempts.record_batch(candidates.len(), &mut out, arena.name, evaluate, |candidate| {
+                attempts.record_batch(candidates.len(), &mut out, arena.name, evaluate, false, |candidate, _| {
                     let tuning = apply_v5_params(&base, &candidates[candidate]).map_err(io::Error::other)?;
                     let (tape, metrics) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                         || record_arena(arena, &watch_start, Arc::new(tuning)),

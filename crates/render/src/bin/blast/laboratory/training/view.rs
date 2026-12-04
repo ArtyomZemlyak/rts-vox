@@ -450,7 +450,8 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training, expanded: bool) {
         let native = t.battle_samples(false).next().is_some();
         let league = t.battle_samples(true).next().is_some();
         if t.current_live_sample().is_some() {
-            button(p, t, "Текущий бой", Action::BattleLive, false, true);
+            let label = if trainer == Some("battle") { "Текущий бой" } else { "Текущая попытка" };
+            button(p, t, label, Action::BattleLive, false, true);
         }
         if native || league {
             button(
@@ -680,6 +681,9 @@ fn arena_name(id: &str) -> &str {
         "holdout_canyon_ambush_4v4" => "Засада в каньоне · 4×4",
         "holdout_spider_mix_3v3" => "Пауки, танки и страйдеры · 3×3",
         "intact_strider_hill_course" => "Холм страйдера",
+        "boulders" => "Каменистая трасса",
+        "canyon" => "Извилистый каньон",
+        "side-slope" => "Поперечный склон",
         "traffic_bridge_2v2_striders" => "Узкий мост · 2×2",
         _ if id.starts_with("generated_tanks10_") => "Танки 10×10 · близкий бой",
         _ if id.starts_with("approach_tanks10_") => "Танки 10×10 · бой с подходом",

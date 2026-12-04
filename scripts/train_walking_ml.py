@@ -511,6 +511,7 @@ def main() -> None:
 
     print("\n=== Step 2/4: PyTorch Advantage-Weighted QAT (STE + AdamW + CosineAnnealingLR) ===", flush=True)
     env, _ = watch_environment(args.report_dir / "attempts", args.watch_every, Path.cwd())
+    env["RTS_ML_WALK_LIVE"] = "1" if lab.run_directory() is not None and args.watch_every else "0"
     server = RustSimServer(args.rust_bin, args.threads, env=env)
     init_genome: list[int] | None = None
     init_scalars = [580, 140, 58, 64, 13, 126, 674]

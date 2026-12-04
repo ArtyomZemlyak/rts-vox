@@ -51,6 +51,28 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
             self.assertEqual(calls, [target, target])
             self.assertEqual(target.read_bytes(), b"complete")
 
+    def test_live_walk_keeps_the_qualified_path_and_seals_before_the_score(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            attempts = run / "attempts"
+            attempts.mkdir()
+            prefix = attempts / "attempt-00000001.live.rtsr"
+            prefix.touch()
+            (attempts / "attempt-00000001.rtsr").touch()
+            worker = io.StringIO(
+                "LIVE_WALK\t1\tcanyon\t8\t-\n"
+                "LIVE_WALK\t1\tcanyon\t668\t2025131282906869618\n"
+                "WATCH_SAMPLE\t1\t0\tcanyon\t413.822\n"
+                "259.522176\n"
+            )
+            with patch.dict(os.environ, {"RTS_ML_RUN": str(run)}), redirect_stdout(io.StringIO()):
+                self.assertEqual(read_eval_reply(worker, attempts, "pycma_intact", 1), "259.522176")
+            events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual([event["type"] for event in events], ["live_attempt", "live_attempt", "attempt", "artifact"])
+            self.assertEqual([event["tape"] for event in events[:2]], ["attempts/attempt-00000001.live.rtsr"] * 2)
+            self.assertEqual([event["end_hash"] for event in events[:2]], [None, 2025131282906869618])
+            self.assertFalse(prefix.exists())
+
     def test_watch_samples_become_artifacts_without_consuming_the_score_reply(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)

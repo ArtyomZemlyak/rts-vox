@@ -5,6 +5,7 @@ use rayon::prelude::*;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 
 const ATTEMPT_LIMIT: usize = 300;
 
@@ -14,6 +15,10 @@ pub(super) struct Attempts {
     ordinal: u64,
     leaders: bool,
 }
+
+type Progress = (u32, Option<u64>);
+
+pub(super) type LiveAttempt = (PathBuf, mpsc::Sender<Progress>);
 
 impl Attempts {
     pub(super) fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
@@ -113,16 +118,44 @@ impl Attempts {
         out: &mut impl Write,
         scenario: &str,
         evaluate: impl FnOnce() -> Vec<String> + Send,
-        record: impl Fn(usize) -> io::Result<(f64, Vec<u8>)> + Sync,
+        live: bool,
+        record: impl Fn(usize, Option<LiveAttempt>) -> io::Result<(f64, Vec<u8>)> + Sync,
     ) -> Vec<String> {
         let start = self.ordinal;
         let samples: Vec<_> = self.batch(population).collect();
-        let (scores, mut recordings) = rayon::join(evaluate, || {
-            samples
-                .into_par_iter()
-                .map(|(candidate, ordinal)| (candidate, ordinal, record(candidate)))
-                .collect::<Vec<_>>()
-        });
+        let live_ordinal = samples.first().filter(|_| live).map(|&(_, ordinal)| ordinal);
+        let run = |stream: Option<LiveAttempt>| {
+            // Reserve the first visual attempt before the rest of the batch.
+            // Even on one worker it can publish ticks before the scores return.
+            rayon::join(|| {
+                let mut samples = samples.into_iter();
+                let first = stream.and_then(|stream| samples.next().map(|(candidate, ordinal)| {
+                    (candidate, ordinal, record(candidate, Some(stream)))
+                }));
+                let remaining = samples.collect::<Vec<_>>().into_par_iter()
+                    .map(|(candidate, ordinal)| (candidate, ordinal, record(candidate, None)))
+                    .collect::<Vec<_>>();
+                first.into_iter().chain(remaining).collect::<Vec<_>>()
+            }, evaluate)
+        };
+        let (mut recordings, scores) = if let Some(ordinal) = live_ordinal {
+            let path = self.directory.join(format!("attempt-{ordinal:08}.live.rtsr"));
+            rayon::in_place_scope(|scope| {
+                let (ticks, progress) = mpsc::channel();
+                let (result, batch) = mpsc::channel();
+                scope.spawn(move |_| {
+                    let _ = result.send(run(Some((path, ticks))));
+                });
+                for (tick, hash) in progress {
+                    let seal = hash.map_or_else(|| "-".into(), |hash| hash.to_string());
+                    writeln!(out, "LIVE_WALK\t{ordinal}\t{scenario}\t{tick}\t{seal}").unwrap();
+                    out.flush().unwrap();
+                }
+                batch.recv().expect("walking live evaluation result")
+            })
+        } else {
+            run(None)
+        };
         let leader = if self.leaders && population > 1 {
             first_best(&scores)
         } else {
@@ -130,7 +163,7 @@ impl Attempts {
         };
         if let Some(candidate) = leader {
             if !recordings.iter().any(|(index, _, _)| *index == candidate) {
-                recordings.push((candidate, start + candidate as u64 + 1, record(candidate)));
+                recordings.push((candidate, start + candidate as u64 + 1, record(candidate, None)));
                 recordings.sort_unstable_by_key(|(_, ordinal, _)| *ordinal);
             }
         }
@@ -187,12 +220,12 @@ mod tests {
         attempts.leaders = true;
         let calls = AtomicUsize::new(0);
         let evaluate = || ["1.00:9.00", "2.00:1.00", "2.00:5.00"].map(str::to_owned).into();
-        let record = |candidate| {
+        let record = |candidate, _: Option<LiveAttempt>| {
             calls.fetch_add(1, Ordering::Relaxed);
             Ok((0., vec![candidate as u8]))
         };
         let mut out = Vec::new();
-        assert_eq!(attempts.record_batch(3, &mut out, "course", evaluate, record), evaluate());
+        assert_eq!(attempts.record_batch(3, &mut out, "course", evaluate, false, record), evaluate());
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(
             String::from_utf8_lossy(&out),
@@ -200,12 +233,12 @@ mod tests {
         );
         attempts.every = 1;
         out.clear();
-        attempts.record_batch(3, &mut out, "course", evaluate, record);
+        attempts.record_batch(3, &mut out, "course", evaluate, false, record);
         assert_eq!(calls.load(Ordering::Relaxed), 5);
         assert!(String::from_utf8_lossy(&out).contains("WATCH_SAMPLE\t5\t1\tcourse\t0.000\tleader\n"));
         attempts.every = 0;
         out.clear();
-        attempts.record_batch(3, &mut out, "course", evaluate, record);
+        attempts.record_batch(3, &mut out, "course", evaluate, false, record);
         assert_eq!(calls.load(Ordering::Relaxed), 6);
         assert_eq!(
             String::from_utf8_lossy(&out),

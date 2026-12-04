@@ -36,12 +36,15 @@ use sim_core::{
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufWriter, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use voxel::{Generator, UnitBody, World};
 
 #[path = "walking_lab/attempts.rs"]
 mod attempt_recording;
-use attempt_recording::Attempts;
+use attempt_recording::{Attempts, LiveAttempt};
+use sim_core::blast::walking_arenas::{
+    materialize_arena_for_snapshot, setup_surface_case_unissued, EngineSurface,
+};
 
 fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1952,12 +1955,87 @@ impl WatchCourse {
     }
 }
 
+struct SurfaceWatch {
+    snapshot: Vec<u8>,
+    config: modding::explosion::ExplosionConfig,
+    goal: [i32; 2],
+    ticks: u32,
+}
+
+impl SurfaceWatch {
+    fn new(surface: EngineSurface) -> Self {
+        let (mut range, goal) = setup_surface_case_unissued(surface, modding::range::RangeUnitKind::Strider);
+        materialize_arena_for_snapshot(&mut range, surface);
+        Self { snapshot: range.snapshot(), config: range.config, goal, ticks: surface.default_ticks() }
+    }
+
+    fn record(&self, tuning: Arc<Tuning>, live: Option<LiveAttempt>) -> io::Result<(Tape, f64)> {
+        let mut range = BlastRange::restore(self.config, &self.snapshot)
+            .ok_or_else(|| io::Error::other("cannot restore walking course"))?;
+        range.set_walking_ml_override(Some(tuning));
+        if !range.battle_order(0, Order::Move, Some(self.goal)) {
+            return Err(io::Error::other("walking course rejected the destination"));
+        }
+        let start = range.tick;
+        // The destination is part of the snapshot. All subsequent ticks, including
+        // route changes and foot placement, come from the simulated controller.
+        let mut tape = Tape {
+            snapshot: range.snapshot(), config: self.config, start, end: start,
+            records: Vec::new(), end_hash: range.state_hash(),
+        };
+        if tape.snapshot.len() > sim_core::range_replay::MAX_SNAPSHOT {
+            return Err(io::Error::other("walking course exceeds the replay snapshot limit"));
+        }
+        let live = live.and_then(|(path, ticks)| {
+            let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
+            match write_atomic(&path, &staging, &tape.encode(), true) {
+                Ok(()) => {
+                    let _ = ticks.send((start, None));
+                    Some(ticks)
+                }
+                Err(error) => {
+                    eprintln!("walking live snapshot: {error}");
+                    None
+                }
+            }
+        });
+
+        let distance = |range: &BlastRange| {
+            let pos = range.units[0].motion.pos;
+            (f64::from(self.goal[0]) - fx_to_f64(pos[0]))
+                .hypot(f64::from(self.goal[1]) - fx_to_f64(pos[2]))
+        };
+        let initial_distance = distance(&range);
+        for elapsed in 1..=self.ticks {
+            range.step();
+            if elapsed % 24 == 0 && elapsed < self.ticks {
+                if let Some(live) = &live {
+                    let _ = live.send((range.tick, None));
+                }
+            }
+        }
+        tape.end = range.tick;
+        tape.end_hash = range.state_hash();
+        if let Some(live) = live {
+            let _ = live.send((tape.end, Some(tape.end_hash)));
+        }
+        Ok((tape, initial_distance - distance(&range)))
+    }
+}
+
+const WATCH_SURFACES: [EngineSurface; 3] = [
+    EngineSurface::RockyBoulders, EngineSurface::SCanyonCauseway, EngineSurface::CrossSideSlope,
+];
+
 fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
     let mut attempts = Attempts::open(watch_every).unwrap_or_else(|e| {
         eprintln!("walking attempt setup: {e}");
         None
     });
-    let watch = attempts.as_ref().map(|_| WatchCourse::new());
+    let live = std::env::var("RTS_ML_WALK_LIVE").as_deref() == Ok("1");
+    let watch = attempts.as_ref().filter(|_| !live).map(|_| WatchCourse::new());
+    let watch_courses: [OnceLock<SurfaceWatch>; WATCH_SURFACES.len()] = Default::default();
+    let mut surface_index = 0;
     let train_intact: Vec<&Scenario> = scenarios
         .iter()
         .filter(|s| s.split == SuiteSplit::TrainIntact)
@@ -2032,13 +2110,24 @@ fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
                     format!("{mean:.6}")
                 }).collect()
             };
-            let scores = if let (Some(attempts), Some(watch)) = (&mut attempts, &watch) {
-                attempts.record_batch(pop, &mut stdout, WATCH_SCENARIO, evaluate, |candidate| {
-                    let (tape, score) = watch.record(tunings[candidate].clone())?;
-                    Ok((score, verify_tape(&tape)?))
-                })
-            } else {
-                evaluate()
+            let scores = match (&mut attempts, &watch) {
+                (Some(attempts), _) if live => {
+                    let surface = WATCH_SURFACES[surface_index];
+                    let watch = &watch_courses[surface_index];
+                    surface_index = (surface_index + 1) % WATCH_SURFACES.len();
+                    attempts.record_batch(pop, &mut stdout, surface.slug(), evaluate, true, |candidate, live| {
+                        let watch = watch.get_or_init(|| SurfaceWatch::new(surface));
+                        let (tape, score) = watch.record(tunings[candidate].clone(), live)?;
+                        Ok((score, verify_tape(&tape)?))
+                    })
+                }
+                (Some(attempts), Some(watch)) => {
+                    attempts.record_batch(pop, &mut stdout, WATCH_SCENARIO, evaluate, false, |candidate, _| {
+                        let (tape, score) = watch.record(tunings[candidate].clone())?;
+                        Ok((score, verify_tape(&tape)?))
+                    })
+                }
+                _ => evaluate(),
             };
             writeln!(stdout, "{}", scores.join(" ")).unwrap();
             stdout.flush().unwrap();

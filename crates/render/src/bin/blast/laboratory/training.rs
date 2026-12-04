@@ -180,6 +180,7 @@ pub(super) struct BattleSample {
     path: PathBuf,
     sha256: Option<String>,
     live: Option<usize>,
+    pub walking: bool,
     pub label: String,
     pub league: bool,
     pub follow: bool,
@@ -520,6 +521,7 @@ impl Training {
             path: artifact.0.clone(),
             sha256: self.selected.attempts.get(&artifact.0).map(|metadata| metadata.sha256.clone()),
             live: None,
+            walking: self.trainer_for(&self.selected) == Some("walking"),
             label: artifact.1.clone(),
             league: artifact.4 == "battle-league",
             follow,
@@ -528,14 +530,15 @@ impl Training {
     }
 
     fn live_sample(&self, ordinal: usize, follow: bool) -> Option<BattleSample> {
-        let progress = self.selected.live_battles.get(&ordinal)?;
+        let progress = self.selected.live_attempts.get(&ordinal)?;
         Some(BattleSample {
             run: self.selected.path.clone(),
             attempt: self.watch_node,
             index: usize::MAX,
-            path: format!("battle-attempts/attempt-{ordinal:08}.live.rtsr").into(),
+            path: progress.path.clone(),
             sha256: None,
             live: Some(ordinal),
+            walking: self.trainer_for(&self.selected) == Some("walking"),
             label: progress.label.clone(),
             league: false,
             follow,
@@ -547,7 +550,7 @@ impl Training {
         if self.selected.status.is_some() || self.selected.activity == data::Activity::Stale {
             return None;
         }
-        let (&ordinal, progress) = self.selected.live_battles.last_key_value()?;
+        let (&ordinal, progress) = self.selected.live_attempts.last_key_value()?;
         if progress.end_hash.is_some() {
             return None;
         }
@@ -565,6 +568,7 @@ impl Training {
             path: artifact.relative_path().into(),
             sha256: None,
             live: None,
+            walking: false,
             label: artifact.label.clone(),
             league: false,
             follow: false,
@@ -1923,7 +1927,7 @@ impl Training {
                 self.choose_battle_sample(index, true)?;
             }
             Action::BattleLive => {
-                let sample = self.current_live_sample().ok_or("Сейчас нет трансляции боя")?;
+                let sample = self.current_live_sample().ok_or("Сейчас нет трансляции")?;
                 self.auto_watch = false;
                 self.cancel_replay_load();
                 self.pending_replay = Some(ReplaySource::Battle(sample));
@@ -3191,7 +3195,7 @@ impl Training {
         };
         Some(result.map(|mut replay| {
             if let Some(progress) = sample.as_ref().and_then(|sample| sample.live)
-                .and_then(|ordinal| self.selected.live_battles.get(&ordinal))
+                .and_then(|ordinal| self.selected.live_attempts.get(&ordinal))
             {
                 replay.begin_live();
                 replay.live_progress(progress.tick, progress.end_hash);
@@ -3415,13 +3419,14 @@ impl Training {
         if let Some(ordinal) = sample.live.filter(|_| sample.run == self.selected.path
             && sample.attempt == self.watch_node)
         {
-            if let Some(progress) = self.selected.live_battles.get(&ordinal) {
+            if let Some(progress) = self.selected.live_attempts.get(&ordinal) {
                 lab.replay.live_progress(progress.tick, progress.end_hash);
                 if progress.end_hash.is_some() && lab.replay.position == Some(progress.tick)
                     && !lab.replay.playing && lab.replay.target.is_none()
                 {
+                    let path = progress.path.with_file_name(format!("attempt-{ordinal:08}.rtsr"));
                     if let Some(sealed) = self.battle_samples(false)
-                        .find(|&index| attempt_ordinal(&self.selected.artifacts[index].0) == Some(ordinal))
+                        .find(|&index| self.selected.artifacts[index].0 == path)
                         .and_then(|index| self.battle_sample(index, sample.follow))
                     {
                         *sample = sealed;
@@ -3496,13 +3501,13 @@ impl Training {
             self.refresh_ticks(sample, status);
         }
         status.phase = if sample.live() && !lab.replay.live_unsealed() {
-            "Бой рассчитан · Досматриваем".into()
+            "Попытка рассчитана · Досматриваем".into()
         } else if sample.live() && same_run && self.selected.status.is_some() {
             self.watch_phase()
         } else if sample.live() && lab.replay.live_waiting() {
             "Жду следующий кадр симуляции".into()
         } else if sample.live() {
-            format!("Идёт бой · {}", self.watch_phase())
+            format!("Идёт симуляция · {}", self.watch_phase())
         } else if archived {
             "Запись проверки LoopLab".into()
         } else if let Some(attempt) = sample.attempt {
@@ -3808,7 +3813,7 @@ impl ReplaySource {
                 let run = sample.run.canonicalize().map_err(|error| error.to_string())?;
                 let path = match (run.join(&sample.path).canonicalize(), sample.live) {
                     (Err(error), Some(ordinal)) if error.kind() == std::io::ErrorKind::NotFound =>
-                        run.join(format!("battle-attempts/attempt-{ordinal:08}.rtsr")).canonicalize(),
+                        run.join(sample.path.with_file_name(format!("attempt-{ordinal:08}.rtsr"))).canonicalize(),
                     (resolved, _) => resolved,
                 }.map_err(|error| error.to_string())?;
                 if !path.starts_with(run) || path.extension().and_then(|ext| ext.to_str()) != Some("rtsr") {
@@ -4597,6 +4602,7 @@ mod tests {
             path: PathBuf::from("fixture.rtsr"),
             sha256: None,
             live: None,
+            walking: false,
             label: String::new(),
             league: false,
             follow: false,
@@ -5067,6 +5073,7 @@ mod tests {
                     path: "start.rtsr".into(),
                     sha256: None,
                     live: None,
+                    walking: false,
                     index: 0,
                     label: "До обучения".into(),
                     league: false,

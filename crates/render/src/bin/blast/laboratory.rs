@@ -551,7 +551,11 @@ impl Laboratory {
         }
         let keep_camera = self.training_sample.as_ref().zip(sample.as_ref())
             .is_some_and(|(current, next)| current.same_run(next));
-        let show_supports = keep_camera && self.training_watch.show_supports;
+        let show_supports = if keep_camera {
+            self.training_watch.show_supports
+        } else {
+            sample.as_ref().is_some_and(|sample| sample.walking && sample.live())
+        };
         let show_metrics = keep_camera && self.training_open && self.training_watch.show_metrics;
         if sample.is_some() {
             orbit::leave(self);

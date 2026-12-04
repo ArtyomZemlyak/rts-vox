@@ -274,8 +274,10 @@ pub(super) enum Event {
         #[serde(flatten)]
         metadata: AttemptMetadata,
     },
-    LiveBattle {
+    #[serde(alias = "live_battle")]
+    LiveAttempt {
         ordinal: usize,
+        tape: Option<PathBuf>,
         label: String,
         tick: u32,
         end_hash: Option<u64>,
@@ -381,7 +383,7 @@ pub(super) struct Run {
     pub evaluations: Vec<(String, u32, String, String, Values)>,
     pub artifacts: Vec<(PathBuf, String, String, u32, String)>,
     pub attempts: BTreeMap<PathBuf, AttemptMetadata>,
-    pub live_battles: BTreeMap<usize, LiveBattle>,
+    pub live_attempts: BTreeMap<usize, LiveAttempt>,
     pub checkpoints: BTreeMap<PathBuf, PathBuf>,
     pub attempt_floor: Option<usize>,
     pub leagues: Vec<(String, u32, Vec<String>)>,
@@ -391,7 +393,8 @@ pub(super) struct Run {
     pub error: Option<String>,
 }
 
-pub(super) struct LiveBattle {
+pub(super) struct LiveAttempt {
+    pub path: PathBuf,
     pub label: String,
     pub tick: u32,
     pub end_hash: Option<u64>,
@@ -568,13 +571,18 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveBattle { ordinal, label, tick, end_hash } => {
-                if self.live_battles.get(&ordinal)
-                    .is_none_or(|previous| previous.end_hash.is_none() && tick >= previous.tick)
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash } => {
+                let name = format!("attempt-{ordinal:08}.live.rtsr");
+                let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
+                if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
+                    && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
+                    && self.live_attempts.get(&ordinal).is_none_or(|previous| {
+                        previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
+                    })
                 {
-                    self.live_battles.insert(ordinal, LiveBattle { label, tick, end_hash });
-                    if self.live_battles.len() > 64 {
-                        self.live_battles.pop_first();
+                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash });
+                    if self.live_attempts.len() > 64 {
+                        self.live_attempts.pop_first();
                     }
                 }
             }
