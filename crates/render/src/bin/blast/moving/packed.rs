@@ -115,7 +115,8 @@ fn union<'a>(actors: impl Iterator<Item = &'a [(usize, u64)]>, out: &mut Vec<Wor
     }
     let mut current = None;
     let mut bits = 0;
-    while let Some(Reverse((word, actor, cursor))) = heads.pop() {
+    while let Some(mut head) = heads.peek_mut() {
+        let Reverse((word, actor, cursor)) = *head;
         if current != Some(word) {
             if let Some(previous) = current {
                 out.push((previous, bits));
@@ -125,7 +126,10 @@ fn union<'a>(actors: impl Iterator<Item = &'a [(usize, u64)]>, out: &mut Vec<Wor
         }
         bits |= actors[actor][cursor].1;
         if let Some(&(next, _)) = actors[actor].get(cursor + 1) {
-            heads.push(Reverse((next, actor, cursor + 1)));
+            // Repair the heap once when this actor advances its stream.
+            *head = Reverse((next, actor, cursor + 1));
+        } else {
+            std::collections::binary_heap::PeekMut::pop(head);
         }
     }
     if let Some(word) = current {
