@@ -213,6 +213,8 @@ pub enum WatchAction {
 }
 
 pub(super) const ATTEMPT_TICKS: usize = 160;
+const MAX_WATCH_FAILURES: usize = 3;
+const WATCH_FAILURE_LIMIT: &str = "Следование приостановлено после трёх ошибок подряд.";
 
 #[derive(PartialEq, Eq)]
 struct WatchTargetKey {
@@ -233,6 +235,7 @@ pub(super) struct WatchControls {
     pub waiting: bool,
     pub archived: bool,
     pub scrubbing: bool,
+    pub(super) failed_playback: bool,
     pub error: String,
     pub cadence: Option<WatchCadence>,
     pub has_league: bool,
@@ -250,6 +253,11 @@ pub(super) struct WatchControls {
 }
 
 impl WatchControls {
+    pub(super) fn verified_playback(&mut self) {
+        self.failures = 0;
+        self.failed_playback = false;
+    }
+
     pub fn allows(&self, action: WatchAction) -> bool {
         let can_navigate = !self.loading && !self.scrubbing;
         match action {
@@ -258,7 +266,7 @@ impl WatchControls {
             WatchAction::Latest => {
                 can_navigate && if self.archived { self.has_previous } else { self.total > 0 }
             }
-            WatchAction::Follow => !self.archived,
+            WatchAction::Follow => !self.archived || self.failures >= MAX_WATCH_FAILURES,
             WatchAction::Tick(slot) => can_navigate && slot < self.ticks.len(),
             WatchAction::Cadence(WatchCadence::League) => self.has_league,
             WatchAction::Cadence(WatchCadence::Checks) => self.has_checks,
@@ -3030,15 +3038,23 @@ impl Training {
                             }
                             _ => self.auto_watch = false,
                         }
+                        if self.auto_watch && self.bad_first_attempts.len() + self.bad_first_checks.len() >= MAX_WATCH_FAILURES {
+                            self.auto_watch = false;
+                            self.notice.push_str(" · ");
+                            self.notice.push_str(WATCH_FAILURE_LIMIT);
+                        }
                     }
-                    Ok(())
-                        if lab.training_capture
-                            && std::env::var_os("RTS_ML_CAPTURE_WATCH_SHEET").is_some() =>
-                    {
+                    Ok(()) => {
+                        if self.auto_watch && lab.training_sample.as_ref().is_some_and(|sample| sample.follow) {
+                            let status = &mut lab.training_watch;
+                            status.failures = self.bad_first_attempts.len() + self.bad_first_checks.len();
+                            status.skipped_checks.clone_from(&self.bad_first_checks);
+                        }
                         self.auto_watch = false;
-                        lab.training_open = true;
+                        if lab.training_capture && std::env::var_os("RTS_ML_CAPTURE_WATCH_SHEET").is_some() {
+                            lab.training_open = true;
+                        }
                     }
-                    Ok(()) => self.auto_watch = false,
                 }
                 changed = true;
             }
@@ -3199,15 +3215,27 @@ impl Training {
     }
 
     fn fail_watch(lab: &mut Laboratory, error: String, automatic: Option<usize>) {
-        let status = &mut lab.training_watch;
-        status.error = error;
         if let Some(index) = automatic {
-            status.skipped_bad.insert(index);
-            status.failures += 1;
+            lab.training_watch.skipped_bad.insert(index);
+            Self::record_watch_failure(lab, error);
             return;
         }
+        lab.training_watch.error = error;
         if let Some(sample) = &mut lab.training_sample {
             sample.follow = false;
+        }
+    }
+
+    fn record_watch_failure(lab: &mut Laboratory, error: String) {
+        let status = &mut lab.training_watch;
+        status.error = error;
+        status.failures += 1;
+        if status.failures >= MAX_WATCH_FAILURES {
+            if let Some(sample) = &mut lab.training_sample {
+                sample.follow = false;
+            }
+            status.error.push_str(" · ");
+            status.error.push_str(WATCH_FAILURE_LIMIT);
         }
     }
 
@@ -3232,7 +3260,7 @@ impl Training {
 
     fn skip_campaign_check(lab: &mut Laboratory, recording: campaign::ReplayArtifact, error: String) {
         lab.training_watch.skipped_checks.push(recording);
-        lab.training_watch.error = error;
+        Self::record_watch_failure(lab, error);
     }
 
     fn refresh_ticks(&self, sample: &BattleSample, status: &mut WatchControls) {
@@ -3351,7 +3379,6 @@ impl Training {
             status.tick_key = None;
             status.target = None;
             status.skipped_bad.clear();
-            status.failures = 0;
         }
         status.archived = archived;
         status.cadence.get_or_insert_with(|| if archived && !sample.follow {
@@ -3377,9 +3404,9 @@ impl Training {
             self.watch_phase()
         };
         status.waiting = false;
-        let done = lab
+        let done = (status.failed_playback || lab
             .training_sample_done
-            .is_some_and(|time| time.elapsed() >= Duration::from_secs(1))
+            .is_some_and(|time| time.elapsed() >= Duration::from_secs(1)))
             && !status.scrubbing
             && !lab.replay.playing
             && lab.replay.target.is_none();
@@ -3397,11 +3424,11 @@ impl Training {
         let mut manual = None;
         if let Some(command) = status.command.take() {
             match command {
-                WatchAction::Follow if !archived => {
+                WatchAction::Follow if status.allows(WatchAction::Follow) => {
                     sample.follow = !sample.follow;
                     status.error.clear();
                     status.failures = 0;
-                    if sample.follow {
+                    if sample.follow && !archived {
                         let cadence = status.cadence.unwrap_or(WatchCadence::All);
                         if let Some(latest) = self
                             .cadence_indexes(cadence)
@@ -3541,7 +3568,7 @@ impl Training {
                     lab.training_open = sheet_open;
                     controls.tick_key = None;
                     controls.error.clear();
-                    controls.failures = 0;
+                    controls.failed_playback = false;
                     if automatic {
                         controls.skipped += wanted.map_or(0, |(_, skipped)| skipped);
                     }
@@ -3566,6 +3593,7 @@ impl Training {
         let check = if done && sample.follow && associated && wanted.is_none() {
             let after = if archived {
                 latest.filter(|_| newer_attempt)
+                    .or(sample.attempt.filter(|_| lab.training_watch.failed_playback))
             } else {
                 sample.attempt
             };
@@ -3624,6 +3652,16 @@ impl Training {
         }
     }
 
+}
+
+pub(super) fn record_failed_playback(lab: &mut Laboratory, error: String) {
+    lab.training_watch.failed_playback = true;
+    if let Some(recording) = lab.training_sample.as_ref().and_then(|sample| sample.campaign.clone()) {
+        Training::skip_campaign_check(lab, recording, error);
+    } else {
+        Training::record_watch_failure(lab, error);
+    }
+    lab.notice.clone_from(&lab.training_watch.error);
 }
 
 impl ReplaySource {
@@ -5474,6 +5512,88 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
     }
 
     #[test]
+    fn live_watch_skips_verified_files_with_bad_final_state_and_pauses_after_three() {
+        use super::super::finish_replay_tick;
+
+        let run = std::env::temp_dir().join(format!("rts-watch-final-hash-{}", std::process::id()));
+        fs::create_dir_all(&run).unwrap();
+        let mut layout = super::super::Definition::stock().layout;
+        layout.size = [128, 128, 128];
+        layout.clear_min = [1, 1];
+        layout.clear_max = [127, 127];
+        layout.gun = [40, 24, 64];
+        layout.gun_point = true;
+        layout.target = [64, 16, 64];
+        let mut sim = sim_core::blast::BlastRange::with_layout(crate::config(false, false), layout.clone()).unwrap();
+        sim.set_physics_workers(1);
+        sim.set_navigation_workers(1);
+        let mut app = crate::panel::hud::tests::app_with_scene(sim, crate::Workshop::new(Some(layout), false));
+        let mut scene = app.world_mut().resource_mut::<crate::Scene>();
+        let mut recorder = Replay::default();
+        recorder.start(&mut scene.sim).unwrap();
+        scene.sim.step();
+        recorder.stop(&mut scene.sim).unwrap();
+        let mut tape = recorder.tape.take().unwrap();
+        let good = tape.encode();
+        tape.end_hash ^= 1;
+        let bad = tape.encode();
+
+        let mut training = Training::new(TextFont::default());
+        training.reset_view(run.clone());
+        let mut lab = Laboratory::new(false);
+        let publish = |training: &mut Training, index: usize, bytes: &[u8]| {
+            let path = format!("attempt-{:08}.rtsr", index + 1);
+            fs::write(run.join(&path), bytes).unwrap();
+            training.selected.artifacts.push((
+                path.into(), format!("Попытка {}", index + 1), "league".into(), 1, "battle-attempt".into(),
+            ));
+        };
+        let wait_for = |training: &mut Training, lab: &mut Laboratory, index| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while lab.training_sample.as_ref().unwrap().index != index {
+                assert!(Instant::now() < deadline, "next replay was not opened: {}", lab.training_watch.error);
+                training.advance_battle_watch(lab);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        publish(&mut training, 0, &bad);
+        let first = training.battle_sample(0, true).unwrap();
+        let prepared = ReplaySource::Battle(first.clone()).prepare(false).unwrap();
+        lab.open_training_replay(prepared, Some(first)).unwrap();
+        for index in 0..3 {
+            if index != 0 {
+                publish(&mut training, index, &bad);
+                wait_for(&mut training, &mut lab, index);
+            }
+            scene.sim = lab.replay.advance().unwrap().unwrap().0;
+            lab.replay.play(&scene.sim).unwrap();
+            training.advance_battle_watch(&mut lab);
+            scene.sim.step();
+            assert!(finish_replay_tick(&mut lab, &mut scene));
+            assert!(lab.training_watch.error.starts_with("Состояние последнего тика не совпало с записью"));
+            assert_eq!(lab.training_watch.failures, index + 1);
+            assert_eq!(lab.training_sample.as_ref().unwrap().follow, index < 2);
+            assert!(lab.training_sample_done.is_none());
+        }
+
+        publish(&mut training, 3, &good);
+        training.advance_battle_watch(&mut lab);
+        assert!(training.replay_load.is_none());
+        assert!(lab.training_watch.error.contains(WATCH_FAILURE_LIMIT));
+        lab.training_watch.command = Some(WatchAction::Follow);
+        wait_for(&mut training, &mut lab, 3);
+        scene.sim = lab.replay.advance().unwrap().unwrap().0;
+        lab.replay.play(&scene.sim).unwrap();
+        scene.sim.step();
+        assert!(finish_replay_tick(&mut lab, &mut scene));
+        assert!(lab.training_sample_done.is_some());
+        assert!(lab.training_sample.as_ref().unwrap().follow);
+        assert_eq!(lab.training_watch.failures, 0);
+        fs::remove_dir_all(run).unwrap();
+    }
+
+    #[test]
     fn looplab_follow_holds_the_final_frame_and_skips_a_bad_check() {
         let directory = std::env::temp_dir().join(format!("rts-looplab-check-{}", std::process::id()));
         let node = directory.join("nodes/node_0");
@@ -5481,10 +5601,12 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         fs::create_dir_all(&run).unwrap();
         fs::write(node.join("bad.rtsr"), b"broken replay").unwrap();
         fs::write(node.join("good.rtsr"), b"loader reply supplied by test").unwrap();
+        fs::write(node.join("backup.rtsr"), b"loader reply supplied by test").unwrap();
         fs::write(node.join("looplab-artifacts.json"), br#"{
             "schema":1,"artifacts":[
                 {"format":"rts-vox/rtslab01","kind":"replay","label":"First","path":"bad.rtsr"},
-                {"format":"rts-vox/rtslab01","kind":"replay","label":"Second","path":"good.rtsr"}
+                {"format":"rts-vox/rtslab01","kind":"replay","label":"Second","path":"good.rtsr"},
+                {"format":"rts-vox/rtslab01","kind":"replay","label":"Third","path":"backup.rtsr"}
             ]
         }"#).unwrap();
         fs::write(directory.join("events.jsonl"), concat!(
@@ -5541,6 +5663,15 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         let sample = lab.training_sample.as_ref().unwrap();
         assert!(sample.archived() && sample.follow);
         assert_eq!(sample.campaign.as_ref().unwrap().node, 0);
+
+        lab.report_playback_failure("Состояние последнего тика не совпало с записью".into());
+        assert!(lab.training_sample.as_ref().unwrap().follow);
+        assert_eq!(lab.training_watch.failures, 2);
+        training.advance_battle_watch(&mut lab);
+        reply(&mut training, Path::new("backup.rtsr"), Ok(Replay::default()));
+        training.advance_battle_watch(&mut lab);
+        let next = lab.training_sample.as_ref().unwrap();
+        assert_eq!(next.campaign.as_ref().unwrap().relative_path(), Path::new("backup.rtsr"));
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -5585,6 +5716,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         lab.training_sample = training.battle_sample(0, true);
         lab.training_watch.target_run = (current.clone(), training.watch_node);
         lab.training_watch.skipped_bad.insert(0);
+        lab.training_watch.failures = 1;
         lab.replay.playing = true;
         fs::write(current.join("looplab.json"), r#"{"node":10,"attempt":1}"#).unwrap();
         assert!(training.apply_scan(scan()));
@@ -5594,6 +5726,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
         training.advance_battle_watch(&mut lab);
         assert!(training.replay_load.is_none());
         assert_eq!(lab.training_sample.as_ref().unwrap().attempt.unwrap().attempt, 0);
+        assert_eq!(lab.training_watch.failures, 1);
         lab.replay.playing = false;
         lab.training_sample_done = Some(Instant::now() - Duration::from_secs(2));
         training.advance_battle_watch(&mut lab);

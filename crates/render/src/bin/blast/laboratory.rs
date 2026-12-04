@@ -64,7 +64,7 @@ pub fn tick_live(lab: &mut Laboratory, scene: &mut Scene) -> bool {
         if let Err(e) = lab.replay.before_tick(&mut scene.sim) {
             scene.paused = true;
             eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
-            lab.report_replay_error(e);
+            lab.report_playback_failure(e);
             return false;
         }
         locomotion::before_tick(lab, &mut scene.sim);
@@ -114,6 +114,7 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
             lab.notice = "Воспроизведение завершено".into();
             if lab.training_sample.is_some() {
                 lab.training_sample_done = Some(std::time::Instant::now());
+                lab.training_watch.verified_playback();
             }
             if lab.training_capture_play() && !lab.training_sample.as_ref().is_some_and(|sample| sample.follow) {
                 lab.training_capture_ready = true;
@@ -134,7 +135,7 @@ pub fn finish_replay_tick(lab: &mut Laboratory, scene: &mut Scene) -> bool {
         Err(e) => {
             eprintln!("REPLAY_ERROR tick={}: {e}", scene.sim.tick);
             scene.paused = true;
-            lab.report_replay_error(e);
+            lab.report_playback_failure(e);
             true
         }
     }
@@ -561,9 +562,19 @@ impl Laboratory {
         if let Some(sample) = &mut self.training_sample {
             sample.follow = false;
             self.training_sample_done = None;
+            self.training_watch.failed_playback = false;
             self.training_watch.error.clone_from(&error);
         }
         self.notice = error;
+    }
+    fn report_playback_failure(&mut self, error: String) {
+        if self.training_sample.as_ref().is_some_and(|sample| sample.follow) {
+            self.replay.playing = false;
+            self.training_sample_done = None;
+            training::record_failed_playback(self, error);
+        } else {
+            self.report_replay_error(error);
+        }
     }
     fn replay_motion(&mut self, scene: &mut Scene, action: LabAction) {
         let pause = action == LabAction::Pause && !scene.paused;
@@ -574,6 +585,7 @@ impl Laboratory {
                 return;
             }
         }
+        self.training_watch.failed_playback = false;
         self.training_watch.error.clear();
         self.launch.clear();
         self.observing = false;
@@ -1697,7 +1709,11 @@ pub fn actions(
         Ok(None) => {}
         Err(e) => {
             lab.replay.cancel();
-            lab.report_replay_error(e);
+            if lab.training_replay_pending.take().is_some() {
+                lab.report_playback_failure(e);
+            } else {
+                lab.report_replay_error(e);
+            }
         }
     }
     if !lab.training_open {
@@ -2037,6 +2053,7 @@ pub fn actions(
             }
             LabAction::ReplaySeek(tick) => {
                 lab.training_sample_done = None;
+                lab.training_watch.failed_playback = false;
                 scene.paused = true;
                 lab.step_requested = false;
                 lab.launch.clear();
@@ -2049,6 +2066,7 @@ pub fn actions(
             }
             LabAction::ReplayJump(delta) => {
                 lab.training_sample_done = None;
+                lab.training_watch.failed_playback = false;
                 if let Some((a, b)) = lab.replay.bounds() {
                     let at = lab
                         .replay
