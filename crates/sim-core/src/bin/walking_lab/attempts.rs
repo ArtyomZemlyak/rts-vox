@@ -19,6 +19,7 @@ pub(super) struct Attempts {
 type Progress = (u32, Option<u64>);
 
 pub(super) type LiveAttempt = (PathBuf, mpsc::Sender<Progress>);
+type Recording = (usize, u64, io::Result<(f64, Vec<u8>)>);
 
 impl Attempts {
     pub(super) fn open(watch_every: Option<&str>) -> io::Result<Option<Self>> {
@@ -144,7 +145,62 @@ impl Attempts {
                 first.into_iter().chain(remaining).collect::<Vec<_>>()
             }, evaluate)
         };
-        let (mut recordings, scores) = if let Some(ordinal) = live_ordinal {
+        let (recordings, scores) = self.stream(live_ordinal, out, scenario, run);
+        self.finish_batch(population, out, scenario, start, recordings, &scores, record);
+        scores
+    }
+
+    pub(super) fn record_scored_batch(
+        &mut self,
+        population: usize,
+        out: &mut impl Write,
+        scenario: &str,
+        live: bool,
+        evaluate: impl Fn(usize, Option<f64>) -> String + Sync,
+        record: impl Fn(usize, Option<LiveAttempt>) -> io::Result<(f64, Vec<u8>)> + Sync,
+    ) -> Vec<String> {
+        let start = self.ordinal;
+        let samples = self.batch(population).collect::<std::collections::BTreeMap<_, _>>();
+        let first = samples.first_key_value().filter(|_| live).map(|(&index, &ordinal)| (index, ordinal));
+        let run = |stream| {
+            let first = first.map(|(index, ordinal)| (index, ordinal, record(index, stream)));
+            let compute = |candidate, recording: Option<Recording>| {
+                let recorded_score = recording.as_ref().and_then(|row| row.2.as_ref().ok())
+                    .map(|(score, _)| *score);
+                (evaluate(candidate, recorded_score), recording)
+            };
+            let first_index = first.as_ref().map(|row| row.0);
+            let mut rows = (0..population).into_par_iter()
+                .map(|candidate| {
+                    if Some(candidate) == first_index {
+                        return None;
+                    }
+                    let recording = samples.get(&candidate).map(|&ordinal| {
+                        (candidate, ordinal, record(candidate, None))
+                    });
+                    Some(compute(candidate, recording))
+                })
+                .collect::<Vec<_>>();
+            if let Some(recording) = first {
+                let index = recording.0;
+                rows[index] = Some(compute(index, Some(recording)));
+            }
+            rows.into_iter().map(|row| row.expect("evaluated candidate")).collect::<Vec<_>>()
+        };
+        let rows = self.stream(first.map(|(_, ordinal)| ordinal), out, scenario, run);
+        let (scores, recordings): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
+        self.finish_batch(population, out, scenario, start, recordings.into_iter().flatten().collect(), &scores, record);
+        scores
+    }
+
+    fn stream<R: Send>(
+        &self,
+        live_ordinal: Option<u64>,
+        out: &mut impl Write,
+        scenario: &str,
+        run: impl FnOnce(Option<LiveAttempt>) -> R + Send,
+    ) -> R {
+        if let Some(ordinal) = live_ordinal {
             let path = self.directory.join(format!("attempt-{ordinal:08}.live.rtsr"));
             rayon::in_place_scope(|scope| {
                 let (ticks, progress) = mpsc::channel();
@@ -161,9 +217,21 @@ impl Attempts {
             })
         } else {
             run(None)
-        };
+        }
+    }
+
+    fn finish_batch(
+        &self,
+        population: usize,
+        out: &mut impl Write,
+        scenario: &str,
+        start: u64,
+        mut recordings: Vec<Recording>,
+        scores: &[String],
+        record: impl Fn(usize, Option<LiveAttempt>) -> io::Result<(f64, Vec<u8>)>,
+    ) {
         let leader = if self.leaders && population > 1 {
-            first_best(&scores)
+            first_best(scores)
         } else {
             None
         };
@@ -186,7 +254,6 @@ impl Attempts {
                 Err(error) => eprintln!("walking/navigation attempt {ordinal}: {error}"),
             }
         }
-        scores
     }
 
     pub(super) fn publish(&self, ordinal: u64, bytes: &[u8]) -> io::Result<()> {

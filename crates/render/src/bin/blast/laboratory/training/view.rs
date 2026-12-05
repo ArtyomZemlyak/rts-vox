@@ -657,17 +657,24 @@ pub(super) fn latest_metric(run: &Run) -> String {
             }
         }
     }
-    // Display one measured quantity and its phase beside the recording. A
-    // previous phase may be the only one with data while the next starts.
     let active = run.stages.iter().find(|stage| stage.id == run.active_stage);
-    active.into_iter().chain(run.stages.iter().rev()).find_map(|stage| {
-        ["champion", "population_best", "mean_score", "holdout", "loss", "score"]
+    let previous = run.stages.iter().rev()
+        .filter(|_| run.status.is_some() || run.active_stage.is_empty());
+    active.into_iter().chain(previous).find_map(|stage| {
+        ["champion", "population_best", "mean_score", "final_score", "warmstart", "baseline",
+            "holdout", "loss", "score"]
             .into_iter()
             .find_map(|metric| {
                 let &(step, value) = stage.series.get(metric)?.last()?;
                 Some(format!("{} · {} {:.3} · шаг {}", stage_name(&stage.id), metric_name(metric), value, step))
             })
-    }).unwrap_or_default()
+    }).unwrap_or_else(|| {
+        if run.status.is_none() && !run.active_stage.is_empty() {
+            format!("{} · Жду первый замер", stage_name(&run.active_stage))
+        } else {
+            String::new()
+        }
+    })
 }
 
 fn arena_name(id: &str) -> &str {

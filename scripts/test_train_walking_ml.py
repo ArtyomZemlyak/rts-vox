@@ -66,11 +66,12 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
                 "259.522176\n"
             )
             with patch.dict(os.environ, {"RTS_ML_RUN": str(run)}), redirect_stdout(io.StringIO()):
-                self.assertEqual(read_eval_reply(worker, attempts, "pycma_intact", 1), "259.522176")
+                self.assertEqual(read_eval_reply(worker, attempts, "pycma_intact", 1, scored=True), "259.522176")
             events = [json.loads(line) for line in (run / "events.jsonl").read_text(encoding="utf-8").splitlines()]
             self.assertEqual([event["type"] for event in events], ["live_attempt", "live_attempt", "attempt", "artifact"])
             self.assertEqual([event["tape"] for event in events[:2]], ["attempts/attempt-00000001.live.rtsr"] * 2)
             self.assertEqual([event["end_hash"] for event in events[:2]], [None, 2025131282906869618])
+            self.assertTrue(all("зачётная попытка" in event["label"] for event in events[:3]))
             self.assertFalse(prefix.exists())
 
     def test_watch_samples_become_artifacts_without_consuming_the_score_reply(self):
@@ -100,6 +101,7 @@ class WalkingWorkerProtocolTests(unittest.TestCase):
                 ])
                 self.assertEqual([event["ordinal"] for event in attempts], [1, 10])
                 self.assertEqual([event["score"] for event in attempts], [12.345, -0.5])
+                self.assertTrue(all("контрольная трасса" in event["label"] for event in attempts))
                 self.assertEqual([event["leader"] for event in attempts], [False, True])
                 self.assertEqual(attempts[1]["candidate"], "g0001-0010")
                 for event in artifacts:

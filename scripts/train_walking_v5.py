@@ -66,7 +66,8 @@ def watch_environment(default_directory: Path, every: int, cwd: Path):
     return env, directory
 
 
-def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int, candidates=()) -> str:
+def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: int, candidates=(), *, scored=False) -> str:
+    course_kind = "зачётная попытка" if scored else "контрольная трасса"
     for line in stdout:
         line = line.rstrip("\r\n")
         if line.startswith("LIVE_WALK\t"):
@@ -75,7 +76,7 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
             if attempt_directory is not None and run_directory is not None:
                 live_path = (attempt_directory / f"attempt-{int(ordinal):08d}.live.rtsr").resolve()
                 if live_path.is_relative_to(run_directory.resolve()):
-                    lab.emit("live_attempt", ordinal=int(ordinal), label=f"{scenario} · контрольная трасса",
+                    lab.emit("live_attempt", ordinal=int(ordinal), label=f"{scenario} · {course_kind}",
                              tape=live_path.relative_to(run_directory.resolve()).as_posix(), tick=int(tick),
                              end_hash=None if seal == "-" else int(seal))
             continue
@@ -92,7 +93,7 @@ def read_eval_reply(stdout, attempt_directory: Path | None, stage: str, step: in
             leader = markers == ["leader"]
             prefix = "Лидер · " if leader else ""
             lab.attempt(
-                path, f"{prefix}{scenario} · контрольная трасса · #{ordinal} · {score}",
+                path, f"{prefix}{scenario} · {course_kind} · #{ordinal} · {score}",
                 stage, step, "walking-attempt",
                 ordinal=int(ordinal), candidate=f"g{step:04d}-{index + 1:04d}", score=float(score),
                 leader=leader,

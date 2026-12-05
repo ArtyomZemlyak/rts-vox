@@ -24,6 +24,7 @@
       "base": "--init-ron"
     },
     "options": [
+      {"id": "engine_courses", "tier": "basic", "group": "arenas", "label": "Зачётные трассы в 3D", "description": "Отбор на игровых трассах с валунами, оврагом и уступами. 3D показывает тот проход, за который выставлен балл.", "kind": "boolean", "flag": "--engine-courses", "default": false},
       {"id": "seed", "tier": "advanced", "group": "system", "label": "Seed оптимизатора", "description": "Начальное состояние PyTorch, NumPy и последовательности CMA-ES.", "kind": "integer", "flag": "--seed", "default": 20261121, "min": 0, "max": 2147483647, "step": 1},
       {"id": "learning_rate", "tier": "advanced", "group": "examples", "label": "Скорость обучения", "description": "Шаг AdamW. Без переопределения warm start использует свой прежний коэффициент.", "kind": "number", "flag": "--learning-rate", "default": 0.45, "min": 0.0001, "max": 2.0, "step": 0.05},
       {"id": "weight_decay", "tier": "advanced", "group": "examples", "label": "Weight decay", "description": "Регуляризация весов в AdamW.", "kind": "number", "flag": "--weight-decay", "default": 0.0001, "min": 0.0, "max": 0.1, "step": 0.0001},

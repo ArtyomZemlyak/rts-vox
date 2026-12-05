@@ -166,6 +166,8 @@ def score(args) -> dict:
     command = [str(worker), "--benchmark", str(model)]
     if args.trainer == "walking":
         command.extend(["--csv", str(report), "--threads", str(args.threads)])
+        if getattr(args, "engine_courses", False):
+            command.append("--engine-courses")
     elif args.trainer == "navigation":
         if not args.base_ron:
             raise ValueError("Для navigation нужен --base-ron")
@@ -250,6 +252,8 @@ def measure(args, command, env, workspace, model, worker, report, staging) -> di
         key = "ml_score" if args.trainer == "walking" else "v5_score"
         metric = finite_mean(rows, key)
         metric_name = f"{args.trainer}_holdout_score"
+        if args.trainer == "walking" and getattr(args, "engine_courses", False):
+            metric_name = "walking_engine_holdout_score"
         if args.trainer == "navigation":
             extra["gate_passed"] = float("PROMOTION_GATE: PASS" in completed.stdout)
     if not isinstance(metric, (int, float)) or not math.isfinite(metric):
@@ -287,6 +291,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--report", type=Path)
     result.add_argument("--publish-replays", action="store_true", help="Publish evaluated battle tapes in the current node directory")
     result.add_argument("--base-ron", type=Path)
+    result.add_argument("--engine-courses", action="store_true")
     result.add_argument("--arena-seed", type=int)
     result.add_argument("--arena-family", choices=("tanks10",))
     result.add_argument("--variants", type=int, choices=range(1, 9), default=1)

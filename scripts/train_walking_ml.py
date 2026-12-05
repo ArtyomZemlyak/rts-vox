@@ -368,11 +368,15 @@ def load_oracle_dataset(tsv_path: Path) -> dict[str, torch.Tensor]:
 # Persistent Rust Evaluator Client (`train_walking_ml.exe --serve`)
 # ---------------------------------------------------------------------------
 class RustSimServer:
-    def __init__(self, bin_path: Path, threads: int, env=None) -> None:
+    def __init__(self, bin_path: Path, threads: int, env=None, *, engine_courses=False) -> None:
         configured = (os.environ if env is None else env).get("RTS_ML_ATTEMPT_DIR")
         self.attempt_directory = Path(configured).resolve() if configured else None
+        self.engine_courses = engine_courses
+        arguments = [str(bin_path), "--serve", "--threads", str(threads)]
+        if engine_courses:
+            arguments.append("--engine-courses")
         self.proc = subprocess.Popen(
-            [str(bin_path), "--serve", "--threads", str(threads)],
+            arguments,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             env=env,
@@ -396,7 +400,8 @@ class RustSimServer:
         flat = " ".join(candidates)
         self.proc.stdin.write(f"EVAL_BATCH {mode} {len(genomes)} {flat}\n")
         self.proc.stdin.flush()
-        line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step, candidates)
+        line = read_eval_reply(self.proc.stdout, self.attempt_directory, stage, step, candidates,
+                               scored=self.engine_courses)
         return [float(x) for x in line.split()]
 
     def load_ron(self, in_path: Path) -> list[int]:
@@ -467,6 +472,7 @@ def main() -> None:
     ap.add_argument("--init-ron", type=Path, default=None)
     ap.add_argument("--report-dir", type=Path, default=Path("out/walking-ml-v4-20261121"))
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--engine-courses", action="store_true", help="Score and replay the same game courses")
     ap.add_argument("--watch-every", type=watch_interval, default=os.environ.get("RTS_ML_ATTEMPT_EVERY", "10"),
                     help="Record the first candidate and every Nth candidate after that (0 disables)")
     ap.add_argument("--qat-epochs", type=int, default=650)
@@ -512,7 +518,7 @@ def main() -> None:
     print("\n=== Step 2/4: PyTorch Advantage-Weighted QAT (STE + AdamW + CosineAnnealingLR) ===", flush=True)
     env, _ = watch_environment(args.report_dir / "attempts", args.watch_every, Path.cwd())
     env["RTS_ML_WALK_LIVE"] = "1" if lab.run_directory() is not None and args.watch_every else "0"
-    server = RustSimServer(args.rust_bin, args.threads, env=env)
+    server = RustSimServer(args.rust_bin, args.threads, env=env, engine_courses=args.engine_courses)
     init_genome: list[int] | None = None
     init_scalars = [580, 140, 58, 64, 13, 126, 674]
     net = WalkingMlQatNet()
@@ -862,6 +868,7 @@ def main() -> None:
 
             summary = {
                 "optimizer_pipeline": "PyTorch 2.15 QAT (STE + AdamW + CosineAnnealingLR) -> pycma 4.6 sep-CMA-ES",
+                "engine_courses": args.engine_courses,
                 "parameters_total": len(final_genome),
                 "baseline": {
                     "intact": base_intact,
@@ -891,8 +898,9 @@ def main() -> None:
     finally:
         server.close()
 
-    print("\n=== Step 4/4: Detailed Per-Scenario A/B Verification (Including Zero-Shot 6-Leg Hexapod) ===", flush=True)
-    lab.stage("verify", "Сравнение на отдельных сценариях, включая шестиногий ходок")
+    print("\n=== Step 4/4: Detailed Per-Scenario A/B Verification ===", flush=True)
+    lab.stage("verify", "Сравнение на игровых трассах" if args.engine_courses
+              else "Сравнение на отдельных сценариях, включая шестиногий ходок")
     subprocess.run(
         [
             str(args.rust_bin),
@@ -902,11 +910,14 @@ def main() -> None:
             str(args.report_dir / "benchmark-comparison.csv"),
             "--threads",
             str(args.threads),
+            *(["--engine-courses"] if args.engine_courses else []),
         ],
         check=True,
     )
     report = args.report_dir / "benchmark-comparison.csv"
-    lab.artifact(report, "По сценариям: балл, прогресс, застревания и скольжение", "verify")
+    label = ("По трассам: балл, время, прогресс и застревания" if args.engine_courses
+             else "По сценариям: балл, прогресс, застревания и скольжение")
+    lab.artifact(report, label, "verify")
     if lab.run_directory() is not None:
         with report.open(encoding="utf-8", newline="") as stream:
             for step, row in enumerate(csv.DictReader(stream), 1):

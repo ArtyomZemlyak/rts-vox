@@ -115,6 +115,8 @@ def build_task(
         "--worker",
         str(worker),
     ]
+    if trainer == "walking" and resolved["parameters"].get("engine_courses"):
+        score.append("--engine-courses")
     if trainer == "navigation":
         base = (repo / resolved["parameters"].get("base_ron", "data/walking-ml.ron")).resolve()
         score.extend(["--base-ron", str(freeze_input(host, base) if freeze_inputs else base)])

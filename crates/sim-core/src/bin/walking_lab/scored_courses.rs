@@ -1,0 +1,248 @@
+//! Portable game courses used for both fitness and replay.
+
+use super::*;
+use EngineSurface::*;
+use RangeUnitKind::*;
+use SuiteSplit::*;
+
+struct Course {
+    surface: EngineSurface,
+    walker: RangeUnitKind,
+    lost_leg: Option<usize>,
+    split: SuiteSplit,
+    label: &'static str,
+    prepared: OnceLock<SurfaceWatch>,
+}
+
+impl Course {
+    fn new(
+        surface: EngineSurface,
+        walker: RangeUnitKind,
+        lost_leg: Option<usize>,
+        split: SuiteSplit,
+        label: &'static str,
+    ) -> Self {
+        Self {
+            surface,
+            walker,
+            lost_leg,
+            split,
+            label,
+            prepared: OnceLock::new(),
+        }
+    }
+
+    fn run(
+        &self,
+        tuning: Arc<Tuning>,
+        capture: bool,
+        live: Option<LiveAttempt>,
+    ) -> io::Result<CourseRun> {
+        self.prepared
+            .get_or_init(|| SurfaceWatch::with_walker(self.surface, self.walker, self.lost_leg))
+            .run(tuning, capture, live, true)
+    }
+
+    fn score(&self, tuning: Arc<Tuning>) -> f64 {
+        self.run(tuning, false, None)
+            .expect("evaluate walking course")
+            .score
+    }
+}
+
+pub(super) struct ScoredCourses {
+    fixtures: [Course; 9],
+    next: [usize; 4],
+}
+
+impl ScoredCourses {
+    pub(super) fn new() -> Self {
+        Self {
+            fixtures: [
+                Course::new(
+                    RockyBoulders,
+                    Strider,
+                    None,
+                    TrainIntact,
+                    "Валуны · Страйдер",
+                ),
+                Course::new(SCanyonCauseway, Spider, None, TrainIntact, "Овраг · Паук"),
+                Course::new(
+                    SplitStairRidge,
+                    Walker04,
+                    None,
+                    TrainIntact,
+                    "Уступы · Ходок",
+                ),
+                Course::new(
+                    TerracedHills,
+                    Strider,
+                    Some(0),
+                    TrainDamaged,
+                    "Холмы · Страйдер без ноги",
+                ),
+                Course::new(
+                    ConcreteSteelStairs,
+                    Spider,
+                    Some(1),
+                    TrainDamaged,
+                    "Лестница · Паук без ноги",
+                ),
+                Course::new(
+                    RockyBoulders,
+                    Spider,
+                    Some(2),
+                    TrainDamaged,
+                    "Валуны · Паук без ноги",
+                ),
+                Course::new(
+                    ForestedHills,
+                    Commander,
+                    None,
+                    HoldoutUnseen,
+                    "Проверка · Лесные холмы",
+                ),
+                Course::new(
+                    DebrisRubbleHeaps,
+                    Spider,
+                    Some(0),
+                    HoldoutUnseen,
+                    "Проверка · Завалы",
+                ),
+                Course::new(
+                    CrossSideSlope,
+                    Walker04,
+                    Some(1),
+                    HoldoutUnseen,
+                    "Проверка · Косогор",
+                ),
+            ],
+            next: [0; 4],
+        }
+    }
+
+    fn indices(&self, mode: &str) -> (usize, Vec<usize>) {
+        let group = match mode {
+            "INTACT" => (0, Some(TrainIntact)),
+            "DAMAGED" => (1, Some(TrainDamaged)),
+            "HOLDOUT" => (2, Some(HoldoutUnseen)),
+            _ => (3, None),
+        };
+        let indices = self
+            .fixtures
+            .iter()
+            .enumerate()
+            .filter_map(|(i, course)| {
+                group
+                    .1
+                    .map_or(course.split != HoldoutUnseen, |split| course.split == split)
+                    .then_some(i)
+            })
+            .collect();
+        (group.0, indices)
+    }
+
+    pub(super) fn score(&self, mode: &str, tuning: Arc<Tuning>) -> f64 {
+        let (_, indices) = self.indices(mode);
+        let scores = indices
+            .par_iter()
+            .map(|&i| self.fixtures[i].score(tuning.clone()))
+            .collect::<Vec<_>>();
+        scores.iter().sum::<f64>() / scores.len() as f64
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        mode: &str,
+        candidates: &[Arc<Tuning>],
+        attempts: Option<&mut Attempts>,
+        live: bool,
+        out: &mut impl Write,
+    ) -> Vec<String> {
+        let (group, indices) = self.indices(mode);
+        let sampled = indices[self.next[group]];
+        if attempts
+            .as_ref()
+            .is_some_and(|attempts| attempts.has_sample(candidates.len()))
+        {
+            self.next[group] = (self.next[group] + 1) % indices.len();
+        }
+        let fixtures = &self.fixtures;
+        let evaluate = |candidate: usize, recorded: Option<f64>| {
+            let mean = indices
+                .iter()
+                .map(|&i| {
+                    if i == sampled {
+                        if let Some(score) = recorded {
+                            return score;
+                        }
+                    }
+                    fixtures[i].score(candidates[candidate].clone())
+                })
+                .sum::<f64>()
+                / indices.len() as f64;
+            format!("{mean:.6}")
+        };
+        if let Some(attempts) = attempts {
+            let course = &fixtures[sampled];
+            attempts.record_scored_batch(
+                candidates.len(),
+                out,
+                course.label,
+                live,
+                evaluate,
+                |candidate, live| {
+                    let run = course.run(candidates[candidate].clone(), true, live)?;
+                    let tape = run.tape.expect("recorded walking score");
+                    Ok((run.score, verify_tape(&tape)?))
+                },
+            )
+        } else {
+            (0..candidates.len())
+                .into_par_iter()
+                .map(|candidate| evaluate(candidate, None))
+                .collect()
+        }
+    }
+
+    pub(super) fn benchmark(&self, ron_path: &str, csv_path: &str) -> io::Result<()> {
+        let model =
+            Arc::new(Tuning::from_ron(&fs::read_to_string(ron_path)?).map_err(io::Error::other)?);
+        let baseline = Arc::new(Tuning::disabled_zero());
+        if let Some(parent) = Path::new(csv_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let mut csv = BufWriter::new(File::create(csv_path)?);
+        writeln!(csv, "scenario,split,base_score,ml_score,delta_score,base_arrived,ml_arrived,base_ticks,ml_ticks,base_progress,ml_progress,base_stalls,ml_stalls")?;
+        for course in &self.fixtures {
+            let split = match course.split {
+                TrainIntact => "train_intact",
+                TrainDamaged => "train_damaged",
+                HoldoutUnseen => "HOLDOUT_UNSEEN",
+            };
+            let base = course.run(baseline.clone(), false, None)?;
+            let model = course.run(model.clone(), false, None)?;
+            writeln!(
+                csv,
+                "{},{},{:.6},{:.6},{:.6},{},{},{},{},{:.3},{:.3},{},{}",
+                course.label,
+                split,
+                base.score,
+                model.score,
+                model.score - base.score,
+                base.arrived,
+                model.arrived,
+                base.elapsed,
+                model.elapsed,
+                base.progress,
+                model.progress,
+                base.stalls,
+                model.stalls,
+            )?;
+        }
+        csv.flush()
+    }
+}

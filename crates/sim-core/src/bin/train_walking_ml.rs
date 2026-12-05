@@ -43,8 +43,12 @@ use voxel::{Generator, UnitBody, World};
 mod attempt_recording;
 use attempt_recording::{Attempts, LiveAttempt};
 use sim_core::blast::walking_arenas::{
-    materialize_arena_for_snapshot, setup_surface_case_unissued, EngineSurface,
+    evaluate_unit_arrival, materialize_arena_for_snapshot, remove_fixture_leg,
+    setup_surface_case_unissued, EngineSurface,
 };
+#[path = "walking_lab/scored_courses.rs"]
+mod scored_courses;
+use scored_courses::ScoredCourses;
 
 fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1962,14 +1966,35 @@ struct SurfaceWatch {
     ticks: u32,
 }
 
+struct CourseRun {
+    tape: Option<Tape>,
+    progress: f64,
+    score: f64,
+    arrived: bool,
+    elapsed: u32,
+    stalls: u32,
+}
+
 impl SurfaceWatch {
     fn new(surface: EngineSurface) -> Self {
-        let (mut range, goal) = setup_surface_case_unissued(surface, modding::range::RangeUnitKind::Strider);
+        Self::with_walker(surface, RangeUnitKind::Strider, None)
+    }
+
+    fn with_walker(surface: EngineSurface, kind: RangeUnitKind, lost_leg: Option<usize>) -> Self {
+        let (mut range, goal) = setup_surface_case_unissued(surface, kind);
+        if let Some(leg) = lost_leg {
+            assert!(remove_fixture_leg(&mut range, 0, leg), "fixture lost leg {leg}");
+        }
         materialize_arena_for_snapshot(&mut range, surface);
         Self { snapshot: range.snapshot(), config: range.config, goal, ticks: surface.default_ticks() }
     }
 
     fn record(&self, tuning: Arc<Tuning>, live: Option<LiveAttempt>) -> io::Result<(Tape, f64)> {
+        let run = self.run(tuning, true, live, false)?;
+        Ok((run.tape.expect("recorded walking course"), run.progress))
+    }
+
+    fn run(&self, tuning: Arc<Tuning>, capture: bool, live: Option<LiveAttempt>, scored: bool) -> io::Result<CourseRun> {
         let mut range = BlastRange::restore(self.config, &self.snapshot)
             .ok_or_else(|| io::Error::other("cannot restore walking course"))?;
         range.set_walking_ml_override(Some(tuning));
@@ -1979,14 +2004,14 @@ impl SurfaceWatch {
         let start = range.tick;
         // The destination is part of the snapshot. All subsequent ticks, including
         // route changes and foot placement, come from the simulated controller.
-        let mut tape = Tape {
+        let mut tape = capture.then(|| Tape {
             snapshot: range.snapshot(), config: self.config, start, end: start,
             records: Vec::new(), end_hash: range.state_hash(),
-        };
-        if tape.snapshot.len() > sim_core::range_replay::MAX_SNAPSHOT {
+        });
+        if tape.as_ref().is_some_and(|tape| tape.snapshot.len() > sim_core::range_replay::MAX_SNAPSHOT) {
             return Err(io::Error::other("walking course exceeds the replay snapshot limit"));
         }
-        let live = live.and_then(|(path, ticks)| {
+        let live = live.zip(tape.as_ref()).and_then(|((path, ticks), tape)| {
             let staging = path.with_added_extension(format!("partial.{}", std::process::id()));
             match write_atomic(&path, &staging, &tape.encode(), true) {
                 Ok(()) => {
@@ -2006,20 +2031,42 @@ impl SurfaceWatch {
                 .hypot(f64::from(self.goal[1]) - fx_to_f64(pos[2]))
         };
         let initial_distance = distance(&range);
-        for elapsed in 1..=self.ticks {
+        let mut arrived = false;
+        let mut elapsed = 0;
+        let mut stalls = 0;
+        for tick in 1..=self.ticks {
+            let before = range.units[0].motion.pos;
             range.step();
-            if elapsed % 24 == 0 && elapsed < self.ticks {
+            elapsed = tick;
+            if scored {
+                let motion = &range.units[0].motion;
+                arrived = evaluate_unit_arrival(motion, self.goal).arrived();
+                if arrived {
+                    break;
+                }
+                let slow = motion.pos[0].sub(before[0]).abs()
+                    .max(motion.pos[2].sub(before[2]).abs()) < Fx::from_ratio(1, 25);
+                stalls += u32::from(tick > 10 && slow);
+            }
+            if tick % 24 == 0 && tick < self.ticks {
                 if let Some(live) = &live {
                     let _ = live.send((range.tick, None));
                 }
             }
         }
-        tape.end = range.tick;
-        tape.end_hash = range.state_hash();
-        if let Some(live) = live {
-            let _ = live.send((tape.end, Some(tape.end_hash)));
+        if let Some(tape) = &mut tape {
+            tape.end = range.tick;
+            tape.end_hash = range.state_hash();
+            if let Some(live) = live {
+                let _ = live.send((tape.end, Some(tape.end_hash)));
+            }
         }
-        Ok((tape, initial_distance - distance(&range)))
+        let progress = initial_distance - distance(&range);
+        let remaining_fraction = f64::from(self.ticks - elapsed) / f64::from(self.ticks);
+        let score = if arrived { 200.0 + 50.0 * remaining_fraction } else {
+            100.0 * (progress / initial_distance.max(1.0)).clamp(0.0, 1.0)
+        } - 25.0 * f64::from(stalls) / f64::from(self.ticks);
+        Ok(CourseRun { tape, progress, score, arrived, elapsed, stalls })
     }
 }
 
@@ -2027,13 +2074,13 @@ const WATCH_SURFACES: [EngineSurface; 3] = [
     EngineSurface::RockyBoulders, EngineSurface::SCanyonCauseway, EngineSurface::CrossSideSlope,
 ];
 
-fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
+fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>, mut courses: Option<ScoredCourses>) {
     let mut attempts = Attempts::open(watch_every).unwrap_or_else(|e| {
         eprintln!("walking attempt setup: {e}");
         None
     });
     let live = std::env::var("RTS_ML_WALK_LIVE").as_deref() == Ok("1");
-    let watch = attempts.as_ref().filter(|_| !live).map(|_| WatchCourse::new());
+    let watch = attempts.as_ref().filter(|_| !live && courses.is_none()).map(|_| WatchCourse::new());
     let watch_courses: [OnceLock<SurfaceWatch>; WATCH_SURFACES.len()] = Default::default();
     let mut surface_index = 0;
     let train_intact: Vec<&Scenario> = scenarios
@@ -2070,10 +2117,17 @@ fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
         }
         if trimmed == "BASELINE" {
             let b = Arc::new(Tuning::disabled_zero());
-            let s_all = eval_split_mean(&train_all, b.clone());
-            let s_int = eval_split_mean(&train_intact, b.clone());
-            let s_dmg = eval_split_mean(&train_damaged, b.clone());
-            let s_hld = eval_split_mean(&holdout, b);
+            let baseline = |mode: &str, split: &[&Scenario]| {
+                if let Some(courses) = &courses {
+                    courses.score(mode, b.clone())
+                } else {
+                    eval_split_mean(split, b.clone())
+                }
+            };
+            let s_all = baseline("ALL", &train_all);
+            let s_int = baseline("INTACT", &train_intact);
+            let s_dmg = baseline("DAMAGED", &train_damaged);
+            let s_hld = baseline("HOLDOUT", &holdout);
             writeln!(stdout, "{s_all:.6} {s_int:.6} {s_dmg:.6} {s_hld:.6}").unwrap();
             stdout.flush().unwrap();
             continue;
@@ -2088,6 +2142,12 @@ fn serve_loop(scenarios: &[Scenario], watch_every: Option<&str>) {
             let tunings: Vec<Arc<Tuning>> = (0..pop)
                 .map(|c| Arc::new(decode_genome(&all_vals[c * dim..(c + 1) * dim])))
                 .collect();
+            if let Some(courses) = &mut courses {
+                let scores = courses.evaluate(mode, &tunings, attempts.as_mut(), live, &mut stdout);
+                writeln!(stdout, "{}", scores.join(" ")).unwrap();
+                stdout.flush().unwrap();
+                continue;
+            }
             let active_sc: &[&Scenario] = match mode {
                 "INTACT" => &train_intact,
                 "DAMAGED" => &train_damaged,
@@ -2259,20 +2319,25 @@ fn main() {
         .build_global()
         .expect("bounded rayon thread pool");
 
-    let scenarios = build_all_scenarios();
+    let engine_courses = args.iter().any(|arg| arg == "--engine-courses");
 
     if let Some(oracle_path) = arg_val("--dump-oracle") {
         if let Some(parent) = std::path::Path::new(oracle_path).parent() {
             fs::create_dir_all(parent).unwrap();
         }
-        dump_oracle(&scenarios, oracle_path);
+        dump_oracle(&build_all_scenarios(), oracle_path);
     } else if args.iter().any(|a| a == "--serve") {
-        serve_loop(&scenarios, arg_val("--watch-every"));
+        let scenarios = if engine_courses { Vec::new() } else { build_all_scenarios() };
+        serve_loop(&scenarios, arg_val("--watch-every"), engine_courses.then(ScoredCourses::new));
     } else if let Some(ron_path) = arg_val("--benchmark") {
         let csv_path = arg_val("--csv").unwrap_or("out/walking-ml-20261121/benchmark-comparison.csv");
-        run_benchmark(&scenarios, ron_path, csv_path);
+        if engine_courses {
+            ScoredCourses::new().benchmark(ron_path, csv_path).expect("engine course benchmark");
+        } else {
+            run_benchmark(&build_all_scenarios(), ron_path, csv_path);
+        }
     } else {
-        eprintln!("Usage: train_walking_ml [--dump-oracle <file> | --serve | --benchmark <ron> --csv <csv>] [--threads N] [--watch-every N]");
+        eprintln!("Usage: train_walking_ml [--dump-oracle <file> | --serve | --benchmark <ron> --csv <csv>] [--threads N] [--watch-every N] [--engine-courses]");
         std::process::exit(2);
     }
 }
@@ -2281,6 +2346,26 @@ fn main() {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn scored_damaged_course_replays_without_changing_candidate_fitness() {
+        let directory = TempDir::new("scored-damaged");
+        let mut attempts = Attempts::new(directory.0.clone(), 1).unwrap();
+        let candidates = [Arc::new(Tuning::disabled_zero())];
+        let mut courses = ScoredCourses::new();
+        let mut out = Vec::new();
+        let plain = courses.evaluate("DAMAGED", &candidates, None, false, &mut out);
+        let watched = courses.evaluate("DAMAGED", &candidates, Some(&mut attempts), true, &mut out);
+        assert_eq!(watched, plain);
+        let bytes = fs::read(directory.0.join("attempt-00000001.rtsr")).unwrap();
+        verify_tape_bytes(&bytes).unwrap();
+        let tape = Tape::decode(&bytes).unwrap();
+        let resumed = BlastRange::restore(tape.config, &tape.snapshot).unwrap();
+        assert!(resumed.units[0].motion.legs_lost[0]);
+        let log = String::from_utf8(out).unwrap();
+        assert!(log.contains(&format!("\t{}\t{}\n", tape.end, tape.end_hash)));
+        assert!(log.contains("WATCH_SAMPLE\t1\t0\tХолмы"));
+    }
 
     #[test]
     fn intact_walk_attempt_publishes_a_replayable_file() {

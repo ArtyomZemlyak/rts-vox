@@ -5635,6 +5635,23 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
     }
 
     #[test]
+    fn viewer_waits_for_the_active_stage_first_measurement() {
+        let mut run = Run::default();
+        for line in [
+            r#"{"type":"stage","stage":"qat","label":"QAT","total":1}"#,
+            r#"{"type":"metric","stage":"qat","step":1,"values":{"loss":199.599}}"#,
+            r#"{"type":"stage","stage":"arena","label":"Arena","total":3}"#,
+        ] {
+            run.add(serde_json::from_str(line).unwrap());
+        }
+        assert_eq!(view::latest_metric(&run), "Начальная оценка · Жду первый замер");
+        run.add(serde_json::from_str(
+            r#"{"type":"metric","stage":"arena","step":1,"values":{"baseline":223.96}}"#,
+        ).unwrap());
+        assert_eq!(view::latest_metric(&run), "Начальная оценка · Базовый контроллер 223.960 · шаг 1");
+    }
+
+    #[test]
     fn viewer_shows_metrics_and_supports_without_replacing_the_recording() {
         let mut training = Training::new(TextFont::default());
         training.reset_view("observed-run".into());

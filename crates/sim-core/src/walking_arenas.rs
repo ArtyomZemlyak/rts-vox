@@ -1489,6 +1489,25 @@ pub fn setup_surface_case_unissued(
     (r, goal)
 }
 
+/// Removes a thigh's attachment in a walking fixture before the first order.
+/// The normal damage and matter paths make the loss portable in a snapshot.
+pub fn remove_fixture_leg(r: &mut BlastRange, unit: usize, leg: usize) -> bool {
+    let Some(actor) = r.units.get_mut(unit) else { return false };
+    let Some(rig) = actor.body.legs.get(leg) else { return false };
+    let mounts = actor.segment_mounts(usize::from(rig.thigh)).to_vec();
+    let mut removed = 0;
+    for cell in mounts {
+        let [x, y, z] = cell.map(usize::from);
+        if actor.body.remove(x, y, z) {
+            actor.removed.push(cell);
+            removed += 1;
+        }
+    }
+    r.matter.annihilate_body(unit, removed);
+    actor.refresh_damage(unit);
+    actor.motion.legs_lost[leg] && actor.status.alive
+}
+
 /// Builds and settles a 4-walker platoon (`crossing == false`) or 2v2 head-on
 /// corridor crossing (`crossing == true`) on `surface` without issuing `Order::Move`
 /// yet, returning `(range, per_unit_goals)`.
