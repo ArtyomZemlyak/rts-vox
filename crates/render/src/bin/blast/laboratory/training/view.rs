@@ -2082,7 +2082,13 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 text(p, t, format!("{caption} · {:.3} балла", point.score), 15., theme::CYAN);
                 if step != 0 {
                     if let Some(start) = start {
-                        text(p, t, format!("{:+.3} от старта", point.score - start.score), 13., theme::TEXT);
+                        let delta = point.score - start.score;
+                        let difference = if delta.abs() < 0.0005 {
+                            "Как на старте".to_owned()
+                        } else {
+                            format!("{delta:+.3} от старта")
+                        };
+                        text(p, t, difference, 13., theme::TEXT);
                     }
                 }
             });
@@ -2091,9 +2097,9 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
             let next = course.points.range((std::ops::Bound::Excluded(step), std::ops::Bound::Unbounded))
                 .next().map(|(&step, _)| step);
             p.spawn(row()).with_children(|p| {
-                button(p, t, "← Назад", Action::CoursePoint(previous), false, previous.is_some());
-                button(p, t, "Дальше →", Action::CoursePoint(next), false, next.is_some());
-                button(p, t, "К последнему", Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
+                button(p, t, "Предыдущий замер", Action::CoursePoint(previous), false, previous.is_some());
+                button(p, t, "Следующий замер", Action::CoursePoint(next), false, next.is_some());
+                button(p, t, "Последний", Action::CoursePoint(None), t.course_point.is_none(), t.course_point.is_some());
                 spacer(p);
                 if let Some(index) = t.course_replay(course_id, &point.weights) {
                     button(p, t, "Смотреть в 3D", Action::BattleSample(index), false, true);
