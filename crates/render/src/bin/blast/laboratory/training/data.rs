@@ -195,6 +195,7 @@ pub(super) struct Manifest {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub(super) struct RunParameters {
     pub watch_every: Option<i64>,
+    pub engine_courses: Option<bool>,
 }
 
 #[derive(Clone, PartialEq, Eq)]

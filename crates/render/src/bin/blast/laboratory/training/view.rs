@@ -2041,10 +2041,11 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
     let Some((&course_id, course)) = t.course.and_then(|id| courses.get_key_value(&id))
         .or_else(|| courses.first_key_value())
     else {
-        let message = if t.selected.status.is_some() {
-            "В журнале этого прогона нет баллов по трассам."
-        } else {
-            "Первые баллы по трассам появятся после замера стартовой модели."
+        let configured = t.manifest_for(&t.selected).and_then(|manifest| manifest.parameters.engine_courses);
+        let message = match configured {
+            Some(false) => "Чтобы видеть баллы по трассам, включите «Зачётные трассы в 3D» перед запуском.",
+            _ if t.selected.status.is_some() => "В журнале этого прогона нет баллов по трассам.",
+            _ => "Первые баллы по трассам появятся после замера стартовой модели.",
         };
         text(p, t, message, 14., theme::MUTED);
         return;
@@ -2130,7 +2131,11 @@ fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries
                     mark(p, 0., y, percent(100.), px(1.), GRID);
                 }
                 let mut previous: Option<(u32, Vec2)> = None;
-                for (&step, point) in &course.points {
+                let stride = course.points.len().div_ceil(96);
+                for (index, (&step, point)) in course.points.iter().enumerate() {
+                    if index % stride != 0 && step != selected && index + 1 != course.points.len() {
+                        continue;
+                    }
                     let pos = position(step, point.score);
                     if let Some((before, from)) = previous {
                         if !point.is_final && step == before + 1 {
@@ -2141,7 +2146,8 @@ fn course_plot(p: &mut ChildSpawnerCommands, t: &Training, course: &CourseSeries
                     if step == selected {
                         mark(p, pos.x, 0., px(1.), percent(100.), theme::AMBER);
                     }
-                    mark(p, pos.x, pos.y, px(5.), px(5.), ink);
+                    let size = if stride > 1 { 3. } else { 5. };
+                    mark(p, pos.x, pos.y, px(size), px(size), ink);
                     previous = Some((step, pos));
                 }
             });
