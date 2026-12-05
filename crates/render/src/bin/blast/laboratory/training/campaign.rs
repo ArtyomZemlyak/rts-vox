@@ -52,6 +52,8 @@ pub(super) struct ReplayArtifact {
     pub node: u64,
     pub attempt: u64,
     pub label: String,
+    pub side: Option<String>,
+    pub score_label: Option<String>,
     pub wire_checksum: Option<u64>,
     pub sha256: Option<[u8; 32]>,
     publication_id: Option<String>,
@@ -85,6 +87,8 @@ struct Artifact {
     label: String,
     wire_checksum: Option<String>,
     sha256: Option<String>,
+    scope: Option<serde_json::Value>,
+    metrics: Option<serde_json::Value>,
 }
 
 fn artifact_file(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -169,10 +173,18 @@ fn node_replays(
                 None => return None,
             };
             artifact_file(&root, &artifact.path)?;
+            let side = artifact.scope.as_ref()
+                .and_then(|scope| scope.get("side")?.as_str()).map(str::to_owned);
+            let score_label = artifact.metrics.as_ref()
+                .and_then(|metrics| metrics.get("score")?.as_f64())
+                .filter(|score| score.is_finite())
+                .map(|score| format!("{score:+.1}"));
             Some(ReplayArtifact {
                 node,
                 attempt,
                 label: format!("№{node} · {}", text(&artifact.label, 100)),
+                side,
+                score_label,
                 root: root.canonicalize().ok()?,
                 relative_path: artifact.path,
                 wire_checksum,
@@ -645,7 +657,7 @@ mod tests {
         fs::write(
             node.join("looplab-artifacts.json"),
             br#"{"schema":1,"artifacts":[
-            {"format":"rts-vox/rtslab01","kind":"replay","label":"Allied","path":"game.rtsr"},
+            {"format":"rts-vox/rtslab01","kind":"replay","label":"Allied","path":"game.rtsr","scope":{"side":"Allied"},"metrics":{"score":120.5}},
             {"format":"rts-vox/rtslab01","kind":"replay","label":"Outside","path":"../other.rtsr"}
         ]}"#,
         )
@@ -670,6 +682,8 @@ mod tests {
         assert!(history.scan(&campaign, 0).loading);
         let state = history.scan(&campaign, 0);
         assert_eq!(state.replays.len(), 1);
+        assert_eq!(state.replays[0].side.as_deref(), Some("Allied"));
+        assert_eq!(state.replays[0].score_label.as_deref(), Some("+120.5"));
         assert_eq!(
             state.replays[0].path(),
             Some(node.join("game.rtsr").canonicalize().unwrap())

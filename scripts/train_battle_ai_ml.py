@@ -776,19 +776,19 @@ def main() -> None:
             if resp.startswith("LIVE_BATTLE\t"):
                 _, number, arena, side, tick, end_hash = resp.split("\t")
                 lab.emit("live_battle", ordinal=int(number), label=f"{side} · {arena}", tick=int(tick),
-                         stage=phase, step=generation,
+                         stage=phase, step=generation, side=side,
                          end_hash=None if end_hash == "-" else int(end_hash))
                 resp = proc.stdout.readline().strip()
                 continue
             if resp.startswith("WATCH_SAMPLE\t"):
                 number, label = watch_sample_label(resp, generation, opponents)
                 if attempts is not None:
-                    _, _, index, _, _, _, outcome, *score = resp.split("\t")
+                    _, _, index, _, _, side, outcome, *score = resp.split("\t")
                     index = int(index)
                     lab.attempt(attempts / f"attempt-{number:08}.rtsr", label, phase, generation, "battle-attempt",
                                 ordinal=number, candidate=candidate or f"g{generation:04d}-{index + 1:04d}",
                                 score=float(score[0]) if score else None, outcome=int(outcome),
-                                weights=candidates[index])
+                                weights=candidates[index], side=side)
                     if live:
                         try:
                             (attempts / f"attempt-{number:08d}.live.rtsr").unlink(missing_ok=True)

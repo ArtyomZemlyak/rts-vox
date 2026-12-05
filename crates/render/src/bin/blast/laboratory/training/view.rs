@@ -591,7 +591,7 @@ pub(super) fn attempt_context(stage: &str, step: u32, split: Option<&str>, score
         if !context.is_empty() {
             context.push_str(" · ");
         }
-        let label = if walking { "Балл трассы" } else { "Очки боя" };
+        let label = if walking { "Балл трассы" } else { "Итоговый балл" };
         let digits = if walking { 3 } else { 1 };
         context.push_str(&format!("{label} {score:.digits$}"));
     }

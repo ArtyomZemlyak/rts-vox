@@ -293,6 +293,7 @@ pub(super) enum Event {
         #[serde(default)]
         step: u32,
         split: Option<String>,
+        side: Option<String>,
     },
     League {
         stage: String,
@@ -345,6 +346,7 @@ pub(super) struct AttemptMetadata {
     pub sha256: String,
     pub weights: Option<String>,
     pub course: Option<usize>,
+    pub side: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -436,6 +438,7 @@ pub(super) struct LiveAttempt {
     pub stage: String,
     pub step: u32,
     pub split: Option<String>,
+    pub side: Option<String>,
 }
 
 impl Run {
@@ -623,7 +626,7 @@ impl Run {
                 step,
                 opponents,
             } => self.leagues.push((stage, step, opponents)),
-            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, stage, step, split } => {
+            Event::LiveAttempt { ordinal, tape, label, tick, end_hash, stage, step, split, side } => {
                 let name = format!("attempt-{ordinal:08}.live.rtsr");
                 let path = tape.unwrap_or_else(|| Path::new("battle-attempts").join(&name));
                 if path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())
@@ -632,7 +635,7 @@ impl Run {
                         previous.path == path && previous.end_hash.is_none() && tick >= previous.tick
                     })
                 {
-                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, stage, step, split });
+                    self.live_attempts.insert(ordinal, LiveAttempt { path, label, tick, end_hash, stage, step, split, side });
                     if self.live_attempts.len() > 64 {
                         self.live_attempts.pop_first();
                     }

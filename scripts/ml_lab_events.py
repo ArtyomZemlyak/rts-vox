@@ -84,7 +84,7 @@ def course_progress(step, genome, courses, *, is_final=False):
 
 
 def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=None,
-            score=None, outcome=None, leader=False, weights=None, split=None, course=None):
+            score=None, outcome=None, leader=False, weights=None, split=None, course=None, side=None):
     directory = run_directory()
     if directory is None:
         return
@@ -101,6 +101,6 @@ def attempt(path, label, stage, generation, kind, *, ordinal=None, candidate=Non
     append(directory, (
         dict(type="attempt", time=time_now, tape=tape, label=label, stage=stage, generation=generation,
              kind=kind, ordinal=ordinal, candidate=candidate, score=score, outcome=outcome,
-             leader=leader, sha256=checksum, weights=weights, split=split, course=course),
+             leader=leader, sha256=checksum, weights=weights, split=split, course=course, side=side),
         dict(type="artifact", time=time_now, path=tape, label=label, stage=stage, step=generation, kind=kind),
     ))

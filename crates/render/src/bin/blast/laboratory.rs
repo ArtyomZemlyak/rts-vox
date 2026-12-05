@@ -3348,8 +3348,10 @@ pub fn refresh(
     if active {
         tools::inspector::refresh(&mut lab, &scene);
     }
+    let teams = if active && watching { training::watch_battle_teams(&lab, &scene.sim) } else { None };
+    let candidate_side = lab.training_sample.as_ref().and_then(|sample| sample.candidate_side);
     for (Label(kind), mut text) in &mut labels {
-        let visible = if matches!(*kind, 46..=49) { watching } else { standard_controls };
+        let visible = if matches!(*kind, 46..=51) { watching } else { standard_controls };
         if !visible {
             continue;
         }
@@ -3458,6 +3460,10 @@ pub fn refresh(
                 if decision.is_empty() { legend } else { format!("{legend}\n{decision}") }
             }
             46..=49 => ui::watch_text(&lab, *kind),
+            50..=51 => teams.as_ref().map_or_else(String::new, |teams| {
+                let side = usize::from(*kind - 50);
+                ui::watch_team_text(&teams[side], side, candidate_side)
+            }),
             13 if locomotion::tracing_needed(&lab) && scene.sim.tick > 0 => {
                 locomotion::hud_banner_text(&lab, &scene.sim)
             }

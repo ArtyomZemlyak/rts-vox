@@ -184,6 +184,7 @@ pub(super) struct BattleSample {
     sha256: Option<String>,
     live: Option<usize>,
     pub walking: bool,
+    pub candidate_side: Option<usize>,
     pub label: String,
     pub context: String,
     pub league: bool,
@@ -203,6 +204,42 @@ impl BattleSample {
     pub fn live(&self) -> bool {
         self.live.is_some()
     }
+}
+
+fn battle_side(side: &str) -> Option<usize> {
+    match side {
+        "Allied" => Some(0),
+        "Enemy" => Some(1),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BattleTeam {
+    pub units: usize,
+    pub alive: usize,
+    pub armed: usize,
+}
+
+pub(super) fn watch_battle_teams(lab: &Laboratory, sim: &sim_core::blast::BlastRange) -> Option<[BattleTeam; 2]> {
+    let sample = lab.training_sample.as_ref()?;
+    if sample.walking
+        || lab.training_watch.failed_playback
+        || lab.training_replay_pending.is_some()
+        || lab.replay.position != Some(sim.tick)
+    {
+        return None;
+    }
+    let mut teams = [BattleTeam::default(), BattleTeam::default()];
+    for (id, unit) in sim.units.iter().enumerate() {
+        let team = &mut teams[usize::from(!sim.allied(id))];
+        team.units += 1;
+        if unit.status.alive {
+            team.alive += 1;
+            team.armed += usize::from(unit.status.weapon);
+        }
+    }
+    teams.iter().all(|team| team.units > 0).then_some(teams)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -541,6 +578,7 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: self.trainer_for(&self.selected) == Some("walking"),
+            candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
                 metadata.and_then(|m| m.split.as_deref()), score, walking_attempt),
@@ -560,6 +598,10 @@ impl Training {
             sha256: None,
             live: Some(ordinal),
             walking: self.trainer_for(&self.selected) == Some("walking"),
+            candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
+                let (side, _) = progress.label.split_once(" · ")?;
+                battle_side(side)
+            }),
             label: progress.label.clone(),
             context: view::attempt_context(&progress.stage, progress.step, progress.split.as_deref(), None, false),
             league: false,
@@ -591,8 +633,9 @@ impl Training {
             sha256: None,
             live: None,
             walking: false,
+            candidate_side: artifact.side.as_deref().and_then(battle_side),
             label: artifact.label.clone(),
-            context: String::new(),
+            context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
             league: false,
             follow: false,
             campaign: Some(artifact.clone()),
@@ -3452,10 +3495,11 @@ impl Training {
                         );
                     }
                     if at_end {
-                        if let Some(sealed) = self.battle_samples(false)
+                        if let Some(mut sealed) = self.battle_samples(false)
                             .find(|&index| self.selected.artifacts[index].0 == path)
                             .and_then(|index| self.battle_sample(index, sample.follow))
                         {
+                            sealed.candidate_side = sealed.candidate_side.or(sample.candidate_side);
                             *sample = sealed;
                         }
                     }
@@ -4660,6 +4704,7 @@ mod tests {
             sha256: None,
             live: None,
             walking: false,
+            candidate_side: None,
             label: String::new(),
             context: String::new(),
             league: false,
@@ -5179,6 +5224,7 @@ mod tests {
                     sha256: None,
                     live: None,
                     walking: false,
+                    candidate_side: None,
                     index: 0,
                     label: "До обучения".into(),
                     context: String::new(),
@@ -5755,6 +5801,46 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
             r#"{"type":"metric","stage":"arena","step":1,"values":{"baseline":223.96}}"#,
         ).unwrap());
         assert_eq!(view::latest_metric(&run), "Начальная оценка · Базовый контроллер 223.960 · шаг 1");
+    }
+
+    #[test]
+    fn battle_team_readout_uses_installed_replay_units_and_preserves_candidate_side() {
+        use modding::explosion::ExplosionConfig;
+        use modding::range::RangeLayout;
+        use sim_core::blast::BlastRange;
+
+        let config = ExplosionConfig::from_ron(include_str!("../../../../../../data/explosion.ron")).unwrap();
+        let mut layout = RangeLayout::from_ron(include_str!("../../../../../../data/range-cover.ron")).unwrap();
+        layout.units[0].allied = true;
+        layout.units[2].allied = true;
+        let mut sim = BlastRange::with_layout(config, layout).unwrap();
+        sim.units[0].status.weapon = false;
+        sim.units[2].status.alive = false;
+        sim.units[1].status.alive = true;
+        sim.units[1].status.weapon = true;
+        sim.units[3].status.alive = false;
+
+        let mut training = Training::new(TextFont::default());
+        for line in [
+            r#"{"type":"live_battle","ordinal":1,"label":"Enemy · arena","tick":0,"stage":"league","step":1}"#,
+            r#"{"type":"attempt","tape":"battle-attempts/attempt-00000001.rtsr","label":"arena","stage":"league","generation":1,"kind":"battle-attempt","sha256":"ok","side":"Enemy"}"#,
+        ] {
+            training.selected.add(serde_json::from_str(line).unwrap());
+        }
+        let live = training.live_sample(1, false).unwrap();
+        let sealed = training.battle_sample(0, false).unwrap();
+        assert_eq!(live.candidate_side, Some(1));
+        assert_eq!(sealed.candidate_side, live.candidate_side);
+        let mut lab = Laboratory::new(false);
+        lab.training_sample = Some(live);
+        assert!(watch_battle_teams(&lab, &sim).is_none());
+        lab.replay.position = Some(sim.tick);
+        let teams = watch_battle_teams(&lab, &sim).unwrap();
+        let role = sealed.candidate_side;
+        assert_eq!(ui::watch_team_text(&teams[0], 0, role), "Синие · соперник · 1/2 в строю · 0 с орудием");
+        assert_eq!(ui::watch_team_text(&teams[1], 1, role), "Красные · модель · 1/2 в строю · 1 с орудием");
+        lab.training_replay_pending = Some(false);
+        assert!(watch_battle_teams(&lab, &sim).is_none());
     }
 
     #[test]

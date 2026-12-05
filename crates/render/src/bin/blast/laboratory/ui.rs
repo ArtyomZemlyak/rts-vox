@@ -1096,7 +1096,26 @@ pub fn build(commands: &mut Commands, camera: Entity, base: &TextFont) {
         .insert(BackgroundColor(panel::theme::PANEL_SHEET))
         .with_children(|p| {
             use training::{WatchAction::*, WatchCadence::*};
-            label(p, &font(&f, 16.), "", Some(46));
+            p.spawn(Node {
+                column_gap: px(20),
+                row_gap: px(3),
+                align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
+                ..default()
+            }).with_children(|p| {
+                label(p, &font(&f, 16.), "", Some(46));
+                p.spawn(Node { flex_grow: 1., ..default() });
+                for (side, color) in battle_ai::COLORS.into_iter().enumerate() {
+                    p.spawn((
+                        Label(50 + side as u8),
+                        Text::default(),
+                        TextLayout::no_wrap(),
+                        font(&f, 14.),
+                        TextColor(color),
+                        Pickable::IGNORE,
+                    ));
+                }
+            });
             p.spawn(Node {
                 column_gap: px(12),
                 flex_wrap: FlexWrap::Wrap,
@@ -1879,6 +1898,16 @@ pub fn sync(
             },
         );
     }
+}
+
+pub(super) fn watch_team_text(team: &training::BattleTeam, side: usize, candidate: Option<usize>) -> String {
+    let name = ["Синие", "Красные"][side];
+    let role = match candidate {
+        Some(candidate) if candidate == side => " · модель",
+        Some(_) => " · соперник",
+        None => "",
+    };
+    format!("{name}{role} · {}/{} в строю · {} с орудием", team.alive, team.units, team.armed)
 }
 
 pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
