@@ -1025,8 +1025,8 @@ def main() -> None:
                          arena=row["arena"], side=row["side"], outcome=int(row["win"]), score=float(row["score"]),
                          split=split, details=benchmark_details(row))
         lab.artifact(report, "Проверка по аренам: обучение и holdout", "verify")
-        if args.arena_seed is not None:
-            verify_seeded_battles(worker_exe, repo, out_path, args.arena_seed, args.arena_family)
+        reference_seed = args.seed if args.arena_seed is None else args.arena_seed
+        verify_seeded_battles(worker_exe, repo, out_path, reference_seed, args.arena_family)
     if args.promote_to_stock:
         promote_to_stock(worker_exe, repo, out_path, args.allow_holdout_regression)
 
