@@ -299,6 +299,10 @@ pub struct Battle {
     /// Waves the last tick's ceilings held back: capturing, advancing
     /// (ADR-681). A diagnostic, absent in hashes and snapshots.
     pub wave_held: [usize; 2],
+    /// Diagnostic `[max_wave_age_ticks, max_kinetic_age_ticks, felling_backlog_ticks]`
+    /// (ADR-913); absent in hashes and snapshots.
+    pub backlog_ages: [u32; 3],
+    wave_ages: Vec<u32>,
     /// Derived cross-tick cache of target core aim cells; absent in hashes and snapshots.
     cached_target_aims: Vec<Option<CachedTargetAim>>,
     /// Client read-replica command outbox; absent in hashes and snapshots.
@@ -609,6 +613,8 @@ impl Battle {
             plan_execution: None,
             ai_step: None,
             wave_held: [0; 2],
+            backlog_ages: [0; 3],
+            wave_ages: Vec::new(),
             cached_target_aims: Vec::new(),
             client_outbox: None,
             published_wave_progress: None,
@@ -3229,6 +3235,8 @@ impl BlastRange {
             plan_execution: None,
             ai_step: None,
             wave_held: [0; 2],
+            backlog_ages: [0; 3],
+            wave_ages: Vec::new(),
             cached_target_aims: Vec::new(),
             client_outbox: None,
             published_wave_progress: None,
@@ -4605,6 +4613,15 @@ impl BlastRange {
                 if self.tick < ready {
                     continue;
                 }
+                let max_rounds_cap = if b.autonomous {
+                    b.tuning.max_rounds.max(b.tuning.autonomous_max_rounds)
+                } else {
+                    b.tuning.max_rounds
+                };
+                if b.rounds.len() + 1 > max_rounds_cap {
+                    record_gate(&mut b.fire_trace, id, FireGate::RoundCapacity);
+                    continue;
+                }
                 let muzzles = weapons::razlom_muzzles(&self.units[id], a.turret.angle);
                 let Some(centre) = muzzles.get(3).copied() else {
                     record_gate(&mut b.fire_trace, id, FireGate::NoMuzzle);
@@ -4825,7 +4842,12 @@ impl BlastRange {
                 record_gate(&mut b.fire_trace, id, FireGate::NoMuzzle);
                 continue;
             }
-            if !b.autonomous && !weapon.bursts() && b.rounds.len() + count > b.tuning.max_rounds {
+            let max_rounds_cap = if b.autonomous {
+                b.tuning.max_rounds.max(b.tuning.autonomous_max_rounds)
+            } else {
+                b.tuning.max_rounds
+            };
+            if !weapon.bursts() && b.rounds.len() + count > max_rounds_cap {
                 record_gate(&mut b.fire_trace, id, FireGate::RoundCapacity);
                 continue;
             }
@@ -4885,7 +4907,17 @@ impl BlastRange {
         // only behind its own older ones.
         let battle_sides = self.battle_mode();
         let side_of = |owner: usize| usize::from(battle_sides && !self.allied(owner));
-        let half = b.tuning.max_waves / 2;
+        let max_waves_cap = if b.autonomous {
+            b.tuning.max_waves.max(b.tuning.autonomous_wave_limit)
+        } else {
+            b.tuning.max_waves
+        };
+        let max_rounds_cap = if b.autonomous {
+            b.tuning.max_rounds.max(b.tuning.autonomous_max_rounds)
+        } else {
+            b.tuning.max_rounds
+        };
+        let half = max_waves_cap / 2;
         let mut by_side = [0usize; 2];
         if battle_sides {
             for w in &b.waves {
@@ -4900,15 +4932,13 @@ impl BlastRange {
         let mut blocked = [false; 2];
         for shot in bursts {
             let side = side_of(shot.owner);
-            let gate = if b.autonomous {
-                None
-            } else if blocked[side] {
+            let gate = if blocked[side] {
                 Some(FireGate::BurstQueue)
-            } else if reserved + shot.count > b.tuning.max_waves
+            } else if reserved + shot.count > max_waves_cap
                 || (battle_sides && by_side[side] + shot.count > half)
             {
                 Some(FireGate::WaveCapacity)
-            } else if b.rounds.len() + shot.count > b.tuning.max_rounds {
+            } else if b.rounds.len() + shot.count > max_rounds_cap {
                 Some(FireGate::RoundCapacity)
             } else {
                 None
@@ -5103,10 +5133,39 @@ impl BlastRange {
         let stream = self.streams.tuning.machine_gun.clone();
         let boxes: Vec<_> = self.units.iter().map(|u| u.bounds()).collect();
         let mut razlom_work = b.tuning.razlom_wave.cells_per_tick;
-        for mut r in std::mem::take(&mut b.rounds) {
+        let incoming = std::mem::take(&mut b.rounds);
+        let razlom_slots: Vec<usize> = incoming
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                (r.weapon == Weapon::Laser && self.units[r.owner].kind == RangeUnitKind::RazlomT3)
+                    .then_some(i)
+            })
+            .collect();
+        let mut razlom_allowed = vec![false; incoming.len()];
+        if razlom_slots.len() > 1 {
+            // Reserve RazlomT3 cell slices in tick-rotated order, then execute
+            // every round at its canonical index so earlier ordinary rounds are
+            // never reordered behind later Razlom fronts (ADR-913).
+            let m = razlom_slots.len();
+            let first = (u64::from(self.tick) % (m as u64)) as usize;
+            let mut left = razlom_work;
+            for k in 0..m {
+                let idx = razlom_slots[(first + k) % m];
+                if let Some(cost) = self.razlom_front_cell_count(b, &incoming[idx], &boxes, left) {
+                    razlom_allowed[idx] = true;
+                    left -= cost;
+                }
+            }
+        }
+        for (idx, mut r) in incoming.into_iter().enumerate() {
             if r.weapon == Weapon::Laser && self.units[r.owner].kind == RangeUnitKind::RazlomT3 {
-                if let Some(round) = self.step_razlom_wave(b, r, &boxes, &mut razlom_work) {
-                    b.rounds.push(round);
+                if razlom_slots.len() <= 1 || razlom_allowed[idx] {
+                    if let Some(round) = self.step_razlom_wave(b, r, &boxes, &mut razlom_work) {
+                        b.rounds.push(round);
+                    }
+                } else {
+                    b.rounds.push(r);
                 }
                 continue;
             }
@@ -5320,8 +5379,11 @@ impl BlastRange {
             nuclear_config,
             shell_config,
             wave_held,
+            backlog_ages,
+            wave_ages,
             ..
         } = b;
+        wave_ages.resize(waves.len(), 0);
         let config_of = |weapon: Weapon| match weapon {
             Weapon::Energy => &*energy_config,
             Weapon::Annihilation => &*anni_config,
@@ -5331,31 +5393,30 @@ impl BlastRange {
             _ => &*shell_config,
         };
         // Each wave captures and advances by its own preset's budget, in
-        // turn, while the tick's ceilings over all waves last (ADR-681).
-        // A wave past a ceiling waits for the next tick.
+        // turn, while the tick's ceilings over all waves last (ADR-681,
+        // ADR-913). A wave past a ceiling waits for the next tick.
         *wave_held = [0; 2];
-        let mut capture_left = tuning.wave_capture_ceiling;
-        let mut work_left = tuning.wave_work_ceiling;
-        let mut contact_left = tuning.wave_contact_ceiling;
-        if autonomous {
-            // Every admitted AI-battle wave gets its authored share. Backlog
-            // may cost a frame, but a full wave queue cannot starve new hits.
-            let capture = waves
-                .iter()
-                .filter(|w| w.wave.capturing())
-                .fold(0usize, |n, w| {
-                    n.saturating_add(config_of(w.weapon).capture_cells_per_tick)
-                });
-            let work = waves
-                .iter()
-                .filter(|w| !w.wave.capturing())
-                .fold(0usize, |n, w| {
-                    n.saturating_add(config_of(w.weapon).wave_work_per_tick)
-                });
-            capture_left = capture_left.max(capture);
-            work_left = work_left.max(work);
-            contact_left = contact_left.max(work);
-        }
+        let mut capture_left = if autonomous {
+            tuning
+                .wave_capture_ceiling
+                .max(tuning.autonomous_wave_capture_ceiling)
+        } else {
+            tuning.wave_capture_ceiling
+        };
+        let mut work_left = if autonomous {
+            tuning
+                .wave_work_ceiling
+                .max(tuning.autonomous_wave_work_ceiling)
+        } else {
+            tuning.wave_work_ceiling
+        };
+        let mut contact_left = if autonomous {
+            tuning
+                .wave_contact_ceiling
+                .max(tuning.autonomous_wave_contact_ceiling)
+        } else {
+            tuning.wave_contact_ceiling
+        };
         let mut slices = vec![0; waves.len()];
         for &i in &order {
             let w = &waves[i];
@@ -5477,7 +5538,23 @@ impl BlastRange {
                 u.absorbed = 0;
             }
         }
-        waves.retain(|w| w.wave.working());
+        let mut write = 0;
+        let mut max_wave_age = 0u32;
+        for i in 0..waves.len() {
+            if waves[i].wave.working() {
+                let age = wave_ages[i].saturating_add(1);
+                wave_ages[write] = age;
+                max_wave_age = max_wave_age.max(age);
+                if write != i {
+                    waves.swap(write, i);
+                }
+                write += 1;
+            }
+        }
+        waves.truncate(write);
+        wave_ages.truncate(write);
+        backlog_ages[0] = max_wave_age;
+        backlog_ages[1] = self.kinetic.max_age_ticks;
     }
 }
 

@@ -335,9 +335,7 @@ impl Pending {
         }
         s.ok().then_some(Self {
             jobs,
-            stats: [0; 3],
-            direct_stats: [0; 3],
-            published_pending: None,
+            ..Self::default()
         })
     }
 }

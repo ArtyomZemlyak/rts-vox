@@ -1666,6 +1666,18 @@ impl World {
         self.inside(x, y, z) && self.pending_digs.contains(self.dig_key(x, y, z))
     }
 
+    /// Record any cells with non-AIR fills still waiting in `queue` or `transfers`.
+    pub fn collect_pending_fills(&self, out: &mut std::collections::BTreeSet<[u32; 3]>) {
+        if self.queue.is_empty() && self.transfers.is_empty() {
+            return;
+        }
+        for e in self.queue.iter().chain(&self.transfers) {
+            if e.mat != AIR {
+                out.insert([e.x, e.y, e.z]);
+            }
+        }
+    }
+
     /// Передачи между миром и телом, ждущие дренажа (ADR-431).
     pub fn transfers_queued(&self) -> usize {
         self.transfers.len()

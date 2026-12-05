@@ -133,9 +133,14 @@ use sim_core::blast::BlastRange;
 // ADR-911 as the runtime tactical default (`Controller::default_ml() -> stock_ml()`), with
 // 3D muzzle-to-torso LOS (`terrain_los_endpoints`), exact `ADR-040` standing-shield dome
 // trajectory interception (`shot_crosses_standing_shield`), shared per-tick `UnitTacticalMeta`,
-// pre-contact `TargetHead` flanking/salvo scoring, and anchored close-contact hybrid overrides.
+// pre-contact `TargetHead` flanking/salvo scoring, and anchored close-contact hybrid overrides
+// (`0xbc9f_d46a_9485_cf01` / `0x3ff1_d9b3_9fcc_e75c` after P0-A..P2-B.1 bit-exact engine work).
+// ADR-913 & ADR-914: bounded autonomous AI-battle ceilings (`data/range-battle.ron`), zero-pop
+// wave frontier guard, `resume_ground` subcell/work accounting, tick-rotated `RazlomT3` service,
+// capped autonomous pool pressure relief (`autonomous_pool_caps`), and deterministic re-baking
+// of settled natural mineral debris back into `World` terrain via `Ledger::unreveal_ground`.
 // All 600 intermediate states agree on workers 1/2/4/8; combat-load assertions stay.
-const GOLDEN_600: u64 = 0xbc9f_d46a_9485_cf01;
+const GOLDEN_600: u64 = 0x57fd_c3c9_4f21_0b3b;
 
 /// Сценарий собирается **из тех же данных, что у игры**: `include_str!`
 /// разворачивается на сборке, ввода-вывода в тесте нет, а литералы

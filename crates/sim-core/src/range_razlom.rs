@@ -20,6 +20,83 @@ mod tests {
 }
 
 impl BlastRange {
+    pub(super) fn razlom_front_cell_count(
+        &self,
+        b: &Battle,
+        r: &Round,
+        boxes: &[([i32; 3], [i32; 3])],
+        limit: usize,
+    ) -> Option<usize> {
+        let tuning = &b.tuning.razlom_wave;
+        let range = motion::spider_tuning().laser.range;
+        let speed = V3::new(r.velocity[0], Fx::ZERO, r.velocity[2]);
+        let length = speed.len_sq().sqrt();
+        if length <= Fx::ZERO || r.distance <= Fx::ZERO {
+            return Some(0);
+        }
+        let forward = speed.scale(Fx::ONE.div(length));
+        let side = V3::new(forward.z.neg(), Fx::ZERO, forward.x);
+        let distance = length
+            .div(Fx::from_int(crate::TICKS_PER_SECOND))
+            .min(r.distance);
+        let start = V3::new(r.pos[0], r.pos[1], r.pos[2]);
+        let end = start.add(forward.scale(distance));
+        let dx = r.pos[0].sub(r.previous[0]);
+        let dz = r.pos[2].sub(r.previous[2]);
+        let progress = dx.mul(dx).add(dz.mul(dz)).sqrt().div(Fx::from_int(range));
+        let width = front_width(tuning.half_width, progress).max(Fx::ONE);
+        let height = tuning.half_height;
+        let corners = [
+            start.add(side.scale(width)),
+            start.sub(side.scale(width)),
+            end.add(side.scale(width)),
+            end.sub(side.scale(width)),
+        ];
+        let min = [
+            corners.iter().map(|p| p.x.to_int_trunc()).min().unwrap() - 1,
+            start.y.to_int_trunc() - height,
+            corners.iter().map(|p| p.z.to_int_trunc()).min().unwrap() - 1,
+        ];
+        let max = [
+            corners.iter().map(|p| p.x.to_int_trunc()).max().unwrap() + 1,
+            start.y.to_int_trunc() + height,
+            corners.iter().map(|p| p.z.to_int_trunc()).max().unwrap() + 1,
+        ];
+        let any_near = boxes
+            .iter()
+            .enumerate()
+            .any(|(id, &(lo, hi))| id != r.owner && (0..3).all(|a| min[a] < hi[a] && lo[a] <= max[a]));
+        let outside = (0..3).any(|a| min[a] < 0 || max[a] >= self.size[a] as i32);
+        let terrain = outside
+            || self
+                .world
+                .any_solid_box(min.map(|v| v as u32), max.map(|v| v as u32));
+        if !terrain && !any_near && self.shields.is_empty() {
+            return Some(0);
+        }
+        let y_span = (max[1] - min[1] + 1).max(0) as usize;
+        let mut count = 0usize;
+        for z in min[2]..=max[2] {
+            for x in min[0]..=max[0] {
+                let delta = V3::new(
+                    Fx::from_int(x).add(Fx::from_ratio(1, 2)),
+                    start.y,
+                    Fx::from_int(z).add(Fx::from_ratio(1, 2)),
+                )
+                .sub(start);
+                let along = delta.dot(forward);
+                if along < Fx::ZERO || along > distance || delta.dot(side).abs() > width {
+                    continue;
+                }
+                count = count.saturating_add(y_span);
+                if count > limit {
+                    return None;
+                }
+            }
+        }
+        Some(count)
+    }
+
     pub(super) fn step_razlom_wave(
         &mut self,
         b: &mut Battle,

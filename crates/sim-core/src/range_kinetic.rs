@@ -21,6 +21,8 @@ pub(super) struct Pending {
     pub stats: [u64; 3],        // completed jobs, resumed cells, blocked attempts
     pub direct_stats: [u64; 3], // completed, retry attempts, blocked (including initial)
     pub published_pending: Option<usize>,
+    pub job_ages: VecDeque<u32>,
+    pub max_age_ticks: u32,
 }
 
 struct Pose {
@@ -120,9 +122,11 @@ impl Job {
 impl BlastRange {
     // Flight reserves continuation capacity before any complete salvo is fired.
     pub(super) fn solid_flight_room(&self, rounds: &[battle::Round], count: usize) -> bool {
-        if self.battle_mode() && self.battle.autonomous {
-            return true;
-        }
+        let max_jobs = if self.battle_mode() && self.battle.autonomous {
+            self.battle.tuning.autonomous_max_kinetic_jobs
+        } else {
+            self.streams.tuning.kinetic.max_jobs
+        };
         self.pending_kinetic_impacts()
             + self.streams.rounds.len()
             + rounds
@@ -137,7 +141,7 @@ impl BlastRange {
                 })
                 .count()
             + count
-            <= self.streams.tuning.kinetic.max_jobs
+            <= max_jobs
     }
 
     pub(super) fn defer_stream_contact(
@@ -265,14 +269,22 @@ impl BlastRange {
 
     pub(super) fn step_kinetic_jobs(&mut self) {
         if self.kinetic.jobs.is_empty() {
+            self.kinetic.job_ages.clear();
+            self.kinetic.max_age_ticks = 0;
             return;
         }
         let count = self.kinetic.jobs.len();
+        self.kinetic.job_ages.resize(count, 0);
         let mut budget = self.streams.tuning.kinetic.cells_per_tick;
         if self.battle_mode() && self.battle.autonomous {
             // Under sustained AI fire, scale work with the actual backlog so
-            // admitted impacts do not spend seconds behind a fixed quota.
-            budget = budget.max(count.saturating_mul(128));
+            // admitted impacts do not spend seconds behind a fixed quota, while
+            // capping worst-case per-tick cell work (ADR-913).
+            budget = budget.max(
+                count
+                    .saturating_mul(128)
+                    .min(self.battle.tuning.autonomous_kinetic_cells_ceiling),
+            );
         }
         // No other material producer runs between these atomic batches.
         let mut room = self.matter.claim_room();
@@ -281,6 +293,7 @@ impl BlastRange {
                 break;
             }
             let mut job = self.kinetic.jobs.pop_front().unwrap();
+            let age = self.kinetic.job_ages.pop_front().unwrap_or(0);
             let before = budget;
             let direct = job.direct.is_some();
             if direct {
@@ -293,9 +306,16 @@ impl BlastRange {
                 }
             } else {
                 self.kinetic.jobs.push_back(job);
+                self.kinetic.job_ages.push_back(age);
             }
             self.kinetic.stats[1] += (before - budget) as u64;
         }
+        let mut max_age = 0u32;
+        for age in &mut self.kinetic.job_ages {
+            *age = age.saturating_add(1);
+            max_age = max_age.max(*age);
+        }
+        self.kinetic.max_age_ticks = max_age;
     }
 
     fn run_kinetic_job(

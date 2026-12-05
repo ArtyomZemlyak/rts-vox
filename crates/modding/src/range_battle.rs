@@ -133,6 +133,39 @@ pub struct Tuning {
     pub wave_work_ceiling: usize,
     #[serde(default = "default_wave_work_ceiling")]
     pub wave_contact_ceiling: usize,
+    /// Hard admission and per-tick throughput ceilings in autonomous AI-vs-AI
+    /// battles (ADR-913): generous enough to avoid starving concurrent salvos,
+    /// yet finite so long fights cannot accumulate unbounded queues or pools.
+    #[serde(default = "default_autonomous_max_rounds")]
+    pub autonomous_max_rounds: usize,
+    #[serde(default = "default_autonomous_wave_limit")]
+    pub autonomous_wave_limit: usize,
+    #[serde(default = "default_autonomous_wave_capture_ceiling")]
+    pub autonomous_wave_capture_ceiling: usize,
+    #[serde(default = "default_autonomous_wave_work_ceiling")]
+    pub autonomous_wave_work_ceiling: usize,
+    #[serde(default = "default_autonomous_wave_work_ceiling")]
+    pub autonomous_wave_contact_ceiling: usize,
+    #[serde(default = "default_autonomous_max_kinetic_jobs")]
+    pub autonomous_max_kinetic_jobs: usize,
+    #[serde(default = "default_autonomous_kinetic_cells_ceiling")]
+    pub autonomous_kinetic_cells_ceiling: usize,
+    #[serde(default = "default_autonomous_felling_cells_ceiling")]
+    pub autonomous_felling_cells_ceiling: u32,
+    #[serde(default = "default_autonomous_drain_ceiling")]
+    pub autonomous_drain_ceiling: usize,
+    /// `[flying, working, resting, claims]` upper bounds for autonomous
+    /// pressure relief so debris pools cannot inflate exponentially.
+    #[serde(default = "default_autonomous_pool_caps")]
+    pub autonomous_pool_caps: [u32; 4],
+    /// Settled natural-mineral debris re-baking back into `World` terrain
+    /// once resting pieces exceed `rebake_resting_threshold` (ADR-914).
+    #[serde(default = "default_rebake_resting_threshold")]
+    pub rebake_resting_threshold: u32,
+    #[serde(default = "default_rebake_cells_per_tick")]
+    pub rebake_cells_per_tick: usize,
+    #[serde(default = "default_rebake_materials")]
+    pub rebake_materials: Vec<u16>,
     /// Slots of the flying-piece pool a wave's ground cells leave to the
     /// hulls it strikes (ADR-681): ground beyond the rest is pulverised.
     #[serde(default)]
@@ -161,6 +194,42 @@ fn default_wave_capture_ceiling() -> usize {
 }
 fn default_wave_work_ceiling() -> usize {
     4096
+}
+fn default_autonomous_max_rounds() -> usize {
+    256
+}
+fn default_autonomous_wave_limit() -> usize {
+    32
+}
+fn default_autonomous_wave_capture_ceiling() -> usize {
+    589824
+}
+fn default_autonomous_wave_work_ceiling() -> usize {
+    786432
+}
+fn default_autonomous_max_kinetic_jobs() -> usize {
+    256
+}
+fn default_autonomous_kinetic_cells_ceiling() -> usize {
+    4096
+}
+fn default_autonomous_felling_cells_ceiling() -> u32 {
+    8192
+}
+fn default_autonomous_drain_ceiling() -> usize {
+    131072
+}
+fn default_autonomous_pool_caps() -> [u32; 4] {
+    [8192, 49152, 163840, 8192]
+}
+fn default_rebake_resting_threshold() -> u32 {
+    16384
+}
+fn default_rebake_cells_per_tick() -> usize {
+    2048
+}
+fn default_rebake_materials() -> Vec<u16> {
+    vec![1, 6, 7, 8, 10, 12]
 }
 fn default_artillery_range() -> i32 {
     crate::attack_ranges::stock().artillery
@@ -214,6 +283,29 @@ impl Tuning {
             || !(1..=1 << 24).contains(&t.wave_capture_ceiling)
             || !(1..=1 << 24).contains(&t.wave_work_ceiling)
             || !(1..=1 << 24).contains(&t.wave_contact_ceiling)
+            || !(2..=1024).contains(&t.autonomous_max_rounds)
+            || !(2..=128).contains(&t.autonomous_wave_limit)
+            || t.canister.pellets > t.autonomous_wave_limit / 2
+            || !(1..=1 << 24).contains(&t.autonomous_wave_capture_ceiling)
+            || !(1..=1 << 24).contains(&t.autonomous_wave_work_ceiling)
+            || !(1..=1 << 24).contains(&t.autonomous_wave_contact_ceiling)
+            || !(1..=4096).contains(&t.autonomous_max_kinetic_jobs)
+            || !(1..=1 << 20).contains(&t.autonomous_kinetic_cells_ceiling)
+            || !(1..=1 << 20).contains(&t.autonomous_felling_cells_ceiling)
+            || !(1..=1 << 20).contains(&t.autonomous_drain_ceiling)
+            || t.autonomous_pool_caps[0] < 256
+            || t.autonomous_pool_caps[1] < t.autonomous_pool_caps[0]
+            || t.autonomous_pool_caps[2] < 256
+            || t.autonomous_pool_caps[3] < 256
+            || t.autonomous_pool_caps[1]
+                .checked_add(t.autonomous_pool_caps[2])
+                .is_none()
+            || t.rebake_resting_threshold > (1 << 24)
+            || t.rebake_cells_per_tick > 65536
+            || t.rebake_materials.len() > 64
+            || t.rebake_materials
+                .iter()
+                .any(|&m| matches!(m, 0 | 2 | 3 | 4 | 5 | 9 | 11 | 13 | 14 | 16))
             || t.drain_chunk_ceiling > 4096
             || t.hull_piece_reserve > 1 << 20
             || [t.tank_ammo.tank, t.tank_ammo.strider, t.tank_ammo.ground]
@@ -400,6 +492,51 @@ mod tests {
                 "eidolon_reload_ticks: Some(48)",
                 &format!("eidolon_reload_ticks: Some({n})"),
             );
+            assert!(Tuning::from_ron(&bad).is_err());
+        }
+    }
+    #[test]
+    fn autonomous_ceilings_have_defaults_and_reject_invalid_bounds() {
+        let shipped = include_str!("../../../data/range-battle.ron");
+        let t = Tuning::from_ron(shipped).unwrap();
+        assert_eq!(t.autonomous_max_rounds, 256);
+        assert_eq!(t.autonomous_wave_limit, 32);
+        assert_eq!(t.autonomous_drain_ceiling, 131072);
+        assert_eq!(t.autonomous_pool_caps, [8192, 49152, 163840, 8192]);
+        assert_eq!(t.rebake_materials, vec![1, 6, 7, 8, 10, 12]);
+        let old = shipped
+            .lines()
+            .filter(|l| {
+                let s = l.trim_start();
+                !s.starts_with("autonomous_") && !s.starts_with("rebake_")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let legacy = Tuning::from_ron(&old).unwrap();
+        assert_eq!(legacy.autonomous_wave_limit, 32);
+        assert_eq!(legacy.autonomous_drain_ceiling, 131072);
+        assert_eq!(legacy.rebake_resting_threshold, 16384);
+        // Legacy RON with high wave_capture_ceiling and omitted autonomous_* stays valid.
+        let high_legacy = old.replace("wave_capture_ceiling: 294912", "wave_capture_ceiling: 900000");
+        assert!(Tuning::from_ron(&high_legacy).is_ok());
+        for bad in [
+            shipped.replace("autonomous_max_rounds: 256", "autonomous_max_rounds: 1"),
+            shipped.replace("autonomous_wave_limit: 32", "autonomous_wave_limit: 11"),
+            shipped.replace(
+                "autonomous_wave_work_ceiling: 786432",
+                "autonomous_wave_work_ceiling: 0",
+            ),
+            shipped.replace(
+                "autonomous_pool_caps: (8192, 49152, 163840, 8192)",
+                "autonomous_pool_caps: (8192, 4096, 163840, 8192)",
+            ),
+            shipped.replace(
+                "autonomous_pool_caps: (8192, 49152, 163840, 8192)",
+                "autonomous_pool_caps: (8192, 4000000000, 1000000000, 8192)",
+            ),
+            shipped.replace("rebake_materials: [1, 6, 7, 8, 10, 12]", "rebake_materials: [0, 1]"),
+            shipped.replace("rebake_materials: [1, 6, 7, 8, 10, 12]", "rebake_materials: [1, 3]"),
+        ] {
             assert!(Tuning::from_ron(&bad).is_err());
         }
     }

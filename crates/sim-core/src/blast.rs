@@ -4457,6 +4457,7 @@ impl Explosion {
         units: &[RangeUnit],
         observe: &impl Fn(&'static str),
     ) {
+        self.frontier_ready = true;
         if budget == 0 {
             return;
         }
@@ -4600,16 +4601,26 @@ impl Explosion {
             let hit = self.pending.front().copied().unwrap();
             let subcell = self.contact_cursor / actors;
             let p = std::array::from_fn::<_, 3, _>(|a| self.origin[a] + hit.cell[a] * self.cell);
-            let q = [
-                p[0] + (subcell % edge) as i32,
-                p[1] + (subcell / edge % edge) as i32,
-                p[2] + (subcell / (edge * edge)) as i32,
-            ];
-            if !self.ground_contact(w, q, hit.pressure, dents, changed, c, matter.as_deref_mut()) {
+            let o = self.offsets[subcell];
+            let q = [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
+            let mat = material(w, q);
+            if !self.ground_contact_known(
+                w,
+                q,
+                mat,
+                hit.pressure,
+                dents,
+                changed,
+                c,
+                matter.as_deref_mut(),
+            ) {
                 if let Some(m) = matter.as_deref_mut() {
                     m.admission.wave_geometry[3] += 1;
                 }
                 return;
+            }
+            if FAIR && !self.point_contacts && mat != 0 {
+                work = work.saturating_sub(1).max(1);
             }
             self.contact_cursor += 1;
             if self.contact_cursor == edge.pow(3) * actors {
@@ -8054,6 +8065,31 @@ impl BlastRange {
         // also identifies the clock used by velocities and deadlines.
         b.u32(67);
         b.u32(crate::TICKS_PER_SECOND as u32);
+        let razlom_origins: Vec<(u32, [Fx; 3])> = self
+            .battle
+            .rounds
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, r)| {
+                (r.weapon == battle::Weapon::Laser
+                    && self
+                        .units
+                        .get(r.owner)
+                        .is_some_and(|u| u.kind == RangeUnitKind::RazlomT3)
+                    && r.previous != r.pos)
+                    .then_some((idx as u32, r.previous))
+            })
+            .collect();
+        if !razlom_origins.is_empty() {
+            b.u32(91);
+            b.u32(razlom_origins.len() as u32);
+            for (idx, prev) in razlom_origins {
+                b.u32(idx);
+                for v in prev {
+                    b.fx(v);
+                }
+            }
+        }
         let any_feet = self
             .units
             .iter()
@@ -8658,6 +8694,27 @@ impl BlastRange {
         } else if crate::TICKS_PER_SECOND != modding::clock::STREAM_HZ as i32 {
             return None;
         }
+        let razlom_origins = if version == 91 {
+            let count = s.u32() as usize;
+            if count == 0 || count > s.left() / 28 {
+                return None;
+            }
+            let mut list = Vec::with_capacity(count);
+            let mut last_idx = None;
+            for _ in 0..count {
+                let idx = s.u32() as usize;
+                if last_idx.is_some_and(|prev| prev >= idx) {
+                    return None;
+                }
+                last_idx = Some(idx);
+                let prev = [s.fx(), s.fx(), s.fx()];
+                list.push((idx, prev));
+            }
+            version = s.u32();
+            Some(list)
+        } else {
+            None
+        };
         let structures_baseline = if version == 90 {
             let baseline = nav::vehicle::support::Structures::load_baseline(&mut s)?;
             version = s.u32();
@@ -9581,6 +9638,22 @@ impl BlastRange {
                 return None;
             }
             r.rubble.replace_structures(structures);
+        }
+        if let Some(origins) = razlom_origins {
+            for (idx, prev) in origins {
+                let round = r.battle.rounds.get_mut(idx)?;
+                if round.weapon != battle::Weapon::Laser
+                    || !r
+                        .units
+                        .get(round.owner)
+                        .is_some_and(|u| u.kind == RangeUnitKind::RazlomT3)
+                    || prev == round.pos
+                    || prev.iter().any(|v| v.abs() > Fx::from_int(10000))
+                {
+                    return None;
+                }
+                round.previous = prev;
+            }
         }
         if r.battle_mode() && r.units.len() >= 16 {
             r.set_navigation_workers(default_navigation_workers(r.units.len()));
@@ -11723,12 +11796,16 @@ impl BlastRange {
             let backlog = self
                 .matter
                 .felling_pending()
-                .div_ceil(crate::TICKS_PER_SECOND as usize);
-            felling.cells_per_tick = felling
-                .cells_per_tick
-                .max(backlog.min(u32::MAX as usize) as u32);
+                .div_ceil(crate::TICKS_PER_SECOND as usize)
+                .min(self.battle.tuning.autonomous_felling_cells_ceiling as usize);
+            felling.cells_per_tick = felling.cells_per_tick.max(backlog as u32);
         }
         self.matter.felling_phase(&mut self.world, cuts, &felling);
+        self.battle.backlog_ages[2] = if self.matter.felling_pending() > 0 {
+            self.battle.backlog_ages[2].saturating_add(1)
+        } else {
+            0
+        };
         detail("motion_felling");
         if battle_mode {
             completed("motion");
@@ -12053,9 +12130,14 @@ impl BlastRange {
         let normal_edit_budget = self.world.max_edits_per_tick;
         if battle_mode && self.battle.autonomous {
             // Pending edits own matter and must not be trapped indefinitely
-            // behind a fixed drain quota while an AI battle keeps firing.
-            self.world.max_edits_per_tick =
-                normal_edit_budget.max(self.world.queued().div_ceil(10));
+            // behind a fixed drain quota while an AI battle keeps firing,
+            // yet stay bounded per tick (ADR-913).
+            self.world.max_edits_per_tick = normal_edit_budget.max(
+                self.world
+                    .queued()
+                    .div_ceil(10)
+                    .min(self.battle.tuning.autonomous_drain_ceiling),
+            );
         }
         self.build_drain_chunks();
         if let Some(prev_sig) = self.debris_env_tracker.last_world_sig {
@@ -12784,6 +12866,12 @@ impl BlastRange {
                 }
             }
         }
+        if battle_mode && self.battle.tuning.rebake_cells_per_tick > 0 {
+            self.rebake_settled_natural_debris(
+                self.battle.tuning.rebake_resting_threshold as usize,
+                self.battle.tuning.rebake_cells_per_tick,
+            );
+        }
         completed("debris");
         if !self.surface_work.is_empty() {
             for e in self.world.edits() {
@@ -12838,6 +12926,121 @@ impl BlastRange {
         self.debris_env_tracker.last_world_sig = Some(DebrisEnvTracker::world_sig(&self.world));
         self.tick += 1;
         completed("accounting");
+    }
+
+    pub(crate) fn rebake_settled_natural_debris(
+        &mut self,
+        resting_threshold: usize,
+        cell_budget: usize,
+    ) -> usize {
+        if cell_budget == 0
+            || self.battle.tuning.rebake_materials.is_empty()
+            || self.matter.debris.fragments.len() <= resting_threshold
+        {
+            return 0;
+        }
+        let physical_gun = self.physical_gun();
+        let mut rebake_boxes: Vec<water::Obstacle> = self
+            .bodies
+            .list
+            .iter()
+            .filter(|b| !b.voxels.is_empty())
+            .map(|b| {
+                if b.tilt_axis == 0 || b.tilt_angle == 0 {
+                    let (min, max) = b.bounds();
+                    water::Obstacle { min, max }
+                } else {
+                    let (mut min, mut max) = ([i64::MAX; 3], [i64::MIN; 3]);
+                    for &cx in &[0u16, b.sx.saturating_sub(1)] {
+                        for &cy in &[0u16, b.height().saturating_sub(1)] {
+                            for &cz in &[0u16, b.sz.saturating_sub(1)] {
+                                let (wx, wy, wz) = b.world_of(voxel::bodies::BodyVoxel {
+                                    x: cx,
+                                    y: cy,
+                                    z: cz,
+                                    mat: 1,
+                                });
+                                min[0] = min[0].min(wx - 1);
+                                min[1] = min[1].min(wy - 1);
+                                min[2] = min[2].min(wz - 1);
+                                max[0] = max[0].max(wx + 2);
+                                max[1] = max[1].max(wy + 2);
+                                max[2] = max[2].max(wz + 2);
+                            }
+                        }
+                    }
+                    water::Obstacle { min, max }
+                }
+            })
+            .collect();
+        let mut pending_fills = std::collections::BTreeSet::new();
+        self.world.collect_pending_fills(&mut pending_fills);
+        rebake_boxes.extend(
+            self.units
+                .iter()
+                .chain(physical_gun.then_some(&self.gun))
+                .map(|u| {
+                    let (lo, hi) = u.bounds();
+                    water::Obstacle {
+                        min: lo.map(i64::from),
+                        max: hi.map(|v| i64::from(v) + 1),
+                    }
+                }),
+        );
+        rebake_boxes.extend(
+            self.explosion
+                .as_ref()
+                .filter(|e| e.working())
+                .map(|e| e.domain())
+                .into_iter()
+                .chain(self.battle.domains())
+                .map(|(lo, hi)| water::Obstacle {
+                    min: lo.map(i64::from),
+                    max: hi.map(i64::from),
+                }),
+        );
+        let obstacles = obstacles::Index::new(rebake_boxes);
+        let mut reclaim_busy = std::collections::BTreeSet::new();
+        if let Some(reclaim) = self.mining.as_ref().and_then(|m| m.reclaim()) {
+            reclaim.collect_active_pieces(&mut reclaim_busy);
+        }
+        let allowed = &self.battle.tuning.rebake_materials;
+        let edits = self.matter.debris.drain_settled_natural_rebake(
+            &self.world,
+            &mut self.matter.economy,
+            &self.matter.tuning,
+            resting_threshold,
+            cell_budget,
+            allowed,
+            &reclaim_busy,
+            self.tick,
+            |p| self.water.amount(p) > 0 || pending_fills.contains(&p) || obstacles.contains(p),
+        );
+        if edits.is_empty() {
+            return 0;
+        }
+        let rebake_begin = self.world.edits().len();
+        for &(p, mat) in &edits {
+            self.world
+                .queue_transfer(voxel::Edit::put(p[0], p[1], p[2], mat));
+        }
+        self.world.flush_transfers();
+        let rebake_edits = &self.world.edits()[rebake_begin..];
+        self.matter.debris.index.notify_world_edits(rebake_edits);
+        self.rubble_fresh = false;
+        self.world_changed
+            .columns(rebake_edits.iter().map(|e| [e.x as i32, e.z as i32]));
+        self.collapse_backlog.extend(rebake_edits);
+        self.water.observe(rebake_edits, self.size);
+        self.granular.observe(rebake_edits, self.size);
+        for &(p, _) in &edits {
+            self.heat.forget(p);
+            if !self.surface_work.is_empty() {
+                self.surface_work
+                    .remove(&[p[0] as i32, p[1] as i32, p[2] as i32]);
+            }
+        }
+        edits.len()
     }
 }
 

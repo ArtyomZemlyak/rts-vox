@@ -125,21 +125,31 @@ impl BlastRange {
         let fragments = self.matter.debris.fragments.len();
         let reserved = self.matter.debris.reserved();
         let claims = self.matter.debris.claims();
+        let [cap_flying, cap_working, cap_resting, cap_claims] =
+            self.battle.tuning.autonomous_pool_caps;
         let t = &mut self.matter.tuning;
-        let grow = |value: u32| value.saturating_add((value / 4).max(256));
+        let grow = |value: u32, cap: u32| {
+            if value >= cap {
+                value
+            } else {
+                value.saturating_add((value / 4).max(256)).min(cap)
+            }
+        };
         if pools.parked >= t.max_resting_fragments as usize && fragments > pools.parked {
-            t.max_resting_fragments = grow(t.max_resting_fragments);
+            t.max_resting_fragments = grow(t.max_resting_fragments, cap_resting)
+                .min(u32::MAX.saturating_sub(t.max_fragments));
         }
+        let max_working_room = u32::MAX.saturating_sub(t.max_resting_fragments);
         if pools.flying.saturating_add(reserved) >= t.max_flying as usize {
-            t.max_flying = grow(t.max_flying);
+            t.max_flying = grow(t.max_flying, cap_flying.min(max_working_room));
         }
         if pools.working.saturating_add(reserved) >= t.max_fragments as usize {
-            t.max_fragments = grow(t.max_fragments);
+            t.max_fragments = grow(t.max_fragments, cap_working.min(max_working_room));
         }
         if claims >= t.max_claims as usize {
-            t.max_claims = grow(t.max_claims);
+            t.max_claims = grow(t.max_claims, cap_claims);
         }
-        t.max_fragments = t.max_fragments.max(t.max_flying);
+        t.max_fragments = t.max_fragments.max(t.max_flying).min(max_working_room);
         t.max_resting_fragments = t.max_resting_fragments.min(u32::MAX - t.max_fragments);
     }
     pub(crate) fn reserve_pending_damage(&mut self) {

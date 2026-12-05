@@ -27,6 +27,21 @@
     wave_capture_ceiling: 294912,
     wave_work_ceiling: 393216,
     wave_contact_ceiling: 393216,
+    // Hard ceilings for autonomous AI-vs-AI battles (ADR-913).
+    autonomous_max_rounds: 256,
+    autonomous_wave_limit: 32,
+    autonomous_wave_capture_ceiling: 589824,
+    autonomous_wave_work_ceiling: 786432,
+    autonomous_wave_contact_ceiling: 786432,
+    autonomous_max_kinetic_jobs: 256,
+    autonomous_kinetic_cells_ceiling: 4096,
+    autonomous_felling_cells_ceiling: 8192,
+    autonomous_drain_ceiling: 131072,
+    autonomous_pool_caps: (8192, 49152, 163840, 8192),
+    // Settled natural-mineral debris re-baking into World terrain (ADR-914).
+    rebake_resting_threshold: 16384,
+    rebake_cells_per_tick: 2048,
+    rebake_materials: [1, 6, 7, 8, 10, 12],
     // Untouched chunks the tick's edit drain changes, built ahead in
     // parallel instead of one by one inside the drain.
     drain_chunk_ceiling: 64,

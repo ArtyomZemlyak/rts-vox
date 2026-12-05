@@ -140,6 +140,14 @@ impl Reclaim {
             _ => None,
         }
     }
+    /// Collect piece IDs actively worked by any digger so re-baking skips them.
+    pub(crate) fn collect_active_pieces(&self, out: &mut BTreeSet<u64>) {
+        for w in self.work.iter().flatten() {
+            if let Work::Piece { id, .. } = *w {
+                out.insert(id);
+            }
+        }
+    }
 }
 
 impl Mining {

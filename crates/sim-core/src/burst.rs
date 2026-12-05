@@ -55,6 +55,8 @@ impl<F: Fn(usize, &'static str)> Drop for PhysicsTask<'_, F> {
 pub(crate) mod body_fragments;
 #[path = "burst_molten.rs"]
 pub(crate) mod molten;
+#[path = "burst_rebake.rs"]
+mod rebake;
 #[path = "chunk.rs"]
 pub mod chunk;
 #[path = "hull_queries.rs"]

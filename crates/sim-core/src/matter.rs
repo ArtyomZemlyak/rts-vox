@@ -269,6 +269,28 @@ impl Ledger {
         n
     }
 
+    /// Return previously revealed natural ground matter back into unrevealed
+    /// world terrain when settled natural debris re-bakes into confirmed `AIR`
+    /// cells of the same material (ADR-914).
+    ///
+    /// Decrements `ground.held` and `initial` identically so `Ledger::balanced()`
+    /// holds without introducing a sink or inflating `initial` if the re-baked
+    /// terrain cell is later mined or blasted again.
+    pub fn unreveal_ground(&mut self, id: ContainerId, n: Amount) -> bool {
+        if n == 0 {
+            return true;
+        }
+        let Some(c) = self.containers.get_mut(id as usize) else {
+            return false;
+        };
+        if !c.alive || c.kind != Kind::Ground || c.held < n || self.initial < n {
+            return false;
+        }
+        c.held -= n;
+        self.initial -= n;
+        true
+    }
+
     /// Explicit production source (e.g. a commander's fabricator). Unlike
     /// terrain revelation this is newly generated matter, capped by the
     /// destination, and included in the ledger's total input for saves.
