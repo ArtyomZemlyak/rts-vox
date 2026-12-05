@@ -934,19 +934,25 @@ pub fn before(sim: &BlastRange, v: &mut Visual, window: &render::gas::TerrainWin
     // pre-wake poses directly from the persistent slot mirror, so `History` only
     // captures the `< 300` detached multi-material `chunk.is_some()` sections.
     let gpu_fragments = v.gpu_fragments;
-    v.fragments.capture(
-        sim.matter
-            .debris
-            .fragments
-            .iter()
-            .filter(|f| !gpu_fragments || f.chunk.is_some())
-            .map(|f| {
+    if gpu_fragments {
+        let mut chunk_poses = Vec::new();
+        sim.matter.debris.for_each_chunk_fragment(|_, f| {
+            chunk_poses.push((
+                f.id,
+                super::fragments::pos([f.position.x, f.position.y, f.position.z]),
+            ));
+        });
+        v.fragments.capture(chunk_poses.into_iter());
+    } else {
+        v.fragments.capture(
+            sim.matter.debris.fragments.iter().map(|f| {
                 (
                     f.id,
                     super::fragments::pos([f.position.x, f.position.y, f.position.z]),
                 )
             }),
-    );
+        );
+    }
     let actors = sim
         .units
         .iter()

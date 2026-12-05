@@ -1039,8 +1039,9 @@ pub fn spawn_molten_slag_drop(r: &mut BlastRange, at: [i32; 3], liquid_mat: u16,
     r.matter
         .debris
         .emit_body_fragment(f, phys::V3::ZERO, 0, &tuning);
-    let id = r.matter.debris.fragments.last().expect("molten drop").id;
-    r.matter.debris.molten.cells.insert(id, heat);
+    let slot = r.matter.debris.fragments.len() - 1;
+    let id = r.matter.debris.fragments[slot].id;
+    r.matter.debris.register_molten_fragment(slot, id, heat);
 }
 
 fn unit_half_extents(kind: RangeUnitKind) -> [i32; 2] {

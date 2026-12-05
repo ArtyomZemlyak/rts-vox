@@ -435,7 +435,16 @@ impl BlastRange {
         }
     }
     fn emit_laser(&mut self, tuning: &Stream, physics: &(impl Fn(usize, &'static str) + Sync)) {
-        for from in self.stream_muzzles() {
+        let muzzles = self.stream_muzzles();
+        if muzzles.is_empty() {
+            return;
+        }
+        let task = |_, event| physics(2, event);
+        let boxes = laser_boxes_observed(&self.units, &task);
+        let config = self.config;
+        let target = self.target();
+        let mut vapor_batch = crate::burst::molten::MoltenVaporBatch::default();
+        for from in muzzles {
             let samples = if tuning.interval_ticks == 1 {
                 modding::clock::stream_samples(self.tick).min(self.streams.left)
             } else {
@@ -443,22 +452,32 @@ impl BlastRange {
             };
             let mut last = None;
             for _ in 0..samples {
-                last = Some(self.laser_ray(
+                let beam_task =
+                    PhysicsTask::new(&task, "physics_laser_beam_begin", "physics_laser_beam_end");
+                let mut noop = |_| {};
+                last = Some(self.laser_ray_inner(
                     from,
-                    self.target(),
+                    target,
                     None,
                     tuning,
-                    &self.config.clone(),
-                    (&mut |_| {}, physics),
+                    &config,
+                    true,
+                    &boxes,
+                    beam_task,
+                    &mut noop,
+                    &task,
+                    Some(&mut vapor_batch),
                 ));
             }
             if let Some(trace) = last {
                 self.streams.traces.push(trace);
             }
         }
+        vapor_batch.flush(&mut self.matter.debris, &mut self.matter.economy);
     }
     /// One shared laser path for the test gun and battle actors. Ownership
     /// excludes the emitter from both the core ray and radial surface heat.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn laser_ray(
         &mut self,
         from: [Fx; 3],
@@ -474,6 +493,7 @@ impl BlastRange {
         self.laser_ray_mode(from, target, owner, tuning, config, true, observers)
     }
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn laser_ray_cached(
         &mut self,
         from: [Fx; 3],
@@ -483,6 +503,34 @@ impl BlastRange {
         cached_boxes: &mut Option<(usize, Vec<([i32; 3], [i32; 3])>)>,
         tuning: &Stream,
         config: &ExplosionConfig,
+        observers: (
+            &mut impl FnMut(&'static str),
+            &(impl Fn(usize, &'static str) + Sync),
+        ),
+    ) -> Trace {
+        self.laser_ray_cached_batched(
+            from,
+            target,
+            owner,
+            upto_id,
+            cached_boxes,
+            tuning,
+            config,
+            None,
+            observers,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn laser_ray_cached_batched(
+        &mut self,
+        from: [Fx; 3],
+        target: [i32; 3],
+        owner: Option<usize>,
+        upto_id: usize,
+        cached_boxes: &mut Option<(usize, Vec<([i32; 3], [i32; 3])>)>,
+        tuning: &Stream,
+        config: &ExplosionConfig,
+        vapor_batch: Option<&mut crate::burst::molten::MoltenVaporBatch>,
         observers: (
             &mut impl FnMut(&'static str),
             &(impl Fn(usize, &'static str) + Sync),
@@ -524,8 +572,11 @@ impl BlastRange {
             beam_task,
             completed,
             &task,
+            vapor_batch,
         )
     }
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn laser_ray_mode(
         &mut self,
         from: [Fx; 3],
@@ -555,6 +606,7 @@ impl BlastRange {
             beam_task,
             completed,
             &task,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -570,6 +622,7 @@ impl BlastRange {
         beam_task: PhysicsTask<'_, F>,
         completed: &mut impl FnMut(&'static str),
         task: &F,
+        mut vapor_batch: Option<&mut crate::burst::molten::MoltenVaporBatch>,
     ) -> Trace {
         let delta = std::array::from_fn::<_, 3, _>(|a| Fx::from_int(target[a]).sub(from[a]));
         let length = delta
@@ -633,6 +686,7 @@ impl BlastRange {
         }
         let molten_hits = self.matter.debris.molten_ray_contacts(from, direction, Fx::from_int(tuning.range));
         let mut molten_hits = molten_hits.into_iter().peekable();
+        let mut local_vapor = crate::burst::molten::MoltenVaporBatch::default();
         let mut previous = from.map(Fx::to_int_trunc);
         let (mut end, mut free_end, mut contact, mut hit) = (from, from, None, false);
         for i in 1..=tuning.range * 2 {
@@ -655,8 +709,18 @@ impl BlastRange {
             }
             while molten_hits.peek().is_some_and(|(distance, _)| *distance <= Fx::from_ratio(i, 2)) {
                 let (distance, id) = molten_hits.next().unwrap();
-                let (used, vaporised) = self.matter.debris.heat_molten(id, effective.heat,
-                    &self.heat_tuning, &mut self.matter.economy);
+                let active_batch: &mut crate::burst::molten::MoltenVaporBatch =
+                    match vapor_batch.as_deref_mut() {
+                        Some(ext) => ext,
+                        None => &mut local_vapor,
+                    };
+                let (used, vaporised) = self.matter.debris.heat_molten_batched(
+                    id,
+                    effective.heat,
+                    &self.heat_tuning,
+                    &mut self.matter.economy,
+                    Some(active_batch),
+                );
                 effective.heat = effective.heat.saturating_sub(used);
                 effective.work = (u64::from(tuning.work) * u64::from(effective.heat)
                     / u64::from(tuning.heat.max(1))) as u32;
@@ -742,6 +806,12 @@ impl BlastRange {
                 } else {
                     "orders_laser_contact_world"
                 });
+                if !flame {
+                    if let Some(ext) = vapor_batch.as_deref_mut() {
+                        ext.flush(&mut self.matter.debris, &mut self.matter.economy);
+                    }
+                    local_vapor.flush(&mut self.matter.debris, &mut self.matter.economy);
+                }
                 self.stream_contact_owned(
                     p,
                     &effective,
@@ -773,6 +843,7 @@ impl BlastRange {
             previous = p;
             free_end = point;
         }
+        local_vapor.flush(&mut self.matter.debris, &mut self.matter.economy);
         if !hit {
             completed("orders_laser_query");
             completed("orders_laser_contact_miss");

@@ -869,6 +869,141 @@ mod tests {
         assert_eq!(r.state_hash(), restored.state_hash());
     }
     #[test]
+    fn batched_molten_vaporisation_matches_sequential_with_container_reuse_and_restore() {
+        let mut seq = range();
+        seq.thermal_tuning.conduction_milli = 0;
+        let mut picked = Vec::new();
+        let b = &seq.units[0].body;
+        for z in 0..b.vol.nz {
+            for y in 0..b.vol.ny {
+                for x in 0..b.vol.nx {
+                    if b.vol.get(x as usize, y as usize, z as usize)
+                        && b.part_at(x as usize, y as usize, z as usize) == Part::Armour
+                        && picked.len() < 12
+                    {
+                        picked.push(Cell { unit: 0, part: 0, at: [x, y, z] });
+                    }
+                }
+            }
+        }
+        for p in picked {
+            seq.thermals.deposit_direct(p, 5000, &seq.thermal_tuning);
+        }
+        seq.step_unit_heat();
+        seq.matter.debris.sync_settled_index(seq.matter.tuning.pile_cell);
+        assert_eq!(seq.matter.debris.molten.cells.len(), 12);
+
+        let mut batched = BlastRange::restore(seq.config, &seq.snapshot()).expect("restore");
+        // Append an off-beam molten slag drop after restore on both sims to exercise
+        // `register_molten_fragment` + `molten.slots` consistency across restore + append + flush.
+        for sim in [&mut seq, &mut batched] {
+            crate::blast::walking_arenas::spawn_molten_slag_drop(sim, [40, 24, 40], 13, 3500);
+            sim.matter.debris.sync_settled_index(sim.matter.tuning.pile_cell);
+        }
+        let ids: Vec<u64> = seq.matter.debris.molten.cells.keys().copied().collect();
+        let order = [ids[7], ids[1], ids[9], ids[3], ids[5]];
+
+        for &id in &order {
+            let (_, vap) = seq.matter.debris.heat_molten(
+                id,
+                1_000_000,
+                &seq.heat_tuning,
+                &mut seq.matter.economy,
+            );
+            assert!(vap);
+        }
+
+        let mut vapor_batch = crate::burst::molten::MoltenVaporBatch::default();
+        for &id in &order {
+            let drop_pos = batched
+                .matter
+                .debris
+                .fragments
+                .iter()
+                .find(|f| f.id == id)
+                .expect("live droplet")
+                .position;
+            let ray_origin = [Fx::ZERO, drop_pos.y, drop_pos.z];
+            let ray_dir = [Fx::ONE, Fx::ZERO, Fx::ZERO];
+            let contacts_before =
+                batched
+                    .matter
+                    .debris
+                    .molten_ray_contacts(ray_origin, ray_dir, Fx::from_int(1000));
+            assert!(
+                contacts_before.iter().any(|&(_, cid)| cid == id),
+                "expected ray through droplet {id} to hit before vaporisation"
+            );
+            let (_, vap) = batched.matter.debris.heat_molten_batched(
+                id,
+                1_000_000,
+                &batched.heat_tuning,
+                &mut batched.matter.economy,
+                Some(&mut vapor_batch),
+            );
+            assert!(vap);
+            // Already-vaporised droplets must never reappear in ray contacts before flush.
+            let contacts_after =
+                batched
+                    .matter
+                    .debris
+                    .molten_ray_contacts(ray_origin, ray_dir, Fx::from_int(1000));
+            assert!(!contacts_after.iter().any(|&(_, cid)| cid == id));
+        }
+        vapor_batch.flush(&mut batched.matter.debris, &mut batched.matter.economy);
+
+        // Verify exact container free-list LIFO order and zero ABA wreck erasure on reuse.
+        for sim in [&mut seq, &mut batched] {
+            for k in 0..3 {
+                let reused = sim
+                    .matter
+                    .economy
+                    .ledger
+                    .create(crate::matter::Kind::Debris, 0, u64::MAX);
+                let amt = sim.matter.economy.per_voxel(2);
+                sim.matter.economy.ledger.reveal(sim.matter.economy.ground, amt);
+                assert_eq!(
+                    sim.matter.economy.ledger.transfer(sim.matter.economy.ground, reused, amt),
+                    amt
+                );
+                sim.matter.debris.fragments.push(crate::burst::Fragment {
+                    id: sim.matter.debris.next_id + 1 + k,
+                    position: phys::V3::new(
+                        Fx::from_int(64 + k as i32),
+                        Fx::from_int(20),
+                        Fx::from_int(64),
+                    ),
+                    velocity: phys::V3::ZERO,
+                    material: 2,
+                    paint: None,
+                    mm: WORLD_MM,
+                    basis: crate::burst::IDENTITY,
+                    mass_g: 1000,
+                    count: 1,
+                    shape: 1,
+                    side: 1,
+                    chunk: None,
+                    held: reused,
+                    resting: true,
+                });
+                sim.matter.economy.wrecks.push(crate::economy::Wreck {
+                    held: reused,
+                    x: 64 + k as i32,
+                    y: 20,
+                    z: 64,
+                });
+            }
+            sim.matter.debris.next_id += 3;
+            assert!(sim.matter.economy.ledger.balanced());
+        }
+
+        assert_eq!(seq.snapshot(), batched.snapshot(), "snapshot bytes diverged");
+        assert_eq!(seq.state_hash(), batched.state_hash(), "state_hash diverged");
+        let r_seq = BlastRange::restore(seq.config, &seq.snapshot()).expect("restore seq");
+        let r_bat = BlastRange::restore(batched.config, &batched.snapshot()).expect("restore bat");
+        assert_eq!(r_seq.state_hash(), r_bat.state_hash());
+    }
+    #[test]
     fn dense_body_melt_rotates_bounded_moves_without_losing_heat_or_matter() {
         struct Floor;
         impl voxel::Generator for Floor {
@@ -1758,6 +1893,168 @@ mod tests {
         assert!(r.matter.economy.wrecks.is_empty());
         assert!(r.matter.economy.balanced());
         assert_eq!(r.state_hash(), restored.state_hash());
+    }
+
+    #[test]
+    fn settled_index_fast_pools_chunk_slots_and_carry_cache_match_cold_reference() {
+        let mut r = range();
+        r.matter.tuning.max_fragments = 8192;
+        let solid_cell = cell(&r, Part::Armour).at;
+        let body_mm = r.units[0].body.mm;
+        let turret_y = r.units[0].body.turret_y;
+        let make_chunk = |u: &RangeUnit| {
+            let mut shape = crate::burst::chunk::Shape::default();
+            shape.add(solid_cell, turret_y);
+            let frame0 = u.root_frame(0);
+            let frame1 = u.root_frame(usize::from(turret_y));
+            Box::new(
+                crate::burst::chunk::Chunk::new(
+                    0,
+                    0,
+                    vec![solid_cell],
+                    [frame0, frame1],
+                    shape,
+                )
+                .with_turret_y(turret_y),
+            )
+        };
+        // Populate > 4096 fragments (flying, resting, and chunked) so `pool_counts_fast`
+        // exercises the non-small-snapshot synced O(tail) path.
+        for i in 0..4300u64 {
+            let held = r
+                .matter
+                .economy
+                .ledger
+                .create(crate::matter::Kind::Debris, 0, u64::MAX);
+            let amt = r.matter.economy.per_voxel(2);
+            r.matter
+                .economy
+                .ledger
+                .reveal(r.matter.economy.ground, amt);
+            assert_eq!(
+                r.matter
+                    .economy
+                    .ledger
+                    .transfer(r.matter.economy.ground, held, amt),
+                amt
+            );
+            let is_chunk = i % 97 == 0;
+            let chunk_opt = is_chunk.then(|| make_chunk(&r.units[0]));
+            let u_pos = r.units[0].motion.pos;
+            let near_unit = i % 19 == 0;
+            let px = if near_unit {
+                u_pos[0].add(Fx::from_int((i % 5) as i32 - 2))
+            } else {
+                Fx::from_int(80 + (i % 180) as i32)
+            };
+            let pz = if near_unit {
+                u_pos[2].add(Fx::from_int(((i / 5) % 5) as i32 - 2))
+            } else {
+                Fx::from_int(80 + ((i / 180) % 180) as i32)
+            };
+            r.matter.debris.fragments.push(crate::burst::Fragment {
+                id: r.matter.debris.next_id + 1 + i,
+                position: phys::V3::new(px, u_pos[1].add(Fx::ONE), pz),
+                velocity: phys::V3::ZERO,
+                material: 2,
+                paint: None,
+                mm: if is_chunk { body_mm } else { WORLD_MM },
+                basis: crate::burst::IDENTITY,
+                mass_g: 1000,
+                count: 1,
+                shape: 1,
+                side: 1,
+                chunk: chunk_opt,
+                held,
+                resting: i % 7 != 0,
+            });
+        }
+        r.matter.debris.next_id += 4300;
+        r.matter.debris.sync_settled_index(r.matter.tuning.pile_cell);
+
+        // Append unsynced tail (including a chunk and a flying piece) to exercise tail delta.
+        for tail in 0..5u64 {
+            let held = r
+                .matter
+                .economy
+                .ledger
+                .create(crate::matter::Kind::Debris, 0, u64::MAX);
+            let amt = r.matter.economy.per_voxel(2);
+            r.matter
+                .economy
+                .ledger
+                .reveal(r.matter.economy.ground, amt);
+            assert_eq!(
+                r.matter
+                    .economy
+                    .ledger
+                    .transfer(r.matter.economy.ground, held, amt),
+                amt
+            );
+            let is_chunk = tail == 2;
+            let chunk_opt = is_chunk.then(|| make_chunk(&r.units[0]));
+            r.matter.debris.fragments.push(crate::burst::Fragment {
+                id: r.matter.debris.next_id + 1 + tail,
+                position: phys::V3::new(Fx::from_int(120), Fx::from_int(20), Fx::from_int(120)),
+                velocity: phys::V3::ZERO,
+                material: 2,
+                paint: None,
+                mm: if is_chunk { body_mm } else { WORLD_MM },
+                basis: crate::burst::IDENTITY,
+                mass_g: 1000,
+                count: 1,
+                shape: 1,
+                side: 1,
+                chunk: chunk_opt,
+                resting: tail % 2 == 0,
+                held,
+            });
+        }
+        r.matter.debris.next_id += 5;
+
+        let (fast_pools, scanned) = r.matter.debris.fragment_pools_counted(&r.matter.tuning);
+        assert!(
+            scanned <= 16,
+            "expected O(tail) scan instead of full 4305-fragment scan, got {scanned}"
+        );
+        let mut cold_debris = crate::burst::Bursts::default();
+        std::mem::swap(&mut cold_debris.fragments, &mut r.matter.debris.fragments);
+        let (cold_pools, cold_scanned) = cold_debris.fragment_pools_counted(&r.matter.tuning);
+        std::mem::swap(&mut cold_debris.fragments, &mut r.matter.debris.fragments);
+        assert_eq!(cold_scanned, 4305);
+        assert_eq!(fast_pools, cold_pools);
+
+        let mut fast_chunks = Vec::new();
+        r.matter
+            .debris
+            .for_each_chunk_fragment(|idx, f| fast_chunks.push((idx, f.id)));
+        let expected_chunks: Vec<_> = r
+            .matter
+            .debris
+            .fragments
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.chunk.is_some())
+            .map(|(idx, f)| (idx, f.id))
+            .collect();
+        assert_eq!(fast_chunks, expected_chunks);
+
+        // Exercise HullCarryCache hit + same-slot unit replacement with identical revision
+        // but different missing voxels + newly spawned unit slot via step().
+        r.step();
+        let mut replacement = RangeUnit::new(r.units[0].at);
+        replacement.pose = r.units[0].pose;
+        replacement.revision = r.units[0].revision;
+        let p = cell(&r, Part::Engine);
+        replacement
+            .body
+            .remove(p.at[0] as usize, p.at[1] as usize, p.at[2] as usize);
+        // Deliberately keep `replacement.revision == r.units[0].revision` to verify
+        // `HullCarryKey` compares exact `root_cols` rather than revision alone.
+        r.units[0] = replacement;
+        r.units.push(RangeUnit::new([220, 16, 220]));
+        r.step();
+        assert!(r.matter.economy.balanced());
     }
 
     #[test]

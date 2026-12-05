@@ -1069,6 +1069,7 @@ impl HitFrames {
 /// is asked once and remembered, and a cell outside the box is none of
 /// the unit's.
 struct UnitVoxels<'a> {
+    unit_slot: Option<u32>,
     unit: &'a RangeUnit,
     frames: OnceLock<HitFrames>,
     asked: AtomicU32,
@@ -1087,8 +1088,13 @@ struct KnownCells {
     pages: Vec<OnceLock<Box<[AtomicU64; 128]>>>,
 }
 impl<'a> UnitVoxels<'a> {
+    #[cfg_attr(not(test), allow(dead_code))]
     fn of(unit: &'a RangeUnit) -> Self {
+        Self::of_slot(None, unit)
+    }
+    fn of_slot(unit_slot: Option<u32>, unit: &'a RangeUnit) -> Self {
         Self {
+            unit_slot,
             unit,
             frames: OnceLock::new(),
             asked: AtomicU32::new(0),
@@ -1121,6 +1127,25 @@ impl<'a> UnitVoxels<'a> {
     }
 }
 impl crate::burst::Voxels for UnitVoxels<'_> {
+    fn carry_cache_key(&self) -> Option<crate::burst::HullCarryKey<'_>> {
+        let unit_slot = self.unit_slot?;
+        let u = self.unit;
+        Some(crate::burst::HullCarryKey {
+            unit_slot,
+            kind_tag: u.kind as u8,
+            skoba_form: u.skoba_form,
+            revision: u.revision,
+            turret_y: u.body.turret_y,
+            root_dims: [u.body.vol.nx, u.body.vol.ny, u.body.vol.nz],
+            root_cols: &u.body.vol.cols,
+            segments: &u.body.segments,
+            pose: u.pose,
+            turret_delta: u.turret_delta,
+            turret_pitch: u.turret_pitch,
+            seg_frames: &u.seg_frames,
+            seg_gone: &u.seg_gone,
+        })
+    }
     fn evicts_under(&self) -> bool {
         self.unit.motion.rigs().is_empty()
     }
@@ -9098,6 +9123,7 @@ impl BlastRange {
         if let Some(state) = molten {
             state.validate(&r.matter.debris, &r.heat_tuning)?;
             r.matter.debris.molten = state;
+            r.matter.debris.rebuild_molten_slots();
         }
 
         observe("surface_validation", bytes.len() - s.left(), None);
@@ -9862,6 +9888,10 @@ impl BlastRange {
             .debris
             .sync_settled_index(self.matter.tuning.pile_cell);
         let mut scratch = std::mem::take(&mut self.rubble_scratch);
+        std::mem::swap(
+            &mut scratch.carry_cache,
+            &mut self.matter.debris.index.carry_cache,
+        );
         let cold = nav::vehicle::Changed::everywhere();
         let mut rubble = self.current_rubble_incremental(
             &mut scratch,
@@ -9872,6 +9902,10 @@ impl BlastRange {
                 &cold
             }),
             Some(self.rubble.sources()),
+        );
+        std::mem::swap(
+            &mut scratch.carry_cache,
+            &mut self.matter.debris.index.carry_cache,
         );
         self.rubble_scratch = scratch;
         detail("rubble_print_begin");
@@ -9943,9 +9977,12 @@ impl BlastRange {
         let live: Vec<UnitVoxels> = self
             .units
             .iter()
-            .chain(self.physical_gun().then_some(&self.gun))
-            .filter(|u| u.status.alive)
-            .map(UnitVoxels::of)
+            .enumerate()
+            .filter_map(|(i, u)| u.status.alive.then(|| UnitVoxels::of_slot(Some(i as u32), u)))
+            .chain(
+                (self.physical_gun() && self.gun.status.alive)
+                    .then(|| UnitVoxels::of_slot(Some(u32::MAX), &self.gun)),
+            )
             .collect();
         let hulls: Vec<crate::burst::Hull> = live.iter().map(|v| v.hull(None)).collect();
         let structures = self.build_structures(Some(self.rubble.structures()));
@@ -9963,52 +10000,58 @@ impl BlastRange {
             .with_structures(structures)
     }
 
-    pub(crate) fn push_large_debris_obstacles(
-        fragments: &[crate::burst::Fragment],
-        bodies: &[voxel::bodies::Body],
+    fn push_large_debris_fragment_obstacle(
+        f: &crate::burst::Fragment,
+        min_voxels: usize,
+        min_h: Fx,
+        min_half: Fx,
+        half_scale: Fx,
         out: &mut Vec<motion::Obstacle>,
     ) {
-        let step_h = motion::tracked_step_height();
-        let min_h = Fx::from_int(step_h.saturating_add(1));
-        let min_half = Fx::from_int((step_h - 1).max(2));
-        let min_voxels = (step_h as usize).saturating_mul(step_h as usize).max(16);
-        let half_scale = Fx::from_ratio(1, 2);
-        for f in fragments {
-            if f.chunk.is_none()
-                || !f.resting
-                || f.velocity != phys::V3::ZERO
-                || (f.count as usize) < min_voxels
-            {
-                continue;
-            }
-            let (low, high) = f.bounds();
-            let lo = [
-                f.position.x.add(low[0]),
-                f.position.y.add(low[1]),
-                f.position.z.add(low[2]),
-            ];
-            let hi = [
-                f.position.x.add(high[0]),
-                f.position.y.add(high[1]),
-                f.position.z.add(high[2]),
-            ];
-            let hx = hi[0].sub(lo[0]).mul(half_scale);
-            let hz = hi[2].sub(lo[2]).mul(half_scale);
-            let height = hi[1].sub(lo[1]);
-            if height < min_h || hx.max(hz) < min_half {
-                continue;
-            }
-            out.push(motion::Obstacle {
-                moving: false,
-                has_goal: false,
-                wreck: true,
-                pos: [lo[0].add(hx), lo[1], lo[2].add(hz)],
-                height,
-                clearance: Fx::ZERO,
-                head: 0,
-                half: [hx, hz],
-            });
+        if f.chunk.is_none()
+            || !f.resting
+            || f.velocity != phys::V3::ZERO
+            || (f.count as usize) < min_voxels
+        {
+            return;
         }
+        let (low, high) = f.bounds();
+        let lo = [
+            f.position.x.add(low[0]),
+            f.position.y.add(low[1]),
+            f.position.z.add(low[2]),
+        ];
+        let hi = [
+            f.position.x.add(high[0]),
+            f.position.y.add(high[1]),
+            f.position.z.add(high[2]),
+        ];
+        let hx = hi[0].sub(lo[0]).mul(half_scale);
+        let hz = hi[2].sub(lo[2]).mul(half_scale);
+        let height = hi[1].sub(lo[1]);
+        if height < min_h || hx.max(hz) < min_half {
+            return;
+        }
+        out.push(motion::Obstacle {
+            moving: false,
+            has_goal: false,
+            wreck: true,
+            pos: [lo[0].add(hx), lo[1], lo[2].add(hz)],
+            height,
+            clearance: Fx::ZERO,
+            head: 0,
+            half: [hx, hz],
+        });
+    }
+
+    fn push_large_debris_body_obstacles(
+        bodies: &[voxel::bodies::Body],
+        min_voxels: usize,
+        min_h: Fx,
+        min_half: Fx,
+        half_scale: Fx,
+        out: &mut Vec<motion::Obstacle>,
+    ) {
         for b in bodies {
             if !b.resting || b.fresh || b.vy != Fx::ZERO || b.voxels.len() < min_voxels {
                 continue;
@@ -10037,16 +10080,49 @@ impl BlastRange {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn push_large_debris_obstacles(
+        fragments: &[crate::burst::Fragment],
+        bodies: &[voxel::bodies::Body],
+        out: &mut Vec<motion::Obstacle>,
+    ) {
+        let step_h = motion::tracked_step_height();
+        let min_h = Fx::from_int(step_h.saturating_add(1));
+        let min_half = Fx::from_int((step_h - 1).max(2));
+        let min_voxels = (step_h as usize).saturating_mul(step_h as usize).max(16);
+        let half_scale = Fx::from_ratio(1, 2);
+        for f in fragments {
+            Self::push_large_debris_fragment_obstacle(f, min_voxels, min_h, min_half, half_scale, out);
+        }
+        Self::push_large_debris_body_obstacles(bodies, min_voxels, min_h, min_half, half_scale, out);
+    }
+
+    pub(crate) fn push_large_debris_obstacles_from_debris(
+        debris: &crate::burst::Bursts,
+        bodies: &[voxel::bodies::Body],
+        out: &mut Vec<motion::Obstacle>,
+    ) {
+        let step_h = motion::tracked_step_height();
+        let min_h = Fx::from_int(step_h.saturating_add(1));
+        let min_half = Fx::from_int((step_h - 1).max(2));
+        let min_voxels = (step_h as usize).saturating_mul(step_h as usize).max(16);
+        let half_scale = Fx::from_ratio(1, 2);
+        debris.for_each_chunk_fragment(|_, f| {
+            Self::push_large_debris_fragment_obstacle(f, min_voxels, min_h, min_half, half_scale, out);
+        });
+        Self::push_large_debris_body_obstacles(bodies, min_voxels, min_h, min_half, half_scale, out);
+    }
+
     pub(crate) fn append_large_debris_obstacles(&self, out: &mut Vec<motion::Obstacle>) {
-        Self::push_large_debris_obstacles(&self.matter.debris.fragments, &self.bodies.list, out);
+        Self::push_large_debris_obstacles_from_debris(&self.matter.debris, &self.bodies.list, out);
     }
 
     pub(crate) fn append_large_debris_bounds(&self, out: &mut Vec<([i32; 3], [i32; 3])>) {
         let step_h = motion::tracked_step_height();
         let min_voxels = (step_h as usize).saturating_mul(step_h as usize).max(16);
-        for f in &self.matter.debris.fragments {
-            if f.chunk.is_none() || !f.resting || (f.count as usize) < min_voxels {
-                continue;
+        self.matter.debris.for_each_chunk_fragment(|_, f| {
+            if !f.resting || (f.count as usize) < min_voxels {
+                return;
             }
             let (low, high) = f.bounds();
             let lo = [
@@ -10062,7 +10138,7 @@ impl BlastRange {
             if hi[1] - lo[1] > step_h {
                 out.push((lo, hi));
             }
-        }
+        });
         for b in &self.bodies.list {
             if !b.resting || b.fresh || b.voxels.len() < min_voxels {
                 continue;
@@ -10204,12 +10280,12 @@ impl BlastRange {
         }
 
         // 2. Detached unit/building sections (`f.chunk.is_some()`, `tag = 1`).
-        for f in &self.matter.debris.fragments {
+        self.matter.debris.for_each_chunk_fragment(|_, f| {
             let Some(chunk) = &f.chunk else {
-                continue;
+                return;
             };
             if f.mm == 0 || self.navigation.fell.materials.contains(&f.material) {
-                continue;
+                return;
             }
             let moving = !f.resting || f.velocity != phys::V3::ZERO;
             let stable = !moving;
@@ -10233,14 +10309,14 @@ impl BlastRange {
                     all_reused_in_order = false;
                 }
                 items.push(cached);
-                continue;
+                return;
             }
             all_reused_in_order = false;
             if work_spent >= MAX_STRUCTURE_SPLATS_PER_TICK {
                 if let Some(stale) = find_deferred_prior(source.id, moving) {
                     items.push(stale);
                 }
-                continue;
+                return;
             }
             let (low, high) = f.bounds();
             let box_lo = [
@@ -10322,7 +10398,7 @@ impl BlastRange {
             if let Some(st) = sink.into_structure(source, stable, moving) {
                 items.push(st);
             }
-        }
+        });
 
         // 3. Detached world building/terrain bodies (`self.bodies.list`, `tag = 2`).
         for b in &self.bodies.list {
@@ -12519,9 +12595,16 @@ impl BlastRange {
         let live: Vec<(UnitVoxels, &[Fx; 3])> = units
             .iter()
             .zip(&before)
-            .chain(physical_gun.then_some((&*gun, &gun_before)))
-            .filter(|(u, _)| u.status.alive)
-            .map(|(u, was)| (UnitVoxels::of(u), was))
+            .enumerate()
+            .filter_map(|(i, (u, was))| {
+                u.status
+                    .alive
+                    .then(|| (UnitVoxels::of_slot(Some(i as u32), u), was))
+            })
+            .chain(
+                (physical_gun && gun.status.alive)
+                    .then(|| (UnitVoxels::of_slot(Some(u32::MAX), &*gun), &gun_before)),
+            )
             .collect();
         let hulls: Vec<crate::burst::Hull> =
             live.iter().map(|(v, was)| v.hull(Some(was))).collect();

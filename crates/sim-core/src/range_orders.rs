@@ -174,7 +174,7 @@ pub(super) struct Executor<'a> {
     pub actors: &'a mut [Actor],
     pub world: &'a World,
     pub rubble: &'a nav::vehicle::Rubble,
-    pub fragments: &'a [crate::burst::Fragment],
+    pub debris: &'a crate::burst::Bursts,
     pub bodies: &'a [voxel::bodies::Body],
     pub tick: u32,
 }
@@ -209,8 +209,8 @@ impl Executor<'_> {
                 .filter(|(other, _)| *other != id)
                 .map(|(_, u)| motion::Obstacle::of_unit(u))
                 .collect();
-            super::BlastRange::push_large_debris_obstacles(
-                self.fragments,
+            super::BlastRange::push_large_debris_obstacles_from_debris(
+                self.debris,
                 self.bodies,
                 &mut others,
             );

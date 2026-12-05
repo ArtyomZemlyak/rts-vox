@@ -605,7 +605,11 @@ impl BlastRange {
             trips.sort_unstable_by_key(|t| t.id);
             let mut debris_obstacles = Vec::new();
             if !trips.is_empty() {
-                Self::push_large_debris_obstacles(&matter.debris.fragments, &bodies.list, &mut debris_obstacles);
+                Self::push_large_debris_obstacles_from_debris(
+                    &matter.debris,
+                    &bodies.list,
+                    &mut debris_obstacles,
+                );
             }
             let (num, den) = (h.bank.refine_num, h.bank.refine_den);
             for t in trips {

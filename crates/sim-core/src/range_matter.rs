@@ -121,9 +121,14 @@ fn ordinary_fragment_room_fields(
     tuning: &modding::tuning::Blast,
     thermal_reserve: u32,
 ) -> u32 {
+    let (pool, scanned) = debris.fragment_pools_counted(tuning);
     admission.ordinary_room_scans += 1;
-    admission.ordinary_room_items += debris.fragments.len() as u64;
-    debris.fragment_room(tuning).saturating_sub(thermal_reserve)
+    admission.ordinary_room_items += scanned as u64;
+    let room = (tuning.max_flying as usize)
+        .saturating_sub(pool.flying + debris.reserved_claims())
+        .min((tuning.max_fragments as usize).saturating_sub(pool.working + debris.reserved_claims()))
+        as u32;
+    room.saturating_sub(thermal_reserve)
 }
 
 #[inline]
@@ -1368,13 +1373,20 @@ impl Matter {
     }
     /// Preserve the physical quantum/grade and inherited motion; only its phase changes.
     pub(super) fn liquefy_last_body_fragment(&mut self, heat: u32) {
-        let f = self.debris.fragments.last_mut().expect("admitted body melt");
+        let idx = self
+            .debris
+            .fragments
+            .len()
+            .checked_sub(1)
+            .expect("admitted body melt");
+        let f = &mut self.debris.fragments[idx];
         if let Some(flow) = self.melt_flow.iter().flatten().find(|p| p.solid == f.material) {
             f.material = flow.liquid;
             f.basis = crate::burst::IDENTITY;
             f.side = 1;
             f.resting = false;
-            self.debris.molten.cells.insert(f.id, heat);
+            let id = f.id;
+            self.debris.register_molten_fragment(idx, id, heat);
         }
     }
     pub fn ground(&mut self, w: &mut World, p: [i32; 3], at: [i32; 3]) -> ClaimResult {

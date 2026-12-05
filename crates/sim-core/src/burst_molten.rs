@@ -10,11 +10,18 @@ pub(crate) struct State {
     pub(crate) drain_cursor: Option<u64>,
     /// Derived O(1) `id -> fragments` slot cache; never serialized or hashed,
     /// always verified against `fragments.get(slot).is_some_and(|f| f.id == id)`.
-    slots: FxLookup<u64, usize>,
+    pub(crate) slots: FxLookup<u64, usize>,
     /// Diagnostic count of candidate IDs inspected by the most recent drain call.
     pub(crate) last_drain_checks: usize,
 }
 impl State {
+    #[inline]
+    pub(crate) fn reset_cursors_if_empty(&mut self) {
+        if self.cells.is_empty() {
+            self.cursor = None;
+            self.drain_cursor = None;
+        }
+    }
     pub(crate) fn save(&self, b: &mut Blob) {
         b.usize(self.cells.len());
         for (&id, &heat) in &self.cells {
@@ -92,6 +99,115 @@ impl State {
     }
 }
 
+/// Closed phase-local batch of laser-vaporised molten droplets.
+///
+/// Each hit immediately sinks its `held` matter (`0` remaining) and removes `id`
+/// from `molten.cells` + `molten.slots` (including logical empty-cursor reset),
+/// while holding `held` unretired until `flush` so no `Ledger::create` can
+/// reuse a container ID before `e.wrecks` and `fragments` are compacted.
+#[derive(Default)]
+pub(crate) struct MoltenVaporBatch {
+    entries: Vec<(usize, u64, u32)>,
+}
+
+impl MoltenVaporBatch {
+    pub(crate) fn flush(&mut self, debris: &mut Bursts, e: &mut Economy) {
+        if self.entries.is_empty() {
+            return;
+        }
+        if self.entries.len() == 1 {
+            let (slot, id, held) = self.entries.pop().expect("single");
+            e.wrecks.retain(|w| w.held != held);
+            assert!(e.ledger.retire_empty_debris(held));
+            debris.remove_sorted_molten_slots(&[(slot, id)]);
+            return;
+        }
+        let mut retired_held: FxLookup<u32, ()> = FxLookup::with_capacity(self.entries.len());
+        let mut sorted_slots: Vec<(usize, u64)> = Vec::with_capacity(self.entries.len());
+        for &(slot, id, held) in &self.entries {
+            retired_held.insert(held, ());
+            sorted_slots.push((slot, id));
+        }
+        e.wrecks.retain(|w| !retired_held.contains_key(&w.held));
+        // Replay `Ledger` retirements in exact beam/contact order so `free_head`
+        // and the container free-list bytes remain 100% bit-identical.
+        for &(_, _, held) in &self.entries {
+            assert!(e.ledger.retire_empty_debris(held));
+        }
+        self.entries.clear();
+        sorted_slots.sort_unstable_by_key(|&(slot, _)| slot);
+        sorted_slots.dedup_by_key(|&mut (slot, _)| slot);
+        debris.remove_sorted_molten_slots(&sorted_slots);
+    }
+}
+
+impl Drop for MoltenVaporBatch {
+    fn drop(&mut self) {
+        debug_assert!(
+            self.entries.is_empty(),
+            "MoltenVaporBatch dropped without flushing pending vaporisations"
+        );
+    }
+}
+
+impl Bursts {
+    fn remove_sorted_molten_slots(&mut self, sorted_slots: &[(usize, u64)]) {
+        if sorted_slots.is_empty() || self.fragments.is_empty() {
+            return;
+        }
+        if !self.molten.cells.is_empty() && self.molten.slots.len() != self.molten.cells.len() {
+            self.rebuild_molten_slots();
+        }
+        if self.index.initialized {
+            self.index.remove_sorted_fragment_slots(
+                &mut self.fragments,
+                &mut self.molten.slots,
+                sorted_slots,
+            );
+        } else {
+            let first = sorted_slots[0].0;
+            if first < self.fragments.len() {
+                let has_molten = !self.molten.slots.is_empty();
+                let mut cursor = 0usize;
+                let mut write = first;
+                for read in first..self.fragments.len() {
+                    while cursor < sorted_slots.len() && sorted_slots[cursor].0 < read {
+                        cursor += 1;
+                    }
+                    if cursor < sorted_slots.len()
+                        && sorted_slots[cursor].0 == read
+                        && self.fragments[read].id == sorted_slots[cursor].1
+                    {
+                        cursor += 1;
+                        continue;
+                    }
+                    if has_molten {
+                        if let Some(s) = self.molten.slots.get_mut(&self.fragments[read].id) {
+                            *s = write;
+                        }
+                    }
+                    if write != read {
+                        self.fragments.swap(write, read);
+                    }
+                    write += 1;
+                }
+                self.fragments.truncate(write);
+            }
+        }
+        #[cfg(debug_assertions)]
+        {
+            for &mid in self.molten.cells.keys() {
+                assert!(
+                    self.molten
+                        .slots
+                        .get(&mid)
+                        .is_some_and(|&s| self.fragments.get(s).is_some_and(|f| f.id == mid)),
+                    "molten.slots drifted after remove_sorted_molten_slots for id={mid}"
+                );
+            }
+        }
+    }
+}
 /// Hard per-tick ceiling on candidate droplets inspected by `drain_settled_world_melt`.
 #[inline]
 pub(crate) fn drain_check_cap(heat: &HeatTuning) -> usize {
@@ -107,7 +223,18 @@ impl Bursts {
         self.molten.last_drain_checks
     }
 
-    fn rebuild_molten_slots(&mut self) {
+    #[inline]
+    pub(crate) fn register_molten_fragment(&mut self, slot: usize, id: u64, heat: u32) {
+        let was_complete = self.molten.slots.len() == self.molten.cells.len();
+        let existed = self.molten.cells.insert(id, heat).is_some();
+        if was_complete || existed {
+            self.molten.slots.insert(id, slot);
+        } else {
+            self.molten.slots.clear();
+        }
+    }
+
+    pub(crate) fn rebuild_molten_slots(&mut self) {
         self.molten.slots.clear();
         if self.molten.cells.is_empty() {
             return;
@@ -126,9 +253,11 @@ impl Bursts {
     }
 
     fn resolve_molten_slot(&mut self, id: u64) -> Option<usize> {
-        if let Some(&slot) = self.molten.slots.get(&id) {
-            if self.fragments.get(slot).is_some_and(|f| f.id == id) {
-                return Some(slot);
+        if self.molten.slots.len() == self.molten.cells.len() {
+            if let Some(&slot) = self.molten.slots.get(&id) {
+                if self.fragments.get(slot).is_some_and(|f| f.id == id) {
+                    return Some(slot);
+                }
             }
         }
         self.rebuild_molten_slots();
@@ -638,17 +767,17 @@ impl Bursts {
         }
         // Retire `Ledger` containers in canonical ascending-`id` order even when
         // `drain_cursor` wrapped around `molten.cells`, batching `e.wrecks`
-        // cleanup into a single pass and updating `molten.slots` in place.
+        // cleanup into a single pass and updating `molten.slots` via suffix-only compaction.
         retire_slots.sort_unstable_by_key(|&(_, id, _, _, _)| id);
-        let mut retired = vec![false; self.fragments.len()];
         let mut retired_held = std::collections::BTreeSet::new();
+        let mut sorted_slots = Vec::with_capacity(retire_slots.len());
         for (i, id, p, mat, energy) in retire_slots {
             let held = self.fragments[i].held;
             let amount = e.ledger.held(held);
             assert_eq!(e.ledger.transfer(held, e.ground, amount), amount);
             assert!(e.ledger.retire_empty_debris(held));
             retired_held.insert(held);
-            retired[i] = true;
+            sorted_slots.push((i, id));
             self.molten.cells.remove(&id);
             self.molten.slots.remove(&id);
             merged.push((p, mat, energy));
@@ -656,34 +785,9 @@ impl Bursts {
         if !retired_held.is_empty() {
             e.wrecks.retain(|w| !retired_held.contains(&w.held));
         }
-        let mut write = 0usize;
-        let slots = &mut self.molten.slots;
-        if self.index.initialized {
-            self.index
-                .retain_fragments_with(&mut self.fragments, |idx, f| {
-                    let keep = !retired[idx];
-                    if keep {
-                        if let Some(s) = slots.get_mut(&f.id) {
-                            *s = write;
-                        }
-                        write += 1;
-                    }
-                    keep
-                });
-        } else {
-            let mut read = 0usize;
-            self.fragments.retain(|f| {
-                let keep = !retired[read];
-                read += 1;
-                if keep {
-                    if let Some(s) = slots.get_mut(&f.id) {
-                        *s = write;
-                    }
-                    write += 1;
-                }
-                keep
-            });
-        }
+        sorted_slots.sort_unstable_by_key(|&(slot, _)| slot);
+        sorted_slots.dedup_by_key(|&mut (slot, _)| slot);
+        self.remove_sorted_molten_slots(&sorted_slots);
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
             self.molten.drain_cursor = None;
@@ -704,11 +808,7 @@ impl Bursts {
         if self.molten.cells.is_empty() {
             return Vec::new();
         }
-        let mut hits = Vec::new();
-        for f in &self.fragments {
-            if !self.molten.cells.contains_key(&f.id) {
-                continue;
-            }
+        let test_slab = |f: &Fragment| -> Option<(Fx, u64)> {
             let (low, high) = f.bounds();
             let centre = arr(f.position);
             let mut entry = Fx::ZERO;
@@ -728,8 +828,41 @@ impl Bursts {
                     exit = exit.min(first.max(last));
                 }
             }
-            if entry <= exit {
-                hits.push((entry, f.id));
+            (entry <= exit).then_some((entry, f.id))
+        };
+
+        let mut hits = Vec::new();
+        let mut used_fast = false;
+        if self.molten.slots.len() >= self.molten.cells.len() {
+            let mut all_valid = true;
+            for &id in self.molten.cells.keys() {
+                if let Some(&slot) = self.molten.slots.get(&id) {
+                    if let Some(f) = self.fragments.get(slot) {
+                        if f.id == id {
+                            if let Some(hit) = test_slab(f) {
+                                hits.push(hit);
+                            }
+                            continue;
+                        }
+                    }
+                }
+                all_valid = false;
+                break;
+            }
+            if all_valid {
+                used_fast = true;
+            } else {
+                hits.clear();
+            }
+        }
+        if !used_fast {
+            for f in &self.fragments {
+                if !self.molten.cells.contains_key(&f.id) {
+                    continue;
+                }
+                if let Some(hit) = test_slab(f) {
+                    hits.push(hit);
+                }
             }
         }
         hits.sort_by_key(|&(distance, id)| (distance, id));
@@ -738,6 +871,7 @@ impl Bursts {
 
     /// Absorb only the outstanding vaporisation energy. The original container
     /// is sunk and retired exactly once; the surplus remains in the beam.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn heat_molten(
         &mut self,
         id: u64,
@@ -745,10 +879,21 @@ impl Bursts {
         t: &HeatTuning,
         e: &mut Economy,
     ) -> (u32, bool) {
+        self.heat_molten_batched(id, offered, t, e, None)
+    }
+
+    pub(crate) fn heat_molten_batched(
+        &mut self,
+        id: u64,
+        offered: u32,
+        t: &HeatTuning,
+        e: &mut Economy,
+        batch: Option<&mut MoltenVaporBatch>,
+    ) -> (u32, bool) {
         let Some(&energy) = self.molten.cells.get(&id) else {
             return (0, true);
         };
-        let Some(i) = self.fragments.iter().position(|f| f.id == id) else {
+        let Some(i) = self.resolve_molten_slot(id) else {
             return (0, true);
         };
         let f = &self.fragments[i];
@@ -777,18 +922,18 @@ impl Bursts {
         let held = f.held;
         e.ledger
             .sink(held, u64::MAX, crate::matter::Sink::Pulverised);
-        assert!(e.ledger.retire_empty_debris(held));
-        e.wrecks.retain(|w| w.held != held);
-        if self.index.initialized {
-            self.index.remove_fragment_at(&mut self.fragments, i);
-        } else {
-            self.fragments.remove(i);
-        }
         self.molten.cells.remove(&id);
-        self.molten.slots.clear();
+        self.molten.slots.remove(&id);
         if self.molten.cells.is_empty() {
             self.molten.cursor = None;
             self.molten.drain_cursor = None;
+        }
+        if let Some(b) = batch {
+            b.entries.push((i, id, held));
+        } else {
+            e.wrecks.retain(|w| w.held != held);
+            assert!(e.ledger.retire_empty_debris(held));
+            self.remove_sorted_molten_slots(&[(i, id)]);
         }
         (used, true)
     }

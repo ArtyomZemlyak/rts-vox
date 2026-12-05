@@ -6143,6 +6143,29 @@ pub trait Voxels: Sync {
     fn lowest_in(&self, x: i32, z: i32, base: i32, end: i32) -> Option<i32> {
         (base..end).find(|&y| self.solid([x, y, z]))
     }
+
+    /// Optional collision-free identity key for caching `Hull::carries` slot lists.
+    fn carry_cache_key(&self) -> Option<HullCarryKey<'_>> {
+        None
+    }
+}
+
+/// Collision-free borrowed identity of a `RangeUnit` hull for `build_carried_mask` caching.
+#[derive(Clone, Copy)]
+pub struct HullCarryKey<'a> {
+    pub unit_slot: u32,
+    pub kind_tag: u8,
+    pub skoba_form: u8,
+    pub revision: u64,
+    pub turret_y: u8,
+    pub root_dims: [u8; 3],
+    pub root_cols: &'a [u64],
+    pub segments: &'a [voxel::unit::Segment],
+    pub pose: crate::damage::Frame,
+    pub turret_delta: i32,
+    pub turret_pitch: i32,
+    pub seg_frames: &'a [crate::damage::Frame],
+    pub seg_gone: &'a [bool],
 }
 impl<F: Fn([i32; 3]) -> bool + Sync> Voxels for F {
     fn solid(&self, p: [i32; 3]) -> bool {
@@ -6871,6 +6894,10 @@ impl Bursts {
         self.groups.clear();
         self.reserved = 0;
     }
+    #[inline]
+    pub(crate) fn reserved_claims(&self) -> usize {
+        self.reserved
+    }
     pub fn fragment_room(&self, t: &Blast) -> u32 {
         let pool = self.fragment_pools(t);
         (t.max_flying as usize)
@@ -6878,11 +6905,95 @@ impl Bursts {
             .min((t.max_fragments as usize).saturating_sub(pool.working + self.reserved))
             as u32
     }
+    /// Read-only pool counts plus the actual number of fragment items scanned
+    /// (`prefix_checked + tail_len` on an indexed fast hit, `prefix_checked + fragments.len()` on fallback).
+    pub(crate) fn fragment_pools_counted(&self, t: &Blast) -> (FragmentPools, usize) {
+        match self
+            .index
+            .pool_counts_fast(&self.fragments, t.max_resting_fragments as usize)
+        {
+            Ok((fast, scanned)) => {
+                #[cfg(debug_assertions)]
+                assert_eq!(
+                    fast,
+                    self.fragment_pool_snapshot(t).0,
+                    "indexed fragment_pools diverged from dense scan"
+                );
+                (fast, scanned)
+            }
+            Err(prefix_checked) => (
+                self.fragment_pool_snapshot(t).0,
+                prefix_checked.saturating_add(self.fragments.len()),
+            ),
+        }
+    }
     /// Counts are derived from physical state, never a second copy of matter.
     /// Ordinary sleeping pieces retain shape, pose, ID, Ledger and collisions.
     /// Whole chunks and pieces still moving stay in the working pool.
     pub fn fragment_pools(&self, t: &Blast) -> FragmentPools {
-        self.fragment_pool_snapshot(t).0
+        self.fragment_pools_counted(t).0
+    }
+    /// Visit every `chunk.is_some()` fragment in exact ascending `self.fragments`
+    /// vector order, using `SettledIndexState::chunk_slots` + unsynced tail when valid.
+    pub fn for_each_chunk_fragment(&self, mut visit: impl FnMut(usize, &Fragment)) {
+        if let Ok((synced_len, _)) = self.index.synced_prefix_if_valid(&self.fragments) {
+            let slots_intact = self.index.chunk_slots.iter().all(|&idx32| {
+                let idx = idx32 as usize;
+                idx < synced_len
+                    && self.fragments[idx].chunk.is_some()
+                    && self.index.frag_meta[idx].held == self.fragments[idx].held
+            });
+            if slots_intact {
+                #[cfg(debug_assertions)]
+                {
+                    let mut actual = Vec::with_capacity(self.index.chunk_slots.len() + 4);
+                    for &idx32 in &self.index.chunk_slots {
+                        actual.push(idx32 as usize);
+                    }
+                    for (offset, f) in self.fragments[synced_len..].iter().enumerate() {
+                        if f.chunk.is_some() {
+                            actual.push(synced_len + offset);
+                        }
+                    }
+                    let expected: Vec<usize> = self
+                        .fragments
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, f)| f.chunk.is_some().then_some(i))
+                        .collect();
+                    assert_eq!(actual, expected, "chunk_slots diverged from source order");
+                }
+                for &idx32 in &self.index.chunk_slots {
+                    let idx = idx32 as usize;
+                    visit(idx, &self.fragments[idx]);
+                }
+                for (offset, f) in self.fragments[synced_len..].iter().enumerate() {
+                    if f.chunk.is_some() {
+                        visit(synced_len + offset, f);
+                    }
+                }
+                return;
+            }
+        }
+        for (i, f) in self.fragments.iter().enumerate() {
+            if f.chunk.is_some() {
+                visit(i, f);
+            }
+        }
+    }
+    #[inline]
+    pub(crate) fn refresh_molten_slots_from(&mut self, start_idx: usize) {
+        if self.molten.cells.is_empty() || self.molten.slots.is_empty() {
+            return;
+        }
+        if start_idx >= self.fragments.len() {
+            return;
+        }
+        for (offset, f) in self.fragments[start_idx..].iter().enumerate() {
+            if let Some(s) = self.molten.slots.get_mut(&f.id) {
+                *s = start_idx + offset;
+            }
+        }
     }
     /// The admitted sleepers are exactly the parkable entries before this
     /// source-order boundary. Carry it with the counts: no second full scan
@@ -8046,6 +8157,7 @@ impl Bursts {
                         .compact_by_held(&self.fragments, &merged, false, first_donor)
                 {
                     retain_live_from(&mut self.fragments, first_idx, &merged, |f| f.held, true);
+                    self.refresh_molten_slots_from(first_idx);
                 }
                 stale_wrecks.extend(merged.iter().copied());
             }
@@ -8341,6 +8453,7 @@ impl Bursts {
         completed("debris_advance");
         if !merged.is_empty() {
             retain_live(&mut self.fragments, &merged, |f| f.held, true);
+            self.refresh_molten_slots_from(0);
             stale_wrecks.extend(merged.iter().copied());
         }
         completed("debris_compact");
@@ -8603,6 +8716,7 @@ impl Bursts {
             stacked_buf,
             curr_non_floor_slots,
             sources_scratch,
+            carry_cache,
         } = scratch;
 
         let mut yield_low62 = 0u64;
@@ -8803,7 +8917,8 @@ impl Bursts {
                         "physics_rubble_support_build_begin",
                         "physics_rubble_support_build_end",
                     );
-                    self.index.build_carried_mask(hulls, carried_words, None);
+                    self.index
+                        .build_carried_mask_cached(hulls, carried_words, None, carry_cache);
                 }
                 let view = settled_grid::SettledPhaseView {
                     state: &self.index,
@@ -9668,9 +9783,11 @@ impl Bursts {
                 .compact_by_held(&self.fragments, taken, true, None)
             {
                 retain_live_from(&mut self.fragments, first_idx, taken, |f| f.held, true);
+                self.refresh_molten_slots_from(first_idx);
             }
         } else {
             retain_live(&mut self.fragments, taken, |f| f.held, true);
+            self.refresh_molten_slots_from(0);
         }
         retain_live(&mut e.wrecks, taken, |w| w.held, true);
         for &held in taken {
@@ -9683,12 +9800,50 @@ impl Bursts {
     /// Before empty wreck containers are released/reused, remove their geometry.
     pub fn sweep(&mut self, e: &Economy) {
         self.corpses.retain(|held, _| e.ledger.held(*held) > 0);
+        let has_molten = !self.molten.cells.is_empty();
+        let cells = &mut self.molten.cells;
+        let slots = &mut self.molten.slots;
+        let mut write = 0usize;
         if self.index.initialized {
             self.index
-                .retain_fragments_with(&mut self.fragments, |_, f| !f.resting || e.ledger.held(f.held) > 0);
+                .retain_fragments_with(&mut self.fragments, |_, f| {
+                    let keep = !f.resting || e.ledger.held(f.held) > 0;
+                    if has_molten {
+                        if keep {
+                            if let Some(s) = slots.get_mut(&f.id) {
+                                *s = write;
+                            }
+                        } else {
+                            cells.remove(&f.id);
+                            slots.remove(&f.id);
+                        }
+                    }
+                    if keep {
+                        write += 1;
+                    }
+                    keep
+                });
         } else {
-            self.fragments
-                .retain(|f| !f.resting || e.ledger.held(f.held) > 0);
+            self.fragments.retain(|f| {
+                let keep = !f.resting || e.ledger.held(f.held) > 0;
+                if has_molten {
+                    if keep {
+                        if let Some(s) = slots.get_mut(&f.id) {
+                            *s = write;
+                        }
+                    } else {
+                        cells.remove(&f.id);
+                        slots.remove(&f.id);
+                    }
+                }
+                if keep {
+                    write += 1;
+                }
+                keep
+            });
+        }
+        if has_molten && self.molten.cells.is_empty() {
+            self.molten.reset_cursors_if_empty();
         }
     }
 
@@ -11083,6 +11238,7 @@ pub(crate) struct RubbleScratch {
     stacked_buf: Vec<usize>,
     curr_non_floor_slots: Vec<u32>,
     sources_scratch: SourcesScratch,
+    pub(crate) carry_cache: settled_grid::HullCarryCache,
 }
 impl RubbleScratch {
     #[inline]

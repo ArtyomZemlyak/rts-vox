@@ -250,6 +250,178 @@ impl PendingPostStep {
     }
 }
 
+#[derive(Clone, Default)]
+struct CachedHullCarry {
+    valid: bool,
+    cold_epoch: u64,
+    footprint_epoch: u64,
+    pos: [Fx; 3],
+    head: i32,
+    half: [Fx; 2],
+    height: Fx,
+    kind_tag: u8,
+    skoba_form: u8,
+    revision: u64,
+    turret_y: u8,
+    root_dims: [u8; 3],
+    root_cols: Vec<u64>,
+    seg_dims: Vec<[u8; 3]>,
+    seg_cols: Vec<Vec<u64>>,
+    pose: Option<crate::damage::Frame>,
+    turret_delta: i32,
+    turret_pitch: i32,
+    seg_frames: Vec<crate::damage::Frame>,
+    seg_gone: Vec<bool>,
+    slots: Vec<u32>,
+}
+
+impl CachedHullCarry {
+    #[inline]
+    fn matches(
+        &self,
+        h: &Hull<'_>,
+        key: &HullCarryKey<'_>,
+        cold_epoch: u64,
+        footprint_epoch: u64,
+    ) -> bool {
+        self.valid
+            && self.cold_epoch == cold_epoch
+            && self.footprint_epoch == footprint_epoch
+            && self.pos == h.pos
+            && self.head == h.head
+            && self.half == h.half
+            && self.height == h.height
+            && self.kind_tag == key.kind_tag
+            && self.skoba_form == key.skoba_form
+            && self.revision == key.revision
+            && self.turret_y == key.turret_y
+            && self.root_dims == key.root_dims
+            && self.pose == Some(key.pose)
+            && self.turret_delta == key.turret_delta
+            && self.turret_pitch == key.turret_pitch
+            && self.seg_frames.as_slice() == key.seg_frames
+            && self.seg_gone.as_slice() == key.seg_gone
+            && self.root_cols.as_slice() == key.root_cols
+            && self.seg_dims.len() == key.segments.len()
+            && self.seg_cols.len() == key.segments.len()
+            && self
+                .seg_dims
+                .iter()
+                .zip(&self.seg_cols)
+                .zip(key.segments)
+                .all(|((&dims, cols), seg)| {
+                    dims == [seg.body.vol.nx, seg.body.vol.ny, seg.body.vol.nz]
+                        && cols.as_slice() == seg.body.vol.cols.as_slice()
+                })
+    }
+
+    fn store(
+        &mut self,
+        h: &Hull<'_>,
+        key: &HullCarryKey<'_>,
+        cold_epoch: u64,
+        footprint_epoch: u64,
+        slots: &[u32],
+    ) {
+        self.valid = true;
+        self.cold_epoch = cold_epoch;
+        self.footprint_epoch = footprint_epoch;
+        self.pos = h.pos;
+        self.head = h.head;
+        self.half = h.half;
+        self.height = h.height;
+        self.kind_tag = key.kind_tag;
+        self.skoba_form = key.skoba_form;
+        self.revision = key.revision;
+        self.turret_y = key.turret_y;
+        self.root_dims = key.root_dims;
+        if self.root_cols.as_slice() != key.root_cols {
+            self.root_cols.clear();
+            self.root_cols.extend_from_slice(key.root_cols);
+        }
+        if self.seg_dims.len() != key.segments.len() {
+            self.seg_dims.resize(key.segments.len(), [0; 3]);
+            self.seg_cols.resize_with(key.segments.len(), Vec::new);
+        }
+        for ((dims_dst, cols_dst), seg) in self
+            .seg_dims
+            .iter_mut()
+            .zip(&mut self.seg_cols)
+            .zip(key.segments)
+        {
+            *dims_dst = [seg.body.vol.nx, seg.body.vol.ny, seg.body.vol.nz];
+            if cols_dst.as_slice() != seg.body.vol.cols.as_slice() {
+                cols_dst.clear();
+                cols_dst.extend_from_slice(&seg.body.vol.cols);
+            }
+        }
+        self.pose = Some(key.pose);
+        self.turret_delta = key.turret_delta;
+        self.turret_pitch = key.turret_pitch;
+        self.seg_frames.clear();
+        self.seg_frames.extend_from_slice(key.seg_frames);
+        self.seg_gone.clear();
+        self.seg_gone.extend_from_slice(key.seg_gone);
+        self.slots.clear();
+        self.slots.extend_from_slice(slots);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HullCarryCache {
+    index_ptr: usize,
+    cold_epoch: u64,
+    by_unit: Vec<CachedHullCarry>,
+    gun: CachedHullCarry,
+}
+
+impl HullCarryCache {
+    pub(crate) fn clear(&mut self) {
+        self.index_ptr = 0;
+        self.cold_epoch = 0;
+        for entry in &mut self.by_unit {
+            entry.valid = false;
+            entry.slots.clear();
+        }
+        self.gun.valid = false;
+        self.gun.slots.clear();
+    }
+
+    #[inline]
+    fn prepare(&mut self, index_ptr: usize, cold_epoch: u64) {
+        if self.index_ptr != index_ptr || self.cold_epoch != cold_epoch {
+            for entry in &mut self.by_unit {
+                entry.valid = false;
+            }
+            self.gun.valid = false;
+            self.index_ptr = index_ptr;
+            self.cold_epoch = cold_epoch;
+        }
+    }
+
+    #[inline]
+    fn get(&self, unit_slot: u32) -> Option<&CachedHullCarry> {
+        if unit_slot == u32::MAX {
+            Some(&self.gun)
+        } else {
+            self.by_unit.get(unit_slot as usize)
+        }
+    }
+
+    #[inline]
+    fn get_mut(&mut self, unit_slot: u32) -> &mut CachedHullCarry {
+        if unit_slot == u32::MAX {
+            &mut self.gun
+        } else {
+            let idx = unit_slot as usize;
+            if self.by_unit.len() <= idx {
+                self.by_unit.resize_with(idx + 1, CachedHullCarry::default);
+            }
+            &mut self.by_unit[idx]
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct SettledIndexState {
     pub(super) initialized: bool,
@@ -268,6 +440,9 @@ pub(crate) struct SettledIndexState {
     free_shapes: Vec<u32>,
     pub(super) cells: FxLookup<[i32; 3], Vec<u32>>,
     pub(super) centre_cells: FxLookup<[i32; 2], Vec<u32>>,
+    next_centre_epoch: u64,
+    centre_tile_epochs: Vec<u64>,
+    oob_centre_epoch: u64,
     xz_tiles: Vec<u64>,
     col_spans: FxLookup<[i32; 2], Vec<ColEntry>>,
     oob_cols: usize,
@@ -280,6 +455,8 @@ pub(crate) struct SettledIndexState {
     pub(super) frag_parkable_packed: Vec<u32>,
     pub(super) parkable_total: usize,
     chunk_parkable: Vec<u16>,
+    pub(super) chunk_slots: Vec<u32>,
+    pub(crate) carry_cache: HullCarryCache,
     last_clamped_columns: Option<[u32; 2]>,
     unclamped_slots: Vec<u32>,
     pub(super) active_flying: Vec<u32>,
@@ -691,6 +868,46 @@ impl SettledIndexState {
             v.push(slot);
             self.centre_cells.insert(cc, v);
         }
+        self.bump_centre_cell_epoch(cc);
+    }
+
+    #[inline]
+    fn bump_centre_cell_epoch(&mut self, cc: [i32; 2]) {
+        self.next_centre_epoch += 1;
+        let epoch = self.next_centre_epoch;
+        if let Some((ux, uz)) = xz_tile_coords(cc[0], cc[1]) {
+            if self.centre_tile_epochs.is_empty() {
+                self.centre_tile_epochs.resize(TILE_SIDE * TILE_SIDE, 0);
+            }
+            self.centre_tile_epochs[(uz >> 3) * TILE_SIDE + (ux >> 3)] = epoch;
+        } else {
+            self.oob_centre_epoch = epoch;
+        }
+    }
+
+    #[inline]
+    fn max_centre_tile_epoch(&self, c0: [i32; 2], c1: [i32; 2]) -> u64 {
+        let Some((ux0, uz0)) = xz_tile_coords(c0[0], c0[1]) else {
+            return self.next_centre_epoch;
+        };
+        let Some((ux1, uz1)) = xz_tile_coords(c1[0], c1[1]) else {
+            return self.next_centre_epoch;
+        };
+        if self.centre_tile_epochs.is_empty() {
+            return 0;
+        }
+        let tx0 = ux0 >> 3;
+        let tx1 = ux1 >> 3;
+        let tz0 = uz0 >> 3;
+        let tz1 = uz1 >> 3;
+        let mut max_ep = 0u64;
+        for tz in tz0..=tz1 {
+            let row = tz * TILE_SIDE;
+            for tx in tx0..=tx1 {
+                max_ep = max_ep.max(self.centre_tile_epochs[row + tx]);
+            }
+        }
+        max_ep
     }
 
     fn remove_from_cells(&mut self, slot: u32) {
@@ -746,6 +963,7 @@ impl SettledIndexState {
                 self.recycle_u32_vec(v);
             }
         }
+        self.bump_centre_cell_epoch(cc);
     }
 
     #[inline]
@@ -1134,6 +1352,11 @@ impl SettledIndexState {
         self.free_shapes.clear();
         self.cells.clear();
         self.centre_cells.clear();
+        self.next_centre_epoch = 0;
+        if !self.centre_tile_epochs.is_empty() {
+            self.centre_tile_epochs.fill(0);
+        }
+        self.oob_centre_epoch = 0;
         self.col_spans.clear();
         if !self.xz_tiles.is_empty() {
             self.xz_tiles.fill(0);
@@ -1146,6 +1369,8 @@ impl SettledIndexState {
         self.frag_parkable_packed.clear();
         self.parkable_total = 0;
         self.chunk_parkable.clear();
+        self.chunk_slots.clear();
+        self.carry_cache.clear();
         self.last_clamped_columns = None;
         self.unclamped_slots.clear();
         self.active_flying.clear();
@@ -1188,6 +1413,9 @@ impl SettledIndexState {
         for (i, f) in fragments.iter().enumerate() {
             if keep_small {
                 self.small_snapshots.push(SmallPoolSnapshot::from_fragment(f));
+            }
+            if f.chunk.is_some() {
+                self.chunk_slots.push(i as u32);
             }
             if f.resting {
                 let key = pile_key_of(f, &grid);
@@ -1259,7 +1487,9 @@ impl SettledIndexState {
         }
 
         let synced_len = self.frag_meta.len();
-        if fragments.len() <= 4096 {
+        let has_retained_small =
+            synced_len > 0 && self.small_snapshots.len() == synced_len;
+        if fragments.len() <= 4096 || has_retained_small {
             if self.small_snapshots.len() != synced_len {
                 self.small_snapshots.clear();
                 self.small_snapshots.reserve(synced_len);
@@ -1328,7 +1558,9 @@ impl SettledIndexState {
                             self.set_frag_parkable(i, f, NO_SLOT);
                         }
                     }
-                    self.small_snapshots[i] = SmallPoolSnapshot::from_fragment(f);
+                    if fragments.len() <= 4096 {
+                        self.small_snapshots[i] = SmallPoolSnapshot::from_fragment(f);
+                    }
                 }
                 if flying_dirty {
                     self.active_flying.clear();
@@ -1338,16 +1570,27 @@ impl SettledIndexState {
                         }
                     }
                 }
+                self.chunk_slots.clear();
+                for (i, f) in fragments[..synced_len].iter().enumerate() {
+                    if f.chunk.is_some() {
+                        self.chunk_slots.push(i as u32);
+                    }
+                }
+            }
+            if fragments.len() > 4096 {
+                self.small_snapshots = Vec::new();
             }
         } else {
             if !self.small_snapshots.is_empty() {
                 self.small_snapshots = Vec::new();
             }
-            debug_assert!(
-                synced_len == 0
-                    || (self.frag_meta[0].held == fragments[0].held
-                        && self.frag_meta[synced_len - 1].held == fragments[synced_len - 1].held)
-            );
+            if synced_len > 0
+                && (self.frag_meta[0].held != fragments[0].held
+                    || self.frag_meta[synced_len - 1].held != fragments[synced_len - 1].held)
+            {
+                self.rebuild_cold(fragments, eff_cell);
+                return;
+            }
         }
 
         if synced_len < fragments.len() {
@@ -1363,6 +1606,9 @@ impl SettledIndexState {
             for (i, f) in fragments.iter().enumerate().skip(synced_len) {
                 if keep_small {
                     self.small_snapshots.push(SmallPoolSnapshot::from_fragment(f));
+                }
+                if f.chunk.is_some() {
+                    self.chunk_slots.push(i as u32);
                 }
                 if self.has_unique_ids {
                     if f.id > self.max_seen_id {
@@ -1440,7 +1686,115 @@ impl SettledIndexState {
         self.prev_standalone_hull_boxes = next_boxes;
     }
 
-    /// Populate `carried_words` bitset in `O(near_hulls)` using `centre_cells`.
+    /// Return `Ok((synced_len, prefix_checked))` when `fragments[..synced_len]` is live,
+    /// outside an open debris-translation window, and matches `fragments`, or
+    /// `Err(prefix_checked)` with the number of prefix items inspected before failing.
+    #[inline]
+    pub(super) fn synced_prefix_if_valid(&self, fragments: &[Fragment]) -> Result<(usize, usize), usize> {
+        let synced_len = self.frag_meta.len();
+        if !self.initialized
+            || self.debris_phase_open
+            || self.pending.has_ops
+            || synced_len != self.frag_parkable_packed.len()
+            || synced_len > fragments.len()
+        {
+            return Err(0);
+        }
+        if synced_len <= 4096 {
+            if synced_len == 0 {
+                return Ok((0, 0));
+            }
+            if self.small_snapshots.len() != synced_len {
+                return Err(0);
+            }
+            for (checked, (s, f)) in self
+                .small_snapshots
+                .iter()
+                .zip(&fragments[..synced_len])
+                .enumerate()
+            {
+                if !s.matches_fragment(f) {
+                    return Err(checked + 1);
+                }
+            }
+            return Ok((synced_len, synced_len));
+        }
+        if self.frag_meta[0].held != fragments[0].held {
+            return Err(1);
+        }
+        if self.frag_meta[synced_len - 1].held != fragments[synced_len - 1].held {
+            return Err(2);
+        }
+        Ok((synced_len, 2))
+    }
+
+    /// Exact read-only `O(tail)` pool count computation (`Ok((pools, items_scanned))`
+    /// or `Err(prefix_checked_before_fallback)`).
+    #[inline]
+    pub(super) fn pool_counts_fast(
+        &self,
+        fragments: &[Fragment],
+        max_resting: usize,
+    ) -> Result<(FragmentPools, usize), usize> {
+        if self.entries.len() > PACKED_SLOT_MASK as usize {
+            return Err(0);
+        }
+        let (synced_len, prefix_checked) = self.synced_prefix_if_valid(fragments)?;
+        let mut tail_flying = 0usize;
+        let mut tail_parkable = 0usize;
+        for f in &fragments[synced_len..] {
+            tail_flying += usize::from(!f.resting);
+            tail_parkable += usize::from(f.parkable());
+        }
+        let flying = self.active_flying.len() + tail_flying;
+        let parked = (self.parkable_total + tail_parkable).min(max_resting);
+        let working = fragments.len() - parked;
+        Ok((
+            FragmentPools {
+                working,
+                parked,
+                flying,
+            },
+            prefix_checked + (fragments.len() - synced_len),
+        ))
+    }
+
+    #[inline]
+    fn collect_hull_carried_slots(&self, h: &Hull<'_>) -> ([i32; 2], [i32; 2], Vec<u32>) {
+        let (min_xz, max_xz) = h.footprint_box();
+        let c0 = [
+            min_xz[0].to_int_trunc().div_euclid(SETTLED_CELL),
+            min_xz[1].to_int_trunc().div_euclid(SETTLED_CELL),
+        ];
+        let c1 = [
+            max_xz[0].to_int_trunc().div_euclid(SETTLED_CELL),
+            max_xz[1].to_int_trunc().div_euclid(SETTLED_CELL),
+        ];
+        let mut slots = Vec::new();
+        for cz in c0[1]..=c1[1] {
+            for cx in c0[0]..=c1[0] {
+                let Some(list) = self.centre_cells.get(&[cx, cz]) else {
+                    continue;
+                };
+                for &slot in list {
+                    let e = &self.entries[slot as usize];
+                    if e.is_published()
+                        && e.position.x >= min_xz[0]
+                        && e.position.x <= max_xz[0]
+                        && e.position.z >= min_xz[1]
+                        && e.position.z <= max_xz[1]
+                        && h.carries(e.lo[1], e.position)
+                    {
+                        slots.push(slot);
+                    }
+                }
+            }
+        }
+        (c0, c1, slots)
+    }
+
+    /// Uncached reference builder for `carried_words` and debug oracle checks.
+    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn build_carried_mask(
         &self,
         hulls: &[Hull<'_>],
@@ -1533,6 +1887,129 @@ impl SettledIndexState {
         }
     }
 
+    /// Cached + Rayon-parallel builder for `carried_words`, preserving 100% bit-exact
+    /// `words` and canonical `carried_slots_out` order across `debris` and `rubble`.
+    pub(crate) fn build_carried_mask_cached(
+        &self,
+        hulls: &[Hull<'_>],
+        words: &mut Vec<u64>,
+        mut carried_slots_out: Option<&mut Vec<u32>>,
+        cache: &mut HullCarryCache,
+    ) {
+        words.clear();
+        if let Some(out) = carried_slots_out.as_deref_mut() {
+            out.clear();
+        }
+        if hulls.is_empty() || self.centre_cells.is_empty() {
+            return;
+        }
+        cache.prepare(std::ptr::from_ref(self) as usize, self.cold_epoch);
+        words.resize(self.entries.len().div_ceil(64), 0);
+
+        let mut keys: Vec<Option<(HullCarryKey<'_>, u64)>> = Vec::with_capacity(hulls.len());
+        let mut misses: Vec<usize> = Vec::new();
+        let mut seen_units: Vec<u64> = Vec::new();
+        let mut seen_gun = false;
+
+        for (hi, h) in hulls.iter().enumerate() {
+            let key_opt = h.solid.and_then(|Solid(v)| v.carry_cache_key()).filter(|k| {
+                if k.unit_slot == u32::MAX {
+                    let first = !seen_gun;
+                    seen_gun = true;
+                    first
+                } else {
+                    let word_idx = (k.unit_slot as usize) / 64;
+                    let bit = 1u64 << (k.unit_slot % 64);
+                    if seen_units.len() <= word_idx {
+                        seen_units.resize(word_idx + 1, 0);
+                    }
+                    let first = seen_units[word_idx] & bit == 0;
+                    seen_units[word_idx] |= bit;
+                    first
+                }
+            });
+            if let Some(key) = key_opt {
+                let (min_xz, max_xz) = h.footprint_box();
+                let c0 = [
+                    min_xz[0].to_int_trunc().div_euclid(SETTLED_CELL),
+                    min_xz[1].to_int_trunc().div_euclid(SETTLED_CELL),
+                ];
+                let c1 = [
+                    max_xz[0].to_int_trunc().div_euclid(SETTLED_CELL),
+                    max_xz[1].to_int_trunc().div_euclid(SETTLED_CELL),
+                ];
+                let fp_epoch = self.max_centre_tile_epoch(c0, c1);
+                let hit = cache
+                    .get(key.unit_slot)
+                    .is_some_and(|c| c.matches(h, &key, self.cold_epoch, fp_epoch));
+                keys.push(Some((key, fp_epoch)));
+                if !hit {
+                    misses.push(hi);
+                }
+            } else {
+                keys.push(None);
+                misses.push(hi);
+            }
+        }
+
+        let mut transient_slots: Vec<Option<Vec<u32>>> = vec![None; hulls.len()];
+        if !misses.is_empty() {
+            let computed: Vec<(usize, Vec<u32>)> =
+                if misses.len() >= 2 && rayon::current_num_threads() > 1 {
+                    misses
+                        .par_iter()
+                        .map(|&hi| (hi, self.collect_hull_carried_slots(&hulls[hi]).2))
+                        .collect()
+                } else {
+                    misses
+                        .iter()
+                        .map(|&hi| (hi, self.collect_hull_carried_slots(&hulls[hi]).2))
+                        .collect()
+                };
+            for (hi, slots) in computed {
+                if let Some((key, fp_epoch)) = &keys[hi] {
+                    cache
+                        .get_mut(key.unit_slot)
+                        .store(&hulls[hi], key, self.cold_epoch, *fp_epoch, &slots);
+                } else {
+                    transient_slots[hi] = Some(slots);
+                }
+            }
+        }
+
+        for hi in 0..hulls.len() {
+            let hull_slots: &[u32] = if let Some((key, _)) = &keys[hi] {
+                &cache.get(key.unit_slot).expect("populated").slots
+            } else {
+                transient_slots[hi].as_deref().expect("transient")
+            };
+            for &slot in hull_slots {
+                let w = &mut words[slot as usize / 64];
+                let bit = 1u64 << (slot % 64);
+                if *w & bit == 0 {
+                    *w |= bit;
+                    if let Some(out) = carried_slots_out.as_deref_mut() {
+                        out.push(slot);
+                    }
+                }
+            }
+        }
+
+        #[cfg(debug_assertions)]
+        {
+            let mut ref_words = Vec::new();
+            if let Some(out) = carried_slots_out.as_deref() {
+                let mut ref_out = Vec::new();
+                self.build_carried_mask(hulls, &mut ref_words, Some(&mut ref_out));
+                assert_eq!(*words, ref_words, "cached carried_words diverged");
+                assert_eq!(*out, ref_out, "cached carried_slots_out diverged");
+            } else {
+                self.build_carried_mask(hulls, &mut ref_words, None);
+                assert_eq!(*words, ref_words, "cached carried_words diverged");
+            }
+        }
+    }
+
     /// Apply `keep_fragments_on_map` while keeping `SettledGrid` + `PileIndex` exact!
     /// On steady ticks (`last_clamped_columns == Some(columns)`), runs in `O(flying + newly_born)`
     /// without scanning the `56 MB` resting fragment array.
@@ -1548,6 +2025,7 @@ impl SettledIndexState {
         let sync_small = !self.small_snapshots.is_empty();
         if self.last_clamped_columns == Some(columns)
             && self.frag_parkable_packed.len() == fragments.len()
+            && self.entries.len() <= PACKED_SLOT_MASK as usize
         {
             for &idx32 in &self.active_flying {
                 let i = idx32 as usize;
@@ -1623,12 +2101,18 @@ impl SettledIndexState {
             let (parked, parked_end) = if self.parkable_total == 0 || max_resting == 0 {
                 (0, 0)
             } else if self.parkable_total <= max_resting {
-                let last_idx = self
-                    .frag_parkable_packed
+                let last_batch = self
+                    .chunk_parkable
+                    .iter()
+                    .rposition(|&c| c > 0)
+                    .expect("nonempty parkable");
+                let base = last_batch * 256;
+                let end = (base + 256).min(self.frag_parkable_packed.len());
+                let offset = self.frag_parkable_packed[base..end]
                     .iter()
                     .rposition(|&v| v != PACKED_NOT_PARKABLE)
-                    .expect("nonempty parkable");
-                (self.parkable_total, last_idx + 1)
+                    .expect("nonempty parkable block");
+                (self.parkable_total, base + offset + 1)
             } else {
                 let mut seen = 0usize;
                 let mut target_end = 0usize;
@@ -1804,7 +2288,14 @@ impl SettledIndexState {
             }
             let mut carried_slots = Vec::new();
             let mut carried_words = std::mem::take(&mut self.phase_carried_words);
-            self.build_carried_mask(hulls, &mut carried_words, Some(&mut carried_slots));
+            let mut carry_cache = std::mem::take(&mut self.carry_cache);
+            self.build_carried_mask_cached(
+                hulls,
+                &mut carried_words,
+                Some(&mut carried_slots),
+                &mut carry_cache,
+            );
+            self.carry_cache = carry_cache;
             self.phase_carried_words = carried_words;
 
             let mut next_carried = prev_carried;
@@ -2275,6 +2766,8 @@ impl SettledIndexState {
         let sync_small = !self.small_snapshots.is_empty();
         self.active_flying
             .retain(|&idx| (idx as usize) < first_removed);
+        self.chunk_slots
+            .retain(|&idx| (idx as usize) < first_removed);
 
         let mut write = first_removed;
         for read in first_removed..fragments.len() {
@@ -2290,6 +2783,9 @@ impl SettledIndexState {
                 continue;
             }
             let packed = self.frag_parkable_packed[read];
+            if fragments[read].chunk.is_some() {
+                self.chunk_slots.push(write as u32);
+            }
             if meta.settled_slot != NO_SLOT {
                 self.entries[meta.settled_slot as usize].frag_idx = write as u32;
             } else if !fragments[read].resting {
@@ -2324,13 +2820,18 @@ impl SettledIndexState {
         let sync_small = !self.small_snapshots.is_empty();
         let mut read = 0usize;
         let mut write = 0usize;
+        let mut first_removed: Option<usize> = None;
         let mut new_flying = Vec::with_capacity(self.active_flying.len());
+        let mut new_chunks = Vec::with_capacity(self.chunk_slots.len());
         fragments.retain(|f| {
             let idx = read;
             read += 1;
             if keep(idx, f) {
                 let meta = self.frag_meta[idx];
                 let packed = self.frag_parkable_packed[idx];
+                if f.chunk.is_some() {
+                    new_chunks.push(write as u32);
+                }
                 if meta.settled_slot != NO_SLOT {
                     self.entries[meta.settled_slot as usize].frag_idx = write as u32;
                 } else if !f.resting {
@@ -2346,6 +2847,7 @@ impl SettledIndexState {
                 write += 1;
                 true
             } else {
+                first_removed.get_or_insert(idx);
                 let meta = self.frag_meta[idx];
                 self.unregister_live_held(meta.held);
                 if meta.settled_slot != NO_SLOT {
@@ -2362,35 +2864,91 @@ impl SettledIndexState {
         if sync_small {
             self.small_snapshots.truncate(write);
         }
-        self.recompute_chunk_parkable_from(0);
+        if let Some(first) = first_removed {
+            self.recompute_chunk_parkable_from(first);
+        }
         self.active_flying = new_flying;
+        self.chunk_slots = new_chunks;
     }
 
-    /// Remove a single fragment at `index` (`heat_molten`).
-    pub fn remove_fragment_at(&mut self, fragments: &mut Vec<Fragment>, index: usize) {
+    /// Suffix-only removal of sorted, unique `(slot, id)` pairs (`MoltenVaporBatch`
+    /// and `drain_settled_world_melt`), leaving `0..first_removed` untouched and
+    /// updating `molten_slots` + `chunk_slots` in place in `O(len - first_removed)`.
+    pub(crate) fn remove_sorted_fragment_slots(
+        &mut self,
+        fragments: &mut Vec<Fragment>,
+        molten_slots: &mut FxLookup<u64, usize>,
+        sorted_slots: &[(usize, u64)],
+    ) {
+        if sorted_slots.is_empty() || fragments.is_empty() {
+            return;
+        }
         self.ensure_synced(fragments, self.pile_cell);
-        let meta = self.frag_meta.remove(index);
-        self.unregister_live_held(meta.held);
-        self.frag_parkable_packed.remove(index);
-        if index < self.small_snapshots.len() {
-            self.small_snapshots.remove(index);
+        debug_assert!(sorted_slots.windows(2).all(|w| w[0].0 < w[1].0));
+        let first_removed = sorted_slots[0].0;
+        if first_removed >= fragments.len() {
+            return;
         }
-        if meta.settled_slot != NO_SLOT {
-            if let Some(k) = self.entries[meta.settled_slot as usize].pile_key.take() {
-                self.pile_remove(k, meta.settled_slot);
+        let sync_small = !self.small_snapshots.is_empty();
+        let has_molten = !molten_slots.is_empty();
+        self.active_flying
+            .retain(|&idx| (idx as usize) < first_removed);
+        self.chunk_slots
+            .retain(|&idx| (idx as usize) < first_removed);
+
+        let mut cursor = 0usize;
+        let mut write = first_removed;
+        for read in first_removed..fragments.len() {
+            while cursor < sorted_slots.len() && sorted_slots[cursor].0 < read {
+                cursor += 1;
             }
-            self.free_entry(meta.settled_slot, true);
-        }
-        fragments.remove(index);
-        self.recompute_chunk_parkable_from(index);
-        self.active_flying.clear();
-        for (new_idx, m) in self.frag_meta.iter().enumerate() {
-            if m.settled_slot != NO_SLOT {
-                self.entries[m.settled_slot as usize].frag_idx = new_idx as u32;
-            } else if !fragments[new_idx].resting {
-                self.active_flying.push(new_idx as u32);
+            if cursor < sorted_slots.len()
+                && sorted_slots[cursor].0 == read
+                && fragments[read].id == sorted_slots[cursor].1
+            {
+                cursor += 1;
+                let meta = self.frag_meta[read];
+                self.unregister_live_held(meta.held);
+                if meta.settled_slot != NO_SLOT {
+                    if let Some(k) = self.entries[meta.settled_slot as usize].pile_key.take() {
+                        self.pile_remove(k, meta.settled_slot);
+                    }
+                    self.free_entry(meta.settled_slot, true);
+                }
+                continue;
             }
+            let meta = self.frag_meta[read];
+            let packed = self.frag_parkable_packed[read];
+            if fragments[read].chunk.is_some() {
+                self.chunk_slots.push(write as u32);
+            }
+            if meta.settled_slot != NO_SLOT {
+                self.entries[meta.settled_slot as usize].frag_idx = write as u32;
+            } else if !fragments[read].resting {
+                self.active_flying.push(write as u32);
+            }
+            if has_molten {
+                if let Some(s) = molten_slots.get_mut(&fragments[read].id) {
+                    *s = write;
+                }
+            }
+            if write != read {
+                fragments.swap(write, read);
+                self.frag_meta[write] = meta;
+                self.frag_parkable_packed[write] = packed;
+                if sync_small {
+                    self.small_snapshots[write] = self.small_snapshots[read];
+                }
+            }
+            write += 1;
         }
+        fragments.truncate(write);
+        self.frag_meta.truncate(write);
+        self.frag_parkable_packed.truncate(write);
+        if sync_small {
+            self.small_snapshots.truncate(write);
+        }
+        self.recompute_chunk_parkable_from(first_removed);
     }
 
     /// Sync one flying/molten fragment mutated in place (`step_molten_interacting`).

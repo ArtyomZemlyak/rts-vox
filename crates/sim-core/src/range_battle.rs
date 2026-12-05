@@ -1667,7 +1667,7 @@ impl BlastRange {
                     actors: &mut self.battle.actors,
                     world: &self.world,
                     rubble: &self.rubble,
-                    fragments: &self.matter.debris.fragments,
+                    debris: &self.matter.debris,
                     bodies: &self.bodies.list,
                     tick: self.tick,
                 }.apply(request, orders::Replacement::Explicit);
@@ -1686,7 +1686,7 @@ impl BlastRange {
             actors: &mut self.battle.actors,
             world: &self.world,
             rubble: &self.rubble,
-            fragments: &self.matter.debris.fragments,
+            debris: &self.matter.debris,
             bodies: &self.bodies.list,
             tick: self.tick,
         }
@@ -2327,7 +2327,7 @@ impl BlastRange {
                 actors: &mut battle.actors,
                 world: &self.world,
                 rubble: &self.rubble,
-                fragments: &self.matter.debris.fragments,
+                debris: &self.matter.debris,
                 bodies: &self.bodies.list,
                 tick: self.tick,
             }
@@ -2673,7 +2673,7 @@ impl BlastRange {
                     actors: &mut self.battle.actors,
                     world: &self.world,
                     rubble: current.as_ref().unwrap_or(&self.rubble),
-                    fragments: &self.matter.debris.fragments,
+                    debris: &self.matter.debris,
                     bodies: &self.bodies.list,
                     tick: self.tick,
                 };
@@ -3248,6 +3248,7 @@ impl BlastRange {
         }
         let mut bursts = Vec::new();
         let mut cached_laser_boxes: Option<(usize, Vec<([i32; 3], [i32; 3])>)> = None;
+        let mut vapor_batch = crate::burst::molten::MoltenVaporBatch::default();
         if b.cached_target_aims.len() > self.units.len() {
             b.cached_target_aims.truncate(self.units.len());
         } else if b.cached_target_aims.len() < self.units.len() {
@@ -4242,7 +4243,7 @@ impl BlastRange {
                     .copied()
                 {
                     let electric = supported_lightning(support[id]);
-                    let trace = self.laser_ray_cached(
+                    let trace = self.laser_ray_cached_batched(
                         from,
                         p,
                         Some(id),
@@ -4250,6 +4251,7 @@ impl BlastRange {
                         &mut cached_laser_boxes,
                         &electric,
                         config,
+                        Some(&mut vapor_batch),
                         (&mut completed, physics),
                     );
                     if prepass.is_some() {
@@ -4306,7 +4308,7 @@ impl BlastRange {
                             let Some((_, _, target)) = next else {
                                 break;
                             };
-                            let arc = self.laser_ray_cached(
+                            let arc = self.laser_ray_cached_batched(
                                 end,
                                 target,
                                 Some(previous),
@@ -4314,6 +4316,7 @@ impl BlastRange {
                                 &mut cached_laser_boxes,
                                 &secondary,
                                 config,
+                                Some(&mut vapor_batch),
                                 (&mut completed, physics),
                             );
                             if prepass.is_some() {
@@ -4428,7 +4431,7 @@ impl BlastRange {
                     let end = [from[0].add(axis.x.mul(length)).to_int_trunc(),
                         from[1].add(axis.y.mul(length)).to_int_trunc(),
                         from[2].add(axis.z.mul(length)).to_int_trunc()];
-                    let trace = self.laser_ray_cached(
+                    let trace = self.laser_ray_cached_batched(
                         from,
                         end,
                         Some(id),
@@ -4436,6 +4439,7 @@ impl BlastRange {
                         &mut cached_laser_boxes,
                         &arm_laser,
                         config,
+                        Some(&mut vapor_batch),
                         (&mut completed, physics),
                     );
                     if prepass.is_some() {
@@ -4499,7 +4503,7 @@ impl BlastRange {
                     // the same surface. Publish only the last visual trace.
                     let mut last = None;
                     for _ in 0..samples {
-                        last = Some(self.laser_ray_cached(
+                        last = Some(self.laser_ray_cached_batched(
                             from,
                             p,
                             Some(id),
@@ -4507,6 +4511,7 @@ impl BlastRange {
                             &mut cached_laser_boxes,
                             &tuning.laser,
                             config,
+                            Some(&mut vapor_batch),
                             (&mut completed, physics),
                         ));
                     }
@@ -4618,6 +4623,7 @@ impl BlastRange {
                 Self::launch_projectiles(self.tick, b, shot, &stream);
             }
         }
+        vapor_batch.flush(&mut self.matter.debris, &mut self.matter.economy);
         // Existing charge deadlines are FIFO tickets, with an explicit owner
         // tie. Eligibility is rebuilt from live orders/aim/range every tick.
         bursts.sort_unstable_by_key(|shot| (shot.ready, shot.owner));
