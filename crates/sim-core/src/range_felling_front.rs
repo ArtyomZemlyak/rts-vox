@@ -30,7 +30,7 @@ pub(super) struct Front {
     nearby: BTreeMap<u64, (u128, u64, u8)>,
     nearby_len: usize,
     branches: BTreeSet<Pair>,
-    verified_profile: Option<([u32; 3], [u16; 4], u8)>,
+    verified_profile: Option<([u32; 3], [u16; 4], u8, [u16; 4], u8)>,
     #[cfg(test)]
     reference: Option<BTreeSet<Pair>>,
 }
@@ -60,14 +60,18 @@ impl Front {
             false
         }
     }
-    /// Bind transient verified masks to `(world_dims, f.materials)`.
-    /// Any change in world dimensions or yielding material set clears hints.
-    pub(super) fn sync_profile(&mut self, dims: [u32; 3], materials: &[u16]) {
-        let next = (materials.len() <= 4).then(|| {
+    /// Bind transient verified masks to `(world_dims, f.materials, f.dust_materials)`.
+    /// Any change in world dimensions, yielding set, or dust subset clears hints so
+    /// every `verified` bit strictly denotes a non-dust physical yielding cell.
+    pub(super) fn sync_profile(&mut self, dims: [u32; 3], materials: &[u16], dust: &[u16]) {
+        let next = (materials.len() <= 4 && dust.len() <= 4).then(|| {
             let mut mats = [0u16; 4];
             mats[..materials.len()].copy_from_slice(materials);
             mats[..materials.len()].sort_unstable();
-            (dims, mats, materials.len() as u8)
+            let mut dmats = [0u16; 4];
+            dmats[..dust.len()].copy_from_slice(dust);
+            dmats[..dust.len()].sort_unstable();
+            (dims, mats, materials.len() as u8, dmats, dust.len() as u8)
         });
         if self.verified_profile != next {
             for (_, verified, epoch) in self.words.values_mut() {
@@ -80,6 +84,19 @@ impl Front {
             }
             self.verified_profile = next;
         }
+    }
+    #[inline]
+    pub(super) fn verified_contact_word(&self, word_key: u64, expected_epoch: Option<u64>) -> u64 {
+        let Some(ep) = expected_epoch.filter(|&ep| ep != 0 && self.verified_profile.is_some()) else {
+            return 0;
+        };
+        self.words.get(&word_key).map_or(0, |&(mask, verified, w_ep)| {
+            if w_ep == ep {
+                mask & verified
+            } else {
+                0
+            }
+        })
     }
     #[inline]
     pub(super) fn contact_word(&self, word_key: u64) -> u64 {
@@ -342,6 +359,85 @@ impl Front {
         }
         self.contacts -= 1;
         true
+    }
+    /// Remove a pair just yielded by `next_verified` while keeping `cursor`
+    /// synchronized in place (avoiding 3-stream `BTreeMap::range` re-seeks on
+    /// air/stump/claimed frontier pruning).
+    pub(super) fn remove_popped(
+        &mut self,
+        pair: &Pair,
+        next_after: Option<Pair>,
+        cursor: &mut Cursor,
+    ) -> bool {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let removed = self.remove(pair);
+        #[cfg(test)]
+        if self.reference.is_some() {
+            cursor.invalidate();
+            return removed;
+        }
+        if !cursor.synced || !removed {
+            return removed;
+        }
+        if pair.0 == pair.1 {
+            let w = pair.0 >> 6;
+            if let Some((cw, _, cv, ce)) = &mut cursor.word {
+                if *cw == w {
+                    if let Some(&(_, nv, ne)) = self.words.get(&w) {
+                        *cv = nv;
+                        *ce = ne;
+                    } else {
+                        cursor.word = w.checked_add(1).and_then(|nw| {
+                            self.words
+                                .range(nw..)
+                                .next()
+                                .map(|(&nw, &(nb, nv, ne))| (nw, nb, nv, ne))
+                        });
+                    }
+                }
+            }
+        } else if Self::relative(*pair).is_some()
+            && cursor.nearby.is_some_and(|(cp, _, _, _, _)| cp == pair.0)
+        {
+            let p0 = pair.0;
+            let same_p = self.nearby.get(&p0).and_then(|&(word, epoch, verified)| {
+                for i in 0..8 {
+                    let lane = Self::lane(word, i);
+                    if lane == 0 {
+                        break;
+                    }
+                    if next_after.is_none_or(|prev| Self::absolute(p0, lane) > prev) {
+                        return Some((p0, word, epoch, verified, i as u8));
+                    }
+                }
+                None
+            });
+            cursor.nearby = same_p.or_else(|| {
+                self.nearby
+                    .range((Excluded(p0), Unbounded))
+                    .find_map(|(&p, &(word, epoch, verified))| {
+                        for i in 0..8 {
+                            let lane = Self::lane(word, i);
+                            if lane == 0 {
+                                break;
+                            }
+                            if next_after.is_none_or(|prev| Self::absolute(p, lane) > prev) {
+                                return Some((p, word, epoch, verified, i as u8));
+                            }
+                        }
+                        None
+                    })
+            });
+        }
+        #[cfg(debug_assertions)]
+        {
+            let mut expected = Cursor::default();
+            self.sync_cursor(next_after, &mut expected);
+            debug_assert_eq!(cursor.word, expected.word);
+            debug_assert_eq!(cursor.nearby, expected.nearby);
+            debug_assert_eq!(cursor.branch, expected.branch);
+        }
+        removed
     }
     fn first_contact(&self) -> Option<Pair> {
         let (&word, &(mask, _, _)) = self.words.first_key_value()?;

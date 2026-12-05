@@ -334,7 +334,7 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     let key = super::super::fell_key;
     let mut front = Front::default();
     let mut reference = BTreeSet::new();
-    front.sync_profile([256, 64, 256], &[5, 4]);
+    front.sync_profile([256, 64, 256], &[5, 4], &[0]);
     let base = [16, 8, 64];
     for dz in 0..20 {
         let p = key([base[0], base[1], base[2] + dz]);
@@ -397,7 +397,7 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
     assert_eq!(verified_after_remove, vec![s1, s2]);
 
     // Changing profile clears all verified flags while preserving every queued pair.
-    front.sync_profile([256, 64, 256], &[4]);
+    front.sync_profile([256, 64, 256], &[4], &[0]);
     equal(&front, &reference);
     cursor.invalidate();
     let mut at3 = None;
@@ -411,7 +411,7 @@ fn verified_runs_and_lane_shifts_preserve_exact_order_and_profile_invalidation()
 #[test]
 fn verified_full_words_lanes_and_context_match_scalar_order() {
     let key=super::super::fell_key;let dims=[256,64,256];
-    let mut front=Front::default();let mut reference=BTreeSet::new();front.sync_profile(dims,&[5,4]);
+    let mut front=Front::default();let mut reference=BTreeSet::new();front.sync_profile(dims,&[5,4],&[0]);
     for z in 64..128 {let p=key([20,8,z]);front.insert_contact(p,Some(5));reference.insert((p,p));}
     let mut cursor=Cursor::default();let run=front.peek_verified_contact_run(None,64,&mut cursor).unwrap();
     assert_eq!(run.3,64);assert_eq!(run.1,key([20,8,64]));assert_eq!(run.2,key([20,8,127]));
@@ -444,14 +444,14 @@ fn verified_full_words_lanes_and_context_match_scalar_order() {
     }
     // Reordering the same material set keeps proof bits. Dimensions/material
     // changes, unsupported long profiles, and clear invalidate all hints.
-    front.sync_profile(dims,&[4,5]);let mut c=Cursor::default();assert_ne!(front.next_verified(None,&mut c).unwrap().1,0);
-    for (next_dims,next_materials) in [(dims,vec![4]),([256,65,256],vec![4]),(dims,vec![1,2,3,4,5])] {
-        front.sync_profile(next_dims,&next_materials);let mut c=Cursor::default();let mut after=None;
+    front.sync_profile(dims,&[4,5],&[0]);let mut c=Cursor::default();assert_ne!(front.next_verified(None,&mut c).unwrap().1,0);
+    for (next_dims,next_materials,next_dust) in [(dims,vec![4,5],vec![4]),(dims,vec![4],vec![0]),([256,65,256],vec![4],vec![0]),(dims,vec![1,2,3,4,5],vec![0])] {
+        front.sync_profile(next_dims,&next_materials,&next_dust);let mut c=Cursor::default();let mut after=None;
         while let Some((pair,verified))=front.next_verified(after,&mut c) {assert_eq!(verified,0);after=Some(pair);}
         equal(&front,&reference);
     }
     while let Some(pair)=reference.pop_first() {assert_eq!(front.pop_first(),Some(pair));equal(&front,&reference);}
-    front.sync_profile(dims,&[4]);front.insert_contact(key([20,8,64]),Some(3));front.clear();assert_eq!(front.len(),0);assert!(front.verified_profile.is_none());
+    front.sync_profile(dims,&[4],&[0]);front.insert_contact(key([20,8,64]),Some(3));front.clear();assert_eq!(front.len(),0);assert!(front.verified_profile.is_none());
 }
 
 #[test]
@@ -460,7 +460,7 @@ fn peek_verified_nearby_run_respects_interleaved_words_branches_chunk_edges_and_
     let dims = [128, 64, 128];
     let mut front = Front::default();
     let mut reference = BTreeSet::new();
-    front.sync_profile(dims, &[4, 5]);
+    front.sync_profile(dims, &[4, 5], &[0]);
     let mut dummy = Cursor::default();
 
     // Populate consecutive single-seed and multi-seed nearby entries across chunk boundary z=31 -> 32,

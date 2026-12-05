@@ -740,14 +740,14 @@ impl Matter {
             return 0;
         }
         if optimized {
-            self.felling.sync_profile([w.nx, w.ny, w.nz], &f.materials);
+            self.felling
+                .sync_profile([w.nx, w.ny, w.nz], &f.materials, &f.dust_materials);
         }
         let has_yielding_dust = f.materials.iter().any(|m| f.dust_materials.contains(m));
         let use_seen_cache = optimized && !self.felling.has_reference();
         let mut seen_deferred = [(u64::MAX, 0u64); DEFERRED_WORDS];
         let mut cut = 0;
-        let mut deferred =
-            optimized && !has_yielding_dust && *room == Some(0) && self.debris.claims() == 0;
+        let mut deferred = optimized && *room == Some(0) && self.debris.claims() == 0;
         let mut mat_cursor = voxel::World::mat_cursor();
         for &p in cells {
             let key = fell_key(p.map(|v| v as i32));
@@ -756,15 +756,23 @@ impl Matter {
             // After a physical refusal this call registers contacts. An existing
             // self-seed already owns that work: cache 64-Z contact words across
             // the hull's Z rows so parked/creeping hulls do not re-walk B-trees.
+            // When yielding dust exists, only verified physical non-dust bits may
+            // skip reading `m` so dust contacts still cut immediately.
             if optimized && deferred {
                 if use_seen_cache {
                     if seen_deferred[bucket].0 != w_key {
-                        seen_deferred[bucket] = (w_key, self.felling.contact_word(w_key));
+                        let mask = if has_yielding_dust {
+                            self.felling
+                                .verified_contact_word(w_key, word_epoch_tag(w, w_key))
+                        } else {
+                            self.felling.contact_word(w_key)
+                        };
+                        seen_deferred[bucket] = (w_key, mask);
                     }
                     if seen_deferred[bucket].1 & bit != 0 {
                         continue;
                     }
-                } else if self.felling.contains(&(key, key)) {
+                } else if !has_yielding_dust && self.felling.contains(&(key, key)) {
                     continue;
                 }
             }
@@ -798,7 +806,12 @@ impl Matter {
                 let ver_epoch = optimized.then(|| word_epoch_tag(w, w_key)).flatten();
                 let (fresh, mask) = self.felling.insert_contact(key, ver_epoch);
                 if use_seen_cache {
-                    seen_deferred[bucket] = (w_key, mask);
+                    let cached_mask = if has_yielding_dust {
+                        self.felling.verified_contact_word(w_key, ver_epoch)
+                    } else {
+                        mask
+                    };
+                    seen_deferred[bucket] = (w_key, cached_mask);
                 }
                 self.admission.felling[0] += u64::from(fresh);
                 continue;
@@ -825,7 +838,12 @@ impl Matter {
                 let ver_epoch = optimized.then(|| word_epoch_tag(w, w_key)).flatten();
                 let (fresh, mask) = self.felling.insert_contact(key, ver_epoch);
                 if use_seen_cache {
-                    seen_deferred[bucket] = (w_key, mask);
+                    let cached_mask = if has_yielding_dust {
+                        self.felling.verified_contact_word(w_key, ver_epoch)
+                    } else {
+                        mask
+                    };
+                    seen_deferred[bucket] = (w_key, cached_mask);
                 }
                 self.admission.felling[0] += u64::from(fresh);
                 continue;
@@ -860,9 +878,9 @@ impl Matter {
         room: &mut Option<u32>,
     ) {
         if optimized {
-            self.felling.sync_profile([w.nx, w.ny, w.nz], &f.materials);
+            self.felling
+                .sync_profile([w.nx, w.ny, w.nz], &f.materials, &f.dust_materials);
         }
-        let has_yielding_dust = f.materials.iter().any(|m| f.dust_materials.contains(m));
         let mut claimed_grid: Option<ClaimedGrid> =
             (optimized && self.debris.claims() > 0).then(|| ClaimedGrid::new(w, &self.debris));
         let mut left = f.cells_per_tick;
@@ -870,7 +888,7 @@ impl Matter {
         let mut cursor = felling_front::Cursor::default();
         let mut mat_cursor = voxel::World::mat_cursor();
         while left > 0 {
-            if optimized && !has_yielding_dust && room.is_none_or(|r| r == 0) {
+            if optimized && room.is_none_or(|r| r == 0) {
                 if let Some((w_key, first_p, last_p, take_n, rem_after, verified, ver_epoch)) =
                     self.felling.peek_verified_contact_run(after, left, &mut cursor)
                 {
@@ -993,12 +1011,10 @@ impl Matter {
                 || p[1] >= w.ny as i32
                 || p[2] >= w.nz as i32
             {
-                self.felling.remove(&raw);
-                cursor.invalidate();
+                let next_after = after.map(|_| raw);
+                self.felling.remove_popped(&raw, next_after, &mut cursor);
                 self.admission.felling[2] += 1;
-                if after.is_some() {
-                    after = Some(raw);
-                }
+                after = next_after;
                 continue;
             }
             let q = p.map(|v| v as u32);
@@ -1012,15 +1028,13 @@ impl Matter {
                 self.debris.claimed(q)
             };
             if w.on_frame(q[0], q[1], q[2]) || is_claimed {
-                self.felling.remove(&raw);
-                cursor.invalidate();
+                let next_after = after.map(|_| raw);
+                self.felling.remove_popped(&raw, next_after, &mut cursor);
                 self.admission.felling[2] += 1;
-                if after.is_some() {
-                    after = Some(raw);
-                }
+                after = next_after;
                 continue;
             }
-            if ver_epoch != 0 && optimized && !has_yielding_dust {
+            if ver_epoch != 0 && optimized {
                 let expected_epoch = if raw.0 == raw.1 {
                     word_epoch_tag(w, raw.0 >> 6)
                 } else {
@@ -1044,12 +1058,13 @@ impl Matter {
                         };
                         if !possibly_near_claim
                             || !f.materials.iter().any(|&ym| {
-                                self.debris.can_claim_without_room(
-                                    q,
-                                    ym,
-                                    self.fragment_box,
-                                    &self.tuning,
-                                )
+                                !f.dust_materials.contains(&ym)
+                                    && self.debris.can_claim_without_room(
+                                        q,
+                                        ym,
+                                        self.fragment_box,
+                                        &self.tuning,
+                                    )
                             })
                         {
                             self.admission.felling[4] += 1;
@@ -1061,12 +1076,10 @@ impl Matter {
             }
             let m = w.material_cached(&mut mat_cursor, q[0], q[1], q[2]);
             if m == AIR || !f.materials.contains(&m) {
-                self.felling.remove(&raw);
-                cursor.invalidate();
+                let next_after = after.map(|_| raw);
+                self.felling.remove_popped(&raw, next_after, &mut cursor);
                 self.admission.felling[2] += 1;
-                if after.is_some() {
-                    after = Some(raw);
-                }
+                after = next_after;
                 continue;
             }
             if f.dust_materials.contains(&m) {
