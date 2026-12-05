@@ -187,6 +187,7 @@ pub(super) struct BattleSample {
     sha256: Option<String>,
     live: Option<usize>,
     pub walking: bool,
+    pub reinforcement: bool,
     pub candidate_side: Option<usize>,
     pub label: String,
     pub context: String,
@@ -604,6 +605,7 @@ impl Training {
             sha256: metadata.map(|m| m.sha256.clone()),
             live: None,
             walking: walking_attempt || self.trainer_for(&self.selected) == Some("walking"),
+            reinforcement: matches!(artifact.2.as_str(), "rl_walk" | "rl_verify"),
             candidate_side: metadata.and_then(|m| m.side.as_deref()).and_then(battle_side),
             label: view::attempt_label(&artifact.1, score, walking_attempt),
             context: view::attempt_context(&artifact.2, artifact.3,
@@ -626,6 +628,7 @@ impl Training {
             sha256: None,
             live: Some(ordinal),
             walking: self.trainer_for(&self.selected) == Some("walking"),
+            reinforcement: matches!(progress.stage.as_str(), "rl_walk" | "rl_verify"),
             candidate_side: progress.side.as_deref().and_then(battle_side).or_else(|| {
                 let (side, _) = progress.label.split_once(" · ")?;
                 battle_side(side)
@@ -664,6 +667,7 @@ impl Training {
             sha256: None,
             live: None,
             walking: false,
+            reinforcement: false,
             candidate_side: artifact.side.as_deref().and_then(battle_side),
             label: artifact.label.clone(),
             context: artifact.score_label.as_ref().map_or_else(String::new, |score| format!("Итоговый балл {score}")),
@@ -4924,6 +4928,7 @@ mod tests {
             sha256: None,
             live: None,
             walking: false,
+            reinforcement: false,
             candidate_side: None,
             label: String::new(),
             context: String::new(),
@@ -5608,6 +5613,7 @@ mod tests {
                     sha256: None,
                     live: None,
                     walking: false,
+                    reinforcement: false,
                     candidate_side: None,
                     index: 0,
                     label: "До обучения".into(),

@@ -49,6 +49,8 @@ use sim_core::blast::walking_arenas::{
 #[path = "walking_lab/scored_courses.rs"]
 mod scored_courses;
 use scored_courses::ScoredCourses;
+#[path = "walking_lab/rl_episode.rs"]
+mod rl_episode;
 
 fn write_atomic_ron(path: &Path, ron_text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -2335,6 +2337,8 @@ fn main() {
             fs::create_dir_all(parent).unwrap();
         }
         dump_oracle(&build_all_scenarios(), oracle_path);
+    } else if args.iter().any(|a| a == "--serve-rl") {
+        rl_episode::serve().expect("walking RL environment");
     } else if args.iter().any(|a| a == "--serve") {
         let scenarios = if engine_courses { Vec::new() } else { build_all_scenarios() };
         serve_loop(

@@ -1938,11 +1938,17 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
         } else {
             format!("Выбрана вручную · {detail}")
         };
-        let detail = if sample.context.is_empty() || !state.error.is_empty() {
+        let mut detail = if sample.context.is_empty() || !state.error.is_empty() {
             detail
         } else {
             format!("{} · {detail}", sample.context)
         };
+        if sample.reinforcement {
+            if let Some(action) = walking_recovery_action(&lab.replay) {
+                detail.push_str(" · ");
+                detail.push_str(&action);
+            }
+        }
         return if state.skipped > 0 {
             format!("{detail} · пропущено +{}", state.skipped)
         } else {
@@ -1983,6 +1989,41 @@ pub(super) fn watch_text(lab: &Laboratory, label: u8) -> String {
             _ => lab.replay.text(lab.replay.position.unwrap_or(0)),
         },
         _ => String::new(),
+    }
+}
+
+fn walking_recovery_action(replay: &super::replay::Replay) -> Option<String> {
+    use sim_core::blast::battle::{commands::Command, Order};
+    let tape = replay.tape.as_ref()?;
+    let tick = replay.position?;
+    let before = tape.records.partition_point(|record| record.assigned_tick < tick);
+    let Command::Order { order, destination, .. } = tape.records.get(before.checked_sub(1)?)?.command else {
+        return None;
+    };
+    match order {
+        Order::Move => {
+            let goal = match tape.records.first()?.command {
+                Command::Order { destination, .. } => destination,
+                _ => None,
+            };
+            if destination == goal {
+                return Some("Команда · Идти к цели".into());
+            }
+            let [x, z] = destination?;
+            Some(format!("Команда · Обход через [{x}, {z}]"))
+        }
+        Order::Pilot { throttle, turn, .. } => {
+            let instruction = match (throttle, turn) {
+                (-1, _) => "Отойти назад",
+                (0, -1) => "Повернуть влево на месте",
+                (0, 1) => "Повернуть вправо на месте",
+                (1, -1) => "Шаг вперёд с поворотом влево",
+                (1, 1) => "Шаг вперёд с поворотом вправо",
+                _ => return None,
+            };
+            Some(format!("Команда · {instruction}"))
+        }
+        _ => None,
     }
 }
 

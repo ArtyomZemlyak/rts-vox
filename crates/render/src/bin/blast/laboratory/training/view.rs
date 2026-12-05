@@ -519,6 +519,9 @@ pub(super) fn live_hint(t: &Training) -> &'static str {
     if t.selected.active_stage == "verify" && parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) {
         return "Итоговые записи появятся в «Трассах» после проверки.";
     }
+    if matches!(t.selected.active_stage.as_str(), "rl_walk" | "rl_verify") {
+        return "Запись 3D появляется после завершения прохода.";
+    }
     if parameters.is_some_and(|parameters| parameters.watch_every == Some(0)) {
         return "В этом прогоне трансляция отключена.";
     }
@@ -634,6 +637,8 @@ pub(super) fn stage_name(stage: &str) -> &str {
         "maneuver_trials" => "Обучение манёвров",
         "checkpoint" => "Сохранение модели",
         "arena" => "Начальная оценка",
+        "rl_walk" => "Обучение с подкреплением",
+        "rl_verify" => "Проверка на новых трассах",
         "nav_cma" => "Эволюционный отбор маршрутов",
         "league" => "Эволюционный отбор в боях",
         "pycma_intact" => "Эволюционный отбор шагов",
@@ -665,7 +670,13 @@ pub(super) fn attempt_context(
         if !context.is_empty() {
             context.push_str(" · ");
         }
-        let label = if walking { "Балл трассы" } else { "Итоговый балл" };
+        let label = if matches!(stage, "rl_walk" | "rl_verify") {
+            "Награда за проход"
+        } else if walking {
+            "Балл трассы"
+        } else {
+            "Итоговый балл"
+        };
         let digits = if walking { 3 } else { 1 };
         context.push_str(&format!("{label} {score:.digits$}"));
     }
@@ -687,6 +698,9 @@ fn metric_name(metric: &str) -> &str {
         "limp_hull_loss" => "Ошибка баланса корпуса",
         "limp_leg_loss" => "Ошибка компенсации ног",
         "foot_loss" => "Ошибка постановки лапы",
+        "reward" => "Награда за проход",
+        "finish_rate" => "Финиши модели, %",
+        "baseline_finish_rate" => "Финиши по правилам, %",
         "population_best" => "Лучший в поколении",
         "population_mean" => "Средний в поколении",
         "population_min" => "Худший в поколении",
@@ -771,7 +785,7 @@ pub(super) fn latest_metric(run: &Run) -> String {
         .filter(|_| run.status.is_some() || run.active_stage.is_empty());
     active.into_iter().chain(previous).find_map(|stage| {
         ["champion", "population_best", "mean_score", "final_score", "warmstart", "baseline",
-            "holdout", "loss", "score"]
+            "holdout", "loss", "score", "reward", "finish_rate"]
             .into_iter()
             .find_map(|metric| {
                 let &(step, value) = stage.series.get(metric)?.last()?;
@@ -799,7 +813,7 @@ pub(super) fn card_metric(t: &Training) -> Option<String> {
         }
     }
     let stage = run.stages.iter().find(|stage| stage.id == run.active_stage)?;
-    for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline"] {
+    for metric in ["champion", "population_best", "mean_score", "holdout", "loss", "score", "baseline", "reward", "finish_rate"] {
         if let Some((_, value)) = stage.series.get(metric).and_then(|points| points.last()) {
             return Some(format!("{} {value:.3}", metric_name(metric)));
         }
@@ -2336,6 +2350,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
     let rules = t.course_check(course_id, "rules");
     let candidate = t.course_check(course_id, "candidate");
     let start_recording = t.course_check(course_id, "start");
+    let reinforcement = t.selected.stages.iter().any(|stage| matches!(stage.id.as_str(), "rl_walk" | "rl_verify"));
     let has_comparison = rules.is_some() && candidate.is_some();
     let start = course.points.get(&0);
     let span = courses.values().filter_map(|course| course.points.last_key_value())
@@ -2347,12 +2362,12 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
             if let (Some(rules), Some(candidate)) = (rules, candidate) {
                 heading(p, t, if start_recording.is_some() { "Сравнение проходов" } else { "Итоговая проверка" });
                 course_checks(p, t, rules, candidate, start_recording);
-                heading(p, t, "Баллы по поколениям");
+                heading(p, t, if reinforcement { "Награда за проход" } else { "Баллы по поколениям" });
             }
             let caption = if point.is_final {
                 "Итог".to_owned()
             } else if step == 0 {
-                "Старт эволюции".to_owned()
+                if reinforcement { "Обычные правила" } else { "Старт эволюции" }.to_owned()
             } else {
                 format!("Поколение {step}")
             };
@@ -2361,7 +2376,13 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                 if step != 0 {
                     if let Some(start) = start {
                         let delta = point.score - start.score;
-                        let difference = if delta.abs() < 0.0005 {
+                        let difference = if reinforcement {
+                            if delta.abs() < 0.0005 {
+                                "Как по правилам".to_owned()
+                            } else {
+                                format!("{delta:+.3} к правилам")
+                            }
+                        } else if delta.abs() < 0.0005 {
                             "Как на старте".to_owned()
                         } else {
                             format!("{delta:+.3} от старта")
@@ -2387,7 +2408,9 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
                     }
                 }
             });
-            let explanation = if course.holdout {
+            let explanation = if reinforcement {
+                "Обычные правила и модель прошли одну и ту же трассу."
+            } else if course.holdout {
                 "Эти трассы проверяют перенос на новые препятствия. Точки есть только в поколениях с замером."
             } else {
                 "Баллы модели, которую выбрало обучение. Выше — лучше."
@@ -3675,7 +3698,7 @@ fn chart(
         .unwrap_or(1)
         .max(t.chart_step.unwrap_or_default())
         .max(1);
-    let percent_metric = metric.contains("win_rate");
+    let percent_metric = metric.contains("win_rate") || metric.ends_with("finish_rate");
     let mut limits = series
         .chain(band.into_iter().flat_map(|(lo, hi)| lo.iter().chain(hi)))
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (_, v)| {
@@ -3737,8 +3760,10 @@ fn chart(
             "Меньше — точнее на примерах"
         } else if band.is_some() {
             "Полоса — от худшего до лучшего кандидата"
-        } else if percent_metric {
+        } else if metric.contains("win_rate") {
             "Ничья считается половиной победы"
+        } else if metric.ends_with("finish_rate") {
+            "Доля завершённых маршрутов"
         } else {
             "Баллы текущего этапа"
         };
