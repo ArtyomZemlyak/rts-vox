@@ -591,7 +591,7 @@ impl Training {
         let artifact = self.selected.artifacts.get(index)?;
         let kind = artifact.4.as_str();
         let metadata = self.selected.attempts.get(&artifact.0);
-        let score = metadata.and_then(|m| m.score);
+        let score = metadata.filter(|m| m.split.as_deref() != Some("MOBILITY_CHECK")).and_then(|m| m.score);
         let walking_attempt = matches!(kind, "walking-attempt" | "walking-check");
         (is_attempt_kind(kind) || matches!(kind, "battle-preview" | "battle-league"))
         .then(|| BattleSample {
@@ -5119,7 +5119,7 @@ mod tests {
         training.reset_view("course-checks".into());
         for line in [
             r#"{"type":"attempt","tape":"7-candidate.rtsr","label":"Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"a","course":7,"candidate":"candidate"}"#,
-            r#"{"type":"attempt","tape":"8-rules.rtsr","label":"Косогор","stage":"verify","generation":0,"kind":"walking-check","sha256":"b","course":8,"candidate":"rules"}"#,
+            r#"{"type":"attempt","tape":"8-rules.rtsr","label":"Косогор","stage":"verify","generation":0,"kind":"walking-check","sha256":"b","course":8,"candidate":"rules","split":"MOBILITY_CHECK","score":-24.519231}"#,
             r#"{"type":"attempt","tape":"7-rules.rtsr","label":"Завалы","stage":"verify","generation":0,"kind":"walking-check","sha256":"c","course":7,"candidate":"rules"}"#,
         ] {
             training.selected.add(serde_json::from_str(line).unwrap());
@@ -5142,6 +5142,7 @@ mod tests {
         training.action(Action::BattleSample(same)).unwrap();
         assert_eq!(training.comparison_tick(&lab), Some(25));
         let (different, _) = training.course_check(8, "rules").unwrap();
+        assert_eq!(training.battle_sample(different, false).unwrap().context, "Проверка подвижности");
         training.action(Action::BattleSample(different)).unwrap();
         assert_eq!(training.comparison_tick(&lab), None);
     }

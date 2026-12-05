@@ -644,11 +644,11 @@ pub(super) fn attempt_context(
     stage: &str, step: u32, split: Option<&str>, score: Option<f64>, walking: bool,
     variant: Option<[usize; 2]>,
 ) -> String {
-    let mut context = if split == Some("HOLDOUT") {
-        "Проверка на новых трассах".to_owned()
-    } else {
-        stage_name(stage).to_owned()
-    };
+    let mut context = match split {
+        Some("HOLDOUT") => "Проверка на новых трассах",
+        Some("MOBILITY_CHECK") => "Проверка подвижности",
+        _ => stage_name(stage),
+    }.to_owned();
     if step > 0 && matches!(stage, "pycma_intact" | "pycma_damaged" | "pycma_joint" | "nav_cma" | "league") {
         context.push_str(&format!(" · поколение {step}"));
     }
@@ -2263,6 +2263,14 @@ fn unseen_battles(p: &mut ChildSpawnerCommands, t: &Training) {
 
 fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
     let courses = &t.selected.courses;
+    let mobility: BTreeMap<_, _> = t.selected.artifacts.iter().filter_map(|artifact| {
+        let attempt = t.selected.attempts.get(&artifact.0)?;
+        if attempt.split.as_deref() != Some("MOBILITY_CHECK") || attempt.candidate.as_deref() != Some("rules") {
+            return None;
+        }
+        Some((attempt.course?, artifact.1.split_once(" · ")?.1))
+    }).collect();
+    let selected_mobility = t.course.and_then(|id| mobility.get_key_value(&id));
     let Some((&course_id, course)) = t.course.and_then(|id| courses.get_key_value(&id))
         .or_else(|| courses.first_key_value())
     else {
@@ -2281,10 +2289,32 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
             p.spawn(row()).with_children(|p| {
                 for (&id, course) in courses.iter().filter(|(_, course)| course.holdout == holdout) {
                     let label = course.label.trim_start_matches("Проверка · ");
-                    button(p, t, label, Action::Course(id), id == course_id, true);
+                    button(p, t, label, Action::Course(id), id == course_id && selected_mobility.is_none(), true);
                 }
             });
         }
+    }
+    if !mobility.is_empty() {
+        heading(p, t, "Проверка подвижности");
+        p.spawn(row()).with_children(|p| {
+            for (&id, &label) in &mobility {
+                button(p, t, label, Action::Course(id), t.course == Some(id), true);
+            }
+        });
+    }
+    if let Some((&id, &label)) = selected_mobility {
+        p.spawn((box_node(8., 10.), BackgroundColor(SURFACE), BorderColor::all(theme::FRAME)))
+            .with_children(|p| {
+                text(p, t, label, 17., theme::TEXT);
+                text(p, t, "Для перестановки опор нужны хотя бы две ноги. У Ходка осталась одна.", 14., theme::MUTED);
+                if let (Some(rules), Some(candidate)) = (t.course_check(id, "rules"), t.course_check(id, "candidate")) {
+                    course_checks(p, t, rules, candidate);
+                } else {
+                    text(p, t, "Жду вторую запись проверки.", 13., theme::MUTED);
+                }
+                text(p, t, "Итоговый балл модели считают по зачётным трассам.", 13., theme::MUTED);
+            });
+        return;
     }
     let (&step, point) = t.course_point.and_then(|step| course.points.get_key_value(&step))
         .or_else(|| course.points.last_key_value())
@@ -2300,6 +2330,7 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
         .with_children(|p| {
             text(p, t, course.label.trim_start_matches("Проверка · "), 17., theme::TEXT);
             if let (Some(rules), Some(candidate)) = (rules, candidate) {
+                heading(p, t, "Итоговая проверка");
                 course_checks(p, t, rules, candidate);
                 heading(p, t, "Баллы по поколениям");
             }
@@ -2353,7 +2384,6 @@ fn course_progress(p: &mut ChildSpawnerCommands, t: &Training) {
 fn course_checks(p: &mut ChildSpawnerCommands, t: &Training,
                  (rules_index, rules): (usize, &super::data::AttemptMetadata),
                  (candidate_index, candidate): (usize, &super::data::AttemptMetadata)) {
-    heading(p, t, "Итоговая проверка");
     p.spawn(row()).with_children(|p| {
         for (index, attempt, title) in [
             (rules_index, rules, "Обычные правила"),
@@ -2369,7 +2399,12 @@ fn course_checks(p: &mut ChildSpawnerCommands, t: &Training,
                             } else {
                                 ("Без финиша", theme::AMBER)
                             };
-                            text(p, t, format!("{outcome} · {score:.1}"), 13., color);
+                            let result = if attempt.split.as_deref() == Some("MOBILITY_CHECK") {
+                                outcome.to_owned()
+                            } else {
+                                format!("{outcome} · {score:.1}")
+                            };
+                            text(p, t, result, 13., color);
                         }
                         spacer(p);
                         button(p, t, "3D", Action::BattleSample(index), false, true);
@@ -2458,7 +2493,9 @@ fn attempts(p: &mut ChildSpawnerCommands, t: &Training) {
                         text(p, t, candidate, 12., theme::MUTED);
                     }
                 }
-                if let Some(score) = attempt.score {
+                if attempt.split.as_deref() == Some("MOBILITY_CHECK") {
+                    text(p, t, "Проверка подвижности", 12., theme::MUTED);
+                } else if let Some(score) = attempt.score {
                     let digits = if walking { 3 } else { 1 };
                     text(p, t, format!("{score:.digits$}"), 12., theme::MUTED);
                 }

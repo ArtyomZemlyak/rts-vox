@@ -9,9 +9,24 @@ struct Course {
     surface: EngineSurface,
     walker: RangeUnitKind,
     lost_leg: Option<usize>,
-    split: SuiteSplit,
+    split: Option<SuiteSplit>,
     label: &'static str,
     prepared: OnceLock<SurfaceWatch>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mobility_fixture_is_outside_training_and_holdout() {
+        let courses = ScoredCourses::new();
+        assert_eq!(courses.indices("ALL").1, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(courses.indices("HOLDOUT").1, [6, 7, 9]);
+        assert!(courses.fixtures[8].split.is_none());
+        assert_eq!(courses.fixtures[8].walker, Walker04);
+        assert_eq!(courses.fixtures[9].walker, Strider);
+    }
 }
 
 impl Course {
@@ -19,7 +34,7 @@ impl Course {
         surface: EngineSurface,
         walker: RangeUnitKind,
         lost_leg: Option<usize>,
-        split: SuiteSplit,
+        split: Option<SuiteSplit>,
         label: &'static str,
     ) -> Self {
         Self {
@@ -57,7 +72,7 @@ struct CandidateScores {
 }
 
 pub(super) struct ScoredCourses {
-    fixtures: [Course; 9],
+    fixtures: [Course; 10],
     next: [usize; 4],
 }
 
@@ -69,58 +84,65 @@ impl ScoredCourses {
                     RockyBoulders,
                     Strider,
                     None,
-                    TrainIntact,
+                    Some(TrainIntact),
                     "Валуны · Страйдер",
                 ),
-                Course::new(SCanyonCauseway, Spider, None, TrainIntact, "Овраг · Паук"),
+                Course::new(SCanyonCauseway, Spider, None, Some(TrainIntact), "Овраг · Паук"),
                 Course::new(
                     SplitStairRidge,
                     Walker04,
                     None,
-                    TrainIntact,
+                    Some(TrainIntact),
                     "Уступы · Ходок",
                 ),
                 Course::new(
                     TerracedHills,
                     Strider,
                     Some(0),
-                    TrainDamaged,
+                    Some(TrainDamaged),
                     "Холмы · Страйдер без ноги",
                 ),
                 Course::new(
                     ConcreteSteelStairs,
                     Spider,
                     Some(1),
-                    TrainDamaged,
+                    Some(TrainDamaged),
                     "Лестница · Паук без ноги",
                 ),
                 Course::new(
                     RockyBoulders,
                     Spider,
                     Some(2),
-                    TrainDamaged,
+                    Some(TrainDamaged),
                     "Валуны · Паук без ноги",
                 ),
                 Course::new(
                     ForestedHills,
                     Commander,
                     None,
-                    HoldoutUnseen,
+                    Some(HoldoutUnseen),
                     "Проверка · Лесные холмы",
                 ),
                 Course::new(
                     DebrisRubbleHeaps,
                     Spider,
                     Some(0),
-                    HoldoutUnseen,
+                    Some(HoldoutUnseen),
                     "Проверка · Завалы",
                 ),
                 Course::new(
                     CrossSideSlope,
                     Walker04,
                     Some(1),
-                    HoldoutUnseen,
-                    "Проверка · Косогор",
+                    None,
+                    "Косогор · Ходок без ноги",
+                ),
+                Course::new(
+                    CrossSideSlope,
+                    Strider,
+                    Some(1),
+                    Some(HoldoutUnseen),
+                    "Проверка · Косогор · Страйдер без ноги",
                 ),
             ],
             next: [0; 4],
@@ -141,7 +163,7 @@ impl ScoredCourses {
             .filter_map(|(i, course)| {
                 group
                     .1
-                    .map_or(course.split != HoldoutUnseen, |split| course.split == split)
+                    .map_or(matches!(course.split, Some(TrainIntact | TrainDamaged)), |split| course.split == Some(split))
                     .then_some(i)
             })
             .collect();
@@ -217,7 +239,7 @@ impl ScoredCourses {
         if course_metrics {
             for (column, &id) in indices.iter().enumerate() {
                 let course = &fixtures[id];
-                let holdout = u8::from(course.split == HoldoutUnseen);
+                let holdout = u8::from(course.split == Some(HoldoutUnseen));
                 write!(out, "COURSE\t{id}\t{holdout}\t{}", course.label).unwrap();
                 for candidate in &scores {
                     write!(out, "\t{:.6}", candidate.courses[column]).unwrap();
@@ -245,9 +267,10 @@ impl ScoredCourses {
         writeln!(csv, "scenario,split,base_score,ml_score,delta_score,base_arrived,ml_arrived,base_ticks,ml_ticks,base_progress,ml_progress,base_stalls,ml_stalls")?;
         for (index, course) in self.fixtures.iter().enumerate() {
             let split = match course.split {
-                TrainIntact => "train_intact",
-                TrainDamaged => "train_damaged",
-                HoldoutUnseen => "HOLDOUT_UNSEEN",
+                Some(TrainIntact) => "train_intact",
+                Some(TrainDamaged) => "train_damaged",
+                Some(HoldoutUnseen) => "HOLDOUT_UNSEEN",
+                None => "MOBILITY_CHECK",
             };
             let base = course.run(baseline.clone(), replays.is_some(), None)?;
             let model = course.run(model.clone(), replays.is_some(), None)?;
