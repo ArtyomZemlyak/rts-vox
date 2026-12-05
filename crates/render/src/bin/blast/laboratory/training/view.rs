@@ -94,7 +94,8 @@ fn button(
     enabled: bool,
 ) {
     let label = label.into();
-    let disclosure = matches!(action, Action::Settings(_) | Action::History(_) | Action::Details(_));
+    let disclosure = matches!(action, Action::Settings(_) | Action::LaunchParameters(_)
+        | Action::History(_) | Action::Details(_));
     let choice = matches!(action, Action::Trainer(_) | Action::Full(_) | Action::UseLoopLab(_)
         | Action::RunFilter(_) | Action::Tab(_) | Action::Course(_));
     let playback = matches!(action, Action::BattleLive | Action::BattleWatch(_)
@@ -136,6 +137,7 @@ fn button(
         style,
         Node {
             min_height: px(26),
+            min_width: if live { px(146) } else { Val::Auto },
             column_gap: px(3),
             padding: UiRect::axes(px(8), px(3)),
             align_items: AlignItems::Center,
@@ -158,6 +160,9 @@ fn button(
         if matches!(action, Action::Recordings) {
             super::super::ui::icon(p, "file-text");
         }
+        if matches!(action, Action::Settings(_)) {
+            super::super::ui::icon(p, "plus");
+        }
         if live {
             p.spawn((
                 LiveCaption,
@@ -169,7 +174,7 @@ fn button(
         } else {
             text(p, t, label, 14., ink.0);
         }
-        if disclosure {
+        if disclosure && !matches!(action, Action::Settings(_)) {
             super::super::ui::icon(p, "chevron-down");
         }
     });
@@ -229,8 +234,9 @@ fn title(p: &mut ChildSpawnerCommands, t: &Training) {
         let runs = t.runs_visible();
         let metrics = t.details_visible();
         button(p, t, "Прогоны", Action::History(!runs), runs, true);
-        button(p, t, "Настройки", Action::Settings(!t.settings), t.settings, t.configuring());
         button(p, t, "Метрики", Action::Details(!metrics), metrics, true);
+        spacer(p);
+        button(p, t, "Новый запуск", Action::Settings(!t.settings), t.settings, t.configuring());
     });
 }
 
@@ -333,10 +339,10 @@ fn number_error(p: &mut ChildSpawnerCommands, t: &Training, field: NumberField) 
 }
 
 fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
-    let (action, busy) = if t.use_looplab {
-        (Action::LoopLab, t.looplab.is_some())
+    let (action, label) = if t.use_looplab {
+        (Action::LoopLab, "Запустить в LoopLab")
     } else {
-        (Action::Start, t.child.is_some())
+        (Action::Start, "Начать обучение")
     };
     let fill = if enabled {
         theme::CYAN
@@ -369,11 +375,7 @@ fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
         text(
             p,
             t,
-            if busy {
-                "Запуск занят"
-            } else {
-                "Начать обучение"
-            },
+            label,
             14.,
             if enabled { BACKGROUND } else { theme::MUTED },
         )
@@ -381,7 +383,7 @@ fn button_primary(p: &mut ChildSpawnerCommands, t: &Training, enabled: bool) {
 }
 
 fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
-    heading(p, t, "Новый прогон");
+    text(p, t, "Чему учить", 14., theme::MUTED);
     p.spawn(row()).with_children(|p| {
         for (i, trainer) in t.trainers.iter().enumerate() {
             let name = if trainer.id == "battle" {
@@ -392,11 +394,13 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
             button(p, t, name, Action::Trainer(i), t.trainer == i, true);
         }
     });
+    text(p, t, &t.trainers[t.trainer].description, 12., theme::MUTED);
     text(p, t, "Объём", 14., theme::MUTED);
     p.spawn(row()).with_children(|p| {
         button(p, t, "Быстрый", Action::Full(false), !t.full, true);
         button(p, t, "Полный", Action::Full(true), t.full, true);
     });
+    text(p, t, "Где запустить", 14., theme::MUTED);
     p.spawn(row()).with_children(|p| {
         button(
             p,
@@ -415,11 +419,19 @@ fn launch_card(p: &mut ChildSpawnerCommands, t: &Training) {
             true,
         );
     });
-    button_primary(
-        p,
-        t,
-        t.repo.is_some() && if t.use_looplab { t.looplab.is_none() } else { t.child.is_none() },
-    );
+    p.spawn(row()).with_children(|p| {
+        button_primary(p, t, t.repo.is_some());
+        spacer(p);
+        let changed = t.budget.iter().any(Option::is_some) || !t.options.is_empty() || t.motor;
+        button(
+            p,
+            t,
+            if changed { "Параметры изменены" } else { "Параметры" },
+            Action::LaunchParameters(!t.launch_parameters),
+            t.launch_parameters,
+            true,
+        );
+    });
 }
 
 fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
@@ -431,7 +443,7 @@ fn current_run(p: &mut ChildSpawnerCommands, t: &Training) {
         } else if t.watch_campaign.is_some() {
             "Жду узел LoopLab"
         } else {
-            "Готово к запуску"
+            "Выберите прогон или начните обучение"
         };
         if let Some(campaign) = t.selected_campaign().filter(|_| t.campaign_visible()) {
             text(p, t, campaign.status, 14., theme::MUTED);
@@ -502,13 +514,7 @@ fn run_label(p: &mut ChildSpawnerCommands, t: &Training, label: RunLabel, color:
     ));
 }
 
-pub(super) fn live_hint(t: &Training, ready: bool) -> &'static str {
-    if ready {
-        return match t.trainer_for(&t.selected) {
-            Some("battle") => "Идёт бой. Можно открыть его в 3D.",
-            _ => "Идёт попытка. Можно открыть её в 3D.",
-        };
-    }
+pub(super) fn live_hint(t: &Training) -> &'static str {
     let parameters = t.manifest_for(&t.selected).map(|manifest| &manifest.parameters);
     if t.selected.active_stage == "verify" && parameters.is_some_and(|parameters| parameters.engine_courses == Some(true)) {
         return "Итоговые записи появятся в «Трассах» после проверки.";
@@ -942,7 +948,7 @@ pub(super) fn draw_main(
     scroll: f32,
 ) {
     let runs = t.runs_visible();
-    let setup = t.configuring();
+    let setup = !runs && t.configuring() && t.settings;
     let height = 79.;
     p.spawn((
         Node {
@@ -982,7 +988,7 @@ pub(super) fn draw_main(
                 panel::HitIsland,
             )).with_children(|p| launch_card(p, t));
         }
-        let settings = !runs && setup && t.settings;
+        let settings = setup && t.launch_parameters;
         if !runs && !settings {
             return;
         }
@@ -1022,7 +1028,6 @@ pub(super) fn draw_main(
                     campaign_list(p, t);
                 }
             } else {
-                heading(p, t, "Параметры обучения");
                 if t.budget.iter().any(Option::is_some) || !t.options.is_empty() || t.motor {
                     button(p, t, "Восстановить пресет", Action::ResetBudget, false, true);
                 }
@@ -2076,8 +2081,7 @@ fn motion_foot(p: &mut ChildSpawnerCommands, t: &Training, side: usize, id: usiz
 }
 
 fn empty_workspace(p: &mut ChildSpawnerCommands, t: &Training) {
-    text(p, t, &t.trainers[t.trainer].name, 20., theme::TEXT);
-    text(p, t, &t.trainers[t.trainer].description, 14., theme::MUTED);
+    text(p, t, "Метрики", 20., theme::TEXT);
     if t.repo.is_none() {
         text(
             p,
@@ -2087,7 +2091,7 @@ fn empty_workspace(p: &mut ChildSpawnerCommands, t: &Training) {
             theme::AMBER,
         );
     }
-    text(p, t, "Откройте прогон в истории.", 14., theme::CYAN);
+    text(p, t, "Здесь появятся результаты выбранного прогона.", 14., theme::MUTED);
 }
 
 fn workspace_overview(p: &mut ChildSpawnerCommands, t: &Training, short: bool) {

@@ -48,6 +48,7 @@ pub(crate) enum Action {
     Full(bool),
     Motor(bool),
     Settings(bool),
+    LaunchParameters(bool),
     History(bool),
     Details(bool),
     UseLoopLab(bool),
@@ -434,6 +435,7 @@ pub struct Training {
     full: bool,
     motor: bool,
     settings: bool,
+    launch_parameters: bool,
     history_open: bool,
     details_open: bool,
     budget: [Option<u32>; 4],
@@ -746,6 +748,7 @@ impl Training {
             full: false,
             motor: false,
             settings: false,
+            launch_parameters: false,
             history_open: false,
             details_open: false,
             budget: [None; 4],
@@ -932,6 +935,7 @@ impl Training {
         self.reset_view(path.clone());
         self.watch_node = None;
         self.tab = Tab::Curves;
+        self.details_open = true;
         self.settings = false;
         self.child = Some(LocalTrainer { path, trainer, stop, updates: Mutex::new(receiver) });
         self.watch_campaign = None;
@@ -1616,7 +1620,7 @@ impl Training {
     }
 
     fn visible_numbers(&self) -> Vec<NumberField> {
-        if !self.settings || self.runs_visible() || !self.configuring() {
+        if !self.settings || !self.launch_parameters || self.runs_visible() || !self.configuring() {
             return Vec::new();
         }
         let options = &self.trainers[self.trainer].options;
@@ -2066,11 +2070,13 @@ impl Training {
             Action::Motor(motor) => self.motor = motor,
             Action::Settings(show) => {
                 self.settings = show;
+                self.launch_parameters = false;
                 if show {
                     self.history_open = false;
                     self.campaigns_open = false;
                 }
             }
+            Action::LaunchParameters(show) => self.launch_parameters = show,
             Action::History(show) => {
                 self.history_open = show;
                 self.campaigns_open = false;
@@ -3195,9 +3201,9 @@ impl Training {
             let first = self.replay_load.as_ref().and_then(|load| load.recording.clone());
             if let Some(result) = self.poll_replay_load() {
                 self.notice.clear();
-                let keep_checks = lab.training_open && matches!(&first, Some(ReplaySource::Battle(sample))
-                    if sample.run == self.selected.path && sample.verification
-                        && matches!((self.tab, sample.walking), (Tab::Unseen, false) | (Tab::Courses, true)));
+                let keep_details = lab.training_open && matches!(&first, Some(ReplaySource::Battle(sample))
+                    if sample.run == self.selected.path
+                        && (self.details_visible() || sample.live()));
                 match result.and_then(|(replay, sample)| lab.open_training_replay(replay, sample)) {
                     Err(error) => {
                         self.notice = error;
@@ -3219,7 +3225,7 @@ impl Training {
                         }
                     }
                     Ok(()) => {
-                        if keep_checks {
+                        if keep_details {
                             lab.training_open = true;
                             lab.training_watch.show_metrics = true;
                             self.details_open = true;
@@ -4143,17 +4149,19 @@ pub fn sync_numbers(
 pub(crate) struct ProgressRefresh {
     entity: Entity,
     cursor: data::JournalCursor,
+    live_view: Option<usize>,
     updated: Instant,
 }
 
 pub fn sync_run_progress(
     mut commands: Commands,
     training: Option<Res<Training>>,
+    lab: Res<Laboratory>,
     mut labels: Query<(Entity, &view::RunLabel, &mut Text, &mut Node)>,
     mut bars: Query<(&view::ProgressBar, &mut Node), Without<view::RunLabel>>,
     mut live_button: Query<(Entity, Has<bevy::ui::InteractionDisabled>, &mut view::ButtonColors,
         &mut BorderColor, &mut BackgroundColor), With<view::LiveButton>>,
-    mut live_caption: Query<&mut TextColor, With<view::LiveCaption>>,
+    mut live_caption: Query<(&mut Text, &mut TextColor), (With<view::LiveCaption>, Without<view::RunLabel>)>,
     mut refreshed: Local<Option<ProgressRefresh>>,
 ) {
     let (Some(training), Some(entity)) = (training, labels.iter().find_map(|(entity, label, _, _)| {
@@ -4163,12 +4171,17 @@ pub fn sync_run_progress(
         return;
     };
     let cursor = training.selected.cursor;
+    let live_view = lab.training_sample.as_ref().filter(|sample|
+        sample.run == training.selected.path && sample.attempt == training.watch_node
+            && !lab.training_watch.failed_playback && lab.training_watch.error.is_empty()
+    ).and_then(|sample| sample.live);
     if refreshed.as_ref().is_some_and(|last| {
-        last.entity == entity && last.cursor == cursor && last.updated.elapsed() < Duration::from_millis(200)
+        last.entity == entity && last.cursor == cursor && last.live_view == live_view
+            && last.updated.elapsed() < Duration::from_millis(200)
     }) {
         return;
     }
-    *refreshed = Some(ProgressRefresh { entity, cursor, updated: Instant::now() });
+    *refreshed = Some(ProgressRefresh { entity, cursor, live_view, updated: Instant::now() });
     let stage = training.active_stage();
     let fraction = stage
         .filter(|stage| stage.total > 0)
@@ -4198,22 +4211,26 @@ pub fn sync_run_progress(
     });
     let live = if let Ok((entity, disabled, mut colors, mut border, mut fill)) = live_button.single_mut() {
         let sample = training.current_live_sample();
-        let enabled = sample.is_some();
+        let watching = live_view.is_some() && sample.as_ref().and_then(|sample| sample.live) == live_view;
+        let enabled = sample.is_some() && !watching;
         if enabled == disabled {
             if enabled {
                 commands.entity(entity).remove::<bevy::ui::InteractionDisabled>();
             } else {
                 commands.entity(entity).insert(bevy::ui::InteractionDisabled);
             }
-            let (style, outline, color) = view::live_button_style(enabled);
+        }
+        let (style, outline, color) = view::live_button_style(sample.is_some());
+        if colors.normal != style.normal {
             *fill = BackgroundColor(style.normal);
             *colors = style;
             *border = outline;
-            if let Ok(mut caption) = live_caption.single_mut() {
-                *caption = color;
-            }
         }
-        Some(view::live_hint(&training, enabled))
+        if let Ok((mut caption, mut ink)) = live_caption.single_mut() {
+            caption.set_if_neq(Text::new(if watching { "Сейчас в 3D" } else { "Смотреть вживую" }));
+            ink.set_if_neq(color);
+        }
+        sample.is_none().then(|| view::live_hint(&training))
     } else {
         None
     };
@@ -4439,6 +4456,7 @@ pub fn update(
                     training.trainer = index;
                 }
                 training.settings = true;
+                training.launch_parameters = std::env::var_os("RTS_ML_CAPTURE_LAUNCH_ONLY").is_none();
                 Tab::Curves
             }
             Ok("ml-training-spatial") => {
@@ -4951,6 +4969,10 @@ mod tests {
             (sheet.main, sheet.detail)
         };
         let initial_main_content = app.world().get::<Children>(main).unwrap()[0];
+        {
+            let world = app.world_mut();
+            assert!(!world.query::<&Action>().iter(world).any(|action| matches!(action, Action::Start)));
+        }
         let drawer = app.world().get::<Children>(detail).unwrap()[0];
         let parts = app.world().get::<Children>(drawer).unwrap();
         let tabs = parts[1];
@@ -5013,6 +5035,23 @@ mod tests {
         assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
         assert_eq!(app.world().get::<Children>(drawer).unwrap()[1], tabs);
         assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
+        let parameters = {
+            let world = app.world_mut();
+            let mut buttons = world.query::<(Entity, &Action)>();
+            assert!(buttons.iter(world).any(|(_, action)| matches!(action, Action::Start)));
+            assert!(!buttons.iter(world).any(|(_, action)| matches!(action, Action::EditNumber(_))));
+            buttons.iter(world)
+                .find_map(|(entity, action)| matches!(action, Action::LaunchParameters(true)).then_some(entity))
+                .unwrap()
+        };
+        *app.world_mut().get_mut::<Interaction>(parameters).unwrap() = Interaction::Pressed;
+        app.update();
+        {
+            let world = app.world_mut();
+            assert!(world.query::<&Action>().iter(world).any(|action| matches!(action, Action::EditNumber(_))));
+        }
+        assert_eq!(app.world().get::<Children>(detail).unwrap()[0], drawer);
+        assert_eq!(app.world().get::<ScrollPosition>(plot).unwrap().y, 23.);
         use std::io::Write;
         writeln!(fs::OpenOptions::new().append(true).open(run.join("events.jsonl")).unwrap(),
                  r#"{{"type":"stage","stage":"seeded_verify","label":"Новые арены","total":4}}"#).unwrap();
@@ -5062,6 +5101,7 @@ mod tests {
         let world = app.world_mut();
         world.run_system_once(sync_run_progress).unwrap();
         let live = world.query_filtered::<Entity, With<view::LiveButton>>().single(world).unwrap();
+        let caption = world.query_filtered::<Entity, With<view::LiveCaption>>().single(world).unwrap();
         let metric = world.query::<(Entity, &view::RunLabel)>().iter(world)
             .find_map(|(entity, label)| matches!(label, view::RunLabel::Metric).then_some(entity)).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
@@ -5074,7 +5114,14 @@ mod tests {
         }
         world.run_system_once(sync_run_progress).unwrap();
         assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_none());
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Смотреть вживую");
         assert_eq!(world.get::<Text>(metric).unwrap().0, "Балл за последний бой +25.0");
+        let sample = world.resource::<Training>().current_live_sample().unwrap();
+        world.resource_mut::<Laboratory>().training_sample = Some(sample);
+        world.run_system_once(sync_run_progress).unwrap();
+        assert!(world.get::<bevy::ui::InteractionDisabled>(live).is_some());
+        assert_eq!(world.get::<Text>(caption).unwrap().0, "Сейчас в 3D");
+        world.resource_mut::<Laboratory>().training_sample = None;
         world.resource_mut::<Training>().selected.add(serde_json::from_str(
             r#"{"type":"live_battle","ordinal":6,"label":"Allied · a","tick":64,"end_hash":42,"stage":"league","step":1}"#,
         ).unwrap());
@@ -5652,6 +5699,8 @@ mod tests {
         );
         assert!(!training.visible_numbers().contains(&NumberField::Parameter(learning_rate)));
         training.action(Action::Settings(true)).unwrap();
+        assert!(training.visible_numbers().is_empty());
+        training.action(Action::LaunchParameters(true)).unwrap();
         let fields = training.visible_numbers();
         assert_eq!(fields.get(3), Some(&NumberField::Budget(0)));
         assert!(fields.contains(&NumberField::Parameter(learning_rate)));
@@ -5956,6 +6005,7 @@ sys.exit(0 if mark.is_file() and mark.read_text() == 'stop\n' else 1)
     fn invalid_number_blur_keeps_stop_available_and_tab_steps_visible_fields() {
         let mut training = Training::new(TextFont::default());
         training.action(Action::Settings(true)).unwrap();
+        training.action(Action::LaunchParameters(true)).unwrap();
         training.auto_watch = true;
         training.begin_number_edit(NumberField::Budget(2));
         training.number_edit.as_mut().unwrap().text = "3".into();
